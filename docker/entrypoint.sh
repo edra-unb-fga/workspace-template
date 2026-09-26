@@ -29,8 +29,11 @@ esac
 export GZ_SIM_RESOURCE_PATH="/opt/edra/src/edra_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
 ln -sf /opt/edra/src/edra_sim/gz/worlds/edra_marker.sdf /opt/px4/Tools/simulation/gz/worlds/edra_marker.sdf
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
-export HEADLESS="${EDRA_HEADLESS:-1}"
-if [[ "$HEADLESS" == 1 ]]; then export GZ_SIM_HEADLESS_RENDERING=1; fi
+if [[ "${EDRA_HEADLESS:-1}" == 1 ]]; then
+  export HEADLESS=1 GZ_SIM_HEADLESS_RENDERING=1
+else
+  unset HEADLESS GZ_SIM_HEADLESS_RENDERING
+fi
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 pids=()
 stop_all() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; }
