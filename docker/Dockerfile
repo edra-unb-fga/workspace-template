@@ -11,13 +11,17 @@ RUN git clone --filter=blob:none --no-checkout https://github.com/PX4/PX4-Autopi
 RUN cd /opt/px4 && PIP_IGNORE_INSTALLED=1 bash Tools/setup/ubuntu.sh --no-nuttx && make px4_sitl_default -j2
 RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrce && \
     cd /opt/microxrce && git checkout 73622810d984349b80bbac0ef55fc0b694d62222 && \
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j2 && cmake --install build
+    source /opt/ros/jazzy/setup.bash && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUAGENT_SUPERBUILD=OFF \
+      -DUAGENT_USE_SYSTEM_FASTDDS=ON -DUAGENT_USE_SYSTEM_FASTCDR=ON \
+      -DUAGENT_LOGGER_PROFILE=OFF -DUAGENT_P2P_PROFILE=OFF && \
+    cmake --build build -j2 && cmake --install build
 RUN mkdir -p /opt/edra/src && git clone https://github.com/PX4/px4_msgs.git /opt/edra/src/px4_msgs && \
     cd /opt/edra/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
 RUN source /opt/ros/jazzy/setup.bash && cd /opt/edra && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY . /opt/edra/
-RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir PyYAML==6.0.2 pytest==8.3.5 && \
+RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/edra/docker/requirements.txt && \
     source /opt/ros/jazzy/setup.bash && source /opt/edra/install/setup.bash && cd /opt/edra && \
     colcon build --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
     chmod +x /opt/edra/docker/entrypoint.sh

@@ -126,10 +126,10 @@ int main(int argc, char** argv) {
   }
   bool status_ready = false, position_ready = false;
   auto status_sub = node->create_subscription<px4_msgs::msg::VehicleStatus>(
-      "/fmu/out/vehicle_status", rclcpp::SensorDataQoS(),
+      "/fmu/out/vehicle_status_v1", rclcpp::SensorDataQoS(),
       [&](px4_msgs::msg::VehicleStatus::SharedPtr msg) { status_ready = msg->pre_flight_checks_pass; });
   auto position_sub = node->create_subscription<px4_msgs::msg::VehicleLocalPosition>(
-      "/fmu/out/vehicle_local_position", rclcpp::SensorDataQoS(),
+      "/fmu/out/vehicle_local_position_v1", rclcpp::SensorDataQoS(),
       [&](px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) { position_ready = msg->xy_valid && msg->z_valid; });
   auto ready_deadline = std::chrono::steady_clock::now() + 60s;
   while (rclcpp::ok() && !(status_ready && position_ready) && std::chrono::steady_clock::now() < ready_deadline) {

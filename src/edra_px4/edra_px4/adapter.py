@@ -1,5 +1,4 @@
 """The single owner of PX4 Offboard messages and the bounded flight actions."""
-import asyncio
 import math
 import time
 from threading import Lock
@@ -10,6 +9,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
+from rclpy.task import Future
 from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleCommand,
                           VehicleLocalPosition, VehicleStatus, VehicleLandDetected)
 from edra_interfaces.action import Takeoff, GoTo, Land
@@ -34,11 +34,12 @@ class FlightAdapter(Node):
         self.hover_until = 0.0
         self.mode_sent_at = 0.0
         self.land_sent_at = 0.0
+        self.waiters = []
         self.mode_pub = self.create_publisher(OffboardControlMode, '/fmu/in/offboard_control_mode', 10)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, '/fmu/in/trajectory_setpoint', 10)
         self.command_pub = self.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', 10)
-        self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status', self.on_status, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position', self.on_position, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1', self.on_status, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1', self.on_position, out_qos, callback_group=self.group)
         self.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected', self.on_landed, out_qos, callback_group=self.group)
         common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback,
                       callback_group=self.group)
@@ -46,6 +47,14 @@ class FlightAdapter(Node):
         self.goto_server = ActionServer(self, GoTo, '/flight/go_to', self.goto, **common)
         self.land_server = ActionServer(self, Land, '/flight/land', self.land, **common)
         self.create_timer(0.1, self.control_tick, callback_group=self.group)
+        self.create_timer(0.1, self.wake_actions, callback_group=self.group)
+
+    def wake_actions(self):
+        with self.lock:
+            waiters, self.waiters = self.waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
 
     def on_status(self, msg):
         with self.lock:
@@ -113,7 +122,10 @@ class FlightAdapter(Node):
                 self.hover_target = None
                 self.send_land()
         while True:
-            await asyncio.sleep(0.1)
+            waiter = Future()
+            with self.lock:
+                self.waiters.append(waiter)
+            await waiter
             with self.lock:
                 op = self.active
                 if op is None or op['goal'] is not goal:

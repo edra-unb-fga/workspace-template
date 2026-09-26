@@ -4,7 +4,7 @@ source /opt/ros/jazzy/setup.bash
 source /opt/edra/install/setup.bash
 set -u
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
-export LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
 scenario_file=/run/edra/scenario.json
 test -r "$scenario_file"
 readarray -t settings < <(python3 - "$scenario_file" <<'PY'
@@ -31,13 +31,24 @@ ln -sf /opt/edra/src/edra_sim/gz/worlds/edra_marker.sdf /opt/px4/Tools/simulatio
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
 export HEADLESS="${EDRA_HEADLESS:-1}"
 if [[ "$HEADLESS" == 1 ]]; then export GZ_SIM_HEADLESS_RENDERING=1; fi
-export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 pids=()
 stop_all() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; }
 trap stop_all EXIT INT TERM
 MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
 cd /opt/px4/build/px4_sitl_default/rootfs
-/opt/px4/build/px4_sitl_default/bin/px4 & pids+=("$!")
+/opt/px4/build/px4_sitl_default/bin/px4 -d & pids+=("$!")
+connected=0
+for attempt in {1..90}; do
+  if /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
+    connected=1
+    break
+  fi
+  sleep 1
+done
+if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
+# The x500 airframe changes this default after rcS applies environment overrides.
+/opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
 ros2 launch edra_bringup sim.launch.py & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")

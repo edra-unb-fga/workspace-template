@@ -4,7 +4,7 @@ vehicle: gz_x500_mono_cam_down
 world: edra_marker
 camera:
   kind: mono
-  gazebo_rgb_sensor: camera
+  gazebo_rgb_sensor: imager
   expected_frame: camera_link
   image_topic: /camera/image_raw
   info_topic: /camera/camera_info

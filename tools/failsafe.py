@@ -9,7 +9,7 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from edra_interfaces.action import Takeoff
-from px4_msgs.msg import VehicleStatus
+from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 
 
 def adapter_pid():
@@ -36,32 +36,49 @@ def spin_until(node, predicate, timeout):
 def main():
     rclpy.init()
     node = Node('failsafe_test')
-    state = {'nav': None}
-    node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status',
-                             lambda msg: state.update(nav=msg.nav_state), qos_profile_sensor_data)
+    state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'landed': False}
+    node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1',
+                             lambda msg: state.update(nav=msg.nav_state, ready=msg.pre_flight_checks_pass,
+                                                      armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED),
+                             qos_profile_sensor_data)
+    node.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1',
+                             lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
+                             qos_profile_sensor_data)
+    node.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected',
+                             lambda msg: state.update(landed=msg.landed), qos_profile_sensor_data)
+    if not spin_until(node, lambda: state['ready'] and state['position'], 60):
+        raise SystemExit('PX4 preflight or local position unavailable')
     client = ActionClient(node, Takeoff, '/flight/takeoff')
     if not client.wait_for_server(timeout_sec=60):
         raise SystemExit('takeoff action unavailable')
     goal = Takeoff.Goal()
     goal.altitude_m, goal.timeout_s = 2.0, 90.0
-    future = client.send_goal_async(goal)
-    if not spin_until(node, lambda: future.done(), 10) or not future.result().accepted:
+    handle = None
+    accept_deadline = time.monotonic() + 20
+    while time.monotonic() < accept_deadline:
+        future = client.send_goal_async(goal)
+        if spin_until(node, lambda: future.done(), 5) and future.result().accepted:
+            handle = future.result()
+            break
+        time.sleep(0.5)
+    if handle is None:
         raise SystemExit('takeoff rejected')
-    result = future.result().get_result_async()
+    result = handle.get_result_async()
     if not spin_until(node, lambda: result.done(), 100) or not result.result().result.success:
         raise SystemExit('takeoff failed')
-    if state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
-        raise SystemExit('PX4 was not in Offboard before interruption')
+    if state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD or not state['armed'] or state['landed']:
+        raise SystemExit('PX4 was not airborne in Offboard before interruption')
     pid = adapter_pid()
     os.kill(pid, signal.SIGSTOP)
     try:
         exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 8)
+        landed = spin_until(node, lambda: state['landed'] and not state['armed'], 45) if exited else False
     finally:
         os.kill(pid, signal.SIGCONT)
-    print(f'PX4 nav_state after heartbeat interruption: {state["nav"]}')
+    print(f'PX4 after heartbeat interruption: nav_state={state["nav"]}, landed={state["landed"]}, armed={state["armed"]}')
     node.destroy_node()
     rclpy.shutdown()
-    raise SystemExit(0 if exited else 1)
+    raise SystemExit(0 if exited and landed else 1)
 
 
 if __name__ == '__main__':

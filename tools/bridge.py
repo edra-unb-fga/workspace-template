@@ -16,11 +16,11 @@ def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None):
     scoped = [t for t in topics if model_path.search(t)]
     if rgb_sensor:
         scoped = [t for t in scoped if f'/sensor/{rgb_sensor}/' in t]
-    def rgb_sensor(topic):
+    def is_rgb_stream(topic):
         sensor_path = topic.split('/sensor/', 1)[-1].lower()
         return 'depth' not in sensor_path and 'stereo' not in sensor_path
-    rgb = [t for t in scoped if t.endswith('/image') and rgb_sensor(t)]
-    info = [t for t in scoped if t.endswith('/camera_info') and rgb_sensor(t)]
+    rgb = [t for t in scoped if t.endswith('/image') and is_rgb_stream(t)]
+    info = [t for t in scoped if t.endswith('/camera_info') and is_rgb_stream(t)]
     if not rgb or not info:
         raise ValueError(f'RGB image and camera_info missing for {model}: {scoped}')
     mappings = [(rgb[0], '/camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
