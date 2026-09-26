@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- EDRA marker world: renamed and simplified derivative of PX4-gazebo-models/worlds/aruco.sdf,
-     PX4 Development Team, https://github.com/PX4/PX4-gazebo-models , BSD-3-Clause.
+     Copyright (c) 2022, PX4 Autopilot for Drones, https://github.com/PX4/PX4-gazebo-models .
+     BSD-3-Clause terms and disclaimer are retained in worlds/LICENSE.
      The marker is visual-only in this first milestone; vision does not steer the vehicle. -->
 <sdf version="1.9">
   <world name="edra_marker">

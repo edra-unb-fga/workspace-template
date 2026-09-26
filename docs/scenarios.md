@@ -9,7 +9,7 @@
 | `x500_down` | `gz_x500_mono_cam_down` | downward RGB |
 | `x500_depth` | `gz_x500_depth` | forward RGB and depth |
 
-The default `edra_marker` SDF is a clearly renamed, simplified derivative of the [PX4 ArUco world](https://github.com/PX4/PX4-gazebo-models/blob/main/worlds/aruco.sdf). It includes a marker but no marker-guided control. Stock vehicles and marker assets come from the PX4 Gazebo asset submodule fixed by the PX4 release commit; project SDF files live under `src/edra_sim/gz/worlds` or `gz/models`.
+The default `edra_marker` SDF is a clearly renamed, simplified derivative of the [PX4 ArUco world](https://github.com/PX4/PX4-gazebo-models/blob/main/worlds/aruco.sdf). The derivative retains the upstream BSD-3-Clause notice in `src/edra_sim/gz/worlds/LICENSE`. It includes a marker but no marker-guided control. Stock vehicles and marker assets come from the PX4 Gazebo asset submodule fixed by the PX4 release commit; project SDF files live under `src/edra_sim/gz/worlds` or `gz/models`.
 
 Each camera scenario names its Gazebo RGB sensor and, for depth, the Gazebo depth topic. `tools/bridge.py` discovers the full model-scoped paths from `gz topic -l` after the selected vehicle spawns, then writes explicit `GZ_TO_ROS` mappings. This avoids assuming identical Gazebo topic paths across stock models. The stable ROS contract is `/camera/image_raw`, `/camera/camera_info`, and, for depth, `/camera/depth/image_raw`. Topic presence alone is insufficient; `edra_camera` verifies actual nonempty frames, calibration, frame IDs, and advancing timestamps.
 
