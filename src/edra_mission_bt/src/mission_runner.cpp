@@ -120,8 +120,15 @@ int main(int argc, char** argv) {
   auto takeoff_client = rclcpp_action::create_client<edra_interfaces::action::Takeoff>(node, "/flight/takeoff");
   auto goto_client = rclcpp_action::create_client<edra_interfaces::action::GoTo>(node, "/flight/go_to");
   auto land_client = rclcpp_action::create_client<edra_interfaces::action::Land>(node, "/flight/land");
-  if (!takeoff_client->wait_for_action_server(30s) || !goto_client->wait_for_action_server(30s) ||
-      !land_client->wait_for_action_server(30s)) {
+  auto action_deadline = std::chrono::steady_clock::now() + 180s;
+  auto wait_for_server = [&](auto& client) {
+    while (rclcpp::ok() && std::chrono::steady_clock::now() < action_deadline) {
+      if (client->wait_for_action_server(1s)) return true;
+    }
+    return false;
+  };
+  if (!wait_for_server(takeoff_client) || !wait_for_server(goto_client) ||
+      !wait_for_server(land_client)) {
     std::cerr << "flight action servers unavailable\n"; rclcpp::shutdown(); return 2;
   }
   bool status_ready = false, position_ready = false;

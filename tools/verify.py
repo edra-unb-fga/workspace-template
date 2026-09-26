@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One bounded headless scenario test: world, mission, and actual sensor frames."""
 import json
+import re
 import subprocess
 import sys
 import time
@@ -8,24 +9,48 @@ from pathlib import Path
 
 data = json.loads(Path('/run/edra/scenario.json').read_text())
 topics = ''
-deadline = time.monotonic() + 90
+deadline = time.monotonic() + 180
+model = data['vehicle'].removeprefix('gz_')
+model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
 while time.monotonic() < deadline:
     try:
         topics = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10).stdout
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         pass
-    if f"/world/{data['world']}/" in topics:
+    if (f"/world/{data['world']}/" in topics and
+            any(model_path.search(topic) and '/sensor/imu_sensor/imu' in topic
+                for topic in topics.splitlines())):
         break
-    time.sleep(1)
+    time.sleep(2)
 else:
-    raise SystemExit(f"project world {data['world']} is not loaded")
+    raise SystemExit(f"project world {data['world']} or stock vehicle {model} is not ready")
+print(f"world {data['world']} and vehicle {model} ready", flush=True)
 camera = data['camera']
 probe = None
 if camera['kind'] == 'none':
-    model = data['vehicle'].removeprefix('gz_')
-    if any(f'/model/{model}/' in topic and '/sensor/' in topic and '/image' in topic
+    if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic
            for topic in topics.splitlines()):
         raise SystemExit('base x500 unexpectedly exposes a camera image')
+required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
+required_topics = set()
+if camera['kind'] != 'none':
+    required_topics = {camera['image_topic'], camera['info_topic']}
+    if camera['kind'] == 'depth':
+        required_topics.add(camera['depth_topic'])
+while time.monotonic() < deadline:
+    try:
+        actions = set(subprocess.run(['ros2', 'action', 'list'], capture_output=True, text=True,
+                                     check=True, timeout=10).stdout.splitlines())
+        ros_topics = set(subprocess.run(['ros2', 'topic', 'list'], capture_output=True, text=True,
+                                        check=True, timeout=10).stdout.splitlines())
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        actions, ros_topics = set(), set()
+    if required_actions <= actions and required_topics <= ros_topics:
+        break
+    time.sleep(2)
+else:
+    raise SystemExit('flight actions or expected camera bridge topics unavailable')
+print('flight actions and expected camera topics ready', flush=True)
 if camera['kind'] != 'none':
     args = ['ros2', 'run', 'edra_camera', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
     if camera['kind'] == 'depth':
