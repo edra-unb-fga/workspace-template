@@ -32,9 +32,9 @@ if camera['kind'] == 'none':
            for topic in topics.splitlines()):
         raise SystemExit('base x500 unexpectedly exposes a camera image')
 required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
-required_topics = set()
+required_topics = {'/clock'}
 if camera['kind'] != 'none':
-    required_topics = {camera['image_topic'], camera['info_topic']}
+    required_topics.update((camera['image_topic'], camera['info_topic']))
     if camera['kind'] == 'depth':
         required_topics.add(camera['depth_topic'])
 while time.monotonic() < deadline:

@@ -5,5 +5,8 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     return LaunchDescription([
-        Node(package='edra_px4', executable='flight_adapter', output='screen'),
+        Node(package='ros_gz_bridge', executable='parameter_bridge',
+             arguments=['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'], output='screen'),
+        Node(package='edra_px4', executable='flight_adapter', output='screen',
+             parameters=[{'use_sim_time': True}]),
     ])

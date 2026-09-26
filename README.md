@@ -2,6 +2,8 @@
 
 This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.17.0 SITL, Gazebo Harmonic, Micro XRCE-DDS Agent, ROS 2 Jazzy, and an explicit BehaviorTree.CPP waypoint mission. The mission arms, takes off, flies to one local ENU point, holds, and lands. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
 
+Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
+
 ## Run
 
 Host prerequisites: Docker with the Compose plugin, a Linux x86-64 desktop, and sufficient disk/RAM for a source build and rendered camera simulation. The first build is large. For GUI mode, use an authenticated X11 session with `xauth`.

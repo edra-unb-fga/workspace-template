@@ -22,6 +22,7 @@ export PX4_GZ_WORLD="${settings[1]}"
 export PX4_SYS_AUTOSTART=4001
 export PX4_PARAM_COM_OF_LOSS_T=1
 export PX4_PARAM_COM_OBL_RC_ACT=4
+export PX4_PARAM_UXRCE_DDS_SYNCT=0
 case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
@@ -59,7 +60,7 @@ if [[ "${settings[2]}" != none ]]; then
   python3 /opt/edra/tools/bridge.py "${bridge_args[@]}" & pids+=("$!")
 fi
 if [[ "${EDRA_HEADLESS:-1}" == 0 ]]; then
-  rviz2 -d /opt/edra/src/edra_bringup/config/camera.rviz & pids+=("$!")
+  rviz2 -d /opt/edra/src/edra_bringup/config/camera.rviz --ros-args -p use_sim_time:=true & pids+=("$!")
 fi
 while true; do
   for pid in "${pids[@]}"; do

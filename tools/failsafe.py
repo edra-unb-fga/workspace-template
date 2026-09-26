@@ -71,8 +71,8 @@ def main():
     pid = adapter_pid()
     os.kill(pid, signal.SIGSTOP)
     try:
-        exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 8)
-        landed = spin_until(node, lambda: state['landed'] and not state['armed'], 45) if exited else False
+        exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 30)
+        landed = spin_until(node, lambda: state['landed'] and not state['armed'], 90) if exited else False
     finally:
         os.kill(pid, signal.SIGCONT)
     print(f'PX4 after heartbeat interruption: nav_state={state["nav"]}, landed={state["landed"]}, armed={state["armed"]}')

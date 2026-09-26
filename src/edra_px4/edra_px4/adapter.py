@@ -14,7 +14,7 @@ from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleComman
                           VehicleLocalPosition, VehicleStatus, VehicleLandDetected)
 from edra_interfaces.action import Takeoff, GoTo, Land
 from .frames import enu_to_ned, ned_to_enu, distance_enu
-from .control_lease import telemetry_fresh, action_live, handoff_live
+from .control_lease import telemetry_fresh, action_live, handoff_live, offboard_stream_ready
 from .goals import valid_takeoff, valid_goto, valid_land
 
 
@@ -71,6 +71,7 @@ class FlightAdapter(Node):
     def ready(self):
         now = time.monotonic()
         return (self.status is not None and self.position is not None
+                and self.get_clock().now().nanoseconds > 0
                 and telemetry_fresh(now, self.status_at, self.position_at)
                 and self.position.xy_valid and self.position.z_valid)
 
@@ -115,6 +116,7 @@ class FlightAdapter(Node):
                 result.success, result.message = False, 'invalid goal or vehicle state'
                 return result
             self.active = {'goal': goal, 'kind': kind, 'target': target, 'start': now,
+                           'px4_start_us': self.status.timestamp,
                            'timeout': req.timeout_s, 'hold': None, 'done': None,
                            'tolerance': getattr(req, 'tolerance_m', 0.35),
                            'hold_s': getattr(req, 'hold_s', 1.0)}
@@ -207,12 +209,14 @@ class FlightAdapter(Node):
             target = op['target']
             self.publish_setpoint(target)
             if op['kind'] == 'takeoff':
-                if now - op['start'] > 1.2 and now - self.mode_sent_at > 1.0 and self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                if (offboard_stream_ready(op['px4_start_us'], self.status.timestamp)
+                        and now - self.mode_sent_at > 1.0
+                        and self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD):
                     self.command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1)
                     self.command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1, 6)
                     self.mode_sent_at = now
             if self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
-                if op['kind'] == 'goto' or now - op['start'] > 8:
+                if op['kind'] == 'goto' or now - op['start'] > 30:
                     self.send_land()
                     op['done'] = (False, 'PX4 did not enter or retain Offboard')
                 return

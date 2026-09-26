@@ -1,12 +1,24 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/edra_px4'))
-from edra_px4.control_lease import action_live, handoff_live
+from edra_px4.control_lease import action_live, handoff_live, telemetry_fresh, offboard_stream_ready
 
 
 def test_stalled_mission_cannot_hold_setpoint_forever():
     assert action_live(10, 1, 90, 9.9, 9.9)
     assert not action_live(100, 1, 90, 99.9, 99.9)
-    assert not action_live(10, 1, 90, 5, 9.9)
+    assert not action_live(10, 1, 90, 1, 9.9)
     assert handoff_live(4.9, 5, 4.8, 4.8)
     assert not handoff_live(5.0, 5, 4.9, 4.9)
+
+
+def test_slow_status_does_not_mask_stale_position():
+    assert telemetry_fresh(10, 6, 9.9)
+    assert not telemetry_fresh(10, 1, 9.9)
+    assert not telemetry_fresh(10, 9.9, 7)
+
+
+def test_offboard_proof_uses_px4_simulation_time():
+    assert not offboard_stream_ready(0, 2_000_000)
+    assert not offboard_stream_ready(5_000_000, 6_199_999)
+    assert offboard_stream_ready(5_000_000, 6_200_000)

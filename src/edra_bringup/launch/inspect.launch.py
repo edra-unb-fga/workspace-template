@@ -6,4 +6,5 @@ from pathlib import Path
 
 def generate_launch_description():
     config = Path(get_package_share_directory('edra_bringup')) / 'config' / 'camera.rviz'
-    return LaunchDescription([Node(package='rviz2', executable='rviz2', arguments=['-d', str(config)])])
+    return LaunchDescription([Node(package='rviz2', executable='rviz2', arguments=['-d', str(config)],
+                                   parameters=[{'use_sim_time': True}])])

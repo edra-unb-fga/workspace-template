@@ -29,6 +29,7 @@ public:
     if (!client_->wait_for_action_server(0s)) return BT::NodeStatus::FAILURE;
     typename ActionT::Goal goal;
     if (!fillGoal(goal)) return BT::NodeStatus::FAILURE;
+    std::cout << "starting " << name() << std::endl;
     goal_future_ = client_->async_send_goal(goal);
     return BT::NodeStatus::RUNNING;
   }
@@ -36,13 +37,20 @@ public:
     if (!handle_) {
       if (goal_future_.wait_for(0s) != std::future_status::ready) return BT::NodeStatus::RUNNING;
       handle_ = goal_future_.get();
-      if (!handle_) return BT::NodeStatus::FAILURE;
+      if (!handle_) {
+        std::cerr << name() << " goal rejected" << std::endl;
+        return BT::NodeStatus::FAILURE;
+      }
       result_future_ = client_->async_get_result(handle_);
     }
     if (result_future_.wait_for(0s) != std::future_status::ready) return BT::NodeStatus::RUNNING;
     auto result = result_future_.get();
-    return result.code == rclcpp_action::ResultCode::SUCCEEDED && result.result->success
-        ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    if (result.code != rclcpp_action::ResultCode::SUCCEEDED || !result.result || !result.result->success) {
+      std::cerr << name() << " failed: "
+                << (result.result ? result.result->message : "no result") << std::endl;
+      return BT::NodeStatus::FAILURE;
+    }
+    return BT::NodeStatus::SUCCESS;
   }
   void onHalted() override { client_->async_cancel_all_goals(); }
 protected:
@@ -139,12 +147,14 @@ int main(int argc, char** argv) {
       "/fmu/out/vehicle_local_position_v1", rclcpp::SensorDataQoS(),
       [&](px4_msgs::msg::VehicleLocalPosition::SharedPtr msg) { position_ready = msg->xy_valid && msg->z_valid; });
   auto ready_deadline = std::chrono::steady_clock::now() + 60s;
-  while (rclcpp::ok() && !(status_ready && position_ready) && std::chrono::steady_clock::now() < ready_deadline) {
+  while (rclcpp::ok() && !(status_ready && position_ready && node->get_clock()->now().nanoseconds() > 0)
+         && std::chrono::steady_clock::now() < ready_deadline) {
     rclcpp::spin_some(node);
     std::this_thread::sleep_for(100ms);
   }
-  if (!(status_ready && position_ready)) {
-    std::cerr << "PX4 position or preflight readiness unavailable\n"; rclcpp::shutdown(); return 2;
+  if (!(status_ready && position_ready && node->get_clock()->now().nanoseconds() > 0)) {
+    std::cerr << "PX4 position, preflight, or simulation clock unavailable\n";
+    rclcpp::shutdown(); return 2;
   }
   BT::BehaviorTreeFactory factory;
   registerNode<TakeoffNode>(factory, "Takeoff", node);
