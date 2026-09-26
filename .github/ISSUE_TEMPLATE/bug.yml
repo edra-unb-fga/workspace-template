@@ -1,0 +1,19 @@
+name: Bug
+description: A reproducible problem in the reference demonstration
+body:
+  - type: input
+    id: scenario
+    attributes:
+      label: Scenario and image digest
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps and expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: PX4, Gazebo, bridge, and ROS evidence

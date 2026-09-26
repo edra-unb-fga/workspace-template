@@ -1,0 +1,40 @@
+name: Reference demo
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned PX4 desktop image
+        run: docker build -f docker/Dockerfile -t edra-reference:ci .
+      - name: Unit tests
+        run: docker run --rm --entrypoint python3 edra-reference:ci -m pytest -q /opt/edra/tests
+      - name: Default flight and camera
+        run: |
+          docker tag edra-reference:ci edra-reference:local
+          mkdir -p .runtime artifacts
+          docker run --rm --entrypoint python3 edra-reference:ci /opt/edra/tools/scenario.py x500_down > .runtime/scenario.json
+          docker compose up -d --no-build
+          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py
+          bash tools/measure.sh
+      - name: Logs and cleanup
+        if: always()
+        run: |
+          docker compose logs --no-color > artifacts/container.log || true
+          docker compose down || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-logs
+          path: artifacts/
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f docker/Dockerfile.arm64 -t edra-companion:ci .

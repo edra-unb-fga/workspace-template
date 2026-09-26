@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Resolve stock Gazebo camera topics at runtime and bridge to fixed ROS names."""
+import argparse
+import re
+import subprocess
+import time
+from pathlib import Path
+import yaml
+
+
+def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None):
+    if kind == 'none':
+        return []
+    model = vehicle.removeprefix('gz_')
+    model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
+    scoped = [t for t in topics if model_path.search(t)]
+    if rgb_sensor:
+        scoped = [t for t in scoped if f'/sensor/{rgb_sensor}/' in t]
+    def rgb_sensor(topic):
+        sensor_path = topic.split('/sensor/', 1)[-1].lower()
+        return 'depth' not in sensor_path and 'stereo' not in sensor_path
+    rgb = [t for t in scoped if t.endswith('/image') and rgb_sensor(t)]
+    info = [t for t in scoped if t.endswith('/camera_info') and rgb_sensor(t)]
+    if not rgb or not info:
+        raise ValueError(f'RGB image and camera_info missing for {model}: {scoped}')
+    mappings = [(rgb[0], '/camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
+                (info[0], '/camera/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo')]
+    if kind == 'depth':
+        depth = ([t for t in topics if t == depth_topic] if depth_topic else
+                 [t for t in topics if t == '/depth_camera' or
+                  (('depth' in t.lower() or 'stereo' in t.lower()) and t.endswith(('/image', '/depth_image')))])
+        if not depth:
+            raise ValueError(f'depth stream missing: {topics}')
+        mappings.append((depth[0], '/camera/depth/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'))
+    return mappings
+
+
+def bridge_config(mappings):
+    return [{'gz_topic_name': gz, 'ros_topic_name': ros, 'ros_type_name': ros_type,
+             'gz_type_name': gz_type, 'direction': 'GZ_TO_ROS', 'qos_profile': 'SENSOR_DATA'}
+            for gz, ros, ros_type, gz_type in mappings]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--vehicle', required=True)
+    parser.add_argument('--kind', choices=['none', 'mono', 'depth'], required=True)
+    parser.add_argument('--rgb-sensor')
+    parser.add_argument('--depth-topic')
+    parser.add_argument('--output', default='/tmp/edra-bridge.yaml')
+    args = parser.parse_args()
+    if args.kind == 'none':
+        return
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            raw = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            time.sleep(1)
+            continue
+        if raw.returncode == 0:
+            try:
+                mappings = select_topics(raw.stdout.splitlines(), args.vehicle, args.kind,
+                                         args.rgb_sensor, args.depth_topic)
+                Path(args.output).write_text(yaml.safe_dump(bridge_config(mappings)))
+                print(mappings, flush=True)
+                subprocess.run(['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
+                                '-p', f'config_file:={args.output}'], check=True)
+                return
+            except ValueError:
+                pass
+        time.sleep(1)
+    raise SystemExit('camera Gazebo topics never appeared')
+
+
+if __name__ == '__main__':
+    main()

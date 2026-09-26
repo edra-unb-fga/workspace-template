@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+action="${1:-help}"
+if (($#)); then shift; fi
+compose=(docker compose -f compose.yaml)
+if [[ "$action" == gui ]]; then
+  compose+=(-f compose.gui.yaml)
+  action=up
+  mkdir -p .runtime
+  xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
+fi
+case "$action" in
+  build) "${compose[@]}" build edra ;;
+  up)
+    mkdir -p .runtime artifacts
+    "${compose[@]}" run --rm --no-deps --entrypoint python3 edra /opt/edra/tools/scenario.py "$@" > .runtime/scenario.json
+    "${compose[@]}" up -d edra ;;
+  mission) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/run_mission.py ;;
+  camera)
+    kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
+    if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
+    extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
+    "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh ros2 run edra_camera camera_probe "${extra[@]}" ;;
+  test) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 -m pytest -q /opt/edra/tests ;;
+  verify) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py ;;
+  failsafe) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/failsafe.py ;;
+  measure) bash tools/measure.sh ;;
+  shell) "${compose[@]}" exec edra bash /opt/edra/tools/inside.sh bash ;;
+  logs) "${compose[@]}" logs -f edra ;;
+  down) "${compose[@]}" down ;;
+  *) echo 'Usage: tools/demo {build|up [scenario] [--vehicle ...] [--world ...]|gui [scenario]|mission|camera|test|verify|failsafe|measure|shell|logs|down}';;
+esac

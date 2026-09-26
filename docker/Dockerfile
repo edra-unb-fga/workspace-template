@@ -1,0 +1,25 @@
+FROM ros:jazzy-ros-base-noble@sha256:c3706ef0a0aa45413c07803cf433602f543b22e45b4855f6fca955c2d8ecc4e8
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3-pip python3-colcon-common-extensions \
+    ros-jazzy-rviz2 ros-jazzy-ros-gz-bridge ros-jazzy-rosbag2 ros-jazzy-behaviortree-cpp ros-jazzy-sensor-msgs \
+    libasio-dev libtinyxml2-dev && rm -rf /var/lib/apt/lists/*
+RUN git clone --filter=blob:none --no-checkout https://github.com/PX4/PX4-Autopilot.git /opt/px4 && \
+    cd /opt/px4 && git checkout d6f12ad1c4f70ad3230afd7d86e971421e02fef4 && \
+    git submodule update --init --recursive && test "$(git rev-parse HEAD)" = d6f12ad1c4f70ad3230afd7d86e971421e02fef4
+# Ubuntu's apt-installed NumPy has no pip RECORD; PX4's setup script otherwise tries to uninstall it.
+RUN cd /opt/px4 && PIP_IGNORE_INSTALLED=1 bash Tools/setup/ubuntu.sh --no-nuttx && make px4_sitl_default -j2
+RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrce && \
+    cd /opt/microxrce && git checkout 73622810d984349b80bbac0ef55fc0b694d62222 && \
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j2 && cmake --install build
+RUN mkdir -p /opt/edra/src && git clone https://github.com/PX4/px4_msgs.git /opt/edra/src/px4_msgs && \
+    cd /opt/edra/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
+RUN source /opt/ros/jazzy/setup.bash && cd /opt/edra && \
+    colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
+COPY . /opt/edra/
+RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir PyYAML==6.0.2 pytest==8.3.5 && \
+    source /opt/ros/jazzy/setup.bash && source /opt/edra/install/setup.bash && cd /opt/edra && \
+    colcon build --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
+    chmod +x /opt/edra/docker/entrypoint.sh
+WORKDIR /opt/edra
+ENTRYPOINT ["/opt/edra/docker/entrypoint.sh"]

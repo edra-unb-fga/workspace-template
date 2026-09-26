@@ -1,0 +1,10 @@
+services:
+  edra:
+    environment:
+      EDRA_HEADLESS: '0'
+      DISPLAY: ${DISPLAY}
+      XAUTHORITY: /run/edra/xauth
+      QT_X11_NO_MITSHM: '1'
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ./.runtime/xauth:/run/edra/xauth:ro

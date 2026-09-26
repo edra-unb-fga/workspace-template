@@ -1,0 +1,9 @@
+<root BTCPP_format="4" main_tree_to_execute="Main">
+  <BehaviorTree ID="Main">
+    <Sequence name="one_waypoint_and_land">
+      <Takeoff altitude_m="{takeoff_m}" timeout_s="{timeout_s}"/>
+      <GoTo x="{x}" y="{y}" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
+      <Land timeout_s="{timeout_s}"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

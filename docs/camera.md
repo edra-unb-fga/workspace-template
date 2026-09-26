@@ -1,0 +1,7 @@
+# Camera path
+
+Gazebo publishes the stock model's RGB, CameraInfo, and optional depth streams. A runtime bridge maps the discovered Gazebo paths to stable ROS topics; a ROS observer and RViz consume those topics. Camera data is observational in this milestone and cannot affect flight actions. The downward camera can view the project marker world, but no fiducial pose estimate is used yet.
+
+The public source contract is `sensor_msgs/Image` plus calibrated `sensor_msgs/CameraInfo`, coherent timestamps, and a documented optical frame. The demo verifies `camera_link` from the stock model; a real camera must use its actual calibration and frame ID. A later Raspberry Pi source can publish the same topics using the Pi camera stack or [`camera_ros`](https://github.com/christianrauch/camera_ros) with libcamera, while the downstream consumer code stays unchanged. The Raspberry Pi [camera documentation](https://www.raspberrypi.com/documentation/computers/camera_software.html) is the device-side starting point. Its Docker image needs device access and camera stack compatibility confirmed on chosen hardware; this project has not validated that hardware.
+
+Gazebo camera rendering may need a usable EGL/OpenGL implementation even when the simulator has no visible GUI. The headless profile enables Gazebo headless rendering. A missing ROS topic may mean the sensor never rendered, the bridge selected the wrong Gazebo topic, or DDS QoS did not match. Use `gz topic -l`, `ros2 topic list -t`, and `tools/demo camera` in that order.

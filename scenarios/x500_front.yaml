@@ -1,0 +1,16 @@
+schema: 1
+name: x500_front
+vehicle: gz_x500_mono_cam
+world: edra_marker
+camera:
+  kind: mono
+  gazebo_rgb_sensor: camera
+  expected_frame: camera_link
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  takeoff_m: 2.0
+  waypoint_enu_m: [2.0, 0.0, 2.0]
+  tolerance_m: 0.35
+  hold_s: 2.0
+  timeout_s: 90.0

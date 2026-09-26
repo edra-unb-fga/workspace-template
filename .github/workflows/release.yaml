@@ -1,0 +1,43 @@
+name: Publish tested image
+on:
+  push:
+    tags: ['v*']
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and test release candidate
+        run: |
+          docker build -f docker/Dockerfile -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} .
+          docker tag ghcr.io/${{ github.repository }}:${{ github.ref_name }} edra-reference:local
+          docker run --rm --entrypoint python3 ghcr.io/${{ github.repository }}:${{ github.ref_name }} -m pytest -q /opt/edra/tests
+          mkdir -p .runtime artifacts
+          for scenario in x500 x500_front x500_down x500_depth; do
+            docker run --rm --entrypoint python3 edra-reference:local /opt/edra/tools/scenario.py "$scenario" > .runtime/scenario.json
+            docker compose up -d --no-build
+            docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py
+            docker compose down
+          done
+          docker run --rm --entrypoint python3 edra-reference:local /opt/edra/tools/scenario.py x500 > .runtime/scenario.json
+          docker compose up -d --no-build
+          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/failsafe.py
+          docker compose down
+      - name: Push private GHCR image and record digest
+        run: |
+          docker push ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/${{ github.repository }}:${{ github.ref_name }} | tee artifacts/image-digest.txt
+          cat artifacts/image-digest.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digest
+          path: artifacts/image-digest.txt
