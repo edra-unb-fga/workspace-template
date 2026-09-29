@@ -1,0 +1,30 @@
+name: Work item
+description: Deliver a bounded change with reviewable completion criteria
+labels: [enhancement]
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: Describe what a user or developer can do when this is complete.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Name affected interfaces, scenarios, commands, or documentation.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable results, including the relevant tests or demonstration.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and open decisions
+      description: Link blockers or a parent issue. Mark decisions needed before implementation.

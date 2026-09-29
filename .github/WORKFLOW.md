@@ -1,0 +1,13 @@
+# Issue and review workflow (provisional)
+
+Use a **work item** for a deliverable, an **experiment** for a bounded decision, and a **bug** for observed incorrect behavior. Keep one primary outcome per issue. An epic groups related issues; its children hold testable work. Record an implemented outcome as closed with a commit or CI link.
+
+Use `epic`, `experiment`, and `needs-design` for grouping, bounded research, and unresolved decisions. Use existing `bug`, `documentation`, and `enhancement` labels where they fit. Area labels (`simulation`, `camera`, `performance`, `deployment`, `tooling`) make cross-cutting work findable. Project **Status** tracks workflow; labels do not duplicate it.
+
+Add active issues to [Create default workspace](https://github.com/orgs/edra-unb-fga/projects/4). Use Todo until work has actually begun. Size is a rough relative estimate, not a deadline. Leave Estimate, Iteration, and dates empty until scheduling. Do not assign an owner without agreement.
+
+Use sub-issues only for actual parent/child scope. Use a blocking relationship only when downstream work cannot finish before the upstream result. Put uncertain choices in **Open decisions** and add `needs-design`; resolve them in discussion before implementation. An experiment is not a blocker merely because its result might be interesting.
+
+For simulation performance, record host CPU/GPU and driver, image digest, scenario/world version, GUI/headless mode, warm-up and sample duration, achieved RTF, Gazebo and ROS camera rates, Docker CPU/RAM, and mission result. Compare one changed variable at a time. Mark throwaway measurements as exploratory until a repeatable benchmark reproduces them.
+
+Before a PR, follow [AGENTS.md](../AGENTS.md) and the relevant guides in `docs/`. The PR template captures applicable verification and unverified paths. This workflow and the forms are an initial version for backlog review.
