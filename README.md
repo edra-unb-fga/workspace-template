@@ -4,18 +4,20 @@ This private, forkable starter demonstrates one Linux x86-64 Docker container ru
 
 Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
 
-## Run
+## Run the GUI demonstration
 
-Host prerequisites: Docker with the Compose plugin, a Linux x86-64 desktop, and sufficient disk/RAM for a source build and rendered camera simulation. The first build is large. For GUI mode, use an authenticated X11 session with `xauth`.
+From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the Docker Compose plugin, and `xauth`. The first source build is large. Check `docker compose version` before starting; if it is unavailable, use the [tested Docker-only GUI commands](docs/walkthrough.md#docker-only-gui-on-a-host-without-compose).
 
 ```bash
+docker compose version
 tools/demo build
-tools/demo up                 # default: x500_down in edra_marker
-tools/demo verify             # bounded world, flight, landing, and camera test
+tools/demo gui x500_down      # opens Gazebo and RViz; does not fly yet
+tools/demo camera             # checks real ROS image and camera-info frames
+tools/demo mission            # explicit takeoff, waypoint, hold, and landing
 tools/demo down
 ```
 
-`tools/demo mission` starts the flight explicitly without running the camera test. `tools/demo gui x500_front` starts the same container with Gazebo and RViz on X11. `tools/demo up x500_depth` selects the depth camera. `tools/demo up x500_down --world aruco` is a validated override. A change in vehicle camera type requires choosing the matching scenario, rather than silently breaking the sensor contract.
+Run `camera` and `mission` after Gazebo finishes loading; `mission` can take longer when rendering slows simulation. For an automated headless flight and camera check, use `tools/demo up x500_down`, then `tools/demo verify`, then `tools/demo down`. `tools/demo gui x500_front` and `tools/demo up x500_depth` select other stock vehicles. `tools/demo up x500_down --world aruco` is a validated world override. A change in vehicle camera type requires choosing the matching scenario.
 
 The host launcher calls Docker only for setup and execution; its only other dependencies are shell, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
 
@@ -35,4 +37,4 @@ See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md)
 The [deployment guide](docs/deployment.md) describes the limited ARM64 companion path and the future same-machine container split.
 The [dependency record](docs/dependencies.md) lists the source and base image pins.
 
-The repository is intended to become a GitHub template once the default flight and full variant matrix are stable. Keep scenario variants in files in this repository; a separate worlds submodule is warranted only when the world assets gain independent users or releases.
+This repository is a GitHub template. Keep scenario variants in files in this repository; a separate worlds submodule is warranted only when the world assets gain independent users or releases.
