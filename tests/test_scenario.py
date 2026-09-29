@@ -22,3 +22,10 @@ def test_override_cannot_silently_change_sensor_contract():
 def test_path_traversal_rejected():
     with pytest.raises(ValueError):
         scenario.load_scenario("../secrets")
+
+
+def test_optional_real_time_factor_cap():
+    assert scenario.load_scenario("x500_down", max_rtf=0.5)["max_rtf"] == 0.5
+    for cap in (0, 0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_rtf"):
+            scenario.load_scenario("x500_down", max_rtf=cap)

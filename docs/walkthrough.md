@@ -1,76 +1,62 @@
-# Run and inspect one mission
+# One mission with Docker Compose
 
-Run all host commands from the repository root, the directory containing `compose.yaml` and `tools/demo`. Open a second terminal in the same directory for inspection and the explicit mission. The default scenario, `x500_down`, loads the project `edra_marker` world and a downward monocular camera. Starting the simulator does **not** start the mission.
+Run host commands from the repository root, the directory containing `compose.yaml` and `tools/demo`. This is the supported path for a Linux x86-64 X11 desktop. Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth` must be available on the host; ROS, PX4, and Gazebo stay inside the image. For a host without Compose, use the separate [Docker-only walkthrough](docker-only-walkthrough.md).
 
-## Before starting
-
-On a Linux x86-64 X11 desktop, confirm that Docker can reach its daemon, Docker Compose is available, and your graphical session has an X11 authentication cookie:
+## 1. Build the image locally
 
 ```bash
 docker version
 docker compose version
-printf 'DISPLAY=%s\n' "$DISPLAY"
-xauth list "$DISPLAY"
+printf 'DISPLAY=%s\n' "$DISPLAY"     # must be nonempty for GUI mode
+xauth list "$DISPLAY"               # must show an X11 cookie
+ls /dev/dri                           # needed only if using --dri below
+tools/demo build
 ```
 
-`DISPLAY` and the `xauth` listing should be nonempty. The first image build compiles PX4 and needs substantial disk space, RAM, and time. ROS, PX4, and Gazebo are installed in the image, not on the host. If this host lacks the Compose plugin, use the [Docker-only commands below](#docker-only-gui-on-a-host-without-compose).
+The first build compiles PX4 and takes substantial time and disk space. Later builds reuse Docker's cached PX4, agent, and message layers when their inputs have not changed. See [building and development](building.md) for cache behavior, a full rebuild, and the edit/rebuild loop. The image is built from source locally; a registry image is not required.
 
-## Open Gazebo and RViz with Compose
-
-In the first terminal:
+## 2. Start the simulator
 
 ```bash
-tools/demo build
-tools/demo gui x500_down
+tools/demo gui x500_down --dri --max-rtf 0.5
+# No /dev/dri on the host? Remove --dri: tools/demo gui x500_down --max-rtf 0.5
+# Front camera instead? tools/demo gui x500_front --dri --max-rtf 0.5
+# Depth camera instead? tools/demo gui x500_depth --dri --max-rtf 0.5
+# Base x500, without a camera? tools/demo gui x500 --dri --max-rtf 0.5
+# PX4's ArUco world instead? tools/demo gui x500_down --world aruco --dri --max-rtf 0.5
 tools/demo logs
 ```
 
-`tools/demo gui` validates the scenario, prepares a scoped X11 cookie, and starts the single container. `tools/demo logs` follows startup; press Ctrl-C to stop following logs without stopping the container. Wait for Gazebo's world and vehicle to load and PX4's `Ready for takeoff!` message. Gazebo Sim and RViz should open as separate windows. If a window is missing, see [troubleshooting](troubleshooting.md#gui-and-x11).
+`gui` validates the selected [scenario](scenarios.md), opens Gazebo and RViz, and leaves the drone on the ground. The mission is never automatic. Press Ctrl-C to stop following logs without stopping the container. Wait for PX4's `Ready for takeoff!` message and the Gazebo vehicle. The selected world and stock model are visible in Gazebo's Entity Tree.
 
-In the second terminal, check actual ROS camera messages and then request the flight:
+`--dri` exposes a host Intel/AMD `/dev/dri` render device. It raised this host's measured Gazebo speed substantially; omit it on machines without that device. `--max-rtf 0.5` asks Gazebo to advance simulation at no more than approximately half wall-clock speed while keeping its 4 ms physics step. The achieved rate can be lower when hardware is overloaded; the option does not guarantee a smooth GUI. The supported range is 0.25–1.0. See [performance and speed control](performance.md). Both options also work with `tools/demo up` for a headless run.
 
-```bash
-tools/demo camera
-tools/demo mission
-```
+## 3. Check the camera and fly
 
-The camera command reports image and camera-info counts and exits nonzero for missing, empty, stale, or incorrectly framed data. The mission waits for the action servers, arms, takes off, travels to the scenario's local ENU waypoint, holds, and lands. Success prints `mission status: SUCCESS`. The tree is the high-level caller; PX4 retains stabilization and its configured failsafes. End the session with `tools/demo down` from either terminal.
-
-## Docker-only GUI on a host without Compose
-
-The local test host has Docker but no Compose plugin. The following is the equivalent sequence tested there with the prebuilt `edra-reference:local` image. Run it from the repository root in an authenticated X11 session. If the image is absent, build it first with `docker build -f docker/Dockerfile -t edra-reference:local .`; this is the same large source build as `tools/demo build`.
+In another terminal opened at the same repository root:
 
 ```bash
-mkdir -p .runtime artifacts
-docker run --rm --entrypoint python3 edra-reference:local \
-  /opt/edra/tools/scenario.py x500_down > .runtime/scenario.json
-touch .runtime/xauth
-chmod 600 .runtime/xauth
-xauth nlist "$DISPLAY" | sed 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
-docker run -d --name edra-gui --init --ipc=host \
-  -e EDRA_HEADLESS=0 -e DISPLAY="$DISPLAY" \
-  -e XAUTHORITY=/run/edra/xauth -e QT_X11_NO_MITSHM=1 -e ROS_DOMAIN_ID=0 \
-  -v "$PWD/.runtime:/run/edra:ro" -v "$PWD/artifacts:/artifacts" \
-  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  -v "$PWD/.runtime/xauth:/run/edra/xauth:ro" \
-  edra-reference:local
+tools/demo camera                    # checks actual Image and CameraInfo messages
+tools/demo mission                   # arm, take off, go to one waypoint, hold, land
+tools/demo measure                   # save one CPU, memory, and Gazebo-stat snapshot
 ```
 
-The commands below work in another host terminal after startup. They use the same container and scenario as the Compose example:
+The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The large gray center is RViz's unused 3D view. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status: SUCCESS` after landing. A mission slowed by the speed cap takes longer in wall time, and flight actions still have bounded wall-clock deadlines from the scenario.
+
+For a repeatable headless flight and camera check instead of the GUI session:
 
 ```bash
-docker logs --tail 60 edra-gui
-docker exec edra-gui bash /opt/edra/tools/inside.sh ros2 run edra_camera camera_probe --seconds 10
-docker exec edra-gui bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/run_mission.py
-docker stop edra-gui
-docker rm edra-gui
+tools/demo down
+tools/demo up x500_down --dri
+# Choose a different stock sensor contract by changing x500_down to x500_front or x500_depth.
+# Choose another supported world by adding --world aruco.
+tools/demo verify
+tools/demo down
 ```
 
-To follow startup live instead, run `docker logs -f edra-gui` in another terminal; Ctrl-C only stops following logs. Do not mix `tools/demo down` with this manual container: stop it by name as shown. A repeated run needs the earlier `edra-gui` container removed first.
+## 4. Inspect ROS and record a bounded run
 
-## Inspect the graph and record a mission
-
-With the Compose container running, `tools/demo shell` opens a shell with the ROS environment. With the Docker-only container, use `docker exec -it edra-gui bash /opt/edra/tools/inside.sh bash`. Inside either shell, inspect:
+With a container running, `tools/demo shell` opens a ROS-configured shell. Inside it:
 
 ```bash
 gz topic -l
@@ -79,12 +65,10 @@ ros2 action list -t
 ros2 topic echo --once /clock
 ros2 param get /flight_adapter use_sim_time
 ros2 topic echo --once /fmu/out/vehicle_status_v1
-ros2 topic hz /camera/image_raw           # Ctrl-C after observing a rate
+ros2 topic hz /camera/image_raw   # Ctrl-C after observing a rate
 ```
 
-The `x500` base scenario has no camera, and `x500_depth` also provides `/camera/depth/image_raw`. The stable camera topic and frame contract is described in the [camera guide](camera.md). Use `tools/demo verify` after `tools/demo up x500_down` for the bounded headless world, flight, landing, and camera check; it also checks more than topic presence.
-
-To save a bounded rosbag2 recording with Compose, start the command below inside `tools/demo shell`, then run `tools/demo mission` in another host terminal before the timeout:
+The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/image_raw`. See the [camera contract](camera.md) for frame and topic details. To save a rosbag, start this command inside `tools/demo shell`, then run `tools/demo mission` in another host terminal before the timeout:
 
 ```bash
 timeout 120 ros2 bag record -o /artifacts/waypoint \
@@ -92,4 +76,4 @@ timeout 120 ros2 bag record -o /artifacts/waypoint \
   /camera/image_raw /camera/camera_info
 ```
 
-The bag appears under the host `artifacts/` directory. Choose a fresh output name for each recording. PlotJuggler is useful for comparing timed signals, diagnostics when adding health aggregation, QGroundControl for PX4 parameters or mode state, and Groot2 when the tree grows enough to warrant live BT inspection. These are optional follow-ups to the first demonstration.
+The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).

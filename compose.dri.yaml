@@ -1,0 +1,4 @@
+services:
+  edra:
+    devices:
+      - /dev/dri:/dev/dri

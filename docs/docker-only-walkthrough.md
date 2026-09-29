@@ -1,0 +1,54 @@
+# One mission with Docker, without Compose
+
+The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for a Linux x86-64 X11 host with Docker Engine but no Compose plugin, as on the test desktop. All commands run from the repository root, the directory containing `docker/Dockerfile`. The long source build is needed only if `edra-reference:local` is absent or source files have changed; see [building and development](building.md).
+
+## 1. Build and select the scenario
+
+```bash
+docker image inspect edra-reference:local >/dev/null 2>&1 || \
+  docker build -f docker/Dockerfile -t edra-reference:local .
+mkdir -p .runtime artifacts
+docker run --rm --entrypoint python3 edra-reference:local \
+  /opt/edra/tools/scenario.py x500_down --max-rtf 0.5 > .runtime/scenario.json
+# Front camera? Replace x500_down with x500_front in the scenario command.
+# Depth camera? Replace x500_down with x500_depth.
+# Base vehicle without a camera? Replace x500_down with x500.
+# Different supported world? Add --world aruco after x500_down.
+```
+
+The generated `.runtime/scenario.json` is validated before the simulator starts. To change scenario or speed, stop the existing container, repeat the scenario command with your selection, and start a new container. `--max-rtf` accepts 0.25–1.0; omit it to keep the world's default target of 1.0.
+
+## 2. Open the GUI
+
+This copyable command uses `/dev/dri` for Intel/AMD rendering, which was available and tested on the EDRA desktop. Remove the `--device /dev/dri:/dev/dri` line if that path does not exist. An authenticated X11 session needs a nonempty `DISPLAY` and an `xauth` entry.
+
+```bash
+touch .runtime/xauth
+chmod 600 .runtime/xauth
+xauth nlist "$DISPLAY" | sed 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
+docker run -d --name edra-gui --init --ipc=host \
+  --device /dev/dri:/dev/dri \
+  -e EDRA_HEADLESS=0 -e DISPLAY="$DISPLAY" \
+  -e XAUTHORITY=/run/edra/xauth -e QT_X11_NO_MITSHM=1 -e ROS_DOMAIN_ID=0 \
+  -v "$PWD/.runtime:/run/edra:ro" -v "$PWD/artifacts:/artifacts" \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
+  -v "$PWD/.runtime/xauth:/run/edra/xauth:ro" \
+  edra-reference:local
+```
+
+Run `docker logs --tail 60 edra-gui` to inspect startup. Wait for `Ready for takeoff!`, then look for separate Gazebo Sim and RViz windows. The live image is in RViz's **Camera image** panel at the left; its large gray center is an unused 3D view. The downward camera can show a uniform background while the vehicle is landed because its near clip intersects the ground. Look for the marker during takeoff.
+
+## 3. Observe, fly, measure, and stop
+
+Use another terminal at the repository root:
+
+```bash
+docker exec edra-gui bash /opt/edra/tools/inside.sh ros2 run edra_camera camera_probe --seconds 10
+docker exec edra-gui bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/run_mission.py
+docker stats --no-stream edra-gui
+docker exec edra-gui bash -lc 'timeout 4 gz topic -e -t /world/edra_marker/stats' | grep real_time_factor
+docker stop edra-gui
+docker rm edra-gui
+```
+
+If you selected another world, replace `edra_marker` in the stats topic with that world's name. The camera probe checks message contents and timestamps, while `mission status: SUCCESS` confirms the explicit waypoint flight and landing. `docker logs -f edra-gui` follows logs live; Ctrl-C leaves the container running. A repeated run requires the earlier `edra-gui` container to be removed first. More inspection and rosbag commands are in the [regular walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run).

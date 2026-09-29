@@ -15,6 +15,7 @@ for key in ('vehicle','world'):
 print(d['camera']['kind'])
 print(d['camera'].get('gazebo_rgb_sensor',''))
 print(d['camera'].get('gazebo_depth_topic',''))
+print(d.get('max_rtf', 1.0))
 PY
 )
 export PX4_SIM_MODEL="${settings[0]}"
@@ -53,6 +54,16 @@ done
 if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
 # The x500 airframe changes this default after rcS applies environment overrides.
 /opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
+if [[ "${settings[5]}" != 1.0 ]]; then
+  physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \
+    --reqtype gz.msgs.Physics --reptype gz.msgs.Boolean --timeout 5000 \
+    --req "real_time_factor: ${settings[5]}")
+  if [[ "$physics_result" != *'data: true'* ]]; then
+    echo "Gazebo rejected real-time-factor cap ${settings[5]}: $physics_result" >&2
+    exit 1
+  fi
+  echo "Gazebo real-time-factor cap: ${settings[5]}"
+fi
 ros2 launch edra_bringup sim.launch.py & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")

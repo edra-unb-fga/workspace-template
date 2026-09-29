@@ -16,7 +16,7 @@ CAMERAS = {
 }
 
 
-def load_scenario(name, vehicle=None, world=None, root=None):
+def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None):
     root = Path(root or Path(__file__).resolve().parents[1] / "scenarios")
     if not name.isidentifier():
         raise ValueError("scenario name must be an identifier")
@@ -49,6 +49,10 @@ def load_scenario(name, vehicle=None, world=None, root=None):
         raise ValueError("invalid waypoint_enu_m")
     if xyz[2] <= 0 or mission["timeout_s"] <= mission["hold_s"]:
         raise ValueError("invalid mission altitude or timeout")
+    if max_rtf is not None:
+        if not math.isfinite(max_rtf) or not 0.25 <= max_rtf <= 1.0:
+            raise ValueError("max_rtf must be between 0.25 and 1.0")
+        data["max_rtf"] = max_rtf
     return data
 
 
@@ -57,5 +61,6 @@ if __name__ == "__main__":
     parser.add_argument("name", nargs="?", default="x500_down")
     parser.add_argument("--vehicle", choices=sorted(VEHICLES))
     parser.add_argument("--world", choices=sorted(WORLDS))
+    parser.add_argument("--max-rtf", type=float, help="Gazebo real-time-factor cap (0.25 to 1.0)")
     args = parser.parse_args()
-    print(json.dumps(load_scenario(args.name, args.vehicle, args.world), sort_keys=True))
+    print(json.dumps(load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf), sort_keys=True))

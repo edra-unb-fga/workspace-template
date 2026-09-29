@@ -1,0 +1,9 @@
+# Behavior Tree state and viewers
+
+The current image contains ROS Jazzy's `behaviortree_cpp` library, **not Groot2**. The mission runner prints each action start and the final result to its terminal, but it does not publish per-node transitions, a Groot2 monitoring socket, or a tree-state ROS topic. `tools/demo mission` therefore gives a basic execution trace, not a live graphical tree.
+
+[Groot2](https://www.behaviortree.dev/groot/) has a free tier that can monitor and replay trees up to 20 nodes, which is enough for this small demonstration, but it is not a FOSS component of this image. Using it would require adding `Groot2Publisher` to the C++ runner and deciding how its monitoring connection reaches the GUI. The older open-source [Groot 1](https://github.com/BehaviorTree/Groot) is explicitly limited to BehaviorTree.CPP 3.8 and is not expected to work with this project's 4.x library.
+
+For a FOSS path, [Bosch Research's Apache-2.0 `bt_tools`](https://github.com/boschresearch/bt_tools) includes `bt_live`, a browser visualization driven by `/behavior_tree_log` plus an `fbl` tree log. This runner currently emits neither, so `bt_live` is an integration candidate rather than a ready command. A smaller first step is to use BehaviorTree.CPP's built-in status-change or SQLite logging and expose node transitions as a ROS topic; that would provide inspectable live text and a basis for a graphical viewer without a proprietary dependency. A graphical FOSS viewer should be evaluated against the exact BT.CPP 4.10 and ROS Jazzy combination before adding it to the reference image.
+
+The mission action servers remain visible independently of a tree viewer through `ros2 action list -t`, PX4 status topics, `tools/demo logs`, and bounded rosbag2 recordings in the [walkthrough](walkthrough.md).
