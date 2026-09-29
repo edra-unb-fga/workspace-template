@@ -13,18 +13,29 @@ fi
 if [[ "$action" == up ]]; then
   scenario_args=()
   use_dri=0
+  use_nvidia=0
   for arg in "$@"; do
     if [[ "$arg" == --dri ]]; then
       use_dri=1
+    elif [[ "$arg" == --nvidia ]]; then
+      use_nvidia=1
     else
       scenario_args+=("$arg")
     fi
   done
   set -- "${scenario_args[@]}"
+  if ((use_dri && use_nvidia)); then
+    echo '--dri and --nvidia are separate graphics profiles; choose one' >&2
+    exit 2
+  fi
   if ((use_dri)); then
-    test -d /dev/dri || { echo '--dri requires /dev/dri on the host' >&2; exit 2; }
+    compgen -G '/dev/dri/renderD*' > /dev/null || {
+      echo '--dri requires a host render node; see docs/graphics.md' >&2
+      exit 2
+    }
     compose+=(-f compose.dri.yaml)
   fi
+  if ((use_nvidia)); then compose+=(-f compose.nvidia.yaml); fi
 fi
 case "$action" in
   build) "${compose[@]}" build edra ;;
@@ -45,5 +56,5 @@ case "$action" in
   shell) "${compose[@]}" exec edra bash /opt/edra/tools/inside.sh bash ;;
   logs) "${compose[@]}" logs -f edra ;;
   down) "${compose[@]}" down ;;
-  *) echo 'Usage: tools/demo {build|up|gui} [scenario] [--vehicle ...] [--world ...] [--max-rtf 0.25..1] [--dri]; tools/demo {mission|camera|test|verify|failsafe|measure|shell|logs|down}';;
+  *) echo 'Usage: tools/demo {build|up|gui} [scenario] [--vehicle ...] [--world ...] [--max-rtf 0.25..1] [--dri|--nvidia]; tools/demo {mission|camera|test|verify|failsafe|measure|shell|logs|down}';;
 esac

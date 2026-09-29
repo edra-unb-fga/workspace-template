@@ -2,7 +2,7 @@
 
 ## v0.1: reference demonstration
 
-One pinned container, four stock scenarios, explicit one-waypoint BT mission, stable camera topics, default and matrix tests, and English guides. Mark the private repository as a GitHub template only after this demonstration is green and repeatable.
+One pinned container, four stock scenarios, explicit one-waypoint BT mission, stable camera topics, default and matrix tests, and English guides. The private repository is configured as a GitHub template; keep the default demonstration repeatable as it evolves.
 
 ## v0.2: same-machine deployment comparison
 

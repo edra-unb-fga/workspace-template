@@ -4,11 +4,11 @@ The desktop image is built from the pinned ROS base, PX4 source, PX4 Gazebo asse
 
 ```bash
 tools/demo build
-# Equivalent with visible BuildKit output: docker compose --progress plain build edra
+# With Buildx installed, show BuildKit progress: docker compose --progress plain build edra
 # Without Compose: docker build -f docker/Dockerfile -t edra-reference:local .
 ```
 
-The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) is the progressive build mechanism currently supported: the expensive pinned PX4, Agent, and `px4_msgs` stages precede `COPY . /opt/edra/`. Editing project source invalidates the final copy and colcon layer, while unchanged earlier layers remain cached. `.dockerignore` excludes documentation and Compose files from the image build context, so editing those alone does not rebuild colcon. This is a cached **image rebuild**, not a live bind-mounted colcon workspace or a separate image for each ROS package. The local test host also lacks Buildx, so its `docker build` uses Docker's legacy builder; other hosts may use BuildKit with `--progress plain`. [Docker's build documentation](https://docs.docker.com/reference/cli/docker/compose/build/) explains Compose rebuild options.
+The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) is the progressive build mechanism currently supported: the expensive pinned PX4, Agent, and `px4_msgs` stages precede `COPY . /opt/edra/`. Editing project source invalidates the final copy and colcon layer, while unchanged earlier layers remain cached. `.dockerignore` excludes documentation and Compose files from the image build context, so editing those alone does not rebuild colcon. This is a cached **image rebuild**, not a live bind-mounted colcon workspace or a separate image for each ROS package. The local test host has Compose but lacks Buildx: `tools/demo build` warns and successfully falls back to Docker's classic builder, reusing its cached PX4 layers. Other hosts may use BuildKit with `--progress plain`. [Docker's build documentation](https://docs.docker.com/reference/cli/docker/compose/build/) explains Compose rebuild options.
 
 For the current development loop:
 
@@ -27,6 +27,4 @@ Use `tools/demo gui x500_down --dri` instead of `up` when inspecting Gazebo and 
 
 ## Graphics hardware
 
-Gazebo and RViz use a GPU at **run time**. Their existing source-built image does not need a separate CUDA build. On this Intel desktop, `tools/demo gui x500_down --dri` adds [`compose.dri.yaml`](../compose.dri.yaml), which maps `/dev/dri` into the container. This raised the observed GUI simulation rate from about 0.14× to about 1.0× real time and fixed RViz rendering. [Docker Compose device mappings](https://docs.docker.com/reference/compose-file/services/#devices) describe the mechanism.
-
-For a host with a dedicated NVIDIA GPU, first build this same image locally, then configure the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and [Compose GPU reservation](https://docs.docker.com/compose/how-tos/gpu-support/) for the runtime container. NVIDIA documents `graphics` and `display` driver capabilities for OpenGL and X11, beyond the default compute and utility capabilities. An NVIDIA overlay is not shipped or validated here because neither the local machine nor the current CI runner provides a dedicated GPU. Validate renderer selection, Gazebo real-time factor, camera frames, and RViz on that hardware before treating it as a supported profile. The [performance guide](performance.md) gives the measurement commands and local baseline.
+The image build is the same for Intel, AMD, and NVIDIA hosts. Gazebo and RViz choose hardware at **run time**. The [graphics guide](graphics.md) is the source of truth for host drivers, `/dev/dri`, NVIDIA Container Toolkit, runtime flags, and validation. The [performance guide](performance.md) records the tested Intel baseline.

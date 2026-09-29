@@ -2,3 +2,5 @@ services:
   edra:
     devices:
       - /dev/dri:/dev/dri
+    environment:
+      DRI_PRIME: ${EDRA_DRI_PRIME:-0}

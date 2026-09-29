@@ -1,6 +1,6 @@
 # One mission with Docker, without Compose
 
-The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for a Linux x86-64 X11 host with Docker Engine but no Compose plugin, as on the test desktop. All commands run from the repository root, the directory containing `docker/Dockerfile`. The long source build is needed only if `edra-reference:local` is absent or source files have changed; see [building and development](building.md).
+The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for a Linux x86-64 X11 host with Docker Engine but no Compose plugin. It was tested on the EDRA desktop before Compose was installed there. All commands run from the repository root, the directory containing `docker/Dockerfile`. The long source build is needed only if `edra-reference:local` is absent or source files have changed; see [building and development](building.md).
 
 ## 1. Build and select the scenario
 
@@ -20,7 +20,7 @@ The generated `.runtime/scenario.json` is validated before the simulator starts.
 
 ## 2. Open the GUI
 
-This copyable command uses `/dev/dri` for Intel/AMD rendering, which was available and tested on the EDRA desktop. Remove the `--device /dev/dri:/dev/dri` line if that path does not exist. An authenticated X11 session needs a nonempty `DISPLAY` and an `xauth` entry.
+This copyable command uses `/dev/dri` for Intel or modern AMD rendering, which was available and tested on the EDRA Intel desktop. Check the host and alternatives in [graphics setup](graphics.md) first. If that device is absent, diagnose the host before removing the device line for a software fallback. An authenticated X11 session needs a nonempty `DISPLAY` and an `xauth` entry.
 
 ```bash
 touch .runtime/xauth
@@ -35,6 +35,8 @@ docker run -d --name edra-gui --init --ipc=host \
   -v "$PWD/.runtime/xauth:/run/edra/xauth:ro" \
   edra-reference:local
 ```
+
+For an NVIDIA host with its driver and [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured, replace the `--device /dev/dri:/dev/dri` line with `--gpus all` and add `-e NVIDIA_DRIVER_CAPABILITIES=graphics,display,utility -e __GLX_VENDOR_LIBRARY_NAME=nvidia`. On a hybrid laptop where the iGPU drives X11, also add `-e __NV_PRIME_RENDER_OFFLOAD=1`. This NVIDIA route uses the same image but is not yet hardware-validated; the [Compose `--nvidia` profile](graphics.md#check-an-nvidia-host) is the documented main path.
 
 Run `docker logs --tail 60 edra-gui` to inspect startup. Wait for `Ready for takeoff!`, then look for separate Gazebo Sim and RViz windows. The live image is in RViz's **Camera image** panel at the left; its large gray center is an unused 3D view. The downward camera can show a uniform background while the vehicle is landed because its near clip intersects the ground. Look for the marker during takeoff.
 

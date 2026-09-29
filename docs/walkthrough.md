@@ -1,6 +1,6 @@
 # One mission with Docker Compose
 
-Run host commands from the repository root, the directory containing `compose.yaml` and `tools/demo`. This is the supported path for a Linux x86-64 X11 desktop. Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth` must be available on the host; ROS, PX4, and Gazebo stay inside the image. For a host without Compose, use the separate [Docker-only walkthrough](docker-only-walkthrough.md).
+Run host commands from the repository root, the directory containing `compose.yaml` and `tools/demo`. This is the supported path for a Linux x86-64 X11 desktop. Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth` must be available on the host; ROS, PX4, and Gazebo stay inside the image. Check [graphics setup](graphics.md) to choose an Intel/AMD, NVIDIA, or software runtime. For a host without Compose, use the separate [Docker-only walkthrough](docker-only-walkthrough.md).
 
 ## 1. Build the image locally
 
@@ -9,7 +9,7 @@ docker version
 docker compose version
 printf 'DISPLAY=%s\n' "$DISPLAY"     # must be nonempty for GUI mode
 xauth list "$DISPLAY"               # must show an X11 cookie
-ls /dev/dri                           # needed only if using --dri below
+ls /dev/dri/renderD*                  # required for the Intel/AMD --dri example below
 tools/demo build
 ```
 
@@ -19,7 +19,9 @@ The first build compiles PX4 and takes substantial time and disk space. Later bu
 
 ```bash
 tools/demo gui x500_down --dri --max-rtf 0.5
-# No /dev/dri on the host? Remove --dri: tools/demo gui x500_down --max-rtf 0.5
+# No /dev/dri? Diagnose the host with docs/graphics.md before using a software fallback.
+# Modern AMD integrated/discrete GPU? Use the same --dri command.
+# NVIDIA GPU? Replace --dri with --nvidia after its host toolkit setup (unverified here).
 # Front camera instead? tools/demo gui x500_front --dri --max-rtf 0.5
 # Depth camera instead? tools/demo gui x500_depth --dri --max-rtf 0.5
 # Base x500, without a camera? tools/demo gui x500 --dri --max-rtf 0.5
@@ -29,7 +31,7 @@ tools/demo logs
 
 `gui` validates the selected [scenario](scenarios.md), opens Gazebo and RViz, and leaves the drone on the ground. The mission is never automatic. Press Ctrl-C to stop following logs without stopping the container. Wait for PX4's `Ready for takeoff!` message and the Gazebo vehicle. The selected world and stock model are visible in Gazebo's Entity Tree.
 
-`--dri` exposes a host Intel/AMD `/dev/dri` render device. It raised this host's measured Gazebo speed substantially; omit it on machines without that device. `--max-rtf 0.5` asks Gazebo to advance simulation at no more than approximately half wall-clock speed while keeping its 4 ms physics step. The achieved rate can be lower when hardware is overloaded; the option does not guarantee a smooth GUI. The supported range is 0.25–1.0. See [performance and speed control](performance.md). Both options also work with `tools/demo up` for a headless run.
+`--dri` exposes a host Intel/AMD `/dev/dri` render device. It raised this host's measured Gazebo speed substantially; the [graphics guide](graphics.md) explains host driver checks, the same AMD path, the NVIDIA profile, and fallback behavior. `--max-rtf 0.5` asks Gazebo to advance simulation at no more than approximately half wall-clock speed while keeping its 4 ms physics step. The achieved rate can be lower when hardware is overloaded; the option does not guarantee a smooth GUI. The supported range is 0.25–1.0. See [performance and speed control](performance.md). GPU selection and the speed cap also work with `tools/demo up` for a headless run.
 
 ## 3. Check the camera and fly
 

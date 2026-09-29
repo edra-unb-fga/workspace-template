@@ -6,13 +6,14 @@ Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains
 
 ## Run the GUI demonstration
 
-From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth`. The first source build is large. The separate [Docker-only walkthrough](docs/docker-only-walkthrough.md) works on a host without Compose.
+From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth`. Check the host's [graphics setup](docs/graphics.md) before selecting a GPU flag. The first source build is large. The separate [Docker-only walkthrough](docs/docker-only-walkthrough.md) works on a host without Compose.
 
 ```bash
 docker compose version
 tools/demo build
 tools/demo gui x500_down --dri --max-rtf 0.5  # opens Gazebo and RViz; does not fly yet
-# No /dev/dri on the host? Omit --dri.
+# No /dev/dri on the host? Follow docs/graphics.md; omit --dri for a software fallback.
+# AMD GPU with Mesa? Use the same --dri command. NVIDIA GPU? Use --nvidia instead (unverified).
 # Another drone? Replace x500_down with x500_front, x500_depth, or x500.
 # Another world? Add --world aruco.
 tools/demo camera            # checks real ROS image and camera-info frames
@@ -35,7 +36,7 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `edra_sim` | Project world and future project-owned models |
 | `edra_bringup` | Saved RViz view and inspection launch |
 
-See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), and [roadmap](docs/roadmap.md).
+See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), and [roadmap](docs/roadmap.md).
 
 The [deployment guide](docs/deployment.md) describes the limited ARM64 companion path and the future same-machine container split.
 The [dependency record](docs/dependencies.md) lists the source and base image pins.

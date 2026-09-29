@@ -16,7 +16,7 @@ Host: Intel Core i7-13700T (24 logical CPUs), UHD Graphics 770, 14.87 GiB visibl
 | GUI with `/dev/dri` | 1.000 | 503–561% | 1.91–1.92 GiB | Gazebo and RViz rendered; camera ROS frames arrived |
 | GUI with `/dev/dri`, 0.5× cap | 0.500 | 392–417% | 1.99 GiB | Physics service returned success; 4 ms step retained |
 
-Exposing the Intel render device was the main improvement on this host. The RAM snapshots rose during the longer-lived container; they do not establish that the cap itself costs more memory. In a fresh GPU-backed run, the downward camera showed the project marker at about 1 m altitude. Its ROS image can be nearly uniform while landed: the stock camera's 0.1 m near clip is close to the ground. Camera transport tests verify dimensions, frames, and timestamps, but do not guarantee useful scene content at every pose. The [camera guide](camera.md) describes the visual check.
+Exposing the Intel render device was the main improvement on this host. The [graphics setup guide](graphics.md) shows how to check and expose Intel/AMD render nodes and how the unverified NVIDIA runtime differs. The RAM snapshots rose during the longer-lived container; they do not establish that the cap itself costs more memory. In a fresh GPU-backed run, the downward camera showed the project marker at about 1 m altitude. Its ROS image can be nearly uniform while landed: the stock camera's 0.1 m near clip is close to the ground. Camera transport tests verify dimensions, frames, and timestamps, but do not guarantee useful scene content at every pose. The [camera guide](camera.md) describes the visual check.
 
 ## Repeat the measurements
 
