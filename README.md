@@ -19,7 +19,7 @@ tools/demo down
 
 Run `camera` and `mission` after Gazebo finishes loading; `mission` can take longer when rendering slows simulation. For an automated headless flight and camera check, use `tools/demo up x500_down`, then `tools/demo verify`, then `tools/demo down`. `tools/demo gui x500_front` and `tools/demo up x500_depth` select other stock vehicles. `tools/demo up x500_down --world aruco` is a validated world override. A change in vehicle camera type requires choosing the matching scenario.
 
-The host launcher calls Docker only for setup and execution; its only other dependencies are shell, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
+The host launcher calls Docker only for setup and execution; it also uses shell, standard Unix utilities, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
 
 ## Packages
 
