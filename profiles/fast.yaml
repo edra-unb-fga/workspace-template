@@ -2,5 +2,5 @@ schema: 1
 name: fast
 camera_resolution: 360p
 shadows: false
-gui_size: [960, 540]
+gui_size: [1280, 720]
 rviz: true

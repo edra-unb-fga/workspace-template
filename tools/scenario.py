@@ -139,6 +139,9 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
                                       'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': .5})
     if not isinstance(marker, dict):
         raise ValueError('invalid marker configuration')
+    marker.setdefault('dictionary', 'DICT_4X4_50')
+    marker.setdefault('id', 7)
+    marker.setdefault('yaw_rad', 0.)
     marker_identity(marker, 'id', 'marker')
     positive(marker.get('size_m'), 'marker size_m')
     offset = marker.get('offset_enu_m')
@@ -147,11 +150,34 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     yaw = marker.get('yaw_rad', 0.)
     if isinstance(yaw,bool) or not isinstance(yaw,(int,float)) or not math.isfinite(yaw):
         raise ValueError('invalid marker yaw_rad')
+    distractors = data.setdefault('distractors', [])
+    if not isinstance(distractors, list):
+        raise ValueError('distractors must be a list')
+    for item in distractors:
+        if not isinstance(item, dict):
+            raise ValueError('invalid distractor')
+        item.setdefault('dictionary', 'DICT_4X4_50')
+        if 'id' not in item:
+            raise ValueError('distractor id is required')
+        marker_identity(item, 'id', 'distractor')
+        if item['id'] == marker['id'] and item['dictionary'] == marker['dictionary']:
+            raise ValueError('distractor must have a different marker identity')
+        positive(item.get('size_m'), 'distractor size_m')
+        xyz = item.get('offset_enu_m')
+        if not isinstance(xyz, list) or len(xyz)!=3 or any(isinstance(x,bool) or not isinstance(x,(float,int)) or not math.isfinite(x) for x in xyz):
+            raise ValueError('invalid distractor offset_enu_m')
+        angle = item.get('yaw_rad', 0.)
+        if isinstance(angle,bool) or not isinstance(angle,(float,int)) or not math.isfinite(angle):
+            raise ValueError('invalid distractor yaw_rad')
     cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.)
     if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
         raise ValueError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
-    profile = profile or data.get('graphics', {}).get('profile', 'normal')
+    explicit_profile = profile is not None
+    scenario_graphics = data.get('graphics', {})
+    if not isinstance(scenario_graphics, dict) or set(scenario_graphics)-{'profile','camera_resolution','shadows','gui_size','rviz'}:
+        raise ValueError('invalid graphics fields')
+    profile = profile or scenario_graphics.get('profile', 'normal')
     identifier(profile, 'graphics profile')
     profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
     settings = yaml.safe_load(profile_path.read_text())
@@ -160,7 +186,7 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     graphics.update(data.get('graphics', {}))
     # An explicitly chosen profile replaces the scenario's graphics settings.
-    if profile != data.get('graphics', {}).get('profile', 'normal'):
+    if explicit_profile:
         graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     for key, value in [('camera_resolution', camera_resolution), ('shadows', shadows),
                        ('gui_size', gui_size), ('rviz', rviz)]:

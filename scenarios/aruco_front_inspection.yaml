@@ -1,0 +1,44 @@
+schema: 2
+name: aruco_front_inspection
+vehicle: gz_x500_mono_cam
+world: marker
+camera:
+  kind: mono
+  gazebo_rgb_sensor: imager
+  expected_frame: camera_optical_frame
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  name: hover
+  package: reference_missions
+  parameters:
+    hold_s: 20.0
+perception:
+  kind: aruco
+  dictionary: DICT_4X4_50
+  target_id: 7
+  marker_size_m: 0.5
+evaluation:
+  ground_truth: true
+distractors:
+  - id: 8
+    dictionary: DICT_4X4_50
+    size_m: 0.3
+    offset_enu_m: [0.8, 4.0, 0.001]
+    yaw_rad: 0.0
+marker:
+  offset_enu_m:
+  - 0.0
+  - 4.0
+  - 0.001
+  yaw_rad: 0.0
+  id: 7
+  dictionary: DICT_4X4_50
+  size_m: 0.5
+spawn_pose_enu:
+- 1.0
+- -2.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
