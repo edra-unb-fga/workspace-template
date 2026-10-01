@@ -53,6 +53,11 @@ def main():
                              lambda msg: state.update(landed=msg.landed), qos_profile_sensor_data)
     if not spin_until(node, lambda: state['ready'] and state['position'], 60):
         raise SystemExit('PX4 preflight or local position unavailable')
+    def adapter_ready():
+        msg = adapter_state['msg']
+        return msg is not None and time.monotonic()-adapter_state['at'] < 1 and msg.ready
+    if not spin_until(node, adapter_ready, 60):
+        raise SystemExit('flight adapter did not report fresh landed/disarmed readiness')
     execution_id = f'failsafe-{time.monotonic_ns()}'
     begin = node.create_client(BeginExecution, '/flight/begin_execution')
     if not begin.wait_for_service(timeout_sec=10):
@@ -60,8 +65,10 @@ def main():
     request = BeginExecution.Request()
     request.execution_id = execution_id
     reservation = begin.call_async(request)
-    if not spin_until(node, reservation.done, 10) or not reservation.result().accepted:
-        raise SystemExit('flight execution reservation rejected')
+    if not spin_until(node, reservation.done, 10):
+        raise SystemExit('flight execution reservation timed out')
+    if not reservation.result().accepted:
+        raise SystemExit('flight execution reservation rejected: '+reservation.result().message)
     client = ActionClient(node, Takeoff, '/flight/takeoff')
     if not client.wait_for_server(timeout_sec=60):
         raise SystemExit('takeoff action unavailable')
