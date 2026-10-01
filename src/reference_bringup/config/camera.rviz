@@ -19,7 +19,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: ArUco pose
-      Marker Topic:
+      Topic:
         Value: /perception/aruco/markers
   Enabled: true
   Global Options:
@@ -31,6 +31,13 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
+      Distance: 8
+      Pitch: 0.6
+      Yaw: 0.8
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
 Window Geometry:
   Height: 800
   Width: 1200
