@@ -49,7 +49,8 @@ def mission_resource(package, name):
     return definition
 
 
-def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, mission=None):
+def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, mission=None,
+                  profile=None, camera_resolution=None, shadows=None, gui_size=None, rviz=None):
     identifier(name, 'scenario name')
     root = Path(root or Path(__file__).resolve().parents[1] / 'scenarios')
     data = yaml.safe_load((root / f'{name}.yaml').read_text())
@@ -138,6 +139,29 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
         raise ValueError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
+    profile = profile or data.get('graphics', {}).get('profile', 'normal')
+    identifier(profile, 'graphics profile')
+    profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
+    settings = yaml.safe_load(profile_path.read_text())
+    if settings.get('schema') != 1 or settings.get('name') != profile:
+        raise ValueError('invalid graphics profile')
+    graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
+    graphics.update(data.get('graphics', {}))
+    # An explicitly chosen profile replaces the scenario's graphics settings.
+    if profile != data.get('graphics', {}).get('profile', 'normal'):
+        graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
+    for key, value in [('camera_resolution', camera_resolution), ('shadows', shadows),
+                       ('gui_size', gui_size), ('rviz', rviz)]:
+        if value is not None:
+            graphics[key] = value
+    if graphics.get('camera_resolution') not in ('stock', '720p', '360p'):
+        raise ValueError('invalid camera_resolution')
+    if not isinstance(graphics.get('shadows'), bool) or not isinstance(graphics.get('rviz'), bool):
+        raise ValueError('shadows and rviz must be booleans')
+    size = graphics.get('gui_size')
+    if size not in ([1280, 720], [960, 540]):
+        raise ValueError('gui_size must be [1280, 720] or [960, 540]')
+    data['graphics'] = graphics | {'profile': profile}
     return data
 
 
@@ -148,5 +172,14 @@ if __name__ == '__main__':
     parser.add_argument('--world', choices=sorted(WORLDS | {'edra_marker'}))
     parser.add_argument('--mission', help='Installed mission configuration name')
     parser.add_argument('--max-rtf', type=float)
+    parser.add_argument('--profile', choices=['normal', 'fast'])
+    parser.add_argument('--camera-resolution', choices=['stock', '720p', '360p'])
+    parser.add_argument('--shadows', choices=['on', 'off'])
+    parser.add_argument('--gui-size', choices=['1280x720', '960x540'])
+    parser.add_argument('--no-rviz', action='store_true', default=None)
     args = parser.parse_args()
-    print(json.dumps(load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf, mission=args.mission), sort_keys=True))
+    print(json.dumps(load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf,
+        mission=args.mission, profile=args.profile, camera_resolution=args.camera_resolution,
+        shadows=None if args.shadows is None else args.shadows == 'on',
+        gui_size=None if args.gui_size is None else list(map(int, args.gui_size.split('x'))),
+        rviz=None if args.no_rviz is None else False), sort_keys=True))

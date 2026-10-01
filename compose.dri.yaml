@@ -5,4 +5,4 @@ services:
     group_add:
       - '${REFERENCE_RENDER_GID:-0}'
     environment:
-      DRI_PRIME: ${REFERENCE_DRI_PRIME:-0}
+      DRI_PRIME: ${REFERENCE_DRI_PRIME:-}

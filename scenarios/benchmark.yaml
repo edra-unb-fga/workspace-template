@@ -1,0 +1,17 @@
+schema: 2
+name: benchmark
+vehicle: gz_x500_mono_cam_down
+world: benchmark_yard
+camera:
+  kind: mono
+  gazebo_rgb_sensor: imager
+  expected_frame: camera_optical_frame
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  name: hover
+  package: reference_missions
+  parameters:
+    hold_s: 200.0
+    timeout_s: 260.0
+    mission_timeout_s: 600.0

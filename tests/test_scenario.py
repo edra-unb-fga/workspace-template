@@ -50,3 +50,16 @@ def test_mission_selection_and_resource_validation():
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
     with pytest.raises(ValueError):
         scenario.load_scenario('x500_down', mission='../bad')
+
+
+def test_graphics_profiles_and_overrides():
+    assert scenario.load_scenario('benchmark')['world'] == 'benchmark_yard'
+    normal = scenario.load_scenario('x500_down')['graphics']
+    assert normal['camera_resolution'] == 'stock' and normal['shadows']
+    fast = scenario.load_scenario('x500_down', profile='fast')['graphics']
+    assert fast['camera_resolution'] == '360p' and not fast['shadows']
+    changed = scenario.load_scenario('x500_down', profile='fast', camera_resolution='720p', rviz=False)['graphics']
+    assert changed['camera_resolution'] == '720p' and not changed['rviz']
+    for kwargs in ({'camera_resolution':'1080p'}, {'shadows':'false'}, {'gui_size':[0,0]}):
+        with pytest.raises(ValueError):
+            scenario.load_scenario('x500_down', **kwargs)
