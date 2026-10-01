@@ -32,6 +32,7 @@ class Sample(Node):
         super().__init__('benchmark_sample', parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', value=True)])
         self.flight = None
         self.flight_at = 0
+        self.ground_z = None
         self.images = []
         self.ages = []
         self.dimensions = set()
@@ -42,6 +43,8 @@ class Sample(Node):
     def state(self, msg):
         self.flight = msg
         self.flight_at = time.monotonic()
+        if msg.landed and not msg.armed:
+            self.ground_z = msg.position_enu_m.z
 
     def image(self, msg):
         if not self.measuring:
@@ -54,7 +57,8 @@ class Sample(Node):
     def hovering(self):
         return (self.flight is not None and time.monotonic()-self.flight_at < 3
                 and self.flight.armed and not self.flight.landed
-                and abs(self.flight.position_enu_m.z-2.) < .35
+                and self.ground_z is not None
+                and abs(self.flight.position_enu_m.z-self.ground_z-2.) < .5
                 and not self.flight.fault and not self.flight.recovering)
 
 
@@ -100,15 +104,21 @@ def main():
         return int(dict(line.split() for line in (cgroup/'cpu.stat').read_text().splitlines())['usage_usec'])
     try:
         deadline = time.monotonic()+150
-        while not node.hovering() and time.monotonic() < deadline:
+        stable_since = None
+        while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=.1)
-        if not node.hovering():
+            if node.hovering():
+                if stable_since is None: stable_since = time.monotonic()
+                if time.monotonic()-stable_since >= 5: break
+            else:
+                stable_since = None
+        if stable_since is None or time.monotonic()-stable_since < 5:
             raise RuntimeError('benchmark hover never became ready')
         warm_start = time.monotonic()
         while time.monotonic()-warm_start < args.warmup:
             rclpy.spin_once(node, timeout_sec=.1)
             if not node.hovering():
-                raise RuntimeError('hover lost during warmup')
+                raise RuntimeError(f'hover lost during warmup: {node.flight}')
         start = previous_at = time.monotonic(); previous_cpu = usage()
         sim_start = node.get_clock().now().nanoseconds/1e9
         node.measuring = True
@@ -121,7 +131,7 @@ def main():
                 memory.append(int((cgroup/'memory.current').read_text())/1024**2)
                 previous_at, previous_cpu = now, current
             if not node.hovering():
-                raise RuntimeError('hover lost during measurement')
+                raise RuntimeError(f'hover lost during measurement: {node.flight}')
         elapsed = time.monotonic()-start
         sim_elapsed = node.get_clock().now().nanoseconds/1e9-sim_start
         node.measuring = False
