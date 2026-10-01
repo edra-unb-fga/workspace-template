@@ -1,0 +1,48 @@
+diff --git a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
+index 11bfc96..25f3616 100644
+--- a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
++++ b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
+@@ -393,6 +393,7 @@ inline NodeStatus RosActionNode<T>::tick()
+   {
+     setStatus(NodeStatus::RUNNING);
+ 
++    goal_handle_.reset();
+     goal_received_ = false;
+     future_goal_handle_ = {};
+     on_feedback_state_change_ = NodeStatus::RUNNING;
+@@ -420,7 +421,7 @@ inline NodeStatus RosActionNode<T>::tick()
+         };
+     //--------------------
+     goal_options.result_callback = [this](const WrappedResult& result) {
+-      if(goal_handle_->get_goal_id() == result.goal_id)
++      if(goal_handle_ && goal_handle_->get_goal_id() == result.goal_id)
+       {
+         RCLCPP_DEBUG(logger(), "result_callback");
+         result_ = result;
+@@ -430,7 +431,7 @@ inline NodeStatus RosActionNode<T>::tick()
+     //--------------------
+     goal_options.goal_response_callback =
+         [this](typename GoalHandle::SharedPtr const future_handle) {
+-          auto goal_handle_ = future_handle.get();
++          goal_handle_ = future_handle;
+           if(!goal_handle_)
+           {
+             RCLCPP_ERROR(logger(), "Goal was rejected by server");
+diff --git a/behaviortree_ros2/src/tree_execution_server.cpp b/behaviortree_ros2/src/tree_execution_server.cpp
+index 6701eea..d155d97 100644
+--- a/behaviortree_ros2/src/tree_execution_server.cpp
++++ b/behaviortree_ros2/src/tree_execution_server.cpp
+@@ -264,6 +264,13 @@ void TreeExecutionServer::execute(
+   {
+     action_result->return_message = std::string("Behavior Tree exception:") + ex.what();
+     RCLCPP_ERROR(kLogger, action_result->return_message.c_str());
++    p_->tree.haltTree();
++    if(auto msg = onTreeExecutionCompleted(BT::NodeStatus::FAILURE, false))
++    {
++      action_result->return_message += "; " + msg.value();
++    }
++    status = BT::NodeStatus::FAILURE;
++    action_result->node_status = ConvertNodeStatus(status);
+     goal_handle->abort(action_result);
+     return;
+   }

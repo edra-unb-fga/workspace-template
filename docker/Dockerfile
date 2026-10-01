@@ -21,6 +21,7 @@ RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git
 RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
+COPY docker/patches /tmp/reference-build/patches
 RUN bash /tmp/reference-build/application-dependencies.sh && \
     bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
     source /opt/ros/jazzy/setup.bash && cd /opt/reference && \

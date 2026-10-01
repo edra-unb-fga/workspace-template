@@ -1,0 +1,10 @@
+std_msgs/Header header
+string execution_id
+bool ready
+bool active
+bool recovering
+bool landed
+bool armed
+bool fault
+string detail
+geometry_msgs/Point position_enu_m

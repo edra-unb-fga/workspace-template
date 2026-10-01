@@ -1,3 +1,5 @@
+# Goals belong to a mission execution; no implicit global owner.
+string execution_id
 float32 timeout_s
 ---
 bool success

@@ -35,7 +35,16 @@ case "$PX4_SIM_MODEL" in
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
 esac
 export GZ_SIM_RESOURCE_PATH="$root/src/reference_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
-ln -sf $root/src/reference_sim/gz/worlds/marker.sdf /opt/px4/Tools/simulation/gz/worlds/marker.sdf
+# Start Gazebo ourselves using the configured assets; PX4 attaches through its
+# supported standalone simulator mode and still spawns the stock vehicle.
+export PX4_GZ_STANDALONE=1
+export PX4_GZ_MODELS=/opt/px4/Tools/simulation/gz/models
+if [[ -f "$root/src/reference_sim/gz/worlds/$PX4_GZ_WORLD.sdf" ]]; then
+  world_file="$root/src/reference_sim/gz/worlds/$PX4_GZ_WORLD.sdf"
+else
+  world_file="/opt/px4/Tools/simulation/gz/worlds/$PX4_GZ_WORLD.sdf"
+fi
+test -r "$world_file"
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then
   export HEADLESS=1 GZ_SIM_HEADLESS_RENDERING=1
@@ -46,8 +55,16 @@ export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 pids=()
 stop_all() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; }
 trap stop_all EXIT INT TERM
+mkdir -p "${HOME:-/tmp/reference-home}"
+gz sim --render-engine ogre2 -r -s "$world_file" & pids+=("$!")
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
+  gz sim -g & pids+=("$!")
+fi
 MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
-cd /opt/px4/build/px4_sitl_default/rootfs
+# A fresh writable PX4 state also works for the unprivileged development UID.
+mkdir -p /tmp/reference-px4
+cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
+cd /tmp/reference-px4
 /opt/px4/build/px4_sitl_default/bin/px4 -d & pids+=("$!")
 connected=0
 for attempt in {1..90}; do
@@ -70,7 +87,12 @@ if [[ "${settings[5]}" != 1.0 ]]; then
   fi
   echo "Gazebo real-time-factor cap: ${settings[5]}"
 fi
-ros2 launch reference_bringup sim.launch.py & pids+=("$!")
+readarray -t launch_selection < <(python3 - "$scenario_file" <<'PYLAUNCH'
+import json,sys
+d=json.load(open(sys.argv[1]));print(d['launch']['package']);print(d['launch']['file'])
+PYLAUNCH
+)
+ros2 launch "${launch_selection[0]}" "${launch_selection[1]}" & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
   if [[ "${settings[2]}" == depth ]]; then bridge_args+=(--depth-topic "${settings[4]}"); fi

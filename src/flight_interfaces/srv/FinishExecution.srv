@@ -1,0 +1,7 @@
+string execution_id
+bool success
+string reason
+---
+bool accepted
+bool safe
+string message

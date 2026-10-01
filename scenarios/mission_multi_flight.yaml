@@ -1,0 +1,13 @@
+schema: 2
+name: mission_multi_flight
+vehicle: gz_x500_mono_cam_down
+world: marker
+camera:
+  kind: mono
+  gazebo_rgb_sensor: imager
+  expected_frame: camera_link
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  name: multi_flight
+  package: reference_missions

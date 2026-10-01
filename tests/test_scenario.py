@@ -10,7 +10,7 @@ spec.loader.exec_module(scenario)
 @pytest.mark.parametrize("name", ["x500", "x500_front", "x500_down", "x500_depth"])
 def test_stock_scenarios(name):
     data = scenario.load_scenario(name)
-    assert data["schema"] == 1
+    assert data["schema"] == 2
     assert data["vehicle"] in scenario.VEHICLES
 
 
@@ -29,3 +29,24 @@ def test_optional_real_time_factor_cap():
     for cap in (0, 0.1, 1.1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="max_rtf"):
             scenario.load_scenario("x500_down", max_rtf=cap)
+
+
+def test_legacy_scenario_migrates_without_changing_parameters(tmp_path):
+    import yaml
+    data = yaml.safe_load((Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml').read_text())
+    data['schema'] = 1
+    data['mission'] = data['mission']['parameters']
+    data['world'] = 'edra_marker'
+    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(data))
+    with pytest.warns(FutureWarning, match='migrated'):
+        result = scenario.load_scenario('x500_down', root=tmp_path)
+    assert result['schema'] == 2
+    assert result['world'] == 'marker'
+    assert result['mission']['tree'] == 'Waypoint'
+    assert result['mission']['parameters']['waypoint_enu_m'] == [2, 0, 2]
+
+
+def test_mission_selection_and_resource_validation():
+    assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
+    with pytest.raises(ValueError):
+        scenario.load_scenario('x500_down', mission='../bad')
