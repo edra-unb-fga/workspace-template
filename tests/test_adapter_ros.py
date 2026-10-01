@@ -84,3 +84,51 @@ def test_paused_simulation_keeps_safety_and_state_timers_alive(adapter):
     finally:
         executor.shutdown()
         observer.destroy_node()
+
+
+def test_timeout_and_unconfirmed_recovery_reject_new_flight(adapter):
+    from unittest.mock import Mock
+    from flight_interfaces.action import GoTo
+    from rclpy.action import GoalResponse
+    ready_ground(adapter)
+    request = BeginExecution.Request(execution_id='timeout-owner')
+    assert adapter.begin_execution(request, BeginExecution.Response()).accepted
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    adapter.landed.landed = False
+    adapter.publish_setpoint = Mock()
+    adapter.active = {'kind': 'goto', 'start': time.monotonic()-2,
+                      'timeout': 1., 'done': None}
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    adapter.publish_setpoint.assert_not_called()
+    # Expire the bounded recovery without presenting a fake landed confirmation.
+    adapter.recovery['start'] -= adapter.recovery_timeout + 1
+    adapter.control_tick()
+    assert adapter.fault
+    assert adapter.active['done'][0] is False
+    assert 'recovery unconfirmed' in adapter.active['done'][1]
+    goal = GoTo.Goal(execution_id='timeout-owner')
+    assert adapter.goal_callback(goal) == GoalResponse.REJECT
+    assert not adapter.begin_execution(BeginExecution.Request(execution_id='next'), BeginExecution.Response()).accepted
+    adapter.control_tick()
+    adapter.publish_setpoint.assert_not_called()
+    # Flight completion alone cannot clear the reservation: require fresh telemetry
+    # and the execution completion boundary after the old action has returned.
+    adapter.active = None
+    ready_ground(adapter)
+    assert adapter.finish_execution(FinishExecution.Request(execution_id='timeout-owner'), FinishExecution.Response()).safe
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='next'), BeginExecution.Response()).accepted
+
+
+def test_estimator_reset_requests_recovery_and_stops_setpoints(adapter):
+    from unittest.mock import Mock
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='reset-owner'), BeginExecution.Response()).accepted
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    adapter.landed.landed = False
+    adapter.position.xy_reset_counter += 1
+    adapter.publish_setpoint = Mock()
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    assert 'reset' in adapter.detail
+    adapter.publish_setpoint.assert_not_called()
