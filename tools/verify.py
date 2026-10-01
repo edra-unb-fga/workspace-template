@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One bounded headless scenario test: world, mission, and actual sensor frames."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -56,7 +57,8 @@ if camera['kind'] != 'none':
     if camera['kind'] == 'depth':
         args.append('--depth')
     probe = subprocess.Popen(args)
-mission = subprocess.run([sys.executable, '/opt/reference/tools/run_mission.py'], timeout=300, check=False)
+mission = subprocess.run([sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference'))/'tools/run_mission.py')],
+                         timeout=data['mission']['parameters']['mission_timeout_s']+100, check=False)
 if probe is not None:
     camera_code = probe.wait(timeout=40)
 else:

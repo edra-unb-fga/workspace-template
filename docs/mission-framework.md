@@ -38,3 +38,41 @@ Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transitio
 carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.
 The upstream server provides a Groot2 socket, but no Groot2 GUI is bundled. FOSS graphical
 viewer work remains deferred; execution never depends on a viewer.
+
+## Extend the starter
+
+`downstream_example` is a small copyable package with a compiled BT plugin and its own
+mission YAML/XML resources. It reuses the standard launch graph and flight actions:
+
+```bash
+tools/demo dev-build --packages-up-to downstream_example
+tools/demo up downstream_example --dev
+tools/demo verify                     # custom plugin, hover and safe landing
+tools/demo down
+# After editing src/downstream_example/src/report_execution.cpp:
+tools/demo dev-build --packages-select downstream_example
+tools/demo up downstream_example --dev
+tools/demo mission
+tools/demo down
+# Final gate executes installed resources without the mounted source overlay:
+tools/demo build
+tools/demo up downstream_example
+tools/demo verify
+tools/demo down
+```
+
+The mission resource's `plugins` lists `downstream_example/plugins`; the package's CMake
+installs the library there. The executor adds those plugins alongside the flight plugins
+and loads XML from the selected mission package's `trees` directory. Plugin libraries
+are trusted code, so retain package-local paths and review them as application code.
+Scenarios select `mission.package` and `mission.name`; `--mission` selects another
+configuration within that same package. A new composition of existing nodes needs only
+new YAML/XML resources. Use a new package for a coherent reusable mission/plugin or a
+different launch graph with dependencies of its own. Shared flight ownership stays in
+the adapter.
+
+The example plugin logs the execution ID and returns immediately. Synchronous tree nodes
+must remain brief. Use the official asynchronous ROS action/service wrappers for cancellable,
+long-lived work; never spin, sleep, or wait for flight completion in a tree's synchronous tick.
+Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
+their independently configured ENU z coordinate; they do not inherit another waypoint's height.

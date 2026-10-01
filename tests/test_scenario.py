@@ -63,3 +63,9 @@ def test_graphics_profiles_and_overrides():
     for kwargs in ({'camera_resolution':'1080p'}, {'shadows':'false'}, {'gui_size':[0,0]}):
         with pytest.raises(ValueError):
             scenario.load_scenario('x500_down', **kwargs)
+
+
+def test_downstream_resources_register_package_local_plugin():
+    data = scenario.load_scenario('downstream_example')
+    assert data['mission']['tree'] == 'ExampleInspection'
+    assert data['mission']['plugins'] == ['downstream_example/plugins']
