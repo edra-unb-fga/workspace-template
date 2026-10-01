@@ -69,3 +69,17 @@ def test_downstream_resources_register_package_local_plugin():
     data = scenario.load_scenario('downstream_example')
     assert data['mission']['tree'] == 'ExampleInspection'
     assert data['mission']['plugins'] == ['downstream_example/plugins']
+
+
+def test_explicit_profile_replaces_scenario_settings_and_rejects_typos(tmp_path):
+    import yaml
+    path=Path(__file__).resolve().parents[1]/'scenarios/x500_down.yaml'
+    data=yaml.safe_load(path.read_text())
+    data['graphics']={'camera_resolution':'360p','shadows':False}
+    (tmp_path/'x500_down.yaml').write_text(yaml.safe_dump(data))
+    assert scenario.load_scenario('x500_down',root=tmp_path)['graphics']['camera_resolution']=='360p'
+    assert scenario.load_scenario('x500_down',root=tmp_path,profile='normal')['graphics']['camera_resolution']=='stock'
+    data['graphics']['shadow']=False
+    (tmp_path/'x500_down.yaml').write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError,match='graphics fields'):
+        scenario.load_scenario('x500_down',root=tmp_path)
