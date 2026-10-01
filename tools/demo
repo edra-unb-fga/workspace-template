@@ -1,60 +1,97 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export REFERENCE_UID="$(id -u)" REFERENCE_GID="$(id -g)"
 action="${1:-help}"
 if (($#)); then shift; fi
 compose=(docker compose -f compose.yaml)
-if [[ "$action" == gui ]]; then
-  compose+=(-f compose.gui.yaml)
-  action=up
-  mkdir -p .runtime
-  xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
-fi
-if [[ "$action" == up ]]; then
-  scenario_args=()
-  use_dri=0
-  use_nvidia=0
-  for arg in "$@"; do
-    if [[ "$arg" == --dri ]]; then
-      use_dri=1
-    elif [[ "$arg" == --nvidia ]]; then
-      use_nvidia=1
-    else
-      scenario_args+=("$arg")
-    fi
+root=/opt/reference
+mkdir -p .runtime artifacts
+# Restore the exact overlays used at startup for exec, logs, and cleanup.
+if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build ]]; then
+  readarray -t overlays < <(python3 -c 'import json; print("\n".join(json.load(open(".runtime/launch.json"))["overlays"]))')
+  for overlay in "${overlays[@]}"; do
+    [[ "$overlay" =~ ^compose\.(gui|dri|nvidia|software|dev)\.yaml$ ]] || exit 2
+    compose+=(-f "$overlay")
+    if [[ "$overlay" == compose.dev.yaml ]]; then root=/workspace; fi
   done
-  set -- "${scenario_args[@]}"
-  if ((use_dri && use_nvidia)); then
-    echo '--dri and --nvidia are separate graphics profiles; choose one' >&2
-    exit 2
-  fi
-  if ((use_dri)); then
-    compgen -G '/dev/dri/renderD*' > /dev/null || {
-      echo '--dri requires a host render node; see docs/graphics.md' >&2
-      exit 2
-    }
-    compose+=(-f compose.dri.yaml)
-  fi
-  if ((use_nvidia)); then compose+=(-f compose.nvidia.yaml); fi
 fi
 case "$action" in
-  build) "${compose[@]}" build reference ;;
-  up)
-    mkdir -p .runtime artifacts
-    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference /opt/reference/tools/scenario.py "$@" > .runtime/scenario.json
-    "${compose[@]}" up -d reference ;;
-  mission) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/run_mission.py ;;
+  up|gui)
+    compose=(docker compose -f compose.yaml)
+    overlays=(); scenario_args=(); restart=0; graphics=auto
+    if [[ "$action" == gui ]]; then
+      overlays+=(compose.gui.yaml)
+      command -v xauth >/dev/null || { echo 'GUI needs xauth; see docs/graphics.md' >&2; exit 2; }
+      : "${DISPLAY:?GUI needs DISPLAY}"
+      xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
+    fi
+    for arg in "$@"; do
+      case "$arg" in
+        --dev) overlays+=(compose.dev.yaml); root=/workspace;;
+        --restart) restart=1;;
+        --dri) graphics=dri;;
+        --nvidia) graphics=nvidia;;
+        --software|--no-dri) graphics=software;;
+        *) scenario_args+=("$arg");;
+      esac
+    done
+    if [[ "$graphics" == auto ]]; then
+      if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then graphics=dri
+      else graphics=software; echo 'No accessible DRI render device: software rendering (see docs/graphics.md)' >&2; fi
+    fi
+    if [[ "$graphics" == dri ]]; then
+      compgen -G '/dev/dri/renderD*' >/dev/null || { echo '--dri needs a host render node; see docs/graphics.md' >&2; exit 2; }
+      overlays+=(compose.dri.yaml)
+    elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
+    else overlays+=(compose.software.yaml); fi
+    for overlay in "${overlays[@]}"; do compose+=(-f "$overlay"); done
+    if ((restart)); then
+      "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
+      if [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
+        timeout 10 "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" --cancel || true
+      fi
+      "${compose[@]}" down --timeout 10
+    elif [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
+      echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
+    fi
+    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+    mv .runtime/scenario.json.tmp .runtime/scenario.json
+    python3 - "${overlays[@]}" <<'PY'
+import json, sys
+from pathlib import Path
+Path('.runtime/launch.json').write_text(json.dumps({'overlays': sys.argv[1:]}))
+PY
+    "${compose[@]}" up -d --no-build reference
+    ;;
+  build) "${compose[@]}" build reference;;
+  dev-build)
+    mkdir -p build install log
+    "${compose[@]}" -f compose.dev.yaml run --rm --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --symlink-install --event-handlers console_direct+ "$@"' bash "$@"
+    ;;
+  mission) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@";;
   camera)
     kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
     if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
     extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
-    "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe "${extra[@]}" ;;
-  test) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests ;;
-  verify) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py ;;
-  failsafe) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py ;;
-  measure) bash tools/measure.sh ;;
-  shell) "${compose[@]}" exec reference bash /opt/reference/tools/inside.sh bash ;;
-  logs) "${compose[@]}" logs -f reference ;;
-  down) "${compose[@]}" down ;;
-  *) echo 'Usage: tools/demo {build|up|gui} [scenario] [--vehicle ...] [--world ...] [--max-rtf 0.25..1] [--dri|--nvidia]; tools/demo {mission|camera|test|verify|failsafe|measure|shell|logs|down}';;
+    "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe "${extra[@]}" "$@"
+    ;;
+  test) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 -m pytest -q "$root/tests" "$@";;
+  verify|failsafe) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/$action.py" "$@";;
+  measure) bash tools/measure.sh "$@";;
+  shell) "${compose[@]}" exec reference bash /opt/reference/tools/inside.sh bash;;
+  logs) "${compose[@]}" logs -f reference;;
+  down) "${compose[@]}" down;;
+  *) cat <<'HELP'
+Usage (from repository root):
+  tools/demo build                           Clean image build; Docker layers stay cached
+  tools/demo dev-build [colcon options]       Incremental source-mounted build
+  tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--max-rtf 0.25..1]
+                  [--dev] [--restart] [--dri|--nvidia|--software]
+  tools/demo mission [--cancel]              Explicit mission execution or cancellation
+  tools/demo {camera|test|verify|failsafe|measure|shell|logs|down}
+GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
+GUI starts the simulator and RViz; it does not arm or fly.
+HELP
+    ;;
 esac

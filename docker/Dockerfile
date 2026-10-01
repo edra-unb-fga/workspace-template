@@ -20,10 +20,15 @@ RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git
     cd /opt/reference/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
 RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
+COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
+RUN bash /tmp/reference-build/application-dependencies.sh && \
+    bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
+    source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
+    colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install --event-handlers console_direct+
 COPY . /opt/reference/
 RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
-    source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && cd /opt/reference && \
-    colcon build --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
+    source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
+    colcon build --base-paths src --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
     chmod +x /opt/reference/docker/entrypoint.sh
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint.sh"]

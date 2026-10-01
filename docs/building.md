@@ -28,3 +28,25 @@ Use `tools/demo gui x500_down --dri` instead of `up` when inspecting Gazebo and 
 ## Graphics hardware
 
 The image build is the same for Intel, AMD, and NVIDIA hosts. Gazebo and RViz choose hardware at **run time**. The [graphics guide](graphics.md) is the source of truth for host drivers, `/dev/dri`, NVIDIA Container Toolkit, runtime flags, and validation. The [performance guide](performance.md) records the tested Intel baseline.
+
+## Incremental source development
+
+After a clean `tools/demo build`, build the mounted application workspace:
+
+```bash
+tools/demo dev-build
+# Subsequent changes: restrict the rebuild to the affected package and prerequisites.
+# tools/demo dev-build --packages-up-to px4_flight_adapter
+tools/demo up x500_down --dev
+# For graphical inspection: tools/demo gui x500_down --dev
+tools/demo test
+tools/demo verify
+tools/demo down
+```
+
+The development overlay mounts this checkout at `/workspace`; `build`, `install`, and
+`log` are persistent, ignored directories owned by your host UID. No host ROS installation
+is used. Source edits are visible to the container; a colcon rebuild is needed for compiled
+code and installed resources, and running application processes must be restarted to load
+changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image
+verification as the final gate: a successful overlay build is not release evidence.

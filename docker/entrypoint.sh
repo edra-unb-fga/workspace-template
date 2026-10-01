@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -eo pipefail
 source /opt/ros/jazzy/setup.bash
+source /opt/reference/vendor-install/setup.bash
 source /opt/reference/install/setup.bash
+root="${REFERENCE_ROOT:-/opt/reference}"
+if [[ "$root" != /opt/reference ]]; then
+  test -r "$root/install/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
+  source "$root/install/setup.bash"
+fi
 set -u
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
@@ -28,8 +34,8 @@ case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
 esac
-export GZ_SIM_RESOURCE_PATH="/opt/reference/src/reference_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
-ln -sf /opt/reference/src/reference_sim/gz/worlds/marker.sdf /opt/px4/Tools/simulation/gz/worlds/marker.sdf
+export GZ_SIM_RESOURCE_PATH="$root/src/reference_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+ln -sf $root/src/reference_sim/gz/worlds/marker.sdf /opt/px4/Tools/simulation/gz/worlds/marker.sdf
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then
   export HEADLESS=1 GZ_SIM_HEADLESS_RENDERING=1
@@ -68,10 +74,10 @@ ros2 launch reference_bringup sim.launch.py & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
   if [[ "${settings[2]}" == depth ]]; then bridge_args+=(--depth-topic "${settings[4]}"); fi
-  python3 /opt/reference/tools/bridge.py "${bridge_args[@]}" & pids+=("$!")
+  python3 "$root/tools/bridge.py" "${bridge_args[@]}" & pids+=("$!")
 fi
 if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
-  rviz2 -d /opt/reference/src/reference_bringup/config/camera.rviz --ros-args -p use_sim_time:=true & pids+=("$!")
+  rviz2 -d "$root/src/reference_bringup/config/camera.rviz" --ros-args -p use_sim_time:=true & pids+=("$!")
 fi
 while true; do
   for pid in "${pids[@]}"; do

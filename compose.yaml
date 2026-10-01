@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: reference-starter:local
+    image: ${REFERENCE_IMAGE:-reference-starter:local}
     init: true
     ipc: host
     volumes:
