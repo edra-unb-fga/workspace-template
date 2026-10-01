@@ -43,7 +43,7 @@ tools/demo mission                   # arm, take off, go to one waypoint, hold, 
 tools/demo measure                   # save one CPU, memory, and Gazebo-stat snapshot
 ```
 
-The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The large gray center is RViz's unused 3D view. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: landed and disarmed confirmed` after success. Status 5 means cancelled; its detail still states whether recovery confirmed landing. A mission slowed by the speed cap takes longer in wall time, and flight actions still have bounded wall-clock deadlines from the scenario.
+The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The center is the body-frame 3D view: TF axes are shown there, and an ArUco scenario adds a green pose marker. The default flight scenario has no perception node, so no green marker is expected. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: landed and disarmed confirmed` after success. Status 5 means cancelled; its detail still states whether recovery confirmed landing. A mission slowed by the speed cap takes longer in wall time, and flight actions still have bounded wall-clock deadlines from the scenario.
 
 For a repeatable headless flight and camera check instead of the GUI session:
 
@@ -79,7 +79,7 @@ timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint \
   /camera/image_raw /camera/camera_info
 ```
 
-The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
+SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`. Image recording can consume much more disk than the state-only example in the Behavior Tree guide. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
 
 ## 5. Repeat, change, and develop
 

@@ -38,7 +38,7 @@ docker run -d --name reference-gui --init --ipc=host \
 
 For an NVIDIA host with its driver and [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured, replace the `--device /dev/dri:/dev/dri` line with `--gpus all` and add `-e NVIDIA_DRIVER_CAPABILITIES=graphics,display,utility -e __GLX_VENDOR_LIBRARY_NAME=nvidia`. On a hybrid laptop where the iGPU drives X11, also add `-e __NV_PRIME_RENDER_OFFLOAD=1`. This NVIDIA route uses the same image but is not yet hardware-validated; the [Compose `--nvidia` profile](graphics.md#check-an-nvidia-host) is the documented main path.
 
-Run `docker logs --tail 60 reference-gui` to inspect startup. Wait for `Ready for takeoff!`, then look for separate Gazebo Sim and RViz windows. The live image is in RViz's **Camera image** panel at the left; its large gray center is an unused 3D view. The downward camera can show a uniform background while the vehicle is landed because its near clip intersects the ground. Look for the marker during takeoff.
+Run `docker logs --tail 60 reference-gui` to inspect startup. Wait for `Ready for takeoff!`, then look for separate Gazebo Sim and RViz windows. The live image is in RViz's **Camera image** panel at the left; its center shows body/camera TF axes and, in an ArUco perception scenario, the target pose. The downward camera can show a uniform background while the vehicle is landed because its near clip intersects the ground. Look for the marker during takeoff.
 
 ## 3. Observe, fly, measure, and stop
 

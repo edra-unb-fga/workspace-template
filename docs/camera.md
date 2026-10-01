@@ -83,7 +83,9 @@ tools/demo down
 `/perception/yolo/detections` carries `vision_msgs/Detection2DArray` with the original
 image header and bounding boxes in original image pixels. Empty detections are valid.
 Only class ID, confidence and 2D box fields are meaningful; the result's 3D pose is unused.
-The latest-frame worker uses two CPU threads, inputs of 320 or 640, and drops stale
+PyTorch uses two intra-op threads; this is not a two-core cap for the whole process.
+OpenCV preprocessing, ROS and the simulator can use additional threads. The latest-frame
+worker uses inputs of 320 or 640 and drops stale
 inputs/results rather than accumulating a queue. `/diagnostics` exposes inference time,
 simulation frame age, replacement/stale counts and wall-clock throughput. The example
 does not claim recognition accuracy on synthetic Gazebo objects. Weights are downloaded
@@ -93,9 +95,9 @@ Gazebo camera rendering may need a usable EGL/OpenGL implementation even when th
 
 ## What should be visible
 
-In the saved RViz configuration, the live feed is the small **Camera image** panel on the left; the large gray center is an unused 3D view. On the 2026-09-29 Intel desktop run with `/dev/dri` exposed, RViz subscribed to `/camera/image_raw` with matching best-effort QoS. The stock downward camera captured the project marker while PX4 reported about 1 m of altitude:
+In the saved RViz configuration, the live feed is the small **Camera image** panel on the left; the center is a 3D view for body/camera TF axes and ArUco pose markers when the perception scenario is active. On the 2026-09-29 Intel desktop run with `/dev/dri` exposed, RViz subscribed to `/camera/image_raw` with matching best-effort QoS. The stock downward camera captured the project marker while PX4 reported about 1 m of altitude:
 
-![Downward stock camera view of the EDRA marker at about 1 m altitude](images/down-camera-at-1m.png)
+![Downward stock camera view of the reference marker at about 1 m altitude](images/down-camera-at-1m.png)
 
 The same camera may show only a uniform background when the aircraft is landed. Its stock SDF uses a 0.1 m near clip, and the camera can end up closer than that to the ground. The probe checks that real frames, timestamps, and calibration arrive; it does **not** assert that a marker or other visual detail is present in every frame. Watch RViz during takeoff for a meaningful view. On the test host, the GUI initially failed to paint correctly without `/dev/dri`; the [performance guide](performance.md) records the measured difference and the optional `--dri` run mode.
 
@@ -118,3 +120,73 @@ Run-local distractor textures use unique basenames. Reusing `marker.png` across
 model directories caused a rendered texture alias in the tested Ogre2 path;
 file-level marker-ID tests alone did not catch it. Duplicate target identities are
 rejected as ambiguous instead of publishing several conflicting target poses.
+
+
+### Inspect the fiducial pose in RViz
+
+From the repository root:
+
+```bash
+tools/demo gui aruco_front_inspection
+tools/demo aruco --seconds 40 &     # listen for actual optical/body pose pairs
+aruco_probe_pid=$!
+tools/demo mission                 # explicit hover while the probe listens
+wait "$aruco_probe_pid"
+tools/demo down                     # after inspection and confirmed landing
+```
+
+The probe runs in the background while the mission command waits for completion.
+The front fixture looks toward the target while hovering. RViz's left panel shows
+the real image; the center shows TF axes and a green 0.5 m square at the estimated
+body-relative target pose. Expand **Camera and body frames** to inspect the frame
+list. The fixed frame is `base_link`, so this view describes geometry relative to
+the aircraft, not localization in a world map.
+
+![Clean-image RViz front camera and body-relative ArUco pose](images/front-rviz-aruco.png)
+
+This 2026-10-01 clean Intel GUI check also received actual airborne MarkerArray
+messages and optical/body observations, then confirmed landing. The saved
+MarkerArray configuration uses Jazzy's `Topic` property; the previous `Marker Topic`
+key left the display unsubscribed even while pose messages arrived. The view
+focus includes the body and ground target. Image/pose transport tests alone had
+not exposed this display configuration bug.
+
+
+### Warmed CPU processing observation
+
+On the same Intel desktop as the [graphics benchmark](performance.md), the clean
+optional image used a headless marker scene and the same 360p front camera for
+all three conditions. Each fresh container warmed for 30 wall seconds, then ran
+one 60-second stationary-camera sample. A separate explicit mission subsequently
+confirmed landing. This is a bounded processing qualification, not a repeated
+flight-load benchmark or recognition-accuracy test.
+
+| Condition | Detection2DArray wall Hz | Diagnostic inference median / p95 | Delivered frame-age median / p95 | Container CPU median | Docker memory median |
+|---|---:|---:|---:|---:|---:|
+| Camera, no inference | — | — | — | 317% | 954 MiB |
+| CPU input 320 | 29.3 | 21.1 / 28.9 ms | 32 / 40 ms | 954% | 1414 MiB |
+| CPU input 640 | 19.0 | 52.9 / 58.5 ms | 76 / 96 ms | 1005% | 1300 MiB |
+
+100% CPU is one logical core. The inference durations are samples from the 2 Hz
+diagnostics, not a full per-inference latency distribution. Frame age uses the
+shared simulation clock. The 640 run replaced 631 pending frames during the
+sample, confirming that the queue stays bounded; the 320 run discarded ten stale
+inputs/results. All delivered arrays were valid empty results in this scene;
+no object-recognition result is claimed. Deterministic ROS contract tests cover
+nonempty boxes in original pixels, headers, pending-frame replacement and stale
+results independently of the model.
+
+The CPU increase includes the complete container, conversion and observation
+workload. PyTorch's thread limit does not limit other native thread pools.
+Preprocessing/thread-pool tuning is a specific follow-up for the optional
+[inference-runtime experiment](https://github.com/edra-unb-fga/workspace-template/issues/34).
+Docker-reported memory excludes some cache and is a different metric from the
+benchmark harness's cgroup peak; these single runs do not establish a monotonic
+input-size/memory relationship. Auxiliary clock coverage included initial DDS
+discovery and is not used as an RTF result.
+
+[Raw observations, resource samples and provenance](benchmarks/2026-10-01-cpu-inference.json)
+record image `sha256:ccc20f028d3d6c84765c8338197e20cec4779e81736e0ddec9e9446f7a19d70e`,
+application source `9f6b32a` and the launcher revision. A later numeric-normalization
+regression is separately qualified in [verification](verification.md); these timings
+are retained for the image actually measured.

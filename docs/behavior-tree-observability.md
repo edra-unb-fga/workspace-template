@@ -16,7 +16,7 @@ timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state \
   /clock /mission/state /mission/transitions /flight/state
 ```
 
-Transition delivery is volatile: subscribe or start recording before execution to retain the full trace. The state topic is transient-local so a new observer can retrieve the latest lifecycle state. A cancelled or failed tree does not establish safe landing by itself; check the result detail and fresh landed/disarmed flight state. `tools/demo up ... --restart` saves previous container logs under `artifacts/restart-*.log` before recreating the simulation.
+The transition publisher remains advertised between executions. Delivery is volatile: subscribe or start recording and allow DDS discovery before execution to retain the full trace. Late subscribers cannot retrieve earlier transitions. A timeout that sends SIGINT normally exits with code 124 even when rosbag finalizes successfully; inspect `ros2 bag info` and the files before treating that exit as a recording failure. Recording image topics can dominate bag size, so the focused trace above records only clock and state. The state topic is transient-local so a new observer can retrieve the latest lifecycle state. A cancelled or failed tree does not establish safe landing by itself; check the result detail and fresh landed/disarmed flight state. `tools/demo up ... --restart` saves previous container logs under `artifacts/restart-*.log` before recreating the simulation.
 
 ## Graphical viewer status
 

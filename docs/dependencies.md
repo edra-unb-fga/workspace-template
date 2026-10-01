@@ -34,6 +34,15 @@ release satisfying `colcon-core`'s explicit `<80` requirement. PX4's upstream
 setup otherwise installs 84.0.0 and leaves a dependency conflict. The project
 requirements restore the compatible version before any application colcon build.
 
+The Agent is intentionally 2.4.3: PX4 v1.17’s XRCE client uses the 2.x protocol,
+and its [versioned compatibility guide](https://docs.px4.io/v1.17/en/middleware/uxrce_dds#micro-xrce-dds-agent-installation)
+identifies Agent 3.x as incompatible and lists 2.4.3 for Jazzy’s DDS libraries.
+Jazzy/Harmonic remain the requested, qualified platform baseline; switching ROS
+distribution or Gazebo major requires a coordinated compatibility experiment.
+`px4_msgs` must match the PX4 firmware definitions, so it is upgraded with PX4.
+Distro OpenCV 4 stays with native Gazebo/PX4 processes because those binaries
+were built against that ABI; the project’s Python vision path uses rebuilt OpenCV 5.
+
 ## Python vision stack qualification
 
 The reference uses OpenCV Python 5.0.0 (`opencv-python-headless==5.0.0.93`) and

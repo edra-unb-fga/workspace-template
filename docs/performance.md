@@ -6,29 +6,6 @@
 
 No CPU, RAM, or GPU quota is set in `compose.yaml` or `compose.gui.yaml`. Docker's default is [unconstrained host scheduling](https://docs.docker.com/engine/containers/resource_constraints/); a Docker CPU reading of 500% means approximately five logical CPU cores, not five times the entire machine. `--max-rtf` does not enforce a container CPU quota. The flight adapter's timeouts are wall-clock bounded; if a very slow machine cannot finish the mission within its scenario timeout, raise `mission.parameters.timeout_s` and `mission.parameters.mission_timeout_s` deliberately and retest the failsafe behavior. The supported cap starts at 0.25 because substantially slower targets have not been validated against those deadlines.
 
-## Measured on the EDRA desktop, 2026-09-29
-
-Host: Intel Core i7-13700T (24 logical CPUs), UHD Graphics 770, 14.87 GiB visible to Docker, Linux X11. Scenario: `x500_down` in `marker`, one container with Gazebo GUI, RViz, PX4 SITL, XRCE Agent, and ROS 2. The image was `reference-starter:local` built before the new cap option; the 0.5× run used the same Gazebo physics service directly. Each real-time-factor median came from approximately 15–20 seconds of `/world/marker/stats`; CPU and RAM are five or four `docker stats --no-stream` snapshots. These are representative observations from one warm run, not performance guarantees.
-
-| Runtime | Gazebo real-time factor median | Docker CPU snapshots | Docker RAM snapshots | Observation |
-| --- | ---: | ---: | ---: | --- |
-| GUI without `/dev/dri` | 0.136 | 710–789% | 1.74–1.75 GiB | Mesa DRI/`iris` errors; RViz window did not paint reliably |
-| GUI with `/dev/dri` | 1.000 | 503–561% | 1.91–1.92 GiB | Gazebo and RViz rendered; camera ROS frames arrived |
-| GUI with `/dev/dri`, 0.5× cap | 0.500 | 392–417% | 1.99 GiB | Physics service returned success; 4 ms step retained |
-
-Exposing the Intel render device was the main improvement on this host. The [graphics setup guide](graphics.md) shows how to check and expose Intel/AMD render nodes and how the unverified NVIDIA runtime differs. The RAM snapshots rose during the longer-lived container; they do not establish that the cap itself costs more memory. In a fresh GPU-backed run, the downward camera showed the project marker at about 1 m altitude. Its ROS image can be nearly uniform while landed: the stock camera's 0.1 m near clip is close to the ground. Camera transport tests verify dimensions, frames, and timestamps, but do not guarantee useful scene content at every pose. The [camera guide](camera.md) describes the visual check.
-
-## Repeat the measurements
-
-With a Compose session running, `tools/demo measure` saves `artifacts/docker-stats.txt` and `artifacts/gazebo-stats.txt`. For a longer RTF observation inside `tools/demo shell`:
-
-```bash
-timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
-# If you selected --world aruco, replace marker with aruco.
-```
-
-In a host terminal, run `docker stats --no-stream` for the container identified by `docker compose ps -q reference`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
-
 ## Repeatable benchmark protocol
 
 From the repository root, build once and close other reference simulations and heavy
@@ -142,3 +119,81 @@ no clear benefit; [their source patch](benchmarks/fast-profile-source.patch) rec
 that choice. [Archived trial reports](benchmarks/2026-10-01-intel.json) retain every
 condition’s resolved scenario and measured distributions. These measurements qualify
 the experimental configuration, not an unmounted release image or another GPU.
+
+
+## Camera delivery boundary trace
+
+A clean `ec0b4a2` image on the same Intel desktop, with Gazebo GUI and RViz open
+at 1x, reproduced the large-image delivery gap. Each resolution used a fresh
+marker-world hover, then sequential serialized and normal Python subscribers
+with SensorDataQoS. Warmup was 20/10 seconds respectively; each sample lasted
+60 wall seconds. Gazebo published approximately 30 wall FPS in both runs.
+
+| Resolution | Serialized subscriber FPS | Decoded Image subscriber FPS | Subscriber CPU, serialized / decoded |
+|---|---:|---:|---:|
+| Stock 1280×960 | 15.32 | 15.82 | 29.2% / 33.3% |
+| 360p 640×360 | 29.80 | 29.95 | 24.6% / 25.6% |
+
+CPU refers only to the diagnostic Python process; 100% is one logical core.
+Normal Image timestamps advanced, and the simulation clock advanced about 60
+seconds per sample. The stock decoded payload rate was 55.6 MiB/s versus
+19.7 MiB/s at 360p. These are received payloads, not total DDS/network traffic.
+[Complete trace reports](benchmarks/2026-10-01-camera-boundary.json) preserve
+settings, image identity, byte scope and results.
+
+The serialized subscription bypasses normal Python Image conversion through
+[rclpy's `raw` subscription option](https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/node.py).
+It did not recover the stock frames. This narrows the gap to the large-image
+bridge/DDS/reception path before normal decoded callbacks; it does not isolate
+one component or establish a universal bandwidth limit. RViz removal in the
+repeated ablation also failed to recover the stock frame rate. No QoS change or
+middleware replacement is recommended from this evidence. Lower resolution is
+the measured workaround when camera delivery matters more than image detail.
+Raw reception itself does not validate image content or calibration; retain
+`tools/demo camera` as a separate correctness gate.
+
+Reproduce from the repository root, after starting a warmed hover:
+
+```bash
+tools/demo gui benchmark --world marker --camera-resolution stock
+# For the second run, replace stock with 360p and use distinct artifact names.
+tools/demo mission > artifacts/trace-mission.log 2>&1 &
+trace_mission_pid=$!
+# Wait until the aircraft is hovering; then run these sequentially, not together.
+tools/demo camera-trace --raw --warmup 20 --seconds 60 --output /artifacts/raw.json
+tools/demo camera-trace --warmup 10 --seconds 60 --output /artifacts/decoded.json
+tools/demo mission --cancel
+wait "$trace_mission_pid"            # expected exit 1 for the cancelled mission
+# trace-mission.log must confirm landing/disarming; keep scenario, source and image ID.
+tools/demo down
+```
+
+
+## Earlier graphics-access investigation
+
+The short warm-run comparison below motivated automatic DRI access. It is
+exploratory context; use the repeated protocol and 2026-10-01 reports above for
+configuration decisions.
+
+### Short warm run, 2026-09-29
+
+Host: Intel Core i7-13700T (24 logical CPUs), UHD Graphics 770, 14.87 GiB visible to Docker, Linux X11. Scenario: `x500_down` in `marker`, one container with Gazebo GUI, RViz, PX4 SITL, XRCE Agent, and ROS 2. The image was `reference-starter:local` built before the new cap option; the 0.5× run used the same Gazebo physics service directly. Each real-time-factor median came from approximately 15–20 seconds of `/world/marker/stats`; CPU and RAM are five or four `docker stats --no-stream` snapshots. These are representative observations from one warm run, not performance guarantees.
+
+| Runtime | Gazebo real-time factor median | Docker CPU snapshots | Docker RAM snapshots | Observation |
+| --- | ---: | ---: | ---: | --- |
+| GUI without `/dev/dri` | 0.136 | 710–789% | 1.74–1.75 GiB | Mesa DRI/`iris` errors; RViz window did not paint reliably |
+| GUI with `/dev/dri` | 1.000 | 503–561% | 1.91–1.92 GiB | Gazebo and RViz rendered; camera ROS frames arrived |
+| GUI with `/dev/dri`, 0.5× cap | 0.500 | 392–417% | 1.99 GiB | Physics service returned success; 4 ms step retained |
+
+Exposing the Intel render device was the main improvement on this host. The [graphics setup guide](graphics.md) shows how to check and expose Intel/AMD render nodes and how the unverified NVIDIA runtime differs. The RAM snapshots rose during the longer-lived container; they do not establish that the cap itself costs more memory. In a fresh GPU-backed run, the downward camera showed the project marker at about 1 m altitude. Its ROS image can be nearly uniform while landed: the stock camera's 0.1 m near clip is close to the ground. Camera transport tests verify dimensions, frames, and timestamps, but do not guarantee useful scene content at every pose. The [camera guide](camera.md) describes the visual check.
+
+### Quick running-session inspection
+
+With a Compose session running, `tools/demo measure` saves `artifacts/docker-stats.txt` and `artifacts/gazebo-stats.txt`. For a longer RTF observation inside `tools/demo shell`:
+
+```bash
+timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
+# If you selected --world aruco, replace marker with aruco.
+```
+
+In a host terminal, run `docker stats --no-stream` for the container identified by `docker compose ps -q reference`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
