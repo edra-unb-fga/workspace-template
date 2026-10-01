@@ -7,11 +7,20 @@ on:
 jobs:
   desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build pinned PX4 desktop image
-        run: docker build -f docker/Dockerfile -t reference-starter:ci .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: reference-starter:ci
+          load: true
+          cache-from: type=gha,scope=desktop
+          cache-to: type=gha,scope=desktop,mode=max
       - name: Unit tests
         run: docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
       - name: Default flight and camera
@@ -22,12 +31,27 @@ jobs:
           docker compose up -d --no-build
           docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
           bash tools/measure.sh
+          docker image inspect reference-starter:ci --format '{{.Id}}' > artifacts/image-id.txt
+      - name: Selectable missions and calibrated fiducial observations
+        run: |
+          tools/demo down
+          for scenario in downstream_example mission_route mission_multi_flight; do
+            tools/demo up "$scenario"
+            tools/demo verify > "artifacts/$scenario.log" 2>&1
+            tools/demo down
+          done
+          tools/demo up aruco_inspection --camera-resolution 360p
+          tools/demo evaluate-aruco --seconds 60 --output /artifacts/aruco-evaluation.json > artifacts/aruco-evaluation.log 2>&1 &
+          evaluation_pid=$!
+          tools/demo mission
+          wait "$evaluation_pid"
+          tools/demo down
       - name: Logs and cleanup
         if: always()
         run: |
           docker compose logs --no-color > artifacts/container.log || true
           docker compose down || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: desktop-logs
@@ -36,5 +60,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - run: docker build -f docker/Dockerfile.arm64 -t reference-companion:ci .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.arm64
+          tags: reference-companion:ci
+          load: true
+          cache-from: type=gha,scope=arm64
+          cache-to: type=gha,scope=arm64,mode=max

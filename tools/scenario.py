@@ -173,7 +173,11 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
         raise ValueError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
-    profile = profile or data.get('graphics', {}).get('profile', 'normal')
+    explicit_profile = profile is not None
+    scenario_graphics = data.get('graphics', {})
+    if not isinstance(scenario_graphics, dict) or set(scenario_graphics)-{'profile','camera_resolution','shadows','gui_size','rviz'}:
+        raise ValueError('invalid graphics fields')
+    profile = profile or scenario_graphics.get('profile', 'normal')
     identifier(profile, 'graphics profile')
     profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
     settings = yaml.safe_load(profile_path.read_text())
@@ -182,7 +186,7 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     graphics.update(data.get('graphics', {}))
     # An explicitly chosen profile replaces the scenario's graphics settings.
-    if profile != data.get('graphics', {}).get('profile', 'normal'):
+    if explicit_profile:
         graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     for key, value in [('camera_resolution', camera_resolution), ('shadows', shadows),
                        ('gui_size', gui_size), ('rviz', rviz)]:
