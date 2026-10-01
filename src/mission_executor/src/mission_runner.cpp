@@ -37,7 +37,7 @@ public:
     mission_=node->declare_parameter<std::string>("mission","Waypoint");
     deadline_s_=node->declare_parameter<double>("mission_timeout_s",300.0);
     recovery_s_=node->declare_parameter<double>("recovery_timeout_s",65.0);
-    for(const auto& [key,value]:std::vector<std::pair<std::string,double>>{{"takeoff_m",2},{"x",2},{"y",0},{"z",2},{"route_x",0},{"route_y",2},{"tolerance_m",.35},{"hold_s",2},{"timeout_s",90}})
+    for(const auto& [key,value]:std::vector<std::pair<std::string,double>>{{"takeoff_m",2},{"x",2},{"y",0},{"z",2},{"route_x",0},{"route_y",2},{"route_z",2},{"tolerance_m",.35},{"hold_s",2},{"timeout_s",90}})
       values_.emplace_back(key,node->declare_parameter<double>(key,value));
     sub_=node->create_subscription<FlightState>("/flight/state",10,[this](FlightState::SharedPtr msg){
       std::lock_guard<std::mutex> lock(mutex_); state_=*msg; state_at_=std::chrono::steady_clock::now(); cv_.notify_all();

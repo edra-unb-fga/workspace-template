@@ -14,6 +14,7 @@ COPY src/flight_interfaces /opt/reference/src/flight_interfaces
 COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
 COPY src/mission_executor /opt/reference/src/mission_executor
 COPY src/reference_missions /opt/reference/src/reference_missions
+COPY src/downstream_example /opt/reference/src/downstream_example
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
 COPY docker/requirements.txt docker/vision-requirements.txt /tmp/reference-build/

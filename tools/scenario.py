@@ -46,6 +46,13 @@ def mission_resource(package, name):
     definition = yaml.safe_load(path.read_text())
     if not isinstance(definition, dict) or not isinstance(definition.get('tree'), str) or not isinstance(definition.get('parameters'), dict):
         raise ValueError('invalid mission resource')
+    identifier(definition['tree'], 'tree ID')
+    plugins = definition.setdefault('plugins', [])
+    if not isinstance(plugins, list):
+        raise ValueError('mission plugins must be package-local directories')
+    for plugin in plugins:
+        if not isinstance(plugin, str) or plugin.split('/') != [package, 'plugins']:
+            raise ValueError('mission plugins must be package-local directories')
     return definition
 
 
@@ -101,7 +108,8 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
             raise ValueError('invalid mission altitude')
     if params['timeout_s'] <= params['hold_s']:
         raise ValueError('invalid mission timeout')
-    data['mission'] = {'name': name, 'package': package, 'tree': definition['tree'], 'parameters': params}
+    data['mission'] = {'name': name, 'package': package, 'tree': definition['tree'], 'parameters': params,
+                       'plugins': definition['plugins']}
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     identifier(data['launch']['package'], 'launch package')
     launch_file = data['launch'].get('file', '')

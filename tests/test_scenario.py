@@ -50,3 +50,9 @@ def test_mission_selection_and_resource_validation():
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
     with pytest.raises(ValueError):
         scenario.load_scenario('x500_down', mission='../bad')
+
+
+def test_downstream_resources_register_package_local_plugin():
+    data = scenario.load_scenario('downstream_example')
+    assert data['mission']['tree'] == 'ExampleInspection'
+    assert data['mission']['plugins'] == ['downstream_example/plugins']
