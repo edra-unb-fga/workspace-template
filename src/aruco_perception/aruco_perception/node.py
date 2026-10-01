@@ -35,6 +35,7 @@ class ArucoNode(Node):
         self.detector=cv2.aruco.ArucoDetector(dictionary)
         self.bridge=CvBridge();self.lock=threading.Condition();self.latest=None;self.infos=deque(maxlen=16)
         self.stopped=False;self.last_wall=time.monotonic();self.last_stamp=0;self.state='waiting';self.count=0;self.last_error=float('inf')
+        self.visible_ids=[]
         self.tf=Buffer();self.listener=TransformListener(self.tf,self)
         self.optical=self.create_publisher(Detection3DArray,'/perception/aruco/optical',10)
         self.body=self.create_publisher(Detection3DArray,'/perception/aruco/body',10)
@@ -57,7 +58,7 @@ class ArucoNode(Node):
         age=(self.get_clock().now().nanoseconds-self.last_stamp)/1e9 if self.last_stamp else float('inf')
         state='stale' if age>self.max_age or time.monotonic()-self.last_wall>5 else self.state
         status=DiagnosticStatus(name='aruco_observer',hardware_id='camera',level=DiagnosticStatus.OK if state=='observed' else DiagnosticStatus.WARN,message=state,
-                                values=[KeyValue(key='frame_age_s',value=str(age)),KeyValue(key='observations',value=str(self.count)),KeyValue(key='reprojection_error_px',value=str(self.last_error))])
+                                values=[KeyValue(key='frame_age_s',value=str(age)),KeyValue(key='observations',value=str(self.count)),KeyValue(key='reprojection_error_px',value=str(self.last_error)),KeyValue(key='visible_marker_ids',value=','.join(map(str,self.visible_ids)))])
         out=DiagnosticArray();out.header.stamp=self.get_clock().now().to_msg();out.status=[status];self.diagnostics.publish(out)
         if state!='observed':
             clear=Marker();clear.action=Marker.DELETEALL
@@ -87,10 +88,15 @@ class ArucoNode(Node):
         k=np.asarray(info.k,dtype=np.float64).reshape(3,3);d=np.asarray(info.d,dtype=np.float64)
         frame=self.bridge.imgmsg_to_cv2(image,desired_encoding='mono8')
         corners,ids,_=self.detector.detectMarkers(frame)
+        self.visible_ids=sorted(map(int,ids.flatten())) if ids is not None else []
         optical=Detection3DArray();optical.header=image.header
         body=Detection3DArray();body.header=copy.deepcopy(image.header);body.header.frame_id=self.body_frame
         markers=MarkerArray();clear=Marker();clear.action=Marker.DELETEALL;markers.markers.append(clear)
         self.state='missing'
+        if ids is not None and np.count_nonzero(ids == self.target) > 1:
+            self.state='ambiguous_identity'
+            self.optical.publish(optical);self.body.publish(body);self.markers.publish(markers)
+            return
         for square,identifier in zip(corners,ids.flatten() if ids is not None else []):
             if int(identifier)!=self.target:continue
             candidates=pose_candidates(square,self.size,k,d)

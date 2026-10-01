@@ -17,17 +17,21 @@ def main():
     parser.add_argument('--seconds', type=float, default=40)
     parser.add_argument('--output', default='/artifacts/aruco-observations.json')
     args = parser.parse_args()
+    scenario = json.loads(Path('/run/reference/scenario.json').read_text())
+    if scenario['perception']['kind'] != 'aruco':
+        raise SystemExit('select a scenario with perception.kind: aruco')
+    target_id = str(scenario['perception'].get('target_id', 7))
     rclpy.init()
     node = rclpy.create_node('aruco_probe')
     samples = {'optical': deque(maxlen=2000), 'body': deque(maxlen=2000)}
-    errors, states = [], set()
+    errors, states, visible_ids = [], set(), set()
 
     def observe(kind, msg):
         expected = 'camera_optical_frame' if kind == 'optical' else 'base_link'
         if msg.header.frame_id != expected:
             errors.append(f'{kind}: unexpected frame {msg.header.frame_id}')
         for detection in msg.detections:
-            if detection.id != '7' or not detection.results:
+            if detection.id != target_id or not detection.results:
                 errors.append('unexpected ID or missing pose')
                 continue
             pose = detection.results[0].pose.pose
@@ -44,6 +48,9 @@ def main():
         for status in msg.status:
             if status.name == 'aruco_observer':
                 states.add(status.message)
+                for value in status.values:
+                    if value.key == 'visible_marker_ids':
+                        visible_ids.update(int(item) for item in value.value.split(',') if item)
 
     node.create_subscription(Detection3DArray, '/perception/aruco/optical', lambda msg: observe('optical', msg), 10)
     node.create_subscription(Detection3DArray, '/perception/aruco/body', lambda msg: observe('body', msg), 10)
@@ -53,7 +60,7 @@ def main():
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=.1)
         matched = len({s['stamp_ns'] for s in samples['optical']} & {s['stamp_ns'] for s in samples['body']})
-        report = {'matched_observations': matched, 'states': sorted(states), 'errors': errors,
+        report = {'matched_observations': matched, 'states': sorted(states), 'visible_marker_ids': sorted(visible_ids), 'errors': errors,
                   'samples': {key: list(value) for key, value in samples.items()}}
         Path(args.output).write_text(json.dumps(report, indent=2))
         print(f'ArUco paired poses={matched}, states={sorted(states)}, errors={errors}', flush=True)

@@ -71,6 +71,26 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         element=reference_include.find('pose')
         if element is None:element=ET.SubElement(reference_include,'pose')
         element.text=' '.join(map(str,pose))
+    for index, distractor in enumerate(data.get('distractors', [])):
+        model_name = f'reference_distractor_{index}'
+        target = models/model_name
+        shutil.copytree(share/'models/reference_marker', target, dirs_exist_ok=True)
+        model_tree = ET.parse(target/'model.sdf')
+        model_tree.getroot().find('model').set('name', model_name)
+        model_tree.getroot().find('.//plane/size').text = f"{distractor['size_m']*1.25} {distractor['size_m']*1.25}"
+        # Ogre texture resources can alias identical basenames across model paths.
+        texture_name = f'{model_name}.png'
+        for uri in model_tree.getroot().iter('albedo_map'):
+            uri.text = f'model://{model_name}/materials/textures/{texture_name}'
+        model_tree.write(target/'model.sdf')
+        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,distractor['dictionary']))
+        paper = np.full((1000,1000),255,dtype=np.uint8)
+        paper[100:900,100:900] = cv2.aruco.generateImageMarker(dictionary,distractor['id'],800)
+        cv2.imwrite(str(target/'materials/textures'/texture_name),paper)
+        include = ET.SubElement(world,'include')
+        ET.SubElement(include,'uri').text = f'model://{model_name}'
+        ET.SubElement(include,'name').text = model_name
+        ET.SubElement(include,'pose').text = ' '.join(map(str,[spawn[i]+distractor['offset_enu_m'][i] for i in range(3)]+[0,0,distractor.get('yaw_rad',0.)]))
     resolution=graphics.get('camera_resolution','stock')
     if resolution!='stock':
         width,height={'720p':(1280,720),'360p':(640,360)}[resolution]

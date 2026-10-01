@@ -18,6 +18,12 @@ perception:
   marker_size_m: 0.5
 evaluation:
   ground_truth: true
+distractors:
+  - id: 8
+    dictionary: DICT_4X4_50
+    size_m: 0.3
+    offset_enu_m: [0.7, 0.0, 0.001]
+    yaw_rad: 0.3
 marker:
   offset_enu_m:
   - 0
