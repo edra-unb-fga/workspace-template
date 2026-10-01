@@ -67,6 +67,10 @@ case "$action" in
     elif [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
       echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
     fi
+    if [[ -n "$(docker ps -q --filter label=com.docker.compose.service=reference)" ]]; then
+      echo 'Another reference simulator is running. Stop it from its checkout before startup; the baseline uses shared PX4/Gazebo ports.' >&2
+      exit 2
+    fi
     "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     python3 - "$REFERENCE_IMAGE" "${overlays[@]}" <<'PY'
@@ -96,6 +100,7 @@ PY
   test) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 -m pytest -q "$root/tests" "$@";;
   verify|failsafe) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/$action.py" "$@";;
   measure) bash tools/measure.sh "$@";;
+  benchmark) python3 tools/benchmark.py "$@";;
   shell) "${compose[@]}" exec reference bash /opt/reference/tools/inside.sh bash;;
   logs) "${compose[@]}" logs -f reference;;
   down) "${compose[@]}" down;;
@@ -106,6 +111,9 @@ Usage (from repository root):
   tools/demo dev-build [colcon options]       Incremental source-mounted build
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
                   [--dev] [--restart] [--dri|--nvidia|--software]
+                  [--profile normal|fast] [--camera-resolution stock|720p|360p]
+                  [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
+  tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo {camera|aruco|evaluate-aruco|yolo|test|verify|failsafe|measure|shell|logs|down}
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.

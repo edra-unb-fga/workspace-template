@@ -66,7 +66,7 @@ gz_args=(--render-engine ogre2 -r -s)
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then gz_args+=(--headless-rendering); fi
 gz sim "${gz_args[@]}" "$world_file" & pids+=("$!")
 if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
-  gz sim -g & pids+=("$!")
+  gz sim -g --gui-config /tmp/reference-assets/gui.config & pids+=("$!")
 fi
 MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
 # A fresh writable PX4 state also works for the unprivileged development UID.
@@ -111,7 +111,7 @@ if [[ "${settings[2]}" != none ]]; then
   fi
   python3 "$root/tools/bridge.py" "${bridge_args[@]}" & pids+=("$!")
 fi
-if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["graphics"]["rviz"])')" == True ]]; then
   rviz2 -d "$root/src/reference_bringup/config/camera.rviz" --ros-args -p use_sim_time:=true & pids+=("$!")
 fi
 while true; do

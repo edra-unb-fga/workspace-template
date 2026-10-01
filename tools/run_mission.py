@@ -3,6 +3,7 @@
 import argparse
 import json
 import time
+import sys
 from pathlib import Path
 import rclpy
 from rclpy.action import ActionClient
@@ -66,4 +67,10 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (RuntimeError, TimeoutError) as error:
+        print(str(error), file=sys.stderr)
+        raise SystemExit(1)
+    except KeyboardInterrupt:
+        raise SystemExit(130)

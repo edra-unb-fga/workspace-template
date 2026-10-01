@@ -4,7 +4,7 @@
       <BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
       <Takeoff action_name="/flight/takeoff" execution_id="{execution_id}" altitude_m="{takeoff_m}" timeout_s="{timeout_s}"/>
       <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="{x}" y="{y}" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
-      <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="{route_x}" y="{route_y}" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
+      <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="{route_x}" y="{route_y}" z="{route_z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
       <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="0" y="0" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
       <Land action_name="/flight/land" execution_id="{execution_id}" timeout_s="{timeout_s}"/>
     </Sequence>

@@ -1,0 +1,6 @@
+schema: 1
+name: normal
+camera_resolution: stock
+shadows: true
+gui_size: [1280, 720]
+rviz: true

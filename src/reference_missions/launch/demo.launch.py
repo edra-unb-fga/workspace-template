@@ -13,11 +13,11 @@ def generate_launch_description():
     mission = scenario['mission']
     params = mission['parameters']
     x, y, z = params['waypoint_enu_m']
-    rx, ry, _ = params['route_waypoint_enu_m']
+    rx, ry, rz = params['route_waypoint_enu_m']
     executor = {'use_sim_time': True, 'action_name': '/mission/execute', 'tick_frequency': 20,
-                'plugins': ['mission_executor/plugins'], 'behavior_trees': [mission['package'] + '/trees'],
+                'plugins': ['mission_executor/plugins'] + mission.get('plugins', []), 'behavior_trees': [mission['package'] + '/trees'],
                 'mission': mission['tree'], 'x': float(x), 'y': float(y), 'z': float(z),
-                'route_x': float(rx), 'route_y': float(ry)}
+                'route_x': float(rx), 'route_y': float(ry), 'route_z': float(rz)}
     for key in ('takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s', 'mission_timeout_s'):
         executor[key] = float(params[key])
     nodes = [

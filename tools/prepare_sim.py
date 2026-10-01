@@ -2,6 +2,7 @@
 """Generate run-local scene/camera variants; stock physics is never modified."""
 import json
 import math
+import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
@@ -19,7 +20,27 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     if not source.is_file():source=upstream/'worlds'/f'{name}.sdf'
     tree=ET.parse(source);world=tree.getroot().find('world')
     world.set('name',name)
+    if name == 'benchmark_yard':
+        target=models/'benchmark_mower'
+        shutil.copytree(upstream/'models/lawnmower', target, dirs_exist_ok=True)
+        mower=ET.parse(target/'model.sdf');model=mower.getroot().find('model')
+        model.set('name','benchmark_mower')
+        static=model.find('static')
+        if static is None:static=ET.SubElement(model,'static')
+        static.text='true'
+        # Parked scenery retains visuals/collisions; no drive plugins or sensors.
+        for parent in model.iter():
+            for child in list(parent):
+                if child.tag in ('plugin','sensor'):parent.remove(child)
+                if child.tag=='uri' and child.text:child.text=child.text.replace('model://lawnmower/','model://benchmark_mower/')
+        mower.write(target/'model.sdf')
     graphics=data.get('graphics',{})
+    gui=Path('/usr/share/gz/gz-sim8/gui/gui.config').read_text()
+    width,height=graphics.get('gui_size',[1280,720])
+    gui=re.sub(r'<width>\d+</width>',f'<width>{width}</width>',gui,count=1)
+    gui=re.sub(r'<height>\d+</height>',f'<height>{height}</height>',gui,count=1)
+    gui=gui.replace('show_again="true"','show_again="false"')
+    (output/'gui.config').write_text(gui)
     shadows=graphics.get('shadows',True)
     scene=world.find('scene')
     if scene is not None:
