@@ -1,19 +1,31 @@
 name: Bug
-description: A reproducible problem in the reference demonstration
+description: Report reproducible behavior in the reference workspace
+labels: [bug]
 body:
-  - type: input
-    id: scenario
+  - type: textarea
+    id: observed
     attributes:
-      label: Scenario and image digest
+      label: Observed and expected behavior
     validations:
       required: true
   - type: textarea
-    id: steps
+    id: reproduction
     attributes:
-      label: Reproduction steps and expected behavior
+      label: Reproduction
+      description: Give commands from the repository root, scenario, and runtime flags.
     validations:
       required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment and image
+      description: Host OS, GPU/driver if relevant, and image digest or commit.
   - type: textarea
     id: evidence
     attributes:
-      label: PX4, Gazebo, bridge, and ROS evidence
+      label: Evidence
+      description: Relevant PX4, Gazebo, bridge, ROS, and test output. Remove secrets and personal data.
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and workaround
