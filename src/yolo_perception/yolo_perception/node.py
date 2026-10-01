@@ -96,7 +96,7 @@ class YoloNode(Node):
             detection.header = image.header
             detection.bbox.center.position.x = (x1+x2)/2
             detection.bbox.center.position.y = (y1+y2)/2
-            detection.bbox.size_x, detection.bbox.size_y = x2-x1, y2-y1
+            detection.bbox.size_x, detection.bbox.size_y = float(x2-x1), float(y2-y1)
             hypothesis = ObjectHypothesisWithPose()
             hypothesis.hypothesis.class_id = str(int(class_id))
             hypothesis.hypothesis.score = float(confidence)
