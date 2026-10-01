@@ -1,7 +1,7 @@
 schema: 1
 name: x500
 vehicle: gz_x500
-world: edra_marker
+world: marker
 camera:
   kind: none
 mission:

@@ -38,23 +38,23 @@ if [[ "$action" == up ]]; then
   if ((use_nvidia)); then compose+=(-f compose.nvidia.yaml); fi
 fi
 case "$action" in
-  build) "${compose[@]}" build edra ;;
+  build) "${compose[@]}" build reference ;;
   up)
     mkdir -p .runtime artifacts
-    "${compose[@]}" run --rm --no-deps --entrypoint python3 edra /opt/edra/tools/scenario.py "$@" > .runtime/scenario.json
-    "${compose[@]}" up -d edra ;;
-  mission) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/run_mission.py ;;
+    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference /opt/reference/tools/scenario.py "$@" > .runtime/scenario.json
+    "${compose[@]}" up -d reference ;;
+  mission) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/run_mission.py ;;
   camera)
     kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
     if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
     extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
-    "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh ros2 run edra_camera camera_probe "${extra[@]}" ;;
-  test) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 -m pytest -q /opt/edra/tests ;;
-  verify) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py ;;
-  failsafe) "${compose[@]}" exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/failsafe.py ;;
+    "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe "${extra[@]}" ;;
+  test) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests ;;
+  verify) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py ;;
+  failsafe) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py ;;
   measure) bash tools/measure.sh ;;
-  shell) "${compose[@]}" exec edra bash /opt/edra/tools/inside.sh bash ;;
-  logs) "${compose[@]}" logs -f edra ;;
+  shell) "${compose[@]}" exec reference bash /opt/reference/tools/inside.sh bash ;;
+  logs) "${compose[@]}" logs -f reference ;;
   down) "${compose[@]}" down ;;
   *) echo 'Usage: tools/demo {build|up|gui} [scenario] [--vehicle ...] [--world ...] [--max-rtf 0.25..1] [--dri|--nvidia]; tools/demo {mission|camera|test|verify|failsafe|measure|shell|logs|down}';;
 esac

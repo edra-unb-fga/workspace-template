@@ -13,14 +13,14 @@ jobs:
         scenario: [x500, x500_front, x500_down, x500_depth]
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f docker/Dockerfile -t edra-reference:matrix .
+      - run: docker build -f docker/Dockerfile -t reference-starter:matrix .
       - name: Select and verify scenario
         run: |
-          docker tag edra-reference:matrix edra-reference:local
+          docker tag reference-starter:matrix reference-starter:local
           mkdir -p .runtime artifacts
-          docker run --rm --entrypoint python3 edra-reference:matrix /opt/edra/tools/scenario.py '${{ matrix.scenario }}' > .runtime/scenario.json
+          docker run --rm --entrypoint python3 reference-starter:matrix /opt/reference/tools/scenario.py '${{ matrix.scenario }}' > .runtime/scenario.json
           docker compose up -d --no-build
-          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py
+          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
           bash tools/measure.sh
       - name: Capture logs
         if: always()
@@ -37,13 +37,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f docker/Dockerfile -t edra-reference:matrix .
+      - run: docker build -f docker/Dockerfile -t reference-starter:matrix .
       - run: |
-          docker tag edra-reference:matrix edra-reference:local
+          docker tag reference-starter:matrix reference-starter:local
           mkdir -p .runtime artifacts
-          docker run --rm --entrypoint python3 edra-reference:matrix /opt/edra/tools/scenario.py x500 > .runtime/scenario.json
+          docker run --rm --entrypoint python3 reference-starter:matrix /opt/reference/tools/scenario.py x500 > .runtime/scenario.json
           docker compose up -d --no-build
-          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/failsafe.py
+          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py
       - name: Capture logs
         if: always()
         run: |

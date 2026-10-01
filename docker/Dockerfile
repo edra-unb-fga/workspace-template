@@ -16,14 +16,14 @@ RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrc
       -DUAGENT_USE_SYSTEM_FASTDDS=ON -DUAGENT_USE_SYSTEM_FASTCDR=ON \
       -DUAGENT_LOGGER_PROFILE=OFF -DUAGENT_P2P_PROFILE=OFF && \
     cmake --build build -j2 && cmake --install build
-RUN mkdir -p /opt/edra/src && git clone https://github.com/PX4/px4_msgs.git /opt/edra/src/px4_msgs && \
-    cd /opt/edra/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
-RUN source /opt/ros/jazzy/setup.bash && cd /opt/edra && \
+RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
+    cd /opt/reference/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
+RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
-COPY . /opt/edra/
-RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/edra/docker/requirements.txt && \
-    source /opt/ros/jazzy/setup.bash && source /opt/edra/install/setup.bash && cd /opt/edra && \
+COPY . /opt/reference/
+RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
+    source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && cd /opt/reference && \
     colcon build --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
-    chmod +x /opt/edra/docker/entrypoint.sh
-WORKDIR /opt/edra
-ENTRYPOINT ["/opt/edra/docker/entrypoint.sh"]
+    chmod +x /opt/reference/docker/entrypoint.sh
+WORKDIR /opt/reference
+ENTRYPOINT ["/opt/reference/docker/entrypoint.sh"]

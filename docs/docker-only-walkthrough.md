@@ -1,15 +1,15 @@
 # One mission with Docker, without Compose
 
-The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for a Linux x86-64 X11 host with Docker Engine but no Compose plugin. It was tested on the EDRA desktop before Compose was installed there. All commands run from the repository root, the directory containing `docker/Dockerfile`. The long source build is needed only if `edra-reference:local` is absent or source files have changed; see [building and development](building.md).
+The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for a Linux x86-64 X11 host with Docker Engine but no Compose plugin. It was tested on the EDRA desktop before Compose was installed there. All commands run from the repository root, the directory containing `docker/Dockerfile`. The long source build is needed only if `reference-starter:local` is absent or source files have changed; see [building and development](building.md).
 
 ## 1. Build and select the scenario
 
 ```bash
-docker image inspect edra-reference:local >/dev/null 2>&1 || \
-  docker build -f docker/Dockerfile -t edra-reference:local .
+docker image inspect reference-starter:local >/dev/null 2>&1 || \
+  docker build -f docker/Dockerfile -t reference-starter:local .
 mkdir -p .runtime artifacts
-docker run --rm --entrypoint python3 edra-reference:local \
-  /opt/edra/tools/scenario.py x500_down --max-rtf 0.5 > .runtime/scenario.json
+docker run --rm --entrypoint python3 reference-starter:local \
+  /opt/reference/tools/scenario.py x500_down --max-rtf 0.5 > .runtime/scenario.json
 # Front camera? Replace x500_down with x500_front in the scenario command.
 # Depth camera? Replace x500_down with x500_depth.
 # Base vehicle without a camera? Replace x500_down with x500.
@@ -28,12 +28,12 @@ chmod 600 .runtime/xauth
 xauth nlist "$DISPLAY" | sed 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
 docker run -d --name edra-gui --init --ipc=host \
   --device /dev/dri:/dev/dri \
-  -e EDRA_HEADLESS=0 -e DISPLAY="$DISPLAY" \
-  -e XAUTHORITY=/run/edra/xauth -e QT_X11_NO_MITSHM=1 -e ROS_DOMAIN_ID=0 \
-  -v "$PWD/.runtime:/run/edra:ro" -v "$PWD/artifacts:/artifacts" \
+  -e REFERENCE_HEADLESS=0 -e DISPLAY="$DISPLAY" \
+  -e XAUTHORITY=/run/reference/xauth -e QT_X11_NO_MITSHM=1 -e ROS_DOMAIN_ID=0 \
+  -v "$PWD/.runtime:/run/reference:ro" -v "$PWD/artifacts:/artifacts" \
   -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  -v "$PWD/.runtime/xauth:/run/edra/xauth:ro" \
-  edra-reference:local
+  -v "$PWD/.runtime/xauth:/run/reference/xauth:ro" \
+  reference-starter:local
 ```
 
 For an NVIDIA host with its driver and [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured, replace the `--device /dev/dri:/dev/dri` line with `--gpus all` and add `-e NVIDIA_DRIVER_CAPABILITIES=graphics,display,utility -e __GLX_VENDOR_LIBRARY_NAME=nvidia`. On a hybrid laptop where the iGPU drives X11, also add `-e __NV_PRIME_RENDER_OFFLOAD=1`. This NVIDIA route uses the same image but is not yet hardware-validated; the [Compose `--nvidia` profile](graphics.md#check-an-nvidia-host) is the documented main path.
@@ -45,12 +45,12 @@ Run `docker logs --tail 60 edra-gui` to inspect startup. Wait for `Ready for tak
 Use another terminal at the repository root:
 
 ```bash
-docker exec edra-gui bash /opt/edra/tools/inside.sh ros2 run edra_camera camera_probe --seconds 10
-docker exec edra-gui bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/run_mission.py
+docker exec reference-gui bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe --seconds 10
+docker exec reference-gui bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/run_mission.py
 docker stats --no-stream edra-gui
-docker exec edra-gui bash -lc 'timeout 4 gz topic -e -t /world/edra_marker/stats' | grep real_time_factor
+docker exec reference-gui bash -lc 'timeout 4 gz topic -e -t /world/marker/stats' | grep real_time_factor
 docker stop edra-gui
 docker rm edra-gui
 ```
 
-If you selected another world, replace `edra_marker` in the stats topic with that world's name. The camera probe checks message contents and timestamps, while `mission status: SUCCESS` confirms the explicit waypoint flight and landing. `docker logs -f edra-gui` follows logs live; Ctrl-C leaves the container running. A repeated run requires the earlier `edra-gui` container to be removed first. More inspection and rosbag commands are in the [regular walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run).
+If you selected another world, replace `marker` in the stats topic with that world's name. The camera probe checks message contents and timestamps, while `mission status: SUCCESS` confirms the explicit waypoint flight and landing. `docker logs -f reference-gui` follows logs live; Ctrl-C leaves the container running. A repeated run requires the earlier `edra-gui` container to be removed first. More inspection and rosbag commands are in the [regular walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run).

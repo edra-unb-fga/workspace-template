@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-data = json.loads(Path('/run/edra/scenario.json').read_text())
+data = json.loads(Path('/run/reference/scenario.json').read_text())
 topics = ''
 deadline = time.monotonic() + 180
 model = data['vehicle'].removeprefix('gz_')
@@ -52,11 +52,11 @@ else:
     raise SystemExit('flight actions or expected camera bridge topics unavailable')
 print('flight actions and expected camera topics ready', flush=True)
 if camera['kind'] != 'none':
-    args = ['ros2', 'run', 'edra_camera', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
+    args = ['ros2', 'run', 'camera_tools', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
     if camera['kind'] == 'depth':
         args.append('--depth')
     probe = subprocess.Popen(args)
-mission = subprocess.run([sys.executable, '/opt/edra/tools/run_mission.py'], timeout=300, check=False)
+mission = subprocess.run([sys.executable, '/opt/reference/tools/run_mission.py'], timeout=300, check=False)
 if probe is not None:
     camera_code = probe.wait(timeout=40)
 else:

@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 
 VEHICLES = {"gz_x500", "gz_x500_mono_cam", "gz_x500_mono_cam_down", "gz_x500_depth"}
-WORLDS = {"edra_marker", "default", "aruco"}
+WORLDS = {"marker", "default", "aruco"}
 CAMERAS = {
     "gz_x500": "none",
     "gz_x500_mono_cam": "mono",

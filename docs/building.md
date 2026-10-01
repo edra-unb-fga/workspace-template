@@ -4,11 +4,11 @@ The desktop image is built from the pinned ROS base, PX4 source, PX4 Gazebo asse
 
 ```bash
 tools/demo build
-# With Buildx installed, show BuildKit progress: docker compose --progress plain build edra
-# Without Compose: docker build -f docker/Dockerfile -t edra-reference:local .
+# With Buildx installed, show BuildKit progress: docker compose --progress plain build reference
+# Without Compose: docker build -f docker/Dockerfile -t reference-starter:local .
 ```
 
-The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) is the progressive build mechanism currently supported: the expensive pinned PX4, Agent, and `px4_msgs` stages precede `COPY . /opt/edra/`. Editing project source invalidates the final copy and colcon layer, while unchanged earlier layers remain cached. `.dockerignore` excludes documentation and Compose files from the image build context, so editing those alone does not rebuild colcon. This is a cached **image rebuild**, not a live bind-mounted colcon workspace or a separate image for each ROS package. The local test host has Compose but lacks Buildx: `tools/demo build` warns and successfully falls back to Docker's classic builder, reusing its cached PX4 layers. Other hosts may use BuildKit with `--progress plain`. [Docker's build documentation](https://docs.docker.com/reference/cli/docker/compose/build/) explains Compose rebuild options.
+The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) is the progressive build mechanism currently supported: the expensive pinned PX4, Agent, and `px4_msgs` stages precede `COPY . /opt/reference/`. Editing project source invalidates the final copy and colcon layer, while unchanged earlier layers remain cached. `.dockerignore` excludes documentation and Compose files from the image build context, so editing those alone does not rebuild colcon. This is a cached **image rebuild**, not a live bind-mounted colcon workspace or a separate image for each ROS package. The local test host has Compose but lacks Buildx: `tools/demo build` warns and successfully falls back to Docker's classic builder, reusing its cached PX4 layers. Other hosts may use BuildKit with `--progress plain`. [Docker's build documentation](https://docs.docker.com/reference/cli/docker/compose/build/) explains Compose rebuild options.
 
 For the current development loop:
 

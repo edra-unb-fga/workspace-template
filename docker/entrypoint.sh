@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -eo pipefail
 source /opt/ros/jazzy/setup.bash
-source /opt/edra/install/setup.bash
+source /opt/reference/install/setup.bash
 set -u
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
-scenario_file=/run/edra/scenario.json
+scenario_file=/run/reference/scenario.json
 test -r "$scenario_file"
 readarray -t settings < <(python3 - "$scenario_file" <<'PY'
 import json,sys
@@ -28,10 +28,10 @@ case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
 esac
-export GZ_SIM_RESOURCE_PATH="/opt/edra/src/edra_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
-ln -sf /opt/edra/src/edra_sim/gz/worlds/edra_marker.sdf /opt/px4/Tools/simulation/gz/worlds/edra_marker.sdf
+export GZ_SIM_RESOURCE_PATH="/opt/reference/src/reference_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+ln -sf /opt/reference/src/reference_sim/gz/worlds/marker.sdf /opt/px4/Tools/simulation/gz/worlds/marker.sdf
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
-if [[ "${EDRA_HEADLESS:-1}" == 1 ]]; then
+if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then
   export HEADLESS=1 GZ_SIM_HEADLESS_RENDERING=1
 else
   unset HEADLESS GZ_SIM_HEADLESS_RENDERING
@@ -64,14 +64,14 @@ if [[ "${settings[5]}" != 1.0 ]]; then
   fi
   echo "Gazebo real-time-factor cap: ${settings[5]}"
 fi
-ros2 launch edra_bringup sim.launch.py & pids+=("$!")
+ros2 launch reference_bringup sim.launch.py & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
   if [[ "${settings[2]}" == depth ]]; then bridge_args+=(--depth-topic "${settings[4]}"); fi
-  python3 /opt/edra/tools/bridge.py "${bridge_args[@]}" & pids+=("$!")
+  python3 /opt/reference/tools/bridge.py "${bridge_args[@]}" & pids+=("$!")
 fi
-if [[ "${EDRA_HEADLESS:-1}" == 0 ]]; then
-  rviz2 -d /opt/edra/src/edra_bringup/config/camera.rviz --ros-args -p use_sim_time:=true & pids+=("$!")
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
+  rviz2 -d /opt/reference/src/reference_bringup/config/camera.rviz --ros-args -p use_sim_time:=true & pids+=("$!")
 fi
 while true; do
   for pid in "${pids[@]}"; do

@@ -1,11 +1,11 @@
 FROM ros:jazzy-ros-base-noble@sha256:c3706ef0a0aa45413c07803cf433602f543b22e45b4855f6fca955c2d8ecc4e8
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update && apt-get install -y --no-install-recommends git python3-pip python3-colcon-common-extensions ros-jazzy-behaviortree-cpp && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /opt/edra/src && git clone https://github.com/PX4/px4_msgs.git /opt/edra/src/px4_msgs && \
-    cd /opt/edra/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
-COPY src/edra_interfaces /opt/edra/src/edra_interfaces
-COPY src/edra_px4 /opt/edra/src/edra_px4
-COPY src/edra_mission_bt /opt/edra/src/edra_mission_bt
-COPY src/edra_camera /opt/edra/src/edra_camera
-RUN source /opt/ros/jazzy/setup.bash && cd /opt/edra && colcon build --event-handlers console_direct+
+RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
+    cd /opt/reference/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
+COPY src/flight_interfaces /opt/reference/src/flight_interfaces
+COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
+COPY src/mission_executor /opt/reference/src/mission_executor
+COPY src/camera_tools /opt/reference/src/camera_tools
+RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && colcon build --event-handlers console_direct+
 CMD ["bash"]

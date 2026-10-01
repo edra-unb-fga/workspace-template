@@ -1,6 +1,6 @@
 services:
-  edra:
+  reference:
     devices:
       - /dev/dri:/dev/dri
     environment:
-      DRI_PRIME: ${EDRA_DRI_PRIME:-0}
+      DRI_PRIME: ${REFERENCE_DRI_PRIME:-0}

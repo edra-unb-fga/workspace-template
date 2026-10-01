@@ -29,12 +29,12 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 
 | Package | Role |
 | --- | --- |
-| `edra_interfaces` | Cancellable takeoff, go-to, and land ROS actions |
-| `edra_px4` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
-| `edra_mission_bt` | C++ BehaviorTree.CPP sequence and ROS action clients |
-| `edra_camera` | Actual Image/CameraInfo frame observer |
-| `edra_sim` | Project world and future project-owned models |
-| `edra_bringup` | Saved RViz view and inspection launch |
+| `flight_interfaces` | Cancellable takeoff, go-to, and land ROS actions |
+| `px4_flight_adapter` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
+| `mission_executor` | C++ BehaviorTree.CPP sequence and ROS action clients |
+| `camera_tools` | Actual Image/CameraInfo frame observer |
+| `reference_sim` | Project world and future project-owned models |
+| `reference_bringup` | Saved RViz view and inspection launch |
 
 See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), and [roadmap](docs/roadmap.md).
 

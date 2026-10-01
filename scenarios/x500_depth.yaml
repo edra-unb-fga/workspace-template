@@ -1,7 +1,7 @@
 schema: 1
 name: x500_depth
 vehicle: gz_x500_depth
-world: edra_marker
+world: marker
 camera:
   kind: depth
   gazebo_rgb_sensor: IMX214

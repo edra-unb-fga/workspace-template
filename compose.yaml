@@ -1,14 +1,14 @@
 services:
-  edra:
+  reference:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: edra-reference:local
+    image: reference-starter:local
     init: true
     ipc: host
     volumes:
-      - ./.runtime:/run/edra:ro
+      - ./.runtime:/run/reference:ro
       - ./artifacts:/artifacts
     environment:
-      EDRA_HEADLESS: '1'
+      REFERENCE_HEADLESS: '1'
       ROS_DOMAIN_ID: '0'

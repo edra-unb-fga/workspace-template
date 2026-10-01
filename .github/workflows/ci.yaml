@@ -11,16 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build pinned PX4 desktop image
-        run: docker build -f docker/Dockerfile -t edra-reference:ci .
+        run: docker build -f docker/Dockerfile -t reference-starter:ci .
       - name: Unit tests
-        run: docker run --rm --entrypoint python3 edra-reference:ci -m pytest -q /opt/edra/tests
+        run: docker run --rm --entrypoint python3 reference-starter:ci -m pytest -q /opt/reference/tests
       - name: Default flight and camera
         run: |
-          docker tag edra-reference:ci edra-reference:local
+          docker tag reference-starter:ci reference-starter:local
           mkdir -p .runtime artifacts
-          docker run --rm --entrypoint python3 edra-reference:ci /opt/edra/tools/scenario.py x500_down > .runtime/scenario.json
+          docker run --rm --entrypoint python3 reference-starter:ci /opt/reference/tools/scenario.py x500_down > .runtime/scenario.json
           docker compose up -d --no-build
-          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py
+          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
           bash tools/measure.sh
       - name: Logs and cleanup
         if: always()

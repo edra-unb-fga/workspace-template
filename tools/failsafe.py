@@ -8,7 +8,7 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from edra_interfaces.action import Takeoff
+from flight_interfaces.action import Takeoff
 from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 
 
@@ -17,7 +17,7 @@ def adapter_pid():
         if item.isdigit() and int(item) != os.getpid():
             try:
                 cmd = open(f'/proc/{item}/cmdline', 'rb').read().replace(b'\0', b' ')
-                if b'/edra_px4/flight_adapter' in cmd:
+                if b'/px4_flight_adapter/flight_adapter' in cmd:
                     return int(item)
             except (OSError, PermissionError):
                 pass

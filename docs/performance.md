@@ -8,7 +8,7 @@ No CPU, RAM, or GPU quota is set in `compose.yaml` or `compose.gui.yaml`. Docker
 
 ## Measured on the EDRA desktop, 2026-09-29
 
-Host: Intel Core i7-13700T (24 logical CPUs), UHD Graphics 770, 14.87 GiB visible to Docker, Linux X11. Scenario: `x500_down` in `edra_marker`, one container with Gazebo GUI, RViz, PX4 SITL, XRCE Agent, and ROS 2. The image was `edra-reference:local` built before the new cap option; the 0.5× run used the same Gazebo physics service directly. Each real-time-factor median came from approximately 15–20 seconds of `/world/edra_marker/stats`; CPU and RAM are five or four `docker stats --no-stream` snapshots. These are representative observations from one warm run, not performance guarantees.
+Host: Intel Core i7-13700T (24 logical CPUs), UHD Graphics 770, 14.87 GiB visible to Docker, Linux X11. Scenario: `x500_down` in `marker`, one container with Gazebo GUI, RViz, PX4 SITL, XRCE Agent, and ROS 2. The image was `reference-starter:local` built before the new cap option; the 0.5× run used the same Gazebo physics service directly. Each real-time-factor median came from approximately 15–20 seconds of `/world/marker/stats`; CPU and RAM are five or four `docker stats --no-stream` snapshots. These are representative observations from one warm run, not performance guarantees.
 
 | Runtime | Gazebo real-time factor median | Docker CPU snapshots | Docker RAM snapshots | Observation |
 | --- | ---: | ---: | ---: | --- |
@@ -23,8 +23,8 @@ Exposing the Intel render device was the main improvement on this host. The [gra
 With a Compose session running, `tools/demo measure` saves `artifacts/docker-stats.txt` and `artifacts/gazebo-stats.txt`. For a longer RTF observation inside `tools/demo shell`:
 
 ```bash
-timeout 20 gz topic -e -t /world/edra_marker/stats | grep real_time_factor
-# If you selected --world aruco, replace edra_marker with aruco.
+timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
+# If you selected --world aruco, replace marker with aruco.
 ```
 
 In a host terminal, run `docker stats --no-stream` for the container identified by `docker compose ps -q edra`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.

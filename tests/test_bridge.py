@@ -8,7 +8,7 @@ spec.loader.exec_module(bridge)
 
 
 def test_mono_mapping_uses_actual_model_topics():
-    prefix = '/world/edra_marker/model/x500_mono_cam_down_0/link/camera_link/sensor/imager'
+    prefix = '/world/marker/model/x500_mono_cam_down_0/link/camera_link/sensor/imager'
     actual = bridge.select_topics([prefix + '/image', prefix + '/camera_info'],
                                   'gz_x500_mono_cam_down', 'mono', 'imager')
     assert [m[1] for m in actual] == ['/camera/image_raw', '/camera/camera_info']
@@ -21,7 +21,7 @@ def test_missing_actual_frame_source_fails():
 
 
 def test_depth_model_name_does_not_hide_rgb_sensor():
-    p = '/world/edra_marker/model/x500_depth_0/link/camera_link/sensor/IMX214'
+    p = '/world/marker/model/x500_depth_0/link/camera_link/sensor/IMX214'
     topics = [p + '/image', p + '/camera_info', '/depth_camera']
     mapping = bridge.select_topics(topics, 'gz_x500_depth', 'depth', 'IMX214', '/depth_camera')
     assert len(mapping) == 3
