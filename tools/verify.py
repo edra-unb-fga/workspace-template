@@ -38,6 +38,7 @@ if camera['kind'] != 'none':
     required_topics.update((camera['image_topic'], camera['info_topic']))
     if camera['kind'] == 'depth':
         required_topics.add(camera['depth_topic'])
+        required_topics.add(camera['depth_info_topic'])
 while time.monotonic() < deadline:
     try:
         actions = set(subprocess.run(['ros2', 'action', 'list'], capture_output=True, text=True,

@@ -22,7 +22,7 @@ def test_missing_actual_frame_source_fails():
 
 def test_depth_model_name_does_not_hide_rgb_sensor():
     p = '/world/marker/model/x500_depth_0/link/camera_link/sensor/IMX214'
-    topics = [p + '/image', p + '/camera_info', '/depth_camera']
+    topics = [p + '/image', p + '/camera_info', '/depth_camera', '/camera_info']
     mapping = bridge.select_topics(topics, 'gz_x500_depth', 'depth', 'IMX214', '/depth_camera')
-    assert len(mapping) == 3
+    assert len(mapping) == 4
     assert mapping[0][0] == p + '/image'

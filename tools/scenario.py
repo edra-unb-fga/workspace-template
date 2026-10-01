@@ -84,6 +84,10 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
                 raise ValueError(f'missing camera {field}')
         if camera['kind'] == 'depth' and not camera.get('gazebo_depth_topic', '').startswith('/'):
             raise ValueError('missing absolute gazebo_depth_topic')
+        if camera['kind'] == 'depth':
+            if not camera.get('gazebo_depth_info_topic', '/camera_info').startswith('/'):
+                raise ValueError('missing absolute gazebo_depth_info_topic')
+            camera['depth_info_topic'] = '/camera/depth/camera_info'
     if camera['kind'] != 'none':
         camera['expected_frame'] = 'camera_optical_frame'
         try:
