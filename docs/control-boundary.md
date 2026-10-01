@@ -2,7 +2,11 @@
 
 The mission chooses *where* to go and *when* to start or finish. The adapter translates local ENU waypoints to PX4's NED frame, handles arming and Offboard entry, streams `OffboardControlMode` and `TrajectorySetpoint`, and enforces action timeouts. PX4's position controller, attitude controller, actuator allocation, estimator, and configured failsafes remain responsible for stabilization. The starter does not publish body rates, thrust, actuator, or motor commands.
 
-PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams for over one second of PX4 simulation time, then commands arm and Offboard. Its timer runs independently of the BT action callbacks. After a successful action, it holds the last safe position for at most five wall-clock seconds while the next action starts. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires landed and disarmed telemetry.
+PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams for over one second of PX4 simulation time, then commands arm and Offboard. Its timer runs independently of the BT action callbacks. After a successful action, it holds the last safe position for at most five wall-clock seconds while the next action starts. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires landed and disarmed telemetry. The current adapter holds
+`TrajectorySetpoint.yaw = 0` in PX4 NED (north in its estimated heading frame);
+mission-specific yaw is not configurable yet. The front-camera inspection fixture
+places its target toward world +Y to match this heading in the pinned simulation,
+rather than assuming the initial vehicle spawn yaw persists after takeoff.
 
 The adapter bounds position telemetry age to two wall-clock seconds and status age to eight.
 Status is published much less often than position when Gazebo runs slowly; a two-second

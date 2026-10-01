@@ -29,7 +29,10 @@ perception targets to the flight adapter.
 `spawn_pose_enu` is a six-element world pose `[x,y,z,roll,pitch,yaw]`, in metres/radians.
 `marker.offset_enu_m` is added to the spawn position along **world ENU axes**, independent
 of spawn yaw. `marker.yaw_rad` is a world yaw. Marker ID, dictionary and coded square size
-are explicit. Startup generates run-local assets under `/tmp/reference-assets` and saves
+are explicit. Optional `distractors` use the same dictionary/ID/size/offset/yaw fields;
+each identity must differ from the configured target fixture. Their offsets also follow
+world ENU. `aruco_front_inspection` demonstrates a nonzero spawn and front-camera view.
+Startup generates run-local assets under `/tmp/reference-assets` and saves
 their resolved configuration there. It does not edit the pinned stock assets.
 
 Each camera scenario names its Gazebo RGB sensor and, for depth, the Gazebo depth topic. `tools/bridge.py` discovers the full model-scoped paths from `gz topic -l` after the selected vehicle spawns, then writes explicit `GZ_TO_ROS` mappings. This avoids assuming identical Gazebo topic paths across stock models. The stable ROS contract is `/camera/image_raw`, `/camera/camera_info`, and, for depth, `/camera/depth/image_raw` plus `/camera/depth/camera_info`. Topic presence alone is insufficient; `camera_tools` verifies actual nonempty frames, calibration, frame IDs, and advancing timestamps. Scene content depends on pose and clipping; see the [camera guide](camera.md#what-should-be-visible).

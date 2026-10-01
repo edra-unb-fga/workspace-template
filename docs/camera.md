@@ -28,6 +28,7 @@ From the repository root, after building the current image:
 
 ```bash
 tools/demo gui aruco_inspection       # auto-selects accessible DRI; does not fly
+# Front-camera fixture with nonzero spawn: replace aruco_inspection with aruco_front_inspection.
 tools/demo camera
 tools/demo mission                    # hover above the marker, then land
 tools/demo down
@@ -38,7 +39,8 @@ tools/demo down
 `/perception/aruco/markers` supplies RViz geometry; `/diagnostics` reports observed,
 missing, stale, mismatched calibration or rejected/ambiguous poses. The bounded worker
 keeps only the latest image, pairs CameraInfo within 50 ms, checks calibrated PnP
-reprojection/positive depth, and rejects ambiguous orientations. Marker size means the
+reprojection/positive depth, and rejects ambiguous orientations or duplicate target IDs.
+Diagnostics also list the last processed image’s visible marker IDs, including distractors. Marker size means the
 coded square, excluding its white margin. Scores are identification indicators rather
 than calibrated probabilities; pose covariance is not estimated.
 
@@ -96,3 +98,23 @@ In the saved RViz configuration, the live feed is the small **Camera image** pan
 ![Downward stock camera view of the EDRA marker at about 1 m altitude](images/down-camera-at-1m.png)
 
 The same camera may show only a uniform background when the aircraft is landed. Its stock SDF uses a 0.1 m near clip, and the camera can end up closer than that to the ground. The probe checks that real frames, timestamps, and calibration arrive; it does **not** assert that a marker or other visual detail is present in every frame. Watch RViz during takeoff for a meaningful view. On the test host, the GUI initially failed to paint correctly without `/dev/dri`; the [performance guide](performance.md) records the measured difference and the optional `--dri` run mode.
+
+## Known fixtures and their limits
+
+The downward fixture puts the 0.5 m coded ID 7 square at the configured spawn,
+plus a 0.3 m ID 8 distractor. The front fixture spawns at world `(1,-2,0)`,
+puts ID 7 at `(1,2,0.001)` and ID 8 at `(1.8,2,0.001)`, and holds for 20
+simulated seconds. Offsets follow world ENU axes, not body heading. The adapter’s
+fixed NED yaw points the front camera toward world +Y during this fixture.
+Actual Gazebo model-pose queries verify placement separately from observations.
+
+The front source-overlay test matched 377 observations to stamped Gazebo truth,
+with position error p95 0.109 m (maximum 0.249 m) and orientation error p95 1.24 degrees; no poses
+were unmatched. This is a simulated fixture at stock resolution, not a
+hardware or arbitrary view-angle accuracy claim. Near-horizon views, small markers
+and reduced resolution can give poor conditioning even when reprojection error is low.
+
+Run-local distractor textures use unique basenames. Reusing `marker.png` across
+model directories caused a rendered texture alias in the tested Ogre2 path;
+file-level marker-ID tests alone did not catch it. Duplicate target identities are
+rejected as ambiguous instead of publishing several conflicting target poses.

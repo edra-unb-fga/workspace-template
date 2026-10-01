@@ -35,6 +35,7 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `px4_flight_adapter` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
 | `mission_executor` | Official BT.ROS2 execution server, task plugins and transition logging |
 | `reference_missions` | Selectable XML trees and scenario launch/configuration resources |
+| `downstream_example` | Copyable mission resources and a package-local C++ BT plugin |
 | `downstream_example` | Copyable mission package with a custom BT plugin |
 | `camera_tools` | Actual Image/CameraInfo frame observer |
 | `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |

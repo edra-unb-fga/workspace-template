@@ -72,8 +72,8 @@ a good median or infer GPU headroom from low CPU usage alone.
    advancement and lower-percentile RTF remain near the target over repeat trials, keep
    the image quality you need. Extra optimization is optional headroom, not a prerequisite.
 3. If saturated, compare lower sensor resolution, shadows, Gazebo window size and RViz
-   overhead independently. The fast profile combines 360p, disabled shadows and a smaller
-   Gazebo window, retaining RViz; it preserves the flying vehicle and physics.
+   overhead independently. The fast profile combines 360p and disabled shadows,
+   retaining the normal Gazebo window and RViz; it preserves the flying vehicle and physics.
 4. If acceptable graphics changes cannot sustain the desired rate, lower `--max-rtf` and
    repeat. Sensor update rates are in simulated time, so camera wall FPS falls as the
    clock slows. A lower cap can reduce contention but does not guarantee display smoothness.
@@ -90,7 +90,7 @@ The flying drone's graphical geometry is not simplified in this milestone.
 
 On the same Intel UHD 770 / i7-13700T desktop, each condition used three fresh
 containers, stable ground-relative hover, 30 seconds of warmup and 120 wall seconds
-of measurement. Gazebo GUI and RViz stayed open at a requested 1x. The yard adds
+of measurement. Gazebo GUI and, except for the RViz ablation, RViz stayed open at a requested 1x. The yard adds
 four walls, a textured helipad and twelve parked mower visuals to the marker scene.
 No second reference simulator or local build ran during measurement.
 
@@ -100,6 +100,14 @@ No second reference simulator or local build ran during measurement.
 | Yard, stock 1280×960 | 0.996–0.997 | 459–464% | 14.3–15.1 | 2265–2530 MiB |
 | Yard, 720p | 0.993–0.994 | 435–445% | 15.8–16.2 | 2174–2452 MiB |
 | Yard, 360p | 0.998 | 379–383% | 29.7–30.0 | 2249–2444 MiB |
+| Yard, shadows off | 1.000 | 401–407% | 16.0–16.3 | 2156–2162 MiB |
+| Yard, Gazebo 960×540 | 0.996–0.997 | 453–467% | 14.9–15.8 | 2430–2474 MiB |
+| Yard, RViz off | 0.995–0.996 | 441–446% | 14.4–15.2 | 2078–2338 MiB |
+| Yard, fast (360p + shadows off) | 1.000 | 345–359% | 29.5–29.8 | 2119–2494 MiB |
+
+The final fast profile retains RViz and the normal 1280×720 window. Its median CPU
+use is about 24% lower than normal graphics while delivering close to the camera’s
+30 FPS source rate. Flight/camera correctness gates remain separate from performance.
 
 These rows report ranges across trials, not confidence intervals. Gazebo RTF p10
 was at least 0.998 in these comparisons. Gazebo's source camera published about
@@ -111,7 +119,10 @@ Python deserialization as the sole cause. At 360p, frame-age p95 improved from
 This host already sustains the desired simulation rate in the yard at stock
 quality. Keep that baseline when image detail matters. The 360p option provides
 CPU and camera-delivery headroom; 720p produces a smaller CPU reduction and no
-comparable frame-delivery improvement. Memory includes cache and varies across
+comparable frame-delivery improvement. Disabled shadows also reduce CPU use on
+this yard. The smaller Gazebo window shows no clear benefit beyond run variation;
+it is not a recommended performance fix for this host. Removing RViz reduces CPU
+modestly but does not close the ROS image-rate gap, so RViz stays in the fast profile. Memory includes cache and varies across
 fresh containers; these measurements do not establish a monotonic resolution/RAM
 relationship or quantify GPU headroom. Camera aspect ratio also changes from
 stock 4:3 to 16:9, so the comparisons include a changed vertical field of view.
@@ -126,6 +137,8 @@ as `a739434`; the 720p run used that commit directly. The 360p series used that 
 plus the launcher/profile patch preserved in
 `artifacts/benchmark-series-source.patch`. This patch does not change image transport,
 physics or the measurement callbacks.
-These measurements qualify the experimental configuration, not an unmounted
-release image or another GPU. Shadow, window-size, RViz and combined-profile
-comparisons are being completed before final profile conclusions.
+The fast-profile runs used the normal window size after the window ablation showed
+no clear benefit; [their source patch](benchmarks/fast-profile-source.patch) records
+that choice. [Archived trial reports](benchmarks/2026-10-01-intel.json) retain every
+condition’s resolved scenario and measured distributions. These measurements qualify
+the experimental configuration, not an unmounted release image or another GPU.

@@ -59,4 +59,24 @@ In a source-mounted ArUco hover, 198 paired optical/body observations were recei
 
 The isolated CPU environment uses the same OpenCV 5/NumPy 2 majors and hash-pinned current stable inference dependencies. Source-overlay probes delivered 307 messages in 20 seconds for input 320 and 375 in 40 seconds for input 640; both missions landed successfully. Startup was included in the latter window, so these are functional checks rather than a fair speed comparison. The clean optional image `sha256:e944192fe76abd9eac5ce2720b9cf9b86ed4978c4e07a1ea81aab8f0c536b3c1`, without a source overlay, delivered 533 messages in 40 seconds at input 320 and completed its hover/landing mission. Detection accuracy on Gazebo objects is not claimed.
 
-These are local image IDs, not published GHCR manifest digests. No release or PR was created. A [clean desktop and native ARM64 CI run](https://github.com/edra-unb-fga/workspace-template/actions/runs/36898418199) passed on the OpenCV 5 / NumPy 2 implementation and downstream mission example. The subsequent expanded workflow has also completed its native ARM64 build; its desktop build/test job remains in progress. New GUI inspection and the final integrated runtime gates remain outstanding. The repeatable graphics/world measurements are recorded separately in [performance](performance.md).
+These are local image IDs, not published GHCR manifest digests. No release or PR was created. A [clean desktop and native ARM64 CI run](https://github.com/edra-unb-fga/workspace-template/actions/runs/36898418199) passed on the OpenCV 5 / NumPy 2 implementation and downstream mission example. The [expanded workflow](https://github.com/edra-unb-fga/workspace-template/actions/runs/36901660347) completed its native ARM64 build and desktop compilation, but failed while importing the desktop image because the disposable runner ran out of disk. A hosted-runner SDK cleanup was added in `1a3cdf0`; [the corrected run](https://github.com/edra-unb-fga/workspace-template/actions/runs/36909285215) has passed ARM64 and is rebuilding the desktop image. New GUI inspection and the final integrated runtime gates remain outstanding. The repeatable graphics/world measurements are recorded separately in [performance](performance.md).
+
+### Marker fixture follow-up
+
+Source commit `9f7da8f` adds a front-camera fixture at nonzero spawn `(1,-2,0)`,
+with the target at `(1,2,0.001)` and a distinct ID 8 distractor. Gazebo model-pose
+queries confirmed the configured world positions. The front hover produced 377
+matched observations: position error p95 0.109 m (maximum 0.249 m), orientation
+error p95 1.24 degrees, no unmatched observations and confirmed landing.
+The downward fixture with the same target/distractor identities matched 220 poses,
+position p95 0.0215 m and orientation p95 6.98 degrees, with no unmatched poses.
+Its diagnostics reported visible IDs `[7,8]`; only target ID 7 appeared in observations.
+The source-mounted fixture suite passed 38 unit tests before integration with the
+benchmark launcher regressions. These are source-overlay checks, pending final
+clean-image qualification.
+
+The initial front layout placed the marker east while the adapter held north-facing
+NED yaw and produced no observations. After correcting placement, the first distractor
+rendered the target texture through a basename collision. Unique generated texture
+names fixed the scene; a duplicate-identity regression now rejects competing target
+poses. Generated-file tests alone were insufficient to detect that rendering failure.
