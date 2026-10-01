@@ -13,10 +13,18 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Depth: 5
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: Camera and body frames
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: ArUco pose
+      Marker Topic:
+        Value: /perception/aruco/markers
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
-    Fixed Frame: map
+    Fixed Frame: base_link
     Frame Rate: 30
   Name: root
   Tools: []

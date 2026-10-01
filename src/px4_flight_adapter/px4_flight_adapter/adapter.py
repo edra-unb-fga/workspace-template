@@ -10,6 +10,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
 from rclpy.task import Future
+from rclpy.clock import Clock, ClockType
 from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleCommand,
                           VehicleLocalPosition, VehicleStatus, VehicleLandDetected)
 from flight_interfaces.action import Takeoff, GoTo, Land
@@ -31,8 +32,8 @@ class FlightAdapter(Node):
                              durability=DurabilityPolicy.VOLATILE)
         self.status = self.position = self.landed = None
         self.status_at = self.position_at = self.landed_at = 0.0
-        self.context = None
-        self.context_invalid = False
+        self.execution = None
+        self.execution_invalid = False
         self.recovery = None
         self.fault = False
         self.detail = 'waiting for PX4'
@@ -58,9 +59,11 @@ class FlightAdapter(Node):
         self.takeoff_server = ActionServer(self, Takeoff, '/flight/takeoff', self.takeoff, **common)
         self.goto_server = ActionServer(self, GoTo, '/flight/go_to', self.goto, **common)
         self.land_server = ActionServer(self, Land, '/flight/land', self.land, **common)
-        self.create_timer(0.1, self.control_tick, callback_group=self.group)
-        self.create_timer(0.1, self.wake_actions, callback_group=self.group)
-        self.create_timer(0.2, self.publish_state, callback_group=self.group)
+        # Safety deadlines and cancellation must still advance if Gazebo pauses.
+        self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.1, self.control_tick, clock=self.wall_clock, callback_group=self.group)
+        self.create_timer(0.1, self.wake_actions, clock=self.wall_clock, callback_group=self.group)
+        self.create_timer(0.2, self.publish_state, clock=self.wall_clock, callback_group=self.group)
 
     def wake_actions(self):
         with self.lock:
@@ -100,34 +103,36 @@ class FlightAdapter(Node):
 
     def begin_execution(self, request, response):
         with self.lock:
-            if self.context or self.active or self.reserved or self.recovery or not self.safe():
+            if (self.execution or self.active or self.reserved or self.recovery or not self.safe()
+                    or not self.status.pre_flight_checks_pass):
                 response.message = 'busy, recovering, or not landed/disarmed and ready'
                 return response
             # Fresh telemetry confirming safe state explicitly re-establishes readiness.
             try:
-                self.context = ExecutionContext.begin(request.execution_id,
+                self.execution = ExecutionContext.begin(request.execution_id,
                     (self.position.x, self.position.y, self.position.z), self.counters(),
                     self.get_clock().now().nanoseconds)
             except ValueError as exc:
                 response.message = str(exc)
                 return response
             self.fault = False
-            self.context_invalid = False
+            self.execution_invalid = False
             self.detail = 'execution ready'
             response.accepted = True
             response.message = self.detail
-            xyz = ned_to_enu(*self.context.origin_ned)
+            xyz = ned_to_enu(*self.execution.origin_ned)
             response.origin_enu_m.x, response.origin_enu_m.y, response.origin_enu_m.z = xyz
             return response
 
     def finish_execution(self, request, response):
         with self.lock:
-            if self.context is None or self.context.execution_id != request.execution_id:
+            if self.execution is None or self.execution.execution_id != request.execution_id:
                 response.message = 'execution ownership mismatch'
                 return response
             response.accepted = True
             if self.safe() and self.active is None:
-                self.context = None
+                self.restore_idle_mode()
+                self.execution = None
                 self.hover_target = None
                 self.recovery = None
                 self.fault = False
@@ -150,10 +155,10 @@ class FlightAdapter(Node):
             msg = FlightState()
             msg.header.stamp = self.get_clock().now().to_msg()
             msg.header.frame_id = 'px4_local_enu'
-            msg.execution_id = self.context.execution_id if self.context else ''
-            msg.ready = bool(self.safe() and not self.context and not self.recovery and not self.fault
+            msg.execution_id = self.execution.execution_id if self.execution else ''
+            msg.ready = bool(self.safe() and not self.execution and not self.recovery and not self.fault
                              and self.status.pre_flight_checks_pass)
-            msg.active = self.active is not None or self.context is not None
+            msg.active = self.active is not None or self.execution is not None
             msg.recovering = self.recovery is not None
             msg.landed = bool(self.landed and self.landed.landed)
             msg.armed = self.armed()
@@ -166,7 +171,7 @@ class FlightAdapter(Node):
     def goal_callback(self, request):
         with self.lock:
             if (self.active is not None or self.reserved or self.recovery or self.fault or not self.ready()
-                    or self.context is None or request.execution_id != self.context.execution_id):
+                    or self.execution is None or request.execution_id != self.execution.execution_id):
                 return GoalResponse.REJECT
             self.reserved = True
             return GoalResponse.ACCEPT
@@ -196,7 +201,7 @@ class FlightAdapter(Node):
             elif kind == 'goto':
                 xyz = (req.position_enu_m.x, req.position_enu_m.y, req.position_enu_m.z)
                 valid = valid_goto(xyz, req.tolerance_m, req.hold_s, req.timeout_s, armed)
-                target = self.context.target_ned(xyz) if valid else None
+                target = self.execution.target_ned(xyz) if valid else None
             else:
                 valid = valid_land(req.timeout_s, armed)
                 target = None
@@ -243,11 +248,12 @@ class FlightAdapter(Node):
     def stamp_us(self):
         return self.get_clock().now().nanoseconds // 1000
 
-    def command(self, command, p1=0.0, p2=0.0):
+    def command(self, command, p1=0.0, p2=0.0, p3=0.0):
         msg = VehicleCommand()
         msg.timestamp = self.stamp_us()
         msg.command = command
         msg.param1, msg.param2 = float(p1), float(p2)
+        msg.param3 = float(p3)
         msg.target_system = msg.source_system = 1
         msg.target_component = msg.source_component = 1
         msg.from_external = True
@@ -256,6 +262,13 @@ class FlightAdapter(Node):
     def send_land(self):
         self.command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
         self.land_sent_at = time.monotonic()
+
+    def restore_idle_mode(self):
+        # PX4 can return to the user's intended Offboard mode after disarming.
+        # Leaving it there without proof-of-life prevents the next preflight check.
+        # Autonomous Hold also avoids requiring RC input in this SITL baseline.
+        if self.safe() and self.status.nav_state != VehicleStatus.NAVIGATION_STATE_AUTO_LOITER:
+            self.command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1, 4, 3)  # AUTO/LOITER
 
     def publish_setpoint(self, target):
         mode = OffboardControlMode()
@@ -276,16 +289,17 @@ class FlightAdapter(Node):
         with self.lock:
             op = self.active
             clock_ns = self.get_clock().now().nanoseconds
-            if self.context and self.position and not self.context_invalid and not self.context.update_clock(clock_ns, self.counters()):
-                self.context_invalid = True
+            if self.execution and self.position and not self.execution_invalid and not self.execution.update_clock(clock_ns, self.counters()):
+                self.execution_invalid = True
                 self.start_recovery('position or simulation-clock reset')
             if self.recovery is not None:
                 recovery = self.recovery
                 if self.safe():
+                    self.restore_idle_mode()
                     if op is not None:
                         op['done'] = (False, recovery['reason'] + '; landed and disarmed')
                     else:
-                        self.context = None
+                        self.execution = None
                     self.recovery = None
                     self.fault = False
                     self.detail = 'recovery confirmed landed and disarmed'
@@ -305,7 +319,7 @@ class FlightAdapter(Node):
                     self.publish_setpoint(self.hover_target)
                 else:
                     self.hover_target = None
-                    if self.context and self.armed():
+                    if self.execution and self.armed():
                         self.start_recovery('mission command lease expired')
                 return
             if not action_live(now, op['start'], op['timeout'], self.status_at, self.position_at) or not self.ready():
@@ -315,6 +329,7 @@ class FlightAdapter(Node):
                 if now - self.land_sent_at > 1.0 and (self.landed is None or not self.landed.landed):
                     self.send_land()
                 if self.landed is not None and self.landed.landed and self.status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                    self.restore_idle_mode()
                     op['done'] = (True, 'landed and disarmed')
                 return
             target = op['target']
@@ -358,4 +373,4 @@ def main():
     finally:
         executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

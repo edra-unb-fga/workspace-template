@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--kind', choices=['none', 'mono', 'depth'], required=True)
     parser.add_argument('--rgb-sensor')
     parser.add_argument('--depth-topic')
+    parser.add_argument('--frame', default='camera_optical_frame')
     parser.add_argument('--output', default='/tmp/reference-bridge.yaml')
     args = parser.parse_args()
     if args.kind == 'none':
@@ -65,7 +66,7 @@ def main():
                 Path(args.output).write_text(yaml.safe_dump(bridge_config(mappings)))
                 print(mappings, flush=True)
                 subprocess.run(['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
-                                '-p', f'config_file:={args.output}'], check=True)
+                                '-p', f'config_file:={args.output}', '-p', f'override_frame_id:={args.frame}'], check=True)
                 return
             except ValueError:
                 pass

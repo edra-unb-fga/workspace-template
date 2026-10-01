@@ -1,0 +1,18 @@
+"""Publish audited stock sensor-origin optical frames."""
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import TransformStamped
+from tf2_ros import StaticTransformBroadcaster
+
+
+def main():
+    rclpy.init();node=Node('camera_frames')
+    position=node.declare_parameter('translation',[0.,0.,0.]).value
+    quaternion=node.declare_parameter('rotation_xyzw',[-.5,.5,-.5,.5]).value
+    frame=node.declare_parameter('optical_frame','camera_optical_frame').value
+    tf=TransformStamped();tf.header.stamp=node.get_clock().now().to_msg();tf.header.frame_id='base_link';tf.child_frame_id=frame
+    tf.transform.translation.x,tf.transform.translation.y,tf.transform.translation.z=map(float,position)
+    tf.transform.rotation.x,tf.transform.rotation.y,tf.transform.rotation.z,tf.transform.rotation.w=map(float,quaternion)
+    broadcaster=StaticTransformBroadcaster(node);broadcaster.sendTransform(tf)
+    try:rclpy.spin(node)
+    finally:node.destroy_node();rclpy.try_shutdown()

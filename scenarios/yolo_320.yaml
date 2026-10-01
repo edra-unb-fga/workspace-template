@@ -1,0 +1,26 @@
+schema: 2
+name: yolo_320
+vehicle: gz_x500_mono_cam
+world: marker
+camera:
+  kind: mono
+  gazebo_rgb_sensor: imager
+  expected_frame: camera_optical_frame
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  name: hover
+  package: reference_missions
+  parameters:
+    takeoff_m: 2.0
+    waypoint_enu_m:
+    - 2.0
+    - 0.0
+    - 2.0
+    tolerance_m: 0.35
+    hold_s: 2.0
+    timeout_s: 90.0
+perception:
+  kind: yolo
+  input_size: 320
+  max_age_s: 0.5

@@ -22,13 +22,16 @@ RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
 COPY docker/patches /tmp/reference-build/patches
+COPY docker/vision-requirements.txt docker/vision-source.sh /tmp/reference-build/
 RUN bash /tmp/reference-build/application-dependencies.sh && \
+    PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /tmp/reference-build/vision-requirements.txt 'setuptools==79.0.1' && \
+    bash /tmp/reference-build/vision-source.sh && \
     bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
     source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
     colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install --event-handlers console_direct+
 COPY . /opt/reference/
 RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
-    source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
+    source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
     chmod +x /opt/reference/docker/entrypoint.sh
 WORKDIR /opt/reference

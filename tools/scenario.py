@@ -12,6 +12,7 @@ VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_dep
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono',
            'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
+DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 
 
 def positive(value, label):
@@ -25,6 +26,13 @@ def identifier(value, label):
     return value
 
 
+def marker_identity(data, id_key, label):
+    dictionary = data.get('dictionary', 'DICT_4X4_50')
+    value = data.get(id_key, 7)
+    if dictionary not in DICTIONARIES or isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < DICTIONARIES[dictionary]:
+        raise ValueError(f'invalid {label} dictionary/id')
+
+
 def mission_resource(package, name):
     identifier(package, 'mission package'); identifier(name, 'mission name')
     try:
@@ -35,7 +43,10 @@ def mission_resource(package, name):
     path = share / 'config' / f'{name}.yaml'
     if not path.is_file():
         raise ValueError(f'mission resource unavailable: {package}/config/{name}.yaml')
-    return yaml.safe_load(path.read_text())
+    definition = yaml.safe_load(path.read_text())
+    if not isinstance(definition, dict) or not isinstance(definition.get('tree'), str) or not isinstance(definition.get('parameters'), dict):
+        raise ValueError('invalid mission resource')
+    return definition
 
 
 def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, mission=None):
@@ -65,6 +76,14 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
                 raise ValueError(f'missing camera {field}')
         if camera['kind'] == 'depth' and not camera.get('gazebo_depth_topic', '').startswith('/'):
             raise ValueError('missing absolute gazebo_depth_topic')
+    if camera['kind'] != 'none':
+        camera['expected_frame'] = 'camera_optical_frame'
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            camera_file = Path(get_package_share_directory('reference_missions')) / 'config/cameras.yaml'
+        except ImportError:
+            camera_file = Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml'
+        camera['extrinsics'] = yaml.safe_load(camera_file.read_text())[data['vehicle']]
     chosen = data.get('mission')
     if not isinstance(chosen, dict):
         raise ValueError('missing mission')
@@ -88,15 +107,37 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     launch_file = data['launch'].get('file', '')
     if '/' in launch_file or not launch_file.endswith('.launch.py'):
         raise ValueError('launch file must be a package-local .launch.py resource')
+    spawn = data.setdefault('spawn_pose_enu', [0,0,0,0,0,0])
+    if not isinstance(spawn,list) or len(spawn)!=6 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in spawn):
+        raise ValueError('invalid spawn_pose_enu')
     data.setdefault('perception', {'kind': 'none'})
     if data['perception'].get('kind') not in ('none', 'aruco', 'yolo'):
         raise ValueError('unknown perception kind')
     if data['perception']['kind'] != 'none' and camera['kind'] == 'none':
         raise ValueError('perception requires a camera')
-    if max_rtf is not None:
-        if not math.isfinite(max_rtf) or not .25 <= max_rtf <= 1:
-            raise ValueError('max_rtf must be between 0.25 and 1.0')
-        data['max_rtf'] = max_rtf
+    if data['perception']['kind'] == 'aruco':
+        marker_identity(data['perception'], 'target_id', 'perception')
+        positive(data['perception'].get('marker_size_m', .5), 'perception marker_size_m')
+    if data['perception']['kind'] == 'yolo':
+        if data['perception'].get('input_size', 320) not in (320, 640):
+            raise ValueError('YOLO input_size must be 320 or 640')
+        positive(data['perception'].get('max_age_s', .5), 'YOLO max_age_s')
+    marker = data.setdefault('marker', {'offset_enu_m': [0,0,.001], 'yaw_rad': 0.,
+                                      'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': .5})
+    if not isinstance(marker, dict):
+        raise ValueError('invalid marker configuration')
+    marker_identity(marker, 'id', 'marker')
+    positive(marker.get('size_m'), 'marker size_m')
+    offset = marker.get('offset_enu_m')
+    if not isinstance(offset, list) or len(offset) != 3 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in offset):
+        raise ValueError('invalid marker offset_enu_m')
+    yaw = marker.get('yaw_rad', 0.)
+    if isinstance(yaw,bool) or not isinstance(yaw,(int,float)) or not math.isfinite(yaw):
+        raise ValueError('invalid marker yaw_rad')
+    cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.)
+    if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
+        raise ValueError('max_rtf must be between 0.25 and 1.0')
+    data['max_rtf'] = cap
     return data
 
 

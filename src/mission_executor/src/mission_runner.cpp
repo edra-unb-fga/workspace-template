@@ -64,9 +64,14 @@ protected:
   std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override {
     if(std::chrono::steady_clock::now()-started_>std::chrono::duration<double>(deadline_s_))
       return BT::NodeStatus::FAILURE;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if(status==BT::NodeStatus::SUCCESS && (!state_.landed || state_.armed || state_.fault || state_.recovering))
-      return BT::NodeStatus::FAILURE;
+    if(status==BT::NodeStatus::SUCCESS) {
+      auto request=std::make_shared<flight_interfaces::srv::FinishExecution::Request>();
+      request->execution_id=id_; request->success=true; request->reason="tree finished";
+      if(!finish_->service_is_ready()) return BT::NodeStatus::FAILURE;
+      auto future=finish_->async_send_request(request);
+      if(future.wait_for(3s)!=std::future_status::ready || !future.get()->safe)
+        return BT::NodeStatus::FAILURE;
+    }
     return std::nullopt;
   }
   std::optional<std::string> onTreeExecutionCompleted(BT::NodeStatus status,bool cancelled) override {

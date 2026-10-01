@@ -1,0 +1,4 @@
+<sdf version="1.9"><model name="reference_marker"><static>true</static><link name="marker">
+<visual name="code"><geometry><plane><normal>0 0 1</normal><size>0.625 0.625</size></plane></geometry>
+<material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://reference_marker/materials/textures/marker.png</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material>
+</visual></link></model></sdf>

@@ -11,11 +11,13 @@ From the repository root (the directory containing `compose.yaml` and `tools/dem
 ```bash
 docker compose version
 tools/demo build
-tools/demo gui x500_down --dri --max-rtf 0.5  # opens Gazebo and RViz; does not fly yet
-# No /dev/dri on the host? Follow docs/graphics.md; omit --dri for a software fallback.
-# AMD GPU with Mesa? Use the same --dri command. NVIDIA GPU? Use --nvidia instead (unverified).
+tools/demo gui x500_down  # opens Gazebo and RViz at a requested 1x; does not fly yet
+# Accessible Intel/AMD /dev/dri is used automatically; otherwise a warning explains software fallback.
+# Force software: add --software. NVIDIA: add --nvidia (hardware unverified).
+# To reduce simulation speed: add --max-rtf 0.5.
 # Another drone? Replace x500_down with x500_front, x500_depth, or x500.
 # Another world? Add --world aruco.
+# Another mission? Add --mission route or --mission hover.
 tools/demo camera            # checks real ROS image and camera-info frames
 tools/demo mission           # explicit takeoff, waypoint, hold, and landing
 tools/demo down
@@ -32,7 +34,10 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `flight_interfaces` | Cancellable takeoff, go-to, and land ROS actions |
 | `px4_flight_adapter` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
 | `mission_executor` | C++ BehaviorTree.CPP sequence and ROS action clients |
+| `reference_missions` | Selectable XML trees and scenario launch/configuration resources |
 | `camera_tools` | Actual Image/CameraInfo frame observer |
+| `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |
+| `yolo_perception` | Optional isolated CPU 2D detection example |
 | `reference_sim` | Project world and future project-owned models |
 | `reference_bringup` | Saved RViz view and inspection launch |
 

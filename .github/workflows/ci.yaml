@@ -13,7 +13,7 @@ jobs:
       - name: Build pinned PX4 desktop image
         run: docker build -f docker/Dockerfile -t reference-starter:ci .
       - name: Unit tests
-        run: docker run --rm --entrypoint python3 reference-starter:ci -m pytest -q /opt/reference/tests
+        run: docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
       - name: Default flight and camera
         run: |
           docker tag reference-starter:ci reference-starter:local

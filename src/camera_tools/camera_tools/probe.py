@@ -22,7 +22,7 @@ class Probe(Node):
 
     def check(self, msg):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
-        if not msg.header.frame_id or self.frame not in msg.header.frame_id:
+        if not msg.header.frame_id or self.frame != msg.header.frame_id:
             self.errors.append(f'unexpected frame {msg.header.frame_id}')
         return stamp
 
@@ -50,7 +50,7 @@ class Probe(Node):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--frame', default='camera_link')
+    parser.add_argument('--frame', default='camera_optical_frame')
     parser.add_argument('--depth', action='store_true')
     parser.add_argument('--seconds', type=float, default=15)
     args = parser.parse_args()

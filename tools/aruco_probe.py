@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Observe actual calibrated poses during the explicit ArUco hover mission."""
+import argparse
+import json
+import math
+import time
+from collections import deque
+from pathlib import Path
+
+import rclpy
+from diagnostic_msgs.msg import DiagnosticArray
+from vision_msgs.msg import Detection3DArray
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--seconds', type=float, default=40)
+    parser.add_argument('--output', default='/artifacts/aruco-observations.json')
+    args = parser.parse_args()
+    rclpy.init()
+    node = rclpy.create_node('aruco_probe')
+    samples = {'optical': deque(maxlen=2000), 'body': deque(maxlen=2000)}
+    errors, states = [], set()
+
+    def observe(kind, msg):
+        expected = 'camera_optical_frame' if kind == 'optical' else 'base_link'
+        if msg.header.frame_id != expected:
+            errors.append(f'{kind}: unexpected frame {msg.header.frame_id}')
+        for detection in msg.detections:
+            if detection.id != '7' or not detection.results:
+                errors.append('unexpected ID or missing pose')
+                continue
+            pose = detection.results[0].pose.pose
+            xyz = [pose.position.x, pose.position.y, pose.position.z]
+            q = [pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w]
+            if not all(math.isfinite(x) for x in xyz + q) or abs(sum(x*x for x in q)-1) > 1e-3:
+                errors.append('invalid metric pose')
+            if kind == 'optical' and xyz[2] <= 0:
+                errors.append('target behind camera')
+            stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+            samples[kind].append({'stamp_ns': stamp, 'position_m': xyz, 'quaternion_xyzw': q})
+
+    def diagnostics(msg):
+        for status in msg.status:
+            if status.name == 'aruco_observer':
+                states.add(status.message)
+
+    node.create_subscription(Detection3DArray, '/perception/aruco/optical', lambda msg: observe('optical', msg), 10)
+    node.create_subscription(Detection3DArray, '/perception/aruco/body', lambda msg: observe('body', msg), 10)
+    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
+    deadline = time.monotonic() + args.seconds
+    try:
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=.1)
+        matched = len({s['stamp_ns'] for s in samples['optical']} & {s['stamp_ns'] for s in samples['body']})
+        report = {'matched_observations': matched, 'states': sorted(states), 'errors': errors,
+                  'samples': {key: list(value) for key, value in samples.items()}}
+        Path(args.output).write_text(json.dumps(report, indent=2))
+        print(f'ArUco paired poses={matched}, states={sorted(states)}, errors={errors}', flush=True)
+        return 0 if matched >= 10 and 'observed' in states and not errors else 1
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

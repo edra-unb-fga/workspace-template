@@ -6,6 +6,57 @@
 | PX4 SITL and its Gazebo asset submodule | v1.17.0 | `d6f12ad1c4f70ad3230afd7d86e971421e02fef4` |
 | `px4_msgs` | v1.17.0 | `86d8239e962f6939e05c3737784f60c02fa884db` |
 | Micro XRCE-DDS Agent | v2.4.3 | `73622810d984349b80bbac0ef55fc0b694d62222` |
+| BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
 | Project Python tools | PyYAML, pytest, and their direct dependencies | Exact versions in `docker/requirements.txt` |
 
 The Dockerfile verifies the PX4 checkout SHA. Other Git checkouts use full SHAs. PX4's setup script, Gazebo apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. A lock or apt snapshot is a future reproducibility improvement when the first verified baseline is available.
+
+`docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
+exceptions and corrects action-client state across repeated goals. This permits bounded
+flight recovery and land/rearm/takeoff sequences. Upstream source remains pinned; review
+the patch when changing that pin rather than silently applying it to a new revision.
+
+## Dependency selection policy
+
+Prefer the latest stable application release that passes our build, ABI and runtime
+checks; then pin the qualified version. Do not track mutable `latest` tags. Before an
+upgrade, check upstream requirements and run the affected integration tests. Record
+the date and evidence for exceptions here. ROS/PX4 releases remain a coordinated,
+qualified baseline rather than independently moving to their newest release.
+
+Checked on 2026-10-01: OpenCV 5.0.0, NumPy 2.5.3 and PyYAML 6.0.3
+are current stable releases. Pytest 9.1.1 was tried: Jazzy's `launch_testing`
+plugin fails at startup because its `pytest_pycollect_makemodule(path, parent)`
+hook uses the removed `path` argument. We retain pytest 8.4.2, the latest 8.x
+release, so the distro's ROS testing plugins remain usable.
+`setuptools` is pinned to 79.0.1, the newest stable
+release satisfying `colcon-core`'s explicit `<80` requirement. PX4's upstream
+setup otherwise installs 84.0.0 and leaves a dependency conflict. The project
+requirements restore the compatible version before any application colcon build.
+
+## Python vision stack qualification
+
+The reference uses OpenCV Python 5.0.0 (`opencv-python-headless==5.0.0.93`) and
+NumPy 2.5.3. Merely installing that wheel with Jazzy's binary `cv_bridge` is insufficient:
+its NumPy extension was built for 1.x, and native OpenCV 4 and Python OpenCV 5 use different
+type codes. Both failures were reproduced locally.
+
+The image builds minimal native OpenCV 5.0.0 at commit
+`40738fb16ceddb5fb3fea747585f7ce6abb0605b` and the Jazzy-compatible `cv_bridge` 4.1.0
+source at `f5b738d9694f0cee5904440d03912fc249943f8a`, against NumPy 2 headers. The tracked
+compatibility patch selects OpenCV 5, uses C++17 and replaces removed C headers. Color,
+PNG and floating depth round trips are enforced by `test_vision_abi.py`.
+
+Gazebo/PX4 components that use native OpenCV 4 retain their distro libraries and run in
+separate processes from the OpenCV 5 perception nodes. Do not load both native OpenCV
+majors into one process or pass C++ Mat objects across them. ROS messages are the boundary.
+The active Python perception environment uses NumPy 2; the apt-managed NumPy package can
+remain on disk as a distro dependency, but Python resolves the qualified pinned wheel.
+
+The optional CPU YOLO environment uses Ultralytics 8.4.171, PyTorch 2.14.1+cpu,
+torchvision 0.29.1+cpu, OpenCV 5.0.0.93 and NumPy 2.5.3. Its exact Linux x86-64 /
+Python 3.12 wheels and hashes are in `docker/requirements-yolo.lock`. It uses a private
+venv without system site packages, so its newer setuptools 84.0.0 cannot replace the
+colcon-compatible baseline version. Ultralytics requires `opencv-python`; that variant
+is installed only in the inference venv. The baseline retains the headless variant.
+Only one OpenCV wheel namespace is active in each environment.

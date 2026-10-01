@@ -6,7 +6,7 @@ camera:
   kind: depth
   gazebo_rgb_sensor: IMX214
   gazebo_depth_topic: /depth_camera
-  expected_frame: camera_link
+  expected_frame: camera_optical_frame
   image_topic: /camera/image_raw
   info_topic: /camera/camera_info
   depth_topic: /camera/depth/image_raw

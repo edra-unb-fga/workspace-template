@@ -8,7 +8,13 @@ tools/demo build
 # Without Compose: docker build -f docker/Dockerfile -t reference-starter:local .
 ```
 
-The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) is the progressive build mechanism currently supported: the expensive pinned PX4, Agent, and `px4_msgs` stages precede `COPY . /opt/reference/`. Editing project source invalidates the final copy and colcon layer, while unchanged earlier layers remain cached. `.dockerignore` excludes documentation and Compose files from the image build context, so editing those alone does not rebuild colcon. This is a cached **image rebuild**, not a live bind-mounted colcon workspace or a separate image for each ROS package. The local test host has Compose but lacks Buildx: `tools/demo build` warns and successfully falls back to Docker's classic builder, reusing its cached PX4 layers. Other hosts may use BuildKit with `--progress plain`. [Docker's build documentation](https://docs.docker.com/reference/cli/docker/compose/build/) explains Compose rebuild options.
+The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) preserves
+the costly pinned PX4, Agent, messages, OpenCV and BT layers before the application copy.
+Source edits rebuild the final copy/colcon layer. Documentation and Compose files are
+excluded from the image context, so editing those alone does not rebuild colcon.
+For faster source iteration use the mounted workspace below. The test host lacks Buildx;
+Compose warns and successfully uses the classic builder. Other hosts can use BuildKit's
+`--progress plain`. See [Compose build options](https://docs.docker.com/reference/cli/docker/compose/build/).
 
 For the current development loop:
 
@@ -23,7 +29,12 @@ tools/demo verify
 tools/demo down
 ```
 
-Use `tools/demo gui x500_down --dri` instead of `up` when inspecting Gazebo and RViz. `--dri` is optional and requires `/dev/dri` on the host. The [scenario guide](scenarios.md) covers camera contracts. A source edit needs a rebuilt image and restarted container; changing only `.runtime/scenario.json` selection needs a restart but no image rebuild. For a deliberately fresh build without Docker's cache, use `docker compose build --no-cache edra`; this recompiles PX4 and is usually unnecessary. Keep the [dependency pins](dependencies.md) and record the built image digest when comparing results.
+Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless
+overridden; see [graphics](graphics.md). For clean-image execution, source edits require
+an image rebuild and restart. For development, use the source overlay below. Avoid editing
+generated `.runtime/scenario.json`; select a versioned scenario and restart instead.
+`docker compose build --no-cache reference` deliberately recompiles the entire baseline
+and is usually unnecessary. Retain the [dependency pins](dependencies.md) and image identity.
 
 ## Graphics hardware
 
@@ -50,3 +61,8 @@ is used. Source edits are visible to the container; a colcon rebuild is needed f
 code and installed resources, and running application processes must be restarted to load
 changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image
 verification as the final gate: a successful overlay build is not release evidence.
+
+Python edits are linked in a qualified `--symlink-install` build; restart processes to
+load them. Rebuild after changing entrypoints, dependencies or resource installation.
+The colcon-compatible setuptools pin is necessary: newer setuptools changed editable
+installation behavior and left stale copied Python code during qualification.

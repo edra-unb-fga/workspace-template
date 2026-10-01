@@ -16,6 +16,24 @@ flowchart LR
 
 The ROS action contract keeps mission policy out of the PX4 message layer. BT nodes wait for action results without blocking the ROS executor, and cancellation asks the adapter to land. The adapter sends position targets and proof of life at 10 Hz, with a short bounded handoff between completed actions. If the mission process stalls or disappears, the adapter eventually stops the heartbeat; PX4's Offboard-loss response takes over. The startup sets `COM_OF_LOSS_T=1` second and `COM_OBL_RC_ACT=4` (Land) through PX4's supported `PX4_PARAM_*` environment override. This is a simulation setting, not a hardware flight policy.
 
-The C++ mission runner uses BehaviorTree.CPP directly with `rclcpp_action` clients. [BehaviorTree.ROS2](https://behaviortree.dev/docs/ros2_integration/) offers reusable ROS action wrappers and is a reasonable future swap if the tree grows. The Python adapter can likewise be replaced by a tested C++ implementation behind the same actions. PX4's [ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) is a further path, but portions remain experimental and require a separate compatibility review.
+The C++ mission runner uses the official [BehaviorTree.ROS2](https://behaviortree.dev/docs/ros2_integration/)
+`TreeExecutionServer`, ROS action/service wrappers and a loadable flight-node plugin.
+`reference_missions` supplies XML trees and configuration; the executor has no PX4 message
+dependency. Select the mission before startup with `--mission waypoint`, `route`, `hover`
+or `multi_flight`, then invoke `tools/demo mission`. Only the selected tree is admitted.
+Mission state and node transitions appear on `/mission/state` and `/mission/transitions`.
+The pinned upstream wrapper has a small tracked lifecycle patch for exceptions and
+repeated action execution; see [dependencies](dependencies.md).
+
+Each run reserves an execution ID through `/flight/begin_execution`. Its origin is fixed
+at mission start, so all GoTo coordinates refer to the same local ENU origin even after
+landing and rearming. Takeoff climbs above the current ground position. The adapter alone
+owns Offboard and execution recovery. Success requires fresh landed/disarmed confirmation;
+cancellation, timeout and estimator/clock resets request bounded landing recovery.
+See [flight control](control-boundary.md) for this boundary.
+
+The Python adapter can be replaced by a tested C++ implementation behind the same actions.
+PX4's [ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface)
+is a further path requiring a separate compatibility experiment.
 
 The first demo optimizes for one computer and one container. The next deployment experiment splits simulator/PX4/Agent from ROS application on the same machine, keeping scenarios and action/topic contracts. See [roadmap](roadmap.md).
