@@ -57,6 +57,15 @@ requires 20 aligned poses, p95 position below 0.15 m and orientation below 15 de
 
 ## Optional CPU detection example
 
+The stock depth vehicle also publishes `/camera/depth/camera_info`. Its pinned Gazebo
+source is the global `/camera_info` topic (explicitly selected by the scenario), while RGB
+calibration comes from the scoped IMX214 sensor topic. The stock RGB and depth sensors
+share the same SDF pose and optical transform but have different intrinsics, fields of
+view and resolutions. Depth pixels are not directly aligned with RGB pixels; unproject
+using depth calibration and reproject with RGB calibration when relating them. The probe
+checks each stream against its own calibration dimensions and timestamps within 50 ms,
+finite intrinsics/distortion, advancing timestamps and actual nonempty image data.
+
 Build the baseline first, then its derived image. From the repository root:
 
 ```bash

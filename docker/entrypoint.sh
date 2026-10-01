@@ -106,7 +106,9 @@ PYLAUNCH
 ros2 launch "${launch_selection[0]}" "${launch_selection[1]}" & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--frame camera_optical_frame --vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
-  if [[ "${settings[2]}" == depth ]]; then bridge_args+=(--depth-topic "${settings[4]}"); fi
+  if [[ "${settings[2]}" == depth ]]; then
+    bridge_args+=(--depth-topic "${settings[4]}" --depth-info-topic "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["camera"].get("gazebo_depth_info_topic","/camera_info"))')")
+  fi
   python3 "$root/tools/bridge.py" "${bridge_args[@]}" & pids+=("$!")
 fi
 if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
