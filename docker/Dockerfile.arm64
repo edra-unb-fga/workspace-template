@@ -17,6 +17,6 @@ COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
 COPY docker/requirements.txt docker/vision-requirements.txt /tmp/reference-build/
-RUN python3 -m pip install --break-system-packages --no-cache-dir -r /tmp/reference-build/requirements.txt
+RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /tmp/reference-build/requirements.txt
 RUN source /opt/ros/jazzy/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && colcon build --base-paths src --event-handlers console_direct+
 CMD ["bash"]
