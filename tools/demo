@@ -69,9 +69,15 @@ case "$action" in
     # Validate into a separate file before cancelling/resetting an existing run.
     "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
     if ((restart)); then
+      # Cancellation uses the running instance's source root, even when the new
+      # invocation switches between a clean image and the development overlay.
+      restart_root=/opt/reference
+      if [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
+        restart_root=/workspace
+      fi
       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
       if [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
-        timeout 10 "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" --cancel || true
+        timeout 10 "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$restart_root/tools/run_mission.py" --cancel || true
       fi
       "${compose[@]}" down --timeout 10
     elif [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
