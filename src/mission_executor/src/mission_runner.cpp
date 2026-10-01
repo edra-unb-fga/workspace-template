@@ -15,10 +15,10 @@ using namespace std::chrono_literals;
 using FlightState=flight_interfaces::msg::FlightState;
 class TransitionLogger : public BT::StatusChangeLogger {
 public:
-  TransitionLogger(const BT::Tree& tree,rclcpp::Node::SharedPtr node,std::string id,std::string name)
-    : StatusChangeLogger(tree.rootNode()),node_(node),id_(id),tree_(name) {
-    pub_=node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions",100);
-  }
+  TransitionLogger(const BT::Tree& tree,rclcpp::Node::SharedPtr node,
+                   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher,
+                   std::string id,std::string name)
+    : StatusChangeLogger(tree.rootNode()),node_(node),id_(id),tree_(name),pub_(std::move(publisher)) {}
   void callback(BT::Duration,const BT::TreeNode& node,BT::NodeStatus previous,BT::NodeStatus current) override {
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp=node_->now(); msg.execution_id=id_; msg.tree=tree_;
@@ -43,6 +43,9 @@ public:
       std::lock_guard<std::mutex> lock(mutex_); state_=*msg; state_at_=std::chrono::steady_clock::now(); cv_.notify_all();
     });
     pub_=node->create_publisher<flight_interfaces::msg::MissionState>("/mission/state",rclcpp::QoS(1).transient_local());
+    // Advertise before execution so pre-existing observers discover the endpoint
+    // before the first tick. The per-run logger owns identity, not endpoint lifetime.
+    transitions_=node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions",100);
     client_group_=node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     finish_=node->create_client<flight_interfaces::srv::FinishExecution>("/flight/finish_execution",rmw_qos_profile_services_default,client_group_);
   }
@@ -58,7 +61,7 @@ protected:
     auto board=tree.subtrees.front()->blackboard;
     board->set("execution_id",id_);
     for(const auto& [key,value]:values_) board->set(key,value);
-    logger_=std::make_unique<TransitionLogger>(tree,node(),id_,treeName());
+    logger_=std::make_unique<TransitionLogger>(tree,node(),transitions_,id_,treeName());
     publish("running","tree created");
   }
   std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override {
@@ -115,6 +118,7 @@ private:
   std::unique_ptr<TransitionLogger> logger_;
   rclcpp::Subscription<FlightState>::SharedPtr sub_;
   rclcpp::Publisher<flight_interfaces::msg::MissionState>::SharedPtr pub_;
+  rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr transitions_;
   rclcpp::CallbackGroup::SharedPtr client_group_;
   rclcpp::Client<flight_interfaces::srv::FinishExecution>::SharedPtr finish_;
 };
