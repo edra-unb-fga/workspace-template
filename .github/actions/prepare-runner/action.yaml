@@ -1,0 +1,14 @@
+name: Prepare source-build disk
+description: Reclaim unused SDKs on the disposable GitHub-hosted runner
+runs:
+  using: composite
+  steps:
+    - name: Reclaim unused hosted-runner SDKs
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        df -h /
+        # These preinstalled SDKs are not used by the ROS/PX4 container build.
+        # Never run this cleanup on a contributor or self-hosted machine.
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h /
