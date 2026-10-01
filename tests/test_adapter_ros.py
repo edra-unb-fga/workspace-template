@@ -132,3 +132,21 @@ def test_estimator_reset_requests_recovery_and_stops_setpoints(adapter):
     assert adapter.recovery is not None
     assert 'reset' in adapter.detail
     adapter.publish_setpoint.assert_not_called()
+
+
+def test_land_success_is_immediately_confirmable_with_fresh_telemetry(adapter):
+    ready_ground(adapter)
+    identifier = 'landing-confirmation'
+    assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
+    operation = {'kind': 'land', 'start': time.monotonic(), 'timeout': 90., 'done': None}
+    adapter.active = operation
+    adapter.landed_at = time.monotonic()-4
+    adapter.control_tick()
+    assert operation['done'] is None, 'stale landed flags must not complete Land'
+    adapter.on_landed(VehicleLandDetected(landed=True))
+    adapter.control_tick()
+    assert operation['done'] == (True, 'landed and disarmed')
+    # Once the action returns, the executor's immediate completion check must
+    # observe the same fresh safety confirmation.
+    adapter.active = None
+    assert adapter.finish_execution(FinishExecution.Request(execution_id=identifier), FinishExecution.Response()).safe

@@ -70,10 +70,21 @@ protected:
     if(status==BT::NodeStatus::SUCCESS) {
       auto request=std::make_shared<flight_interfaces::srv::FinishExecution::Request>();
       request->execution_id=id_; request->success=true; request->reason="tree finished";
-      if(!finish_->service_is_ready()) return BT::NodeStatus::FAILURE;
-      auto future=finish_->async_send_request(request);
-      if(future.wait_for(3s)!=std::future_status::ready || !future.get()->safe)
+      if(!finish_->service_is_ready()) {
+        RCLCPP_WARN(node()->get_logger(),"Execution %s: completion service unavailable",id_.c_str());
         return BT::NodeStatus::FAILURE;
+      }
+      auto future=finish_->async_send_request(request);
+      if(future.wait_for(3s)!=std::future_status::ready) {
+        RCLCPP_WARN(node()->get_logger(),"Execution %s: completion service deadline expired",id_.c_str());
+        return BT::NodeStatus::FAILURE;
+      }
+      auto reply=future.get();
+      if(!reply->safe) {
+        RCLCPP_WARN(node()->get_logger(),"Execution %s: completion accepted=%d safe=%d: %s",
+                    id_.c_str(),reply->accepted,reply->safe,reply->message.c_str());
+        return BT::NodeStatus::FAILURE;
+      }
     }
     return std::nullopt;
   }

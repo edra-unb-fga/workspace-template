@@ -328,7 +328,7 @@ class FlightAdapter(Node):
             if op['kind'] == 'land':
                 if now - self.land_sent_at > 1.0 and (self.landed is None or not self.landed.landed):
                     self.send_land()
-                if self.landed is not None and self.landed.landed and self.status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                if self.safe():
                     self.restore_idle_mode()
                     op['done'] = (True, 'landed and disarmed')
                 return
