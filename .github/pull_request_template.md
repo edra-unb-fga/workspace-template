@@ -13,8 +13,11 @@ Describe user-visible behavior and any scenario, camera topic, control-boundary,
 - [ ] Four-scenario matrix when models or camera mappings changed
 - [ ] Offboard-loss test when flight ownership or heartbeat changed
 - [ ] GUI/graphics check when display behavior changed
+- [ ] Perception probe and calibrated truth comparison when observation geometry changed
+- [ ] Both CPU inference sizes when optional inference changed
+- [ ] Dependency pins and any older-version exceptions documented
 
-Image digest or commit tested:
+Image digest or local image ID and exact source commit tested (identify source-overlay results):
 
 ## Evidence and remaining limits
 

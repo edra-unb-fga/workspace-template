@@ -1,12 +1,12 @@
 # EDRA PX4–ROS 2 reference starter
 
-This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.17.0 SITL, Gazebo Harmonic, Micro XRCE-DDS Agent, ROS 2 Jazzy, and an explicit BehaviorTree.CPP waypoint mission. The mission arms, takes off, flies to one local ENU point, holds, and lands. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
+This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.17.0 SITL, Gazebo Harmonic, Micro XRCE-DDS Agent, ROS 2 Jazzy, and an explicit BehaviorTree.CPP waypoint mission. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
 
 Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
 
 ## Run the GUI demonstration
 
-From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth`. Check the host's [graphics setup](docs/graphics.md) before selecting a GPU flag. The first source build is large. The separate [Docker-only walkthrough](docs/docker-only-walkthrough.md) works on a host without Compose.
+From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth`. Accessible Intel/AMD graphics is selected automatically; use the [graphics guide](docs/graphics.md) for host checks, software fallback or NVIDIA. The first source build is large. The separate [Docker-only walkthrough](docs/docker-only-walkthrough.md) works on a host without Compose.
 
 ```bash
 docker compose version
@@ -23,7 +23,7 @@ tools/demo mission           # explicit takeoff, waypoint, hold, and landing
 tools/demo down
 ```
 
-Run `camera` and `mission` after Gazebo finishes loading. The [Compose walkthrough](docs/walkthrough.md) shows the complete run and inspection path. `--dri` exposes an available Intel/AMD render device; `--max-rtf` caps the requested simulation rate to 0.25–1.0. For an automated headless flight and camera check, use `tools/demo up x500_down --dri`, `tools/demo verify`, then `tools/demo down`.
+Run `camera` and `mission` after Gazebo finishes loading. The [Compose walkthrough](docs/walkthrough.md) shows the complete run and inspection path. `--dri` requires an accessible Intel/AMD render device; `--max-rtf` caps the requested simulation rate to 0.25–1.0. For an automated headless flight and camera check, use `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
 
 The host launcher calls Docker only for setup and execution; it also uses shell, standard Unix utilities, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
 
@@ -33,15 +33,16 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | --- | --- |
 | `flight_interfaces` | Cancellable takeoff, go-to, and land ROS actions |
 | `px4_flight_adapter` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
-| `mission_executor` | C++ BehaviorTree.CPP sequence and ROS action clients |
+| `mission_executor` | Official BT.ROS2 execution server, task plugins and transition logging |
 | `reference_missions` | Selectable XML trees and scenario launch/configuration resources |
+| `downstream_example` | Copyable mission package with a custom BT plugin |
 | `camera_tools` | Actual Image/CameraInfo frame observer |
 | `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |
 | `yolo_perception` | Optional isolated CPU 2D detection example |
 | `reference_sim` | Project world and future project-owned models |
 | `reference_bringup` | Saved RViz view and inspection launch |
 
-See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), and [roadmap](docs/roadmap.md).
+See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).
 
 The [deployment guide](docs/deployment.md) describes the limited ARM64 companion path and the future same-machine container split.
 The [dependency record](docs/dependencies.md) lists the source and base image pins.

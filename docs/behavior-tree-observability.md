@@ -1,9 +1,38 @@
 # Behavior Tree state and viewers
 
-The current image contains ROS Jazzy's `behaviortree_cpp` library, **not Groot2**. The mission runner prints each action start and the final result to its terminal, but it does not publish per-node transitions, a Groot2 monitoring socket, or a tree-state ROS topic. `tools/demo mission` therefore gives a basic execution trace, not a live graphical tree.
+The mission executor uses the official [BehaviorTree.ROS2 execution server and task wrappers](https://behaviortree.dev/docs/ros2_integration/). Each execution has an ID. Its custom status logger publishes every node transition on `/mission/transitions` and writes the same information to container logs. `/mission/state` publishes the execution lifecycle and final safety confirmation; `/flight/state` publishes the adapter's ownership, readiness and recovery state.
 
-[Groot2](https://www.behaviortree.dev/groot/) has a free tier that can monitor and replay trees up to 20 nodes, which is enough for this small demonstration, but it is not a FOSS component of this image. Using it would require adding `Groot2Publisher` to the C++ runner and deciding how its monitoring connection reaches the GUI. The older open-source [Groot 1](https://github.com/BehaviorTree/Groot) is explicitly limited to BehaviorTree.CPP 3.8 and is not expected to work with this project's 4.x library.
+## Inspect and record a run
 
-For a FOSS path, [Bosch Research's Apache-2.0 `bt_tools`](https://github.com/boschresearch/bt_tools) includes `bt_live`, a browser visualization driven by `/behavior_tree_log` plus an `fbl` tree log. This runner currently emits neither, so `bt_live` is an integration candidate rather than a ready command. A smaller first step is to use BehaviorTree.CPP's built-in status-change or SQLite logging and expose node transitions as a ROS topic; that would provide inspectable live text and a basis for a graphical viewer without a proprietary dependency. A graphical FOSS viewer should be evaluated against the exact BT.CPP 4.10 and ROS Jazzy combination before adding it to the reference image.
+Start a scenario, then open `tools/demo shell`. In that container shell:
 
-The mission action servers remain visible independently of a tree viewer through `ros2 action list -t`, PX4 status topics, `tools/demo logs`, and bounded rosbag2 recordings in the [walkthrough](walkthrough.md).
+```bash
+ros2 topic echo /mission/transitions    # live node UID/name and previous/current status
+# Ctrl-C, then inspect the latest lifecycle state:
+ros2 topic echo --once /mission/state --qos-durability transient_local
+ros2 topic echo --once /flight/state
+# Record before sending tools/demo mission from another host terminal:
+timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state \
+  /clock /mission/state /mission/transitions /flight/state
+```
+
+Transition delivery is volatile: subscribe or start recording before execution to retain the full trace. The state topic is transient-local so a new observer can retrieve the latest lifecycle state. A cancelled or failed tree does not establish safe landing by itself; check the result detail and fresh landed/disarmed flight state. `tools/demo up ... --restart` saves previous container logs under `artifacts/restart-*.log` before recreating the simulation.
+
+## Graphical viewer status
+
+Groot2's GUI is not bundled. The upstream execution server creates a Groot2 publisher during execution, but this container does not expose its monitoring ports to the host. [Groot2's free tier](https://www.behaviortree.dev/groot/) currently limits monitoring/replay to 20 nodes and is not FOSS. A future optional GUI integration must explicitly configure its ports and dependencies; flight never depends on a viewer.
+
+The older [Groot](https://github.com/BehaviorTree/Groot) targets BT.CPP 3.8 and is unsuitable for this 4.10 baseline. [Bosch Research's Apache-2.0 bt_tools](https://github.com/boschresearch/bt_tools) offers `bt_live`, but expects an fbl tree log and `/behavior_tree_log`. Our typed transition topic has a different contract. Compatibility and a translation/logging adapter must be evaluated before offering it as a runnable FOSS viewer. That graphical work is deferred; the ROS text/rosbag inspection above is available now.
+
+## Other diagnostics, when needed
+
+| Need | Tool | Current support |
+|---|---|---|
+| Verify image content, optical/body frames, observed marker geometry | RViz | Saved configuration bundled; see [camera](camera.md) |
+| Find graph, action or QoS problems | ROS CLI | Bundled; see [walkthrough](walkthrough.md) |
+| Replay numerical flight/latency signals | rosbag2, then PlotJuggler | Recording bundled; PlotJuggler is an optional follow-up |
+| Track readiness and perception freshness | `/flight/state`, `/diagnostics` | Bundled messages; diagnostics dashboard optional |
+| Inspect PX4 estimator/mode/parameters interactively | QGroundControl | Optional follow-up; MAVLink connectivity must be configured deliberately |
+| Inspect a tree graph live | Groot2 or qualified FOSS viewer | Deferred |
+
+Add optional tools to a derived/container profile when a specific diagnostic question warrants them. They are not prerequisites for the default demonstration.

@@ -9,7 +9,7 @@
 | BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
 | Project Python tools | PyYAML, pytest, and their direct dependencies | Exact versions in `docker/requirements.txt` |
 
-The Dockerfile verifies the PX4 checkout SHA. Other Git checkouts use full SHAs. PX4's setup script, Gazebo apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. A lock or apt snapshot is a future reproducibility improvement when the first verified baseline is available.
+The Dockerfile verifies the PX4 checkout SHA. Other Git checkouts use full SHAs. PX4's setup script, Gazebo apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. The Python vision/inference inputs are locked, but apt transitive packages are not snapshotted. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
 exceptions and corrects action-client state across repeated goals. This permits bounded

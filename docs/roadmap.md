@@ -1,21 +1,32 @@
-# Versioned roadmap
+# Roadmap and implementation status
 
-## v0.1: reference demonstration
+The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its scoped issues track delivery. Version headings describe milestones, not published releases. The implementation branches remain under review; no release or PR is implied by local qualification.
 
-One pinned container, four stock scenarios, explicit one-waypoint BT mission, stable camera topics, default and matrix tests, and English guides. The private repository is configured as a GitHub template; keep the default demonstration repeatable as it evolves.
+## Reference foundations (current work)
 
-## v0.2: same-machine deployment comparison
+- Neutral package names, pinned Docker baseline, automatic Intel/AMD graphics selection and explicit mission execution.
+- Official BehaviorTree.ROS2 executor/plugins, selectable waypoint/route/hover missions, execution contexts, confirmed safe cancellation/recovery and land/rearm regression.
+- Source-mounted incremental colcon workflow and downstream mission/plugin example.
+- Canonical camera optical frames/calibration, ArUco optical/body observations with evaluation-only truth comparison, optional isolated CPU YOLO consumer.
+- Deterministic benchmark yard, repeatable measurements and measured graphics profiles.
+- Compose-first walkthrough, Docker-only alternative, focused architecture/development/perception/diagnostic guides, issue/project workflow.
 
-Split PX4/Gazebo/Agent from the ROS application into two containers. Reuse scenarios and ROS actions/topics. Compare mission success, camera frame rate, action latency, startup reliability, CPU, memory, and Gazebo real-time factor against v0.1. Adopt the split only if its dependency or operational benefit justifies added networking work. No multi-machine target is implied.
+Current evidence and remaining gates belong in [verification](verification.md). Native ARM64 qualification means the ROS companion builds; it does not establish Pi camera or real-flight operation.
 
-## v0.3: fiducial localization
+## Later experiments
 
-Estimate a marker's 3D pose from calibrated images, publish transforms with stale-target handling, and compare ROS-generated position targets against [PX4 precision landing](https://docs.px4.io/main/en/advanced_features/precland). Do not make camera observations control flight until transforms, latency, and loss behavior are demonstrated.
+| Experiment | Boundary and prerequisite |
+|---|---|
+| Same-machine two-container comparison | Reuse scenarios/interfaces; compare dependency isolation, reliability, camera/command latency, CPU/RAM and RTF before adopting the split |
+| World-frame ArUco search and landing | Qualify time-aligned body/world fusion and bounded missing/stale-target behavior before sending observation-derived position goals |
+| Ground-picture detection/landing geometry | Follow CPU detection qualification; require explicit scale/pose interpretation and ambiguity tests |
+| PX4 precision landing comparison | Compare a supported [precision-landing pathway](https://docs.px4.io/main/en/advanced_features/precland) with ROS-generated position goals using a qualified fixture |
+| Alternative PX4 adapter | Evaluate C++ examples and the [PX4 ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) behind the existing task boundary |
+| Optical-flow positioning | Independently qualify PX4's stock flow model and estimator configuration; no companion-camera flow pipeline is implied |
+| FOSS graphical BT viewer | Verify exact BT.CPP/Jazzy compatibility and adapt logs/topics without making flight depend on the GUI |
+| Pi camera/flight controller | Choose concrete hardware/link, calibration and container devices; perform camera then flight validation separately |
+| Optional inference backends | Compare CPU/GPU/runtime variants against the same freshness contract after measured CPU baseline |
+| Separate SDK or world-assets repository | Demonstrate independent consumers/releases before introducing submodule and compatibility overhead |
+| Agent skills | Add focused guidance only when recurring repository tasks justify it; AGENTS.md remains the entrypoint |
 
-## v0.4: alternative PX4 integration
-
-Evaluate a C++ offboard adapter and the [PX4 ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) against the existing actions. Keep the supported high-level flight boundary. Review interface stability and version compatibility separately.
-
-## ARM64 / Raspberry Pi pathway
-
-The companion image checks architecture portability of the ROS application. A chosen Pi, camera, flight controller, transport, device mapping, camera calibration, and PX4 link are prerequisites for hardware validation. The simulated `Image`/`CameraInfo` contract should survive the source swap, but neither camera operation nor real flight is claimed by the image build.
+The current work publishes observations but does not fly from vision, bundle a tree GUI, distribute execution over multiple computers or create an external assets submodule. Those boundaries keep experiments independently testable.
