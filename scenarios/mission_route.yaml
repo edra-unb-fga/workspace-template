@@ -11,3 +11,5 @@ camera:
 mission:
   name: route
   package: reference_missions
+  parameters:
+    route_waypoint_enu_m: [0.0, 2.0, 3.0]

@@ -7,6 +7,9 @@ tasks; the Python adapter alone owns PX4 messages and recovery. Perception publi
 
 Select examples at startup: `tools/demo up x500_down --mission route`, or use
 `mission_route`, `mission_hover`, and the regression scenario `mission_multi_flight`.
+The named `mission_route` scenario overrides its second waypoint to 3 m ENU altitude,
+while the first waypoint and return height are 2 m; it demonstrates independent
+route heights. `--mission route` on another scenario uses that scenario’s parameters.
 Then run `tools/demo mission` explicitly. Repeat after confirmed landing without restarting
 Gazebo; `tools/demo up x500_down --restart` recreates the whole simulation.
 
