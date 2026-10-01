@@ -47,7 +47,7 @@ def main():
     parser.add_argument('--kind', choices=['none', 'mono', 'depth'], required=True)
     parser.add_argument('--rgb-sensor')
     parser.add_argument('--depth-topic')
-    parser.add_argument('--output', default='/tmp/edra-bridge.yaml')
+    parser.add_argument('--output', default='/tmp/reference-bridge.yaml')
     args = parser.parse_args()
     if args.kind == 'none':
         return

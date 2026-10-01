@@ -37,4 +37,4 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f docker/Dockerfile.arm64 -t edra-companion:ci .
+      - run: docker build -f docker/Dockerfile.arm64 -t reference-companion:ci .
