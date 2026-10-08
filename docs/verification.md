@@ -133,8 +133,9 @@ Source-mounted incremental colcon build/run and clean downstream-plugin executio
 were both qualified. Documentation and Compose changes do not rebuild the
 unchanged PX4/Agent/message layers.
 
-These are local image IDs, not published GHCR manifest digests. No PR, merge into
-main, new release or new registry image was created. Fresh consumption of the older
+These are local image IDs, not published GHCR manifest digests. Review and current
+merge/check status are tracked in [PR #46](https://github.com/edra-unb-fga/workspace-template/pull/46).
+This qualification did not publish a new release or registry image. Fresh consumption of the older
 private release remains pending separate Docker GHCR authentication (#11); GitHub
 repository access works. AMD/NVIDIA GUI hardware, Pi camera/real flight and GPU
 inference remain unvalidated. Later deployment/vision work is listed in the

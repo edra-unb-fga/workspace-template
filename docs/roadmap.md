@@ -1,6 +1,6 @@
 # Roadmap and implementation status
 
-The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its scoped issues track delivery. Version headings describe milestones, not published releases. The implementation branches remain under review; no release or PR is implied by local qualification.
+The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its scoped issues track delivery. Version headings describe milestones, not published releases. The foundation implementation and current merge/check status are tracked in [PR #46](https://github.com/edra-unb-fga/workspace-template/pull/46). Local qualification does not imply a published release.
 
 ## Reference foundations (current work)
 
