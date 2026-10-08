@@ -1,0 +1,198 @@
+{
+  "date": "2026-10-08",
+  "audit_checkout": "4e96b679fbfeb5bcb07a81ec77abf285f840731b plus documentation/workflow edits only",
+  "runtime_application_source": "22cd03c1c71bf5f5d33d0c4e921da9a9dfa1cad1",
+  "core_image_id": "sha256:7faf786fb222149216982e269d886556847d4e0a609cd51a36352feee17fb60c",
+  "optional_image_id": "sha256:302675f28ad03daedb60ba73655753f7459d3d71ac981b53f12c3640f1eda50b",
+  "scope": "functional GUI audit, all 13 named scenarios plus three world/profile variants; startup-inclusive camera probes, not controlled performance or detection accuracy",
+  "graphics": "Intel DRI; Gazebo GUI and RViz; requested 1x; stock camera/normal graphics except yard_fast",
+  "unit_tests": 45,
+  "cases": [
+    {
+      "case": "x500_down",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 590,
+      "rgb_info": 898,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "x500_front",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 395,
+      "rgb_info": 817,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "x500_depth",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 259,
+      "rgb_info": 736,
+      "depth_frames": 417,
+      "depth_info": 737,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "x500",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": null,
+      "rgb_info": null,
+      "depth_frames": null,
+      "depth_info": null,
+      "camera_errors": [],
+      "camera_expected": false
+    },
+    {
+      "case": "mission_route",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 357,
+      "rgb_info": 815,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "mission_hover",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 373,
+      "rgb_info": 815,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "mission_multi_flight",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 412,
+      "rgb_info": 862,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "downstream_example",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 453,
+      "rgb_info": 900,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "aruco_inspection",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 408,
+      "rgb_info": 905,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true,
+      "perception_errors": [],
+      "paired_aruco_poses": 204
+    },
+    {
+      "case": "aruco_front_inspection",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 395,
+      "rgb_info": 899,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true,
+      "perception_errors": [],
+      "paired_aruco_poses": 399
+    },
+    {
+      "case": "yard_fast",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 860,
+      "rgb_info": 908,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "world_aruco",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 426,
+      "rgb_info": 891,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "yolo_320",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 385,
+      "rgb_info": 885,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true,
+      "perception_errors": [],
+      "detection_arrays": 693
+    },
+    {
+      "case": "yolo_640",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 347,
+      "rgb_info": 815,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true,
+      "perception_errors": [],
+      "detection_arrays": 522
+    },
+    {
+      "case": "benchmark",
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 341,
+      "rgb_info": 663,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    },
+    {
+      "case": "world_default",
+      "startup": [
+        "x500_down",
+        "--world",
+        "default"
+      ],
+      "mission": "succeeded; landed/disarmed confirmed",
+      "rgb_frames": 435,
+      "rgb_info": 907,
+      "depth_frames": 0,
+      "depth_info": 0,
+      "camera_errors": [],
+      "camera_expected": true
+    }
+  ],
+  "headless_default": {
+    "mission": "succeeded; landed/disarmed confirmed",
+    "rgb_frames": 548,
+    "rgb_info": 904,
+    "camera_errors": []
+  },
+  "gui_offboard_loss": {
+    "nav_state": 18,
+    "landed": true,
+    "armed": false,
+    "adapter_released": true
+  },
+  "visual_evidence": "native compositor window screenshots for representative ArUco and yard scenes; direct X11 captures omitted OpenGL and are excluded from visual evidence"
+}

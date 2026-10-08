@@ -86,3 +86,6 @@ SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Ins
 After confirmed landing, `tools/demo mission` runs another execution in the same simulation. Each captures a fresh estimated local origin. To change the scenario, use `tools/demo gui x500_front --restart` (or `up` for headless). Restart first cancels a running tree, saves container logs, and resets PX4/Gazebo. It does not continue an old flight context. Another checkout cannot start a competing reference simulator on the baseline's shared ports.
 
 Use [incremental container development](building.md#incremental-source-development) for Python/C++/resource edits and [mission composition](mission-framework.md) for selectable trees and the downstream plugin example. Run a clean image build and the applicable [verification gates](verification.md) before treating an overlay result as qualified. For calibrated fiducial observations or optional CPU detection, follow [camera/perception](camera.md). For repeatable load measurements, follow [performance](performance.md).
+
+
+For a scenario-by-scenario GUI review, including all mission and perception examples, see [replay the graphical examples](gui-audit.md).

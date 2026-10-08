@@ -1,6 +1,6 @@
 # Verification and evidence
 
-Latest local status (2026-10-01): the OpenCV 5 / NumPy 2 implementation passed the four-vehicle headless flight/camera matrix, selectable missions, repeated multi-flight execution, cancellation, Offboard-loss recovery and bounded full restart. The expanded suite has 45 passing tests. The sections below record image identities and remaining checks. CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
+Latest local status (2026-10-08): the OpenCV 5 / NumPy 2 implementation passed the four-vehicle headless flight/camera matrix, selectable missions, repeated multi-flight execution, cancellation, Offboard-loss recovery and bounded full restart. The expanded suite has 45 passing tests. The [GUI follow-up](gui-audit.md#completed-audit-2026-10-08) ran all 13 named scenarios plus three world/profile variants, repeated the default headless gate and demonstrated Offboard loss graphically. The sections below record image identities and remaining checks. CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
 
 PR checks build the desktop image, run scenario/bridge/frame unit tests, run one default headless flight and camera probe, and build the ROS companion image on a native ARM64 runner. The weekly/manual matrix repeats the flight on all four vehicles. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
 

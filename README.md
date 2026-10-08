@@ -23,7 +23,7 @@ tools/demo mission           # explicit takeoff, waypoint, hold, and landing
 tools/demo down
 ```
 
-Run `camera` and `mission` after Gazebo finishes loading. The [Compose walkthrough](docs/walkthrough.md) shows the complete run and inspection path. `--dri` requires an accessible Intel/AMD render device; `--max-rtf` caps the requested simulation rate to 0.25–1.0. For an automated headless flight and camera check, use `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
+Run `camera` and `mission` after Gazebo finishes loading. The [Compose walkthrough](docs/walkthrough.md) shows the complete run and inspection path; [GUI replay](docs/gui-audit.md) lists every mission and perception example for review. `--dri` requires an accessible Intel/AMD render device; `--max-rtf` caps the requested simulation rate to 0.25–1.0. For an automated headless flight and camera check, use `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
 
 The host launcher calls Docker only for setup and execution; it also uses shell, standard Unix utilities, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
 
