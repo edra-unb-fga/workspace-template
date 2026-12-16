@@ -64,3 +64,49 @@ def test_duplicate_target_identity_publishes_no_pose():
         assert not node.body.publish.call_args.args[0].detections
     finally:
         node.destroy_node();rclpy.shutdown()
+
+
+def test_stale_result_before_publish_is_dropped():
+    import cv2
+    import numpy as np
+    from geometry_msgs.msg import TransformStamped
+    from sensor_msgs.msg import CameraInfo
+    from unittest.mock import Mock
+    rclpy.init(domain_id=174)
+    node=ArucoNode()
+    try:
+        code=cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50),7,200)
+        canvas=np.full((400,400),255,dtype=np.uint8)
+        canvas[100:300,100:300]=code
+        t0=10_000_000_000
+        image=node.bridge.cv2_to_imgmsg(canvas,encoding='mono8')
+        image.header.frame_id='camera_optical_frame'
+        image.header.stamp=rclpy.time.Time(nanoseconds=t0).to_msg()
+        info=CameraInfo(header=image.header,width=400,height=400,k=[500.,0.,200.,0.,500.,200.,0.,0.,1.])
+        tf=TransformStamped()
+        tf.header.frame_id='base_link'
+        tf.child_frame_id='camera_optical_frame'
+        tf.transform.rotation.w=1.0
+        node.tf.lookup_transform=Mock(return_value=tf)
+        clocks=[
+            rclpy.time.Time(nanoseconds=t0+10_000_000),
+            rclpy.time.Time(nanoseconds=t0+2_000_000_000),
+            rclpy.time.Time(nanoseconds=t0+2_000_000_000),
+            rclpy.time.Time(nanoseconds=t0+2_000_000_000),
+        ]
+        node.get_clock=Mock(return_value=Mock(now=Mock(side_effect=clocks)))
+        node.optical=Mock();node.body=Mock();node.markers=Mock();node.diagnostics=Mock()
+        node.process(image,[info])
+        assert node.state=='stale_result'
+        assert node.stale_results==1
+        assert node.count==0
+        node.optical.publish.assert_not_called()
+        node.body.publish.assert_not_called()
+        node.markers.publish.assert_not_called()
+        node.last_wall=time.monotonic()
+        node.health()
+        diag=node.diagnostics.publish.call_args.args[0].status[0]
+        assert diag.message=='stale_result'
+        assert dict((kv.key, kv.value) for kv in diag.values)['stale_results']=='1'
+    finally:
+        node.destroy_node();rclpy.shutdown()

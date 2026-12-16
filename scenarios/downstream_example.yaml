@@ -11,3 +11,5 @@ camera:
 mission:
   package: downstream_example
   name: inspection
+  parameters:
+    inspection_label: downstream-scenario

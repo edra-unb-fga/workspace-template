@@ -10,6 +10,8 @@ if [[ "$root" != /opt/reference ]]; then
   source "$root/install/setup.bash"
 fi
 set -u
+_gz_bin_dir="${REFERENCE_ROOT:-/opt/reference}/tools/bin"
+export PATH="${_gz_bin_dir}:${PATH}"
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
 scenario_file=/run/reference/scenario.json
@@ -73,13 +75,13 @@ MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
 mkdir -p /tmp/reference-px4
 cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
 cd /tmp/reference-px4
-/opt/px4/build/px4_sitl_default/bin/px4 -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & pids+=("$!")
+"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4 -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & pids+=("$!")
 connected=0
 for attempt in {1..90}; do
   for pid in "${pids[@]}"; do
     if ! kill -0 "$pid" 2>/dev/null; then echo "startup component $pid stopped" >&2; exit 1; fi
   done
-  if /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
+  if "$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
     connected=1
     break
   fi
@@ -87,7 +89,7 @@ for attempt in {1..90}; do
 done
 if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
 # The x500 airframe changes this default after rcS applies environment overrides.
-/opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
+"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
 if [[ "${settings[5]}" != 1.0 ]]; then
   physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \
     --reqtype gz.msgs.Physics --reptype gz.msgs.Boolean --timeout 5000 \

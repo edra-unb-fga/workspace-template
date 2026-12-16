@@ -38,7 +38,6 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `downstream_example` | Copyable mission resources and a package-local C++ BT plugin |
 | `camera_tools` | Actual Image/CameraInfo frame observer |
 | `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |
-| `yolo_perception` | Optional isolated CPU 2D detection example |
 | `reference_sim` | Project world and future project-owned models |
 | `reference_bringup` | Saved RViz view and inspection launch |
 

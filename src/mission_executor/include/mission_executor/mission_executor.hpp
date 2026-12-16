@@ -1,0 +1,429 @@
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <behaviortree_cpp/loggers/abstract_logger.h>
+#include <behaviortree_ros2/tree_execution_server.hpp>
+#include <flight_interfaces/msg/bt_transition.hpp>
+#include <flight_interfaces/msg/flight_state.hpp>
+#include <flight_interfaces/msg/mission_state.hpp>
+#include <flight_interfaces/srv/finish_execution.hpp>
+
+class TransitionLogger : public BT::StatusChangeLogger {
+public:
+  TransitionLogger(
+      const BT::Tree& tree,
+      rclcpp::Node::SharedPtr node,
+      rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher,
+      std::string id,
+      std::string name)
+      : StatusChangeLogger(tree.rootNode()),
+        node_(std::move(node)),
+        id_(std::move(id)),
+        tree_(std::move(name)),
+        pub_(std::move(publisher)) {}
+
+  void callback(
+      BT::Duration,
+      const BT::TreeNode& node,
+      BT::NodeStatus previous,
+      BT::NodeStatus current) override {
+    flight_interfaces::msg::BTTransition msg;
+    msg.header.stamp = node_->now();
+    msg.execution_id = id_;
+    msg.tree = tree_;
+    msg.node_uid = node.UID();
+    msg.node_name = node.name();
+    msg.previous_status = BT::toStr(previous);
+    msg.status = BT::toStr(current);
+    pub_->publish(msg);
+    RCLCPP_INFO(
+        node_->get_logger(),
+        "BT %s %u %s: %s -> %s",
+        id_.c_str(),
+        msg.node_uid,
+        msg.node_name.c_str(),
+        msg.previous_status.c_str(),
+        msg.status.c_str());
+  }
+
+  void flush() override {}
+
+private:
+  rclcpp::Node::SharedPtr node_;
+  std::string id_, tree_;
+  rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
+};
+
+class MissionExecutor : public BT::TreeExecutionServer {
+public:
+  using FlightState = flight_interfaces::msg::FlightState;
+  using FinishSrv = flight_interfaces::srv::FinishExecution;
+
+  explicit MissionExecutor(const rclcpp::Node::SharedPtr& node) : TreeExecutionServer(node) {
+    using namespace std::chrono_literals;
+    mission_ = node->declare_parameter<std::string>("mission", "Waypoint");
+    deadline_s_ = node->declare_parameter<double>("mission_timeout_s", 300.0);
+    recovery_s_ = node->declare_parameter<double>("recovery_timeout_s", 65.0);
+    finish_rpc_timeout_s_ = node->declare_parameter<double>("finish_rpc_timeout_s", 3.0);
+
+    loadTypedParameters<double>(node, "mission_double_keys", "mission_double_values", double_values_);
+    loadTypedParameters<std::string>(node, "mission_string_keys", "mission_string_values", string_values_);
+    loadTypedParameters<bool>(node, "mission_bool_keys", "mission_bool_values", bool_values_);
+
+    sub_ = node->create_subscription<FlightState>(
+        "/flight/state", 10, [this](FlightState::SharedPtr msg) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          state_ = *msg;
+          state_at_ = std::chrono::steady_clock::now();
+          cv_.notify_all();
+        });
+    pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
+        "/mission/state", rclcpp::QoS(1).transient_local());
+    // Advertise before execution so pre-existing observers discover the endpoint
+    // before the first tick. The per-run logger owns identity, not endpoint lifetime.
+    transitions_ = node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
+    client_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    finish_ = node->create_client<FinishSrv>(
+        "/flight/finish_execution", rmw_qos_profile_services_default, client_group_);
+  }
+
+  ~MissionExecutor() override {
+    shutdown();
+  }
+
+  void shutdown() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      shutting_down_ = true;
+      cv_.notify_all();
+    }
+    stopAndJoin();
+  }
+
+protected:
+  bool onGoalReceived(const std::string& name, const std::string& payload) override {
+    using namespace std::chrono_literals;
+    if (name != mission_ || !payload.empty()) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (shutting_down_.load() || busy_ || !state_.ready ||
+        std::chrono::steady_clock::now() - state_at_ > 3s) {
+      return false;
+    }
+    busy_ = true;
+    forced_abort_ = false;
+    forced_abort_reason_.clear();
+    finalized_ = false;
+    initial_finish_sent_ = false;
+    initial_finish_timed_out_ = false;
+    initial_finish_accepted_ = false;
+    initial_finish_safe_ = false;
+    initial_finish_status_ = FinishSrv::Response::STATUS_REJECTED;
+    final_detail_.clear();
+    id_ = "run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    started_ = std::chrono::steady_clock::now();
+    publish("accepted", "checking execution ownership");
+    return true;
+  }
+
+  void onTreeCreated(BT::Tree& tree) override {
+    auto board = tree.subtrees.front()->blackboard;
+    for (const auto& [key, value] : double_values_) {
+      board->set(key, value);
+    }
+    for (const auto& [key, value] : string_values_) {
+      board->set(key, value);
+    }
+    for (const auto& [key, value] : bool_values_) {
+      board->set(key, static_cast<bool>(value));
+    }
+    // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
+    board->set("execution_id", id_);
+    logger_ = std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName());
+    publish("running", "tree created");
+  }
+
+  std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override {
+    using namespace std::chrono_literals;
+    if (std::chrono::steady_clock::now() - started_ > std::chrono::duration<double>(deadline_s_)) {
+      forced_abort_ = true;
+      forced_abort_reason_ = "mission timeout";
+      return BT::NodeStatus::FAILURE;
+    }
+    if (status == BT::NodeStatus::SUCCESS) {
+      auto call = callFinishExecution(true, "tree finished", 500ms);
+      if (call.kind == FinishCallResult::Kind::kNotSent) {
+        RCLCPP_WARN(node()->get_logger(), "Execution %s: completion service unavailable", id_.c_str());
+        forced_abort_ = true;
+        forced_abort_reason_ = "completion service unavailable";
+        return BT::NodeStatus::FAILURE;
+      }
+      if (call.kind == FinishCallResult::Kind::kTimedOut) {
+        RCLCPP_WARN(node()->get_logger(), "Execution %s: completion service deadline expired", id_.c_str());
+        initial_finish_sent_ = true;
+        initial_finish_timed_out_ = true;
+        forced_abort_ = true;
+        forced_abort_reason_ = "completion service deadline expired";
+        return BT::NodeStatus::FAILURE;
+      }
+      const auto& reply = *call.response;
+      initial_finish_sent_ = true;
+      initial_finish_timed_out_ = false;
+      initial_finish_accepted_ = reply.accepted;
+      initial_finish_safe_ = reply.safe;
+      initial_finish_status_ = reply.status;
+      if (!reply.accepted || !reply.safe || reply.status != FinishSrv::Response::STATUS_RELEASED) {
+        RCLCPP_WARN(
+            node()->get_logger(),
+            "Execution %s: completion accepted=%d safe=%d status=%u: %s",
+            id_.c_str(),
+            reply.accepted,
+            reply.safe,
+            reply.status,
+            reply.message.c_str());
+        forced_abort_ = true;
+        forced_abort_reason_ =
+            reply.message.empty() ? "mission finished before safe landing" : reply.message;
+        return BT::NodeStatus::FAILURE;
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::optional<std::string> onTreeExecutionCompleted(BT::NodeStatus status, bool cancelled) override {
+    const bool effective_cancelled = cancelled && !forced_abort_;
+    const bool tree_succeeded =
+        (status == BT::NodeStatus::SUCCESS) && !effective_cancelled && !forced_abort_;
+    const std::string reason = forced_abort_
+        ? forced_abort_reason_
+        : (effective_cancelled ? "mission cancelled" : "mission completed or failed");
+    const std::string detail = finalizeExecution(tree_succeeded, effective_cancelled, reason);
+    logger_.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    busy_ = false;
+    return detail;
+  }
+
+  std::optional<std::string> onLoopFeedback() override {
+    return id_ + " running " + treeName();
+  }
+
+private:
+  template <typename T>
+  void loadTypedParameters(
+      const rclcpp::Node::SharedPtr& node,
+      const std::string& keys_param,
+      const std::string& values_param,
+      std::vector<std::pair<std::string, T>>& out) {
+    const auto keys =
+        node->declare_parameter<std::vector<std::string>>(keys_param, std::vector<std::string>{});
+    const auto values =
+        node->declare_parameter<std::vector<T>>(values_param, std::vector<T>{});
+    if (keys.size() != values.size()) {
+      throw std::invalid_argument(keys_param + " and " + values_param + " must have matching lengths");
+    }
+    for (size_t i = 0; i < keys.size(); ++i) {
+      if (keys[i].empty() || keys[i] == "execution_id") {
+        throw std::invalid_argument("Invalid or reserved mission parameter key: " + keys[i]);
+      }
+      out.emplace_back(keys[i], static_cast<T>(values[i]));
+    }
+  }
+
+  struct FinishCallResult {
+    enum class Kind { kNotSent, kTimedOut, kResponded } kind{Kind::kNotSent};
+    std::optional<FinishSrv::Response> response;
+  };
+
+  FinishCallResult callFinishExecution(
+      bool success,
+      const std::string& reason,
+      std::chrono::milliseconds wait_service) {
+    using namespace std::chrono_literals;
+    if (shutting_down_.load() || !rclcpp::ok()) {
+      return {FinishCallResult::Kind::kNotSent, std::nullopt};
+    }
+    const auto srv_deadline = std::chrono::steady_clock::now() + wait_service;
+    while (!finish_->service_is_ready()) {
+      const auto now = std::chrono::steady_clock::now();
+      if (shutting_down_.load() || !rclcpp::ok() || now >= srv_deadline) {
+        return {FinishCallResult::Kind::kNotSent, std::nullopt};
+      }
+      const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(srv_deadline - now);
+      std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(50ms, std::max<std::chrono::milliseconds>(1ms, rem)));
+    }
+    auto req = std::make_shared<FinishSrv::Request>();
+    req->execution_id = id_;
+    req->success = success;
+    req->reason = reason;
+    auto pending = finish_->async_send_request(req);
+    const auto rsp_deadline =
+        std::chrono::steady_clock::now() + std::chrono::duration<double>(finish_rpc_timeout_s_);
+    while (std::chrono::steady_clock::now() < rsp_deadline) {
+      if (shutting_down_.load() || !rclcpp::ok()) {
+        finish_->remove_pending_request(pending);
+        return {FinishCallResult::Kind::kNotSent, std::nullopt};
+      }
+      if (pending.wait_for(50ms) == std::future_status::ready) {
+        return {FinishCallResult::Kind::kResponded, *pending.get()};
+      }
+    }
+    finish_->remove_pending_request(pending);
+    return {FinishCallResult::Kind::kTimedOut, std::nullopt};
+  }
+
+  bool isFreshReleasedLocked(const std::chrono::steady_clock::time_point& now) const {
+    using namespace std::chrono_literals;
+    return (now - state_at_) < 3s && state_.safe && state_.landed && !state_.armed &&
+           !state_.active && !state_.recovering && !state_.fault &&
+           state_.execution_id.empty() && state_.last_released_execution_id == id_;
+  }
+
+  std::string finalizeExecution(bool tree_succeeded, bool user_cancelled, const std::string& reason) {
+    using namespace std::chrono_literals;
+    if (finalized_) {
+      return final_detail_;
+    }
+    finalized_ = true;
+
+    if (initial_finish_sent_ && !initial_finish_timed_out_ &&
+        initial_finish_accepted_ && initial_finish_safe_ &&
+        initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
+      final_detail_ = "landed and disarmed confirmed";
+      publish(tree_succeeded ? "succeeded" : (user_cancelled ? "cancelled" : "failed"), final_detail_);
+      return final_detail_;
+    }
+
+    publish("recovering", "confirming landed and disarmed before releasing execution");
+
+    bool confirmed = false;
+    bool fatal_reject_or_unconfirmed = false;
+    bool should_wait_on_state = false;
+
+    if (initial_finish_sent_ && !initial_finish_timed_out_) {
+      if (!initial_finish_accepted_ ||
+          initial_finish_status_ == FinishSrv::Response::STATUS_REJECTED ||
+          initial_finish_status_ == FinishSrv::Response::STATUS_UNCONFIRMED ||
+          initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
+        fatal_reject_or_unconfirmed = true;
+      } else {
+        should_wait_on_state = true;
+      }
+    } else {
+      bool already_released = false;
+      if (initial_finish_timed_out_) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        already_released = isFreshReleasedLocked(std::chrono::steady_clock::now());
+      }
+      if (already_released) {
+        confirmed = true;
+      } else {
+        auto call = callFinishExecution(false, reason, 2s);
+        if (call.kind == FinishCallResult::Kind::kResponded) {
+          const auto& reply = *call.response;
+          const bool had_initial_timeout = initial_finish_timed_out_;
+          initial_finish_sent_ = true;
+          initial_finish_timed_out_ = false;
+          initial_finish_accepted_ = reply.accepted;
+          initial_finish_safe_ = reply.safe;
+          initial_finish_status_ = reply.status;
+          if (reply.accepted && reply.safe && reply.status == FinishSrv::Response::STATUS_RELEASED) {
+            confirmed = true;
+          } else if (reply.accepted && reply.status == FinishSrv::Response::STATUS_RECOVERING) {
+            should_wait_on_state = true;
+          } else if (had_initial_timeout && reply.status == FinishSrv::Response::STATUS_REJECTED) {
+            // Reconcile if the timed-out first RPC released ownership while the retry was in flight.
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for(lock, 500ms, [this] {
+              if (shutting_down_.load() || !rclcpp::ok()) {
+                return true;
+              }
+              return isFreshReleasedLocked(std::chrono::steady_clock::now());
+            });
+            confirmed = !shutting_down_.load() && rclcpp::ok() &&
+                        isFreshReleasedLocked(std::chrono::steady_clock::now());
+            fatal_reject_or_unconfirmed = !confirmed;
+          } else {
+            fatal_reject_or_unconfirmed = true;
+          }
+        } else if (call.kind == FinishCallResult::Kind::kTimedOut) {
+          should_wait_on_state = true;
+        }
+      }
+    }
+
+    if (!confirmed && !fatal_reject_or_unconfirmed && should_wait_on_state) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      cv_.wait_for(
+          lock, std::chrono::duration<double>(recovery_s_), [this] {
+            if (shutting_down_.load() || !rclcpp::ok()) {
+              return true;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            return isFreshReleasedLocked(now) || ((now - state_at_) < 3s && state_.fault);
+          });
+      confirmed = !shutting_down_.load() && rclcpp::ok() &&
+                  isFreshReleasedLocked(std::chrono::steady_clock::now());
+      lock.unlock();
+    }
+
+    final_detail_ = confirmed ? "landed and disarmed confirmed"
+                              : "recovery unconfirmed; restart simulation";
+    const std::string terminal_state = confirmed
+        ? (user_cancelled ? "cancelled" : (tree_succeeded ? "succeeded" : "failed"))
+        : "recovery_unconfirmed";
+    publish(terminal_state, final_detail_);
+    return final_detail_;
+  }
+
+  void publish(const std::string& state, const std::string& detail) {
+    flight_interfaces::msg::MissionState msg;
+    msg.header.stamp = node()->now();
+    msg.execution_id = id_;
+    msg.mission = mission_;
+    msg.state = state;
+    msg.detail = detail;
+    pub_->publish(msg);
+  }
+
+  std::atomic<bool> busy_{false};
+  std::atomic<bool> shutting_down_{false};
+  std::string id_, mission_;
+  double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0};
+  std::vector<std::pair<std::string, double>> double_values_;
+  std::vector<std::pair<std::string, std::string>> string_values_;
+  std::vector<std::pair<std::string, bool>> bool_values_;
+  std::chrono::steady_clock::time_point started_, state_at_;
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  FlightState state_;
+  bool forced_abort_{false};
+  std::string forced_abort_reason_;
+  bool finalized_{false};
+  bool initial_finish_sent_{false};
+  bool initial_finish_timed_out_{false};
+  bool initial_finish_accepted_{false};
+  bool initial_finish_safe_{false};
+  uint8_t initial_finish_status_{FinishSrv::Response::STATUS_REJECTED};
+  std::string final_detail_;
+  std::unique_ptr<TransitionLogger> logger_;
+  rclcpp::Subscription<FlightState>::SharedPtr sub_;
+  rclcpp::Publisher<flight_interfaces::msg::MissionState>::SharedPtr pub_;
+  rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr transitions_;
+  rclcpp::CallbackGroup::SharedPtr client_group_;
+  rclcpp::Client<FinishSrv>::SharedPtr finish_;
+};

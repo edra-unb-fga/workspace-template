@@ -12,7 +12,8 @@
 The Dockerfile verifies the PX4 checkout SHA. Other Git checkouts use full SHAs. PX4's setup script, Gazebo apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. The Python vision/inference inputs are locked, but apt transitive packages are not snapshotted. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
-exceptions and corrects action-client state across repeated goals. This permits bounded
+exceptions, exposes `stopAndJoin()` to cancel/join `TreeExecutionServer`'s worker thread
+safely before derived-executor teardown (and from its destructor), and corrects action-client state across repeated goals. This permits bounded
 flight recovery and land/rearm/takeoff sequences. Upstream source remains pinned; review
 the patch when changing that pin rather than silently applying it to a new revision.
 
@@ -62,10 +63,12 @@ majors into one process or pass C++ Mat objects across them. ROS messages are th
 The active Python perception environment uses NumPy 2; the apt-managed NumPy package can
 remain on disk as a distro dependency, but Python resolves the qualified pinned wheel.
 
-The optional CPU YOLO environment uses Ultralytics 8.4.171, PyTorch 2.14.1+cpu,
-torchvision 0.29.1+cpu, OpenCV 5.0.0.93 and NumPy 2.5.3. Its exact Linux x86-64 /
-Python 3.12 wheels and hashes are in `docker/requirements-yolo.lock`. It uses a private
-venv without system site packages, so its newer setuptools 84.0.0 cannot replace the
-colcon-compatible baseline version. Ultralytics requires `opencv-python`; that variant
-is installed only in the inference venv. The baseline retains the headless variant.
-Only one OpenCV wheel namespace is active in each environment.
+## Gazebo vendor isolation
+
+ROS Jazzy's `setup.bash` prepends `/opt/ros/jazzy/opt/gz_*_vendor/lib` and vendor
+`GZ_CONFIG_PATH` entries ahead of the OS-installed Gazebo Harmonic binaries. If `apt`
+upgrades system `gz-sim8`/`gz-transport13` in a fresh build ahead of ROS's vendor build,
+running `gz` or `px4` with ROS vendor paths first fails with symbol and version mismatches.
+`tools/bin/gz-env` and `tools/bin/gz` strip ROS `gz_*_vendor` / `sdformat_vendor` entries
+from `LD_LIBRARY_PATH` and set `GZ_CONFIG_PATH=/usr/share/gz` for Gazebo CLI tools,
+`gz sim`, and PX4 SITL while keeping ROS vendor libraries intact for `ros_gz_bridge` and RViz.

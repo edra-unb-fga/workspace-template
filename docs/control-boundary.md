@@ -19,12 +19,16 @@ An execution ID reserves the adapter. GoTo coordinates are offsets from the exec
 fixed ENU origin, captured before the first takeoff; they are not offsets from the latest
 landing point. Takeoff altitude is relative to the current ground position. A landed and
 disarmed vehicle can take off again within the same execution. A different execution is
-rejected until completion or recovery releases ownership. After confirmed landing and
+rejected until completion or recovery releases ownership. Reserved or invalidated
+executions reject competing goals and premature releases; `/flight/state` exposes
+`safe`, `last_released_execution_id`, and `execution_id`, while `/flight/finish_execution`
+reports typed statuses (`STATUS_REJECTED`, `STATUS_RELEASED`, `STATUS_RECOVERING`,
+`STATUS_UNCONFIRMED`). After confirmed landing and
 disarming, the adapter requests PX4 Hold (AUTO/LOITER). This avoids leaving the idle
 vehicle in Offboard without heartbeat, or in Position mode requiring RC input, either
 of which prevents this no-RC simulator from becoming ready for another execution.
 
-Cancellation and timeout request Land and wait up to 60 wall seconds for fresh landed/
+Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the executor) for fresh landed/
 disarmed telemetry. If confirmation is missing, the adapter reports a fault and rejects
 new actions; inspect `/flight/state` and reset the simulation with `--restart`. Estimator
 reset counters or a backwards simulation clock invalidate the coordinate context and

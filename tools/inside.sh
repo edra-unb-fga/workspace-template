@@ -8,6 +8,7 @@ if [[ "${REFERENCE_ROOT:-/opt/reference}" != /opt/reference && -r "${REFERENCE_R
   source "${REFERENCE_ROOT}/install/setup.bash"
 fi
 set -u
+export PATH="${REFERENCE_ROOT:-/opt/reference}/tools/bin:${PATH}"
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
 exec "$@"

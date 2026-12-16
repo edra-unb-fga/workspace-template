@@ -1,12 +1,37 @@
 # Verification and evidence
 
-Latest local status (2026-10-08): the OpenCV 5 / NumPy 2 implementation passed the four-vehicle headless flight/camera matrix, selectable missions, repeated multi-flight execution, cancellation, Offboard-loss recovery and bounded full restart. The expanded suite has 45 passing tests. The [GUI follow-up](gui-audit.md#completed-audit-2026-10-08) ran all 13 named scenarios plus three world/profile variants, repeated the default headless gate and demonstrated Offboard loss graphically. The sections below record image identities and remaining checks. CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
+Latest local status (2026-12-16): after PR #46 core stabilization fixes, clean image `sha256:08a6a820a25608f4d1c74785040c2d8ccf74dea9a642d285b70a7654fea9ec5c` passed **12/12 C++ executor gtests** and **62/62 pytest tests**, the four-vehicle headless flight/camera matrix, selectable and overridden missions, downstream-plugin execution, calibrated ArUco evaluation, PX4 Offboard-loss failsafe, the `--dev` source-mount workflow, and an apt-drift isolation probe (`libgz-sim8`/`gz-sim8-cli` `8.16.0-1~noble`, `--software`). Documentation/CI finalization (`docs/verification.md`, commit/PR updates) runs cleanly on top of that verified image without altering code or Docker inputs. Earlier historical records cover the [2026-10-08 GUI follow-up](gui-audit.md#completed-audit-2026-10-08) (all 13 named scenarios plus three world/profile variants) and [2026-10-01 clean baseline](#current-clean-image-qualification-2026-10-01). Hosted CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
 
-PR checks build the desktop image, run scenario/bridge/frame unit tests, run one default headless flight and camera probe, and build the ROS companion image on a native ARM64 runner. The weekly/manual matrix repeats the flight on all four vehicles. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
+PR checks build the desktop image, run scenario/bridge/frame/lifecycle unit and C++ executor tests, run default headless flight/camera plus mission/ArUco checks, and build the ROS companion image on a native ARM64 runner. The manual matrix (`workflow_dispatch`, single-build sequential job) repeats the flight on all four vehicles and runs the Offboard-loss test. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
 
 Pass criteria: PX4 action servers accept a ready mission, the tree returns success, PX4 reports landed and disarmed, the configured Gazebo world appears in actual topics, and each expected camera produces nonempty Image/CameraInfo frames with valid dimensions, focal length, frame ID, and advancing timestamps. The base model expects no camera. `tools/demo verify` applies the same checks locally.
 
 Record elapsed mission time, `docker stats --no-stream`, camera frame counts/rate, and Gazebo `/world/<name>/stats` real-time factor when comparing variants or container layouts. There is no performance threshold until a baseline is measured. Keep logs and image digests with each result. A successful source build alone does not establish flight or camera correctness.
+
+## Core stabilization qualification (2026-12-16)
+
+Local image `reference-starter:local` (`sha256:08a6a820a25608f4d1c74785040c2d8ccf74dea9a642d285b70a7654fea9ec5c`, built with cached base layers 1–13) verified the PR #46 core stabilization fixes before doc-only `docs/verification.md` finalization:
+
+- **C++ & Python unit/lifecycle suites (inside clean container):** `test_mission_executor` **12/12 passed** (`2122 ms`); `python3 -m pytest -q /opt/reference/tests` **62 passed** (`4.38s`, zero failures/skips), covering Gazebo `gz-env` vendor isolation, pre-lock callback arrival ordering and post-command `safe()` confirmation, BT worker shutdown/join synchronization, delayed retry-rejection reconciliation, quoted YAML 1.1 parameter serialization, reserved core/plural flight parameter rejection, and derived client/verifier timeout budgets.
+- **Headless four-vehicle & mission verification on `sha256:08a6a820a256…`:**
+
+| Check / Scenario | Camera / Evaluation | Flight & Completion |
+|---|---|---|
+| `x500_down` (`verify` + `measure`) | `image=576 info=878 fps=19.7 errors=[]`; `gazebo-stats.txt` (`sim_time 39.600s–43.396s`, RTF `~1.00`) | `status=4: landed and disarmed confirmed` |
+| `x500` (`verify`) | No camera expected or observed | `status=4: landed and disarmed confirmed` |
+| `x500_front` (`verify`) | `image=668 info=891 fps=22.9 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500_depth` (`verify`) | `image=535 info=891 depth=596 depth_info=889 fps=18.2 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `mission_route` (`verify`) | `image=547 info=875 fps=18.8 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `mission_multi_flight` (`verify`) | `image=595 info=896 fps=19.9 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `mission_hover` (`verify`) | `image=628 info=876 fps=21.7 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500_down --mission hover` (`verify`) | `image=569 info=905 fps=19.2 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `downstream_example` (`verify`) | `image=587 info=905 fps=19.7 errors=[]`; log confirmed `Downstream example execution ... (downstream-scenario)` | `status=4: landed and disarmed confirmed` |
+| `aruco_inspection` (`evaluate-aruco --seconds 60` + `mission`) | `222` aligned poses, `pos p95=0.02074 m`, `ori p95=6.651 deg`, `received_frames=780`, `empty_frames=558`, `detection_coverage=0.2846`, `unmatched_observations=0`, `errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500` (`failsafe`) | N/A | `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True` |
+| `x500_down --dev` (`dev-build` + `test` + `verify`) | `62 passed in 4.29s`; `image=580 info=867 fps=19.9 errors=[]` | `status=4: landed and disarmed confirmed` |
+
+- **Gazebo / PX4 `gz_*_vendor` apt-drift probe (`--software`):** built ephemeral `reference-starter:apt-drift-probe` from `sha256:08a6a820a256…` installing `libgz-sim8=8.16.0-1~noble`, `gz-sim8-cli=8.16.0-1~noble`, `libgz-transport13=13.7.1-1~noble`, `gz-transport13-cli=13.7.1-1~noble`, `ros-jazzy-ros-gz-bridge=1.0.25-1noble.20261105.093704`, `libgl1-mesa-dri=25.2.8-0ubuntu0.24.04.5`, and `libegl-mesa0=25.2.8-0ubuntu0.24.04.5`. `x500_down --software` passed `verify` (`image=255 info=497 fps=15.6 errors=[]`, `status=4: landed and disarmed confirmed`) and `measure` (`artifacts/gazebo-stats.txt` non-empty, `sim_time 26.544s–28.412s`). Probe image removed after verification.
+- **Remaining unverified paths:** refreshed GitHub Actions desktop + native ARM64 runs on the final commit SHA (queued/pending on push), AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, GPU inference, and 2-class landing-pad detection (deferred from this PR to [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Current clean-image qualification (2026-10-01)
 
@@ -28,10 +53,12 @@ and passed 42 tests plus these 30-wall-second actual-camera checks:
 | x500_depth | 499 / 895 | 579 / 894 | Success, landed/disarmed |
 | x500 | No camera expected or observed | — | Success, landed/disarmed |
 
-Subsequent changes centered the RViz view, normalized optional YOLO box sizes,
-kept the BT transition publisher available between executions and required fresh
-landed telemetry before a Land action succeeds. The last two changes passed the
-new clean-image runtime gates below. Camera mappings, transforms and stock models
+Subsequent changes centered the RViz view, kept the BT transition publisher
+available between executions, isolated Gazebo CLI/`px4` runtime environments from ROS
+`gz_*_vendor` drift, fixed adapter/executor completion ownership, added mission-owned
+blackboard parameter forwarding, and removed the broken stock-COCO YOLO example in favor of
+domain-specific landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+Camera mappings, transforms and stock models
 are unchanged. Camera probes check their actual dimensions, calibration,
 frame IDs and advancing timestamps; topic names alone do not qualify a camera.
 
@@ -86,22 +113,13 @@ Its 45-wall-second bag was finalized after SIGINT; an earlier per-execution
 publisher had caused the recorder to miss the first two transitions. This checks
 a pre-discovered recorder, not replay for late volatile subscribers.
 
-## Optional CPU inference
+## Landing-pad detection follow-up
 
-The warmed 320/640 observation and separate successful flights are archived in
-[camera/perception](camera.md#warmed-cpu-processing-observation), with raw resource
-samples and actual array headers. All model results in that scene were empty;
-recognition accuracy is not inferred. The added deterministic consumer tests cover
-nonempty ROS boxes in original pixels, preserved headers, latest-frame replacement
-and stale input/result suppression. They found integer box sizes could abort the
-native ROS serializer; `e0c3153` explicitly normalizes sizes to floats.
-The final derived image
-`sha256:302675f28ad03daedb60ba73655753f7459d3d71ac981b53f12c3640f1eda50b`
-at `22cd03c` passed both clean headless 360p camera/inference cases and separate
-successful hover/landing missions. The 30-wall-second functional probes, after fresh readiness and a camera check,
-received 896 arrays at input 320 and 592 at 640, with no errors. These final gates
-verify function after numeric normalization and the fresh-Land completion fix; use the separately warmed earlier
-samples for performance comparisons.
+The legacy stock-COCO YOLO example (`yolo_perception`) was removed before merging so
+unqualified general-object detection artifacts do not ship with the core baseline.
+Domain-specific 2-class blue/yellow landing-pad detection and its unified LiteRT/NCNN
+manifest contract are tracked separately in
+[issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31).
 
 ## CI and reproducibility
 
@@ -123,12 +141,8 @@ software-rendered hosted path; GPU GUI checks remain local.
 A prior image import ran out of disposable-runner disk; the checked-in hosted-only
 SDK cleanup and Buildx cache path subsequently passed.
 
-Local evidence is retained in `artifacts/final-qualification`,
-`artifacts/final-rviz-qualification`, `artifacts/final-view`,
-`artifacts/restart-qualification`, `artifacts/camera-boundary`, and
-`artifacts/yolo-contract-final`, `artifacts/persistent-transitions`, and
-`artifacts/landing-freshness`. Controlled graphics measurements and provenance
-are committed under [benchmarks](performance.md#controlled-comparison-2026-10-01).
+Local evidence was retained under `artifacts/` alongside controlled graphics measurements
+committed under [benchmarks](performance.md#controlled-comparison-2026-10-01).
 Source-mounted incremental colcon build/run and clean downstream-plugin execution
 were both qualified. Documentation and Compose changes do not rebuild the
 unchanged PX4/Agent/message layers.

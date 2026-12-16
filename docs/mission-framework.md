@@ -9,7 +9,9 @@ Select examples at startup: `tools/demo up x500_down --mission route`, or use
 `mission_route`, `mission_hover`, and the regression scenario `mission_multi_flight`.
 The named `mission_route` scenario overrides its second waypoint to 3 m ENU altitude,
 while the first waypoint and return height are 2 m; it demonstrates independent
-route heights. `--mission route` on another scenario uses that scenario’s parameters.
+route heights. Passing `--mission route` on another scenario switches to `route`'s
+own configuration in `reference_missions/config/route.yaml` instead of carrying over the
+previous mission's parameter overrides.
 Then run `tools/demo mission` explicitly. Repeat after confirmed landing without restarting
 Gazebo; `tools/demo up x500_down --restart` recreates the whole simulation.
 
@@ -22,16 +24,22 @@ stays fixed across land/rearm segments; a new mission captures a new origin. Tak
 above the current grounded altitude. Land descends at the current location; the tree first
 moves to its desired landing destination. Estimator and clock resets invalidate the context.
 
-`/flight/finish_execution` releases safe executions or requests bounded landing recovery.
-Cancellation is not confirmed safe until fresh landed/disarmed telemetry is received. An
-unconfirmed recovery rejects new commands; use a full restart or explicitly re-establish
-safe state through the completion service. Holds use simulation time. Action/recovery/mission
-watchdogs use wall time. No tree or vision node sends stabilization or rate commands.
+`/flight/finish_execution` releases safe executions or requests bounded landing recovery
+and returns typed status codes (`STATUS_RELEASED`, `STATUS_RECOVERING`, `STATUS_REJECTED`,
+`STATUS_UNCONFIRMED`). `MissionExecutor` finalizes each execution once, never treats
+rejected ownership as confirmed landing, separates forced deadline aborts (`failed`)
+from client cancellations (`cancelled`), and forwards declared mission parameters to the
+blackboard via `mission_{double,string,bool}_{keys,values}` while keeping `execution_id`
+runtime-owned. Cancellation is not confirmed safe until `/flight/finish_execution` confirms safe release (`STATUS_RELEASED` with `safe=true`) or fresh landed/disarmed telemetry and released ownership are observed on `/flight/state`. An unconfirmed recovery rejects
+new commands; use a full restart or explicitly re-establish safe state through the
+completion service. Holds use simulation time. Action/recovery/mission watchdogs use wall
+time. No tree or vision node sends stabilization or rate commands.
 
 ## Official BT integration
 
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
-with Jazzy BT.CPP 4.10.0. A small tracked patch runs the completion hook on exceptions and
+with Jazzy BT.CPP 4.10.0. A small tracked patch runs the completion hook on exceptions,
+joins `TreeExecutionServer`'s worker thread on destruction, and
 corrects action-handle initialization/assignment. The official action/service wrappers and
 plugin loader remain in use. `mission_executor/plugins` holds flight task plugins; XML uses
 explicit ROS action/service names. `/mission/execute` is the upstream ExecuteTree action.

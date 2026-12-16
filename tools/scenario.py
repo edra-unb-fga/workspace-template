@@ -13,6 +13,28 @@ WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono',
            'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
+MISSION_READY_TIMEOUT_S = 120.0
+MISSION_SERVER_WAIT_TIMEOUT_S = 10.0
+MISSION_GOAL_ACCEPT_TIMEOUT_S = 10.0
+MISSION_DISCOVERY_TIMEOUT_S = MISSION_SERVER_WAIT_TIMEOUT_S + MISSION_GOAL_ACCEPT_TIMEOUT_S
+MISSION_RESULT_BUFFER_S = 25.0
+MISSION_CANCEL_TIMEOUT_S = 5.0
+VERIFY_SUBPROCESS_BUFFER_S = 10.0
+
+
+def mission_result_timeout_s(params):
+    recovery_budget = float(params.get('recovery_timeout_s', 65.0))
+    return float(params['mission_timeout_s']) + recovery_budget + MISSION_RESULT_BUFFER_S
+
+
+def verify_mission_timeout_s(params):
+    return (
+        MISSION_READY_TIMEOUT_S
+        + MISSION_DISCOVERY_TIMEOUT_S
+        + mission_result_timeout_s(params)
+        + MISSION_CANCEL_TIMEOUT_S
+        + VERIFY_SUBPROCESS_BUFFER_S
+    )
 
 
 def positive(value, label):
@@ -99,20 +121,72 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     chosen = data.get('mission')
     if not isinstance(chosen, dict):
         raise ValueError('missing mission')
-    package = chosen.get('package', 'reference_missions')
-    name = mission or chosen.get('name', 'waypoint')
-    definition = mission_resource(package, name)
-    params = definition['parameters'] | chosen.get('parameters', {})
-    for field in ('takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s', 'mission_timeout_s'):
-        positive(params.get(field), f'mission {field}')
-    for field in ('waypoint_enu_m', 'route_waypoint_enu_m'):
-        xyz = params.get(field)
-        if not isinstance(xyz, list) or len(xyz) != 3 or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in xyz):
-            raise ValueError(f'invalid {field}')
-        if xyz[2] <= 0:
-            raise ValueError('invalid mission altitude')
-    if params['timeout_s'] <= params['hold_s']:
-        raise ValueError('invalid mission timeout')
+    base_package = chosen.get('package', 'reference_missions')
+    base_name = chosen.get('name', 'waypoint')
+    base_definition = mission_resource(base_package, base_name)
+    raw_overrides = chosen.get('parameters', {})
+    if not isinstance(raw_overrides, dict):
+        raise ValueError('mission parameters must be a mapping')
+    unknown_base = sorted(set(raw_overrides) - set(base_definition['parameters']))
+    if unknown_base:
+        raise ValueError(f'unknown mission parameters for {base_package}/{base_name}: {", ".join(unknown_base)}')
+
+    package = base_package
+    name = mission or base_name
+    definition = base_definition if name == base_name else mission_resource(package, name)
+    overrides = raw_overrides if name == base_name else {}
+    params = definition['parameters'] | overrides
+    positive_flight_keys = {
+        'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s', 'mission_timeout_s', 'recovery_timeout_s',
+    }
+    vector_flight_keys = {'waypoint_enu_m', 'route_waypoint_enu_m'}
+    unsupported_flight_keys = {'waypoints_enu_m'}
+    for key, value in params.items():
+        identifier(key, 'mission parameter')
+        if key == 'execution_id':
+            raise ValueError('execution_id cannot be set by mission parameters')
+        if key in unsupported_flight_keys:
+            raise ValueError(f'unsupported mission parameter {key}')
+        if key in vector_flight_keys:
+            if (not isinstance(value, list) or len(value) != 3
+                    or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in value)):
+                raise ValueError(f'invalid {key}')
+            if value[2] <= 0:
+                raise ValueError('invalid mission altitude')
+            continue
+        if key in positive_flight_keys:
+            positive(value, f'mission {key}')
+            continue
+        default_val = definition['parameters'][key]
+        if isinstance(default_val, bool):
+            if not isinstance(value, bool):
+                raise ValueError(f'invalid mission {key}: expected bool')
+        elif isinstance(default_val, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f'invalid mission {key}')
+        elif isinstance(default_val, str):
+            if not isinstance(value, str) or not value:
+                raise ValueError(f'invalid mission {key}: expected non-empty string')
+        else:
+            raise ValueError(f'unsupported list mission parameter {key}' if isinstance(default_val, list) else f'unsupported mission parameter type for {key}')
+    expanded_keys = []
+    for key in params:
+        if key == 'waypoint_enu_m':
+            expanded_keys.extend(('x', 'y', 'z'))
+        elif key == 'route_waypoint_enu_m':
+            expanded_keys.extend(('route_x', 'route_y', 'route_z'))
+        else:
+            expanded_keys.append(key)
+    if len(expanded_keys) != len(set(expanded_keys)):
+        raise ValueError('mission parameters produce duplicate blackboard keys')
+    positive(params.get('mission_timeout_s'), 'mission mission_timeout_s')
+    if 'recovery_timeout_s' in params and params['recovery_timeout_s'] < 5.0:
+        raise ValueError('mission recovery_timeout_s must be at least 5 seconds')
+    if 'timeout_s' in params:
+        if not 1 <= params['timeout_s'] <= 600:
+            raise ValueError('mission timeout_s must be between 1 and 600 seconds')
+        if 'hold_s' in params and params['timeout_s'] <= params['hold_s']:
+            raise ValueError('invalid mission timeout')
     data['mission'] = {'name': name, 'package': package, 'tree': definition['tree'], 'parameters': params,
                        'plugins': definition['plugins']}
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
@@ -124,17 +198,13 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     if not isinstance(spawn,list) or len(spawn)!=6 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in spawn):
         raise ValueError('invalid spawn_pose_enu')
     data.setdefault('perception', {'kind': 'none'})
-    if data['perception'].get('kind') not in ('none', 'aruco', 'yolo'):
+    if data['perception'].get('kind') not in ('none', 'aruco'):
         raise ValueError('unknown perception kind')
     if data['perception']['kind'] != 'none' and camera['kind'] == 'none':
         raise ValueError('perception requires a camera')
     if data['perception']['kind'] == 'aruco':
         marker_identity(data['perception'], 'target_id', 'perception')
         positive(data['perception'].get('marker_size_m', .5), 'perception marker_size_m')
-    if data['perception']['kind'] == 'yolo':
-        if data['perception'].get('input_size', 320) not in (320, 640):
-            raise ValueError('YOLO input_size must be 320 or 640')
-        positive(data['perception'].get('max_age_s', .5), 'YOLO max_age_s')
     marker = data.setdefault('marker', {'offset_enu_m': [0,0,.001], 'yaw_rad': 0.,
                                       'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': .5})
     if not isinstance(marker, dict):
@@ -173,6 +243,11 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
         raise ValueError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
+    if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
+        warnings.warn(
+            f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
+            UserWarning,
+        )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})
     if not isinstance(scenario_graphics, dict) or set(scenario_graphics)-{'profile','camera_resolution','shadows','gui_size','rviz'}:

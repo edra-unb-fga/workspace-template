@@ -51,13 +51,14 @@ these observations remain separate work items.
 Run `tools/demo evaluate-aruco` concurrently with `tools/demo mission` in
 `aruco_inspection` to compare body observations with the evaluation-only Gazebo
 PosePublisher. The evaluator interpolates stamped truth with gaps no larger than 50 ms;
-it never substitutes estimator position for truth. A local 2 m hover comparison aligned
+it never substitutes estimator position for truth, and reports `detection_coverage`
+alongside error quantiles and frame counts. A local 2 m hover comparison aligned
 196 observations: position error p95 was 0.021 m and orientation error p95 was 6.53 degrees,
 with no unmatched observations. Empty frames include startup/landing and rejected poses;
 this is one simulation fixture, not a hardware accuracy guarantee. The starter gate
 requires 20 aligned poses, p95 position below 0.15 m and orientation below 15 degrees.
 
-## Optional CPU detection example
+## Depth camera contract and upcoming landing-pad detection
 
 The stock depth vehicle also publishes `/camera/depth/camera_info`. Its pinned Gazebo
 source is the global `/camera_info` topic (explicitly selected by the scenario), while RGB
@@ -68,28 +69,10 @@ using depth calibration and reproject with RGB calibration when relating them. T
 checks each stream against its own calibration dimensions and timestamps within 50 ms,
 finite intrinsics/distortion, advancing timestamps and actual nonempty image data.
 
-Build the baseline first, then its derived image. From the repository root:
-
-```bash
-tools/demo build
-tools/demo build-yolo
-REFERENCE_IMAGE=reference-starter:yolo tools/demo gui yolo_320
-# For the other qualified input size, replace yolo_320 with yolo_640.
-tools/demo yolo                      # verifies actual processed messages
-tools/demo mission                   # hover and land; detections never steer flight
-tools/demo down
-```
-
-`/perception/yolo/detections` carries `vision_msgs/Detection2DArray` with the original
-image header and bounding boxes in original image pixels. Empty detections are valid.
-Only class ID, confidence and 2D box fields are meaningful; the result's 3D pose is unused.
-PyTorch uses two intra-op threads; this is not a two-core cap for the whole process.
-OpenCV preprocessing, ROS and the simulator can use additional threads. The latest-frame
-worker uses inputs of 320 or 640 and drops stale
-inputs/results rather than accumulating a queue. `/diagnostics` exposes inference time,
-simulation frame age, replacement/stale counts and wall-clock throughput. The example
-does not claim recognition accuracy on synthetic Gazebo objects. Weights are downloaded
-and hash-checked during image construction; runtime does not download them.
+The legacy stock-COCO YOLO example (`yolo_perception`) was removed during core
+stabilization; domain-specific 2-class blue/yellow landing-pad detection (`landing_base` /
+`takeoff_base`) with a unified LiteRT/NCNN runtime and manifest contract is scoped for
+the immediate follow-up tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31).
 
 Gazebo camera rendering may need a usable EGL/OpenGL implementation even when the simulator has no visible GUI. The headless profile enables Gazebo headless rendering. A missing ROS topic may mean the sensor never rendered, the bridge selected the wrong Gazebo topic, or DDS QoS did not match. Use `gz topic -l`, `ros2 topic list -t`, and `tools/demo camera` in that order.
 
@@ -152,41 +135,4 @@ focus includes the body and ground target. Image/pose transport tests alone had
 not exposed this display configuration bug.
 
 
-### Warmed CPU processing observation
-
-On the same Intel desktop as the [graphics benchmark](performance.md), the clean
-optional image used a headless marker scene and the same 360p front camera for
-all three conditions. Each fresh container warmed for 30 wall seconds, then ran
-one 60-second stationary-camera sample. A separate explicit mission subsequently
-confirmed landing. This is a bounded processing qualification, not a repeated
-flight-load benchmark or recognition-accuracy test.
-
-| Condition | Detection2DArray wall Hz | Diagnostic inference median / p95 | Delivered frame-age median / p95 | Container CPU median | Docker memory median |
-|---|---:|---:|---:|---:|---:|
-| Camera, no inference | — | — | — | 317% | 954 MiB |
-| CPU input 320 | 29.3 | 21.1 / 28.9 ms | 32 / 40 ms | 954% | 1414 MiB |
-| CPU input 640 | 19.0 | 52.9 / 58.5 ms | 76 / 96 ms | 1005% | 1300 MiB |
-
-100% CPU is one logical core. The inference durations are samples from the 2 Hz
-diagnostics, not a full per-inference latency distribution. Frame age uses the
-shared simulation clock. The 640 run replaced 631 pending frames during the
-sample, confirming that the queue stays bounded; the 320 run discarded ten stale
-inputs/results. All delivered arrays were valid empty results in this scene;
-no object-recognition result is claimed. Deterministic ROS contract tests cover
-nonempty boxes in original pixels, headers, pending-frame replacement and stale
-results independently of the model.
-
-The CPU increase includes the complete container, conversion and observation
-workload. PyTorch's thread limit does not limit other native thread pools.
-Preprocessing/thread-pool tuning is a specific follow-up for the optional
-[inference-runtime experiment](https://github.com/edra-unb-fga/workspace-template/issues/34).
-Docker-reported memory excludes some cache and is a different metric from the
-benchmark harness's cgroup peak; these single runs do not establish a monotonic
-input-size/memory relationship. Auxiliary clock coverage included initial DDS
-discovery and is not used as an RTF result.
-
-[Raw observations, resource samples and provenance](benchmarks/2026-10-01-cpu-inference.json)
-record image `sha256:ccc20f028d3d6c84765c8338197e20cec4779e81736e0ddec9e9446f7a19d70e`,
-application source `9f6b32a` and the launcher revision. A later numeric-normalization
-regression is separately qualified in [verification](verification.md); these timings
-are retained for the image actually measured.
+See [roadmap](roadmap.md) and [verification](verification.md) for active perception gates and upcoming landing-pad detection work.

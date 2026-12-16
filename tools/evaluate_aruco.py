@@ -72,7 +72,7 @@ def main():
         '/evaluation/vehicle_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose'],stdout=bridge_log,stderr=bridge_log)
     rclpy.init();node=rclpy.create_node('aruco_evaluator')
     truth=deque(maxlen=3000);pending=deque(maxlen=1000)
-    positions=[];angles=[];unmatched=0;frames=0;empty=0;errors=[]
+    positions=[];angles=[];unmatched=0;frames=0;empty=0;detected=0;errors=[]
 
     def truth_pose(msg):
         if msg.header.frame_id!=data['world'] or stamp(msg.header)<=0:
@@ -81,14 +81,17 @@ def main():
         truth.append((stamp(msg.header),p,q))
 
     def observations(msg):
-        nonlocal frames,empty
+        nonlocal frames,empty,detected
         frames+=1
         if not msg.detections:empty+=1
         if msg.header.frame_id!='base_link':
             errors.append('observation body frame invalid');return
+        matched=False
         for detection in msg.detections:
             if detection.id==str(data['perception']['target_id']) and detection.results:
                 pending.append((stamp(msg.header),*pose_values(detection.results[0].pose.pose)))
+                matched=True
+        if matched:detected+=1
 
     def evaluate():
         nonlocal unmatched
@@ -113,7 +116,9 @@ def main():
         while time.monotonic()<deadline:
             rclpy.spin_once(node,timeout_sec=.05);evaluate()
         report={'position_error_m':distribution(positions),'orientation_error_deg':distribution(angles),
-                'received_frames':frames,'empty_frames':empty,'unmatched_observations':unmatched+len(pending),
+                'received_frames':frames,'empty_frames':empty,
+                'detection_coverage':round(detected/frames,4) if frames else 0.0,
+                'unmatched_observations':unmatched+len(pending),
                 'truth_samples_retained':len(truth),'errors':errors,
                 'truth_scope':'evaluation only; matched simulated timestamps, <=50 ms interpolation gaps'}
         Path(args.output).write_text(json.dumps(report,indent=2))

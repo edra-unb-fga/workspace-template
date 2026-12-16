@@ -8,6 +8,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scenario import verify_mission_timeout_s
+
 data = json.loads(Path('/run/reference/scenario.json').read_text())
 topics = ''
 deadline = time.monotonic() + 180
@@ -58,8 +61,11 @@ if camera['kind'] != 'none':
     if camera['kind'] == 'depth':
         args.append('--depth')
     probe = subprocess.Popen(args)
-mission = subprocess.run([sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference'))/'tools/run_mission.py')],
-                         timeout=data['mission']['parameters']['mission_timeout_s']+100, check=False)
+mission = subprocess.run(
+    [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')],
+    timeout=verify_mission_timeout_s(data['mission']['parameters']),
+    check=False,
+)
 if probe is not None:
     camera_code = probe.wait(timeout=40)
 else:

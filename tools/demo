@@ -9,7 +9,7 @@ root=/opt/reference
 mkdir -p .runtime artifacts
 # Restore the exact overlays used at startup for exec, logs, and cleanup.
 if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build ]]; then
-  if [[ "$action" != up && "$action" != gui && "$action" != build-yolo ]]; then
+  if [[ "$action" != up && "$action" != gui ]]; then
     export REFERENCE_IMAGE="${REFERENCE_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("image","reference-starter:local"))')}"
   fi
   readarray -t overlays < <(python3 -c 'import json; print("\n".join(json.load(open(".runtime/launch.json"))["overlays"]))')
@@ -96,7 +96,6 @@ PY
     "${compose[@]}" up -d --no-build reference
     ;;
   build) "${compose[@]}" build reference;;
-  build-yolo) docker build -f docker/Dockerfile.yolo --build-arg "BASE_IMAGE=${REFERENCE_IMAGE:-reference-starter:local}" -t reference-starter:yolo .;;
   dev-build)
     mkdir -p build install log
     "${compose[@]}" -f compose.dev.yaml run --rm --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --symlink-install --event-handlers console_direct+ "$@"' bash "$@"
@@ -106,7 +105,6 @@ PY
     script=aruco_probe.py; if [[ "$action" == evaluate-aruco ]]; then script=evaluate_aruco.py; fi
     "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/$script" "$@";;
   camera-trace) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/camera_trace.py" "$@";;
-  yolo) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/yolo_probe.py" "$@";;
   camera)
     kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
     if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
@@ -123,7 +121,6 @@ PY
   *) cat <<'HELP'
 Usage (from repository root):
   tools/demo build                           Clean image build; Docker layers stay cached
-  tools/demo build-yolo                      Optional isolated CPU inference image
   tools/demo dev-build [colcon options]       Incremental source-mounted build
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
                   [--dev] [--restart] [--dri|--nvidia|--software]
@@ -132,7 +129,7 @@ Usage (from repository root):
   tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
-  tools/demo {camera|aruco|evaluate-aruco|yolo|test|verify|failsafe|measure|shell|logs|down}
+  tools/demo {camera|aruco|evaluate-aruco|test|verify|failsafe|measure|shell|logs|down}
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator and RViz; it does not arm or fly.
 HELP

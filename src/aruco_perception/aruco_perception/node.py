@@ -34,7 +34,7 @@ class ArucoNode(Node):
         dictionary=cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,self.dictionary_name))
         self.detector=cv2.aruco.ArucoDetector(dictionary)
         self.bridge=CvBridge();self.lock=threading.Condition();self.latest=None;self.infos=deque(maxlen=16)
-        self.stopped=False;self.last_wall=time.monotonic();self.last_stamp=0;self.state='waiting';self.count=0;self.last_error=float('inf')
+        self.stopped=False;self.last_wall=time.monotonic();self.last_stamp=0;self.state='waiting';self.count=0;self.stale_results=0;self.last_error=float('inf')
         self.visible_ids=[]
         self.tf=Buffer();self.listener=TransformListener(self.tf,self)
         self.optical=self.create_publisher(Detection3DArray,'/perception/aruco/optical',10)
@@ -56,9 +56,14 @@ class ArucoNode(Node):
 
     def health(self):
         age=(self.get_clock().now().nanoseconds-self.last_stamp)/1e9 if self.last_stamp else float('inf')
-        state='stale' if age>self.max_age or time.monotonic()-self.last_wall>5 else self.state
+        if time.monotonic()-self.last_wall>5:
+            state='stale'
+        elif age>self.max_age:
+            state='stale_result' if self.state=='stale_result' else 'stale'
+        else:
+            state=self.state
         status=DiagnosticStatus(name='aruco_observer',hardware_id='camera',level=DiagnosticStatus.OK if state=='observed' else DiagnosticStatus.WARN,message=state,
-                                values=[KeyValue(key='frame_age_s',value=str(age)),KeyValue(key='observations',value=str(self.count)),KeyValue(key='reprojection_error_px',value=str(self.last_error)),KeyValue(key='visible_marker_ids',value=','.join(map(str,self.visible_ids)))])
+                                values=[KeyValue(key='frame_age_s',value=str(age)),KeyValue(key='observations',value=str(self.count)),KeyValue(key='stale_results',value=str(self.stale_results)),KeyValue(key='reprojection_error_px',value=str(self.last_error)),KeyValue(key='visible_marker_ids',value=','.join(map(str,self.visible_ids)))])
         out=DiagnosticArray();out.header.stamp=self.get_clock().now().to_msg();out.status=[status];self.diagnostics.publish(out)
         if state!='observed':
             clear=Marker();clear.action=Marker.DELETEALL
@@ -76,9 +81,12 @@ class ArucoNode(Node):
             except Exception as exc:
                 self.state='rejected: '+str(exc);self.get_logger().warning(self.state)
 
+    def _is_fresh(self, stamp):
+        return 0 <= (self.get_clock().now().nanoseconds - stamp) / 1e9 <= self.max_age
+
     def process(self,image,infos):
         stamp=stamp_ns(image.header);self.last_stamp=stamp
-        if not 0 <= (self.get_clock().now().nanoseconds-stamp)/1e9 <= self.max_age:
+        if not self._is_fresh(stamp):
             self.state='stale';return
         matching=[i for i in infos if i.header.frame_id==image.header.frame_id and i.width==image.width and i.height==image.height and abs(stamp_ns(i.header)-stamp)<=50_000_000]
         if not matching:self.state='camera_info_mismatch';return
@@ -92,20 +100,23 @@ class ArucoNode(Node):
         optical=Detection3DArray();optical.header=image.header
         body=Detection3DArray();body.header=copy.deepcopy(image.header);body.header.frame_id=self.body_frame
         markers=MarkerArray();clear=Marker();clear.action=Marker.DELETEALL;markers.markers.append(clear)
-        self.state='missing'
+        pending_state='missing'
+        observed_count=0
         if ids is not None and np.count_nonzero(ids == self.target) > 1:
+            if not self._is_fresh(stamp):
+                self.state='stale_result';self.stale_results+=1;return
             self.state='ambiguous_identity'
             self.optical.publish(optical);self.body.publish(body);self.markers.publish(markers)
             return
         for square,identifier in zip(corners,ids.flatten() if ids is not None else []):
             if int(identifier)!=self.target:continue
             candidates=pose_candidates(square,self.size,k,d)
-            if not candidates:self.state='pose_rejected';continue
+            if not candidates:pending_state='pose_rejected';continue
             error,rotation,translation=candidates[0];self.last_error=error
             if len(candidates)>1 and candidates[1][0]-error<.1:
                 r1=cv2.Rodrigues(rotation)[0];r2=cv2.Rodrigues(candidates[1][1])[0]
                 angle=np.arccos(np.clip((np.trace(r1.T@r2)-1)/2,-1,1))
-                if angle>np.deg2rad(15):self.state='ambiguous_pose';continue
+                if angle>np.deg2rad(15):pending_state='ambiguous_pose';continue
             detection=Detection3D();detection.header=image.header;detection.id=str(int(identifier))
             result=ObjectHypothesisWithPose();result.hypothesis.class_id=f'{self.dictionary_name}:{int(identifier)}';result.hypothesis.score=1.0
             pose=result.pose.pose;pose.position.x,pose.position.y,pose.position.z=map(float,translation)
@@ -119,7 +130,10 @@ class ArucoNode(Node):
             marker=Marker();marker.header=body.header;marker.id=int(identifier);marker.ns='aruco';marker.type=Marker.CUBE;marker.action=Marker.ADD
             marker.pose=converted.bbox.center;marker.scale.x=marker.scale.y=self.size;marker.scale.z=.005
             marker.color.g=1.;marker.color.a=.65;marker.lifetime.sec=1;markers.markers.append(marker)
-            self.state=f'observed';self.count+=1
+            pending_state='observed';observed_count+=1
+        if not self._is_fresh(stamp):
+            self.state='stale_result';self.stale_results+=1;return
+        self.state=pending_state;self.count+=observed_count
         self.optical.publish(optical);self.body.publish(body);self.markers.publish(markers)
 
     def destroy_node(self):

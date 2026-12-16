@@ -33,6 +33,6 @@ COPY . /opt/reference/
 RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
     source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-skip px4_msgs --symlink-install --event-handlers console_direct+ && \
-    chmod +x /opt/reference/docker/entrypoint.sh
+    chmod +x /opt/reference/docker/entrypoint.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint.sh"]

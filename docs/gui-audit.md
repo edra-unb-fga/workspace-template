@@ -39,7 +39,7 @@ window screenshot facility for visual evidence.
 ## Select an example
 
 Use each row's startup arguments in `tools/demo gui <arguments> --restart`, then
-run `tools/demo verify`. The optional YOLO image needs the separate step below.
+run `tools/demo verify`.
 
 | Startup arguments | What to inspect |
 |---|---|
@@ -81,26 +81,6 @@ wait "$aruco_probe_pid"
 This is pose transport and rejection behavior, not world localization or
 vision-directed flight. See [camera/perception](camera.md) for accuracy fixtures,
 calibration, stale-target handling and a separate ground-truth evaluator.
-
-For optional CPU YOLO:
-
-```bash
-tools/demo down
-tools/demo build-yolo                     # derived image; pinned weights downloaded at build time
-REFERENCE_IMAGE=reference-starter:yolo tools/demo gui yolo_320
-# Replace yolo_320 with yolo_640 to compare inference input sizes.
-# Sensor resolution is independent: optionally append --camera-resolution 360p.
-tools/demo yolo --seconds 60 &
-yolo_probe_pid=$!
-tools/demo verify
-wait "$yolo_probe_pid"
-tools/demo down
-```
-
-The current RViz view shows the camera, not a detection-box overlay. The typed
-`Detection2DArray` topic and diagnostics are the implemented output. Empty arrays
-are valid; this scene does not qualify pretrained detection accuracy. Detections
-never steer flight, and DRI acceleration for Gazebo is not GPU inference.
 
 ## Other checks
 

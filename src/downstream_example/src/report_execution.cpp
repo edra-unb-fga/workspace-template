@@ -8,13 +8,20 @@ public:
                   const BT::RosNodeParams& params)
     : SyncActionNode(name, config), node_(params.nh) {}
   static BT::PortsList providedPorts() {
-    return {BT::InputPort<std::string>("execution_id")};
+    return {
+        BT::InputPort<std::string>("execution_id"),
+        BT::InputPort<std::string>("label"),
+    };
   }
   BT::NodeStatus tick() override {
     auto id = getInput<std::string>("execution_id");
+    auto label = getInput<std::string>("label");
     auto node = node_.lock();
-    if (!id || id.value().empty() || !node) return BT::NodeStatus::FAILURE;
-    RCLCPP_INFO(node->get_logger(), "Downstream example execution %s", id.value().c_str());
+    if (!id || id.value().empty() || !label || label.value().empty() || !node) {
+      return BT::NodeStatus::FAILURE;
+    }
+    RCLCPP_INFO(node->get_logger(), "Downstream example execution %s (%s)",
+                id.value().c_str(), label.value().c_str());
     return BT::NodeStatus::SUCCESS;
   }
 private:

@@ -5,6 +5,14 @@ import json
 import time
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scenario import (
+    MISSION_CANCEL_TIMEOUT_S,
+    MISSION_GOAL_ACCEPT_TIMEOUT_S,
+    MISSION_READY_TIMEOUT_S,
+    MISSION_SERVER_WAIT_TIMEOUT_S,
+    mission_result_timeout_s,
+)
 import rclpy
 from rclpy.action import ActionClient
 from action_msgs.srv import CancelGoal
@@ -40,7 +48,7 @@ def main():
             return 0 if response.return_code == 0 else 1
         state = [None]
         sub = node.create_subscription(FlightState, '/flight/state', lambda msg: state.__setitem__(0, msg), 10)
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while (state[0] is None or not state[0].ready) and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=.2)
             if state[0] and (state[0].active or state[0].recovering or state[0].fault):
@@ -48,17 +56,21 @@ def main():
         if state[0] is None or not state[0].ready:
             raise RuntimeError('flight adapter not ready; inspect /flight/state or restart')
         client = ActionClient(node, ExecuteTree, '/mission/execute')
-        if not client.wait_for_server(timeout_sec=10):
+        if not client.wait_for_server(timeout_sec=MISSION_SERVER_WAIT_TIMEOUT_S):
             raise RuntimeError('mission executor unavailable')
         goal = ExecuteTree.Goal()
         goal.target_tree = data['mission']['tree']
-        handle = wait(node, client.send_goal_async(goal), 10)
+        handle = wait(node, client.send_goal_async(goal), MISSION_GOAL_ACCEPT_TIMEOUT_S)
         if not handle.accepted:
             raise RuntimeError('mission rejected: active execution or scenario mismatch')
         try:
-            result = wait(node, handle.get_result_async(), data['mission']['parameters']['mission_timeout_s'] + 90)
+            result = wait(
+                node,
+                handle.get_result_async(),
+                mission_result_timeout_s(data['mission']['parameters']),
+            )
         except (TimeoutError, KeyboardInterrupt):
-            wait(node, handle.cancel_goal_async(), 5)
+            wait(node, handle.cancel_goal_async(), MISSION_CANCEL_TIMEOUT_S)
             raise
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         return 0 if result.status == 4 else 1

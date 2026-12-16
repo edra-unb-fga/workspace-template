@@ -1,0 +1,26 @@
+import os
+import subprocess
+from pathlib import Path
+
+
+ROOT = Path(os.environ.get('REFERENCE_ROOT', '/opt/reference'))
+FALLBACK_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _gtest_binary() -> Path:
+    candidates = [
+        ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
+        FALLBACK_ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(
+        f'Missing compiled gtest binary in {candidates}; run docker build or tools/demo dev-build first'
+    )
+
+
+def test_mission_executor_lifecycle_and_parameter_gtests():
+    binary = _gtest_binary()
+    proc = subprocess.run([str(binary), '--gtest_brief=1'], text=True, capture_output=True)
+    assert proc.returncode == 0, f'{binary} failed:\n{proc.stdout}\n{proc.stderr}'

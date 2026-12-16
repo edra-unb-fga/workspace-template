@@ -1,16 +1,10 @@
-name: Weekly scenario matrix
+name: Scenario matrix
 on:
-  schedule:
-    - cron: '13 5 * * 1'
   workflow_dispatch:
 jobs:
-  variants:
+  matrix:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [x500, x500_front, x500_down, x500_depth]
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
@@ -23,52 +17,38 @@ jobs:
           load: true
           cache-from: type=gha,scope=desktop
           cache-to: type=gha,scope=desktop,mode=max
-      - name: Select and verify scenario
+      - name: Run scenario matrix and failsafe
         run: |
           docker tag reference-starter:matrix reference-starter:local
           mkdir -p .runtime artifacts
-          docker run --rm --entrypoint python3 reference-starter:matrix /opt/reference/tools/scenario.py '${{ matrix.scenario }}' > .runtime/scenario.json
-          docker compose up -d --no-build
-          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
-          bash tools/measure.sh
-      - name: Capture logs
-        if: always()
-        run: |
-          docker compose logs --no-color > artifacts/${{ matrix.scenario }}.log || true
-          docker compose down || true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: scenario-${{ matrix.scenario }}
-          path: artifacts/
-  offboard-loss:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare-runner
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/Dockerfile
-          tags: reference-starter:matrix
-          load: true
-          cache-from: type=gha,scope=desktop
-          cache-to: type=gha,scope=desktop,mode=max
-      - run: |
-          docker tag reference-starter:matrix reference-starter:local
-          mkdir -p .runtime artifacts
-          docker run --rm --entrypoint python3 reference-starter:matrix /opt/reference/tools/scenario.py x500 > .runtime/scenario.json
-          docker compose up -d --no-build
-          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py
-      - name: Capture logs
-        if: always()
-        run: |
+          rc=0
+          for scenario in x500 x500_front x500_down x500_depth; do
+            echo "=== Matrix scenario: $scenario ==="
+            if docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json \
+               && docker compose up -d --no-build --force-recreate \
+               && docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py; then
+              bash tools/measure.sh || rc=1
+              mv -f artifacts/docker-stats.txt "artifacts/${scenario}-docker-stats.txt" 2>/dev/null || true
+              mv -f artifacts/gazebo-stats.txt "artifacts/${scenario}-gazebo-stats.txt" 2>/dev/null || true
+            else
+              rc=1
+            fi
+            docker compose logs --no-color > "artifacts/${scenario}.log" || true
+            docker compose down --remove-orphans || rc=1
+          done
+          echo "=== Failsafe test (x500) ==="
+          if docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py x500 > .runtime/scenario.json \
+             && docker compose up -d --no-build --force-recreate \
+             && docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py; then
+            true
+          else
+            rc=1
+          fi
           docker compose logs --no-color > artifacts/failsafe.log || true
-          docker compose down || true
+          docker compose down --remove-orphans || rc=1
+          exit "$rc"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: failsafe-log
+          name: matrix-artifacts
           path: artifacts/

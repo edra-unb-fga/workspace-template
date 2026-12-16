@@ -13,5 +13,5 @@ mission:
   package: reference_missions
   parameters:
     hold_s: 200.0
-    timeout_s: 260.0
+    timeout_s: 500.0
     mission_timeout_s: 600.0

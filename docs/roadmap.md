@@ -7,7 +7,8 @@ The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its sc
 - Neutral package names, pinned Docker baseline, automatic Intel/AMD graphics selection and explicit mission execution.
 - Official BehaviorTree.ROS2 executor/plugins, selectable waypoint/route/hover missions, execution contexts, confirmed safe cancellation/recovery and land/rearm regression.
 - Source-mounted incremental colcon workflow and downstream mission/plugin example.
-- Canonical camera optical frames/calibration, ArUco optical/body observations with evaluation-only truth comparison, optional isolated CPU YOLO consumer.
+- Canonical camera optical frames/calibration and ArUco optical/body observations with evaluation-only truth comparison (domain-specific 2-class landing-pad detection via LiteRT/NCNN tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- Forkable template architecture and upstream compatibility conventions tracked under [Epic #1](https://github.com/edra-unb-fga/workspace-template/issues/1).
 - Deterministic benchmark yard, repeatable measurements and measured graphics profiles.
 - Compose-first walkthrough, Docker-only alternative, focused architecture/development/perception/diagnostic guides, issue/project workflow.
 

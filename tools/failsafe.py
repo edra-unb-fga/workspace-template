@@ -111,6 +111,7 @@ def main():
         def released_and_confirmed():
             msg = adapter_state['msg']
             return (msg is not None and time.monotonic()-adapter_state['at'] < 1
+                    and msg.safe and msg.last_released_execution_id == execution_id
                     and msg.landed and not msg.armed and not msg.active
                     and not msg.recovering and not msg.fault)
         if not safe:
