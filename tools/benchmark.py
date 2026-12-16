@@ -12,6 +12,33 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _current_reference_container(compose, env, include_stopped=False):
+    if not compose:
+        return ''
+    cmd = [*compose, 'ps']
+    if include_stopped:
+        cmd.append('-a')
+    cmd.extend(['-q', 'reference'])
+    try:
+        output = subprocess.check_output(cmd, cwd=ROOT, env=env, text=True)
+    except subprocess.SubprocessError:
+        return ''
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[0] if len(lines) == 1 else ''
+
+
+def _owns_container(compose, env, container, include_stopped=False):
+    return bool(
+        compose
+        and container
+        and _current_reference_container(compose, env, include_stopped=include_stopped) == container
+    )
+
+
+def _container_exec(container, *cmd):
+    return ['docker', 'exec', container, 'bash', '/opt/reference/tools/inside.sh', *cmd]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repeats', type=int, default=3)
@@ -37,6 +64,7 @@ def main():
         container = ''
         compose = None
         env = None
+        script_root = '/opt/reference'
         with (trial/'mission.log').open('w') as log:
             try:
                 demo('up' if args.headless else 'gui', 'benchmark', *launch)
@@ -46,16 +74,18 @@ def main():
                 for overlay in launch_data['overlays']:
                     compose += ['-f', overlay]
                 env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid())}
-                container = subprocess.check_output([*compose, 'ps', '-q', 'reference'], cwd=ROOT, env=env, text=True).strip()
+                script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
+                container = _current_reference_container(compose, env)
                 if not container:
                     raise RuntimeError('benchmark did not start a reference container')
-                mission = subprocess.Popen([str(ROOT/'tools/demo'), 'mission'], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                mission = subprocess.Popen(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py'), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
                 identity = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
-                script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
                 output = f'/artifacts/{relative}/trial-{index+1}/sample.json'
                 with (trial/'sample.log').open('w') as sample_log:
-                    subprocess.run([*compose, 'exec', '-T', 'reference', 'bash', '/opt/reference/tools/inside.sh', 'python3', f'{script_root}/tools/benchmark_sample.py', '--warmup', str(args.warmup), '--seconds', str(args.seconds), '--output', output], cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT, timeout=args.warmup+args.seconds+180, check=True)
-                demo('mission', '--cancel')
+                    subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/benchmark_sample.py', '--warmup', str(args.warmup), '--seconds', str(args.seconds), '--output', output), cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT, timeout=args.warmup+args.seconds+180, check=True)
+                if not _owns_container(compose, env, container):
+                    raise RuntimeError('reference container changed outside benchmark')
+                subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'), cwd=ROOT, check=True, timeout=15)
                 if mission.wait(timeout=80) != 1 or 'landed and disarmed confirmed' not in (trial/'mission.log').read_text():
                     raise RuntimeError('benchmark cancellation did not confirm safe landing')
                 report = json.loads((trial/'sample.json').read_text())
@@ -78,33 +108,34 @@ def main():
                 print(f"trial {index+1}: RTF p10={report['rtf']['p10']:.3f}, median={report['rtf']['median']:.3f}; CPU median={report['cpu_percent']['median']:.1f}%; RAM max={report['memory_mib']['max']:.0f} MiB; camera={report['camera']['wall_hz']:.1f} wall Hz", flush=True)
             finally:
                 if started_by_trial:
-                    ownership_changed = False
-                    if compose and container:
-                        current_container = subprocess.check_output(
-                            [*compose, 'ps', '-q', 'reference'], cwd=ROOT, env=env, text=True
-                        ).strip()
-                        ownership_changed = bool(current_container and current_container != container)
-                    if not ownership_changed:
-                        # Attempt recovery on any failed sampling path before shutdown.
-                        if mission and mission.poll() is None:
-                            try:
-                                demo('mission', '--cancel', timeout=15)
-                                mission.wait(timeout=80)
-                            except (subprocess.SubprocessError, RuntimeError):
-                                mission.terminate()
-                        with (trial/'container.log').open('w') as log:
-                            subprocess.run(
-                                [*(compose or ['docker', 'compose']), 'logs', '--no-color'],
-                                cwd=ROOT,
-                                env=env,
-                                stdout=log,
-                                stderr=subprocess.STDOUT,
-                            )
-                        demo('down')
-                    else:
+                    if not container:
                         if mission and mission.poll() is None:
                             mission.terminate()
-                        print('reference container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
+                        print('benchmark could not verify owned reference container identity; refusing teardown', file=sys.stderr, flush=True)
+                    else:
+                        # Attempt recovery on any failed sampling path before shutdown.
+                        if mission and mission.poll() is None:
+                            if _owns_container(compose, env, container):
+                                try:
+                                    subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'), cwd=ROOT, check=True, timeout=15)
+                                    mission.wait(timeout=80)
+                                except (subprocess.SubprocessError, RuntimeError):
+                                    mission.terminate()
+                            else:
+                                mission.terminate()
+                        if _owns_container(compose, env, container, include_stopped=True):
+                            with (trial/'container.log').open('w') as container_log:
+                                subprocess.run(
+                                    ['docker', 'logs', container],
+                                    cwd=ROOT,
+                                    env=env,
+                                    stdout=container_log,
+                                    stderr=subprocess.STDOUT,
+                                )
+                            subprocess.run(['docker', 'stop', '-t', '10', container], cwd=ROOT, env=env)
+                            subprocess.run(['docker', 'rm', '-f', container], cwd=ROOT, env=env)
+                        else:
+                            print('reference container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
     (directory/'summary.json').write_text(json.dumps({'schema':1,'trials':reports}, indent=2))
     lines = ['# Benchmark results', '', '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz |', '|---|---:|---:|---:|---:|']
     for i,r in enumerate(reports,1):

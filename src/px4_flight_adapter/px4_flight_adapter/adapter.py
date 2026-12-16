@@ -87,6 +87,12 @@ class FlightAdapter(Node):
         with self.lock:
             if arrived_at >= self.status_at:
                 self.status, self.status_at = msg, arrived_at
+                op = self.active
+                if (op is not None and op['kind'] == 'takeoff'
+                        and (op.get('arm_commanded', False)
+                             or msg.arming_state == VehicleStatus.ARMING_STATE_ARMED)
+                        and msg.nav_state in PX4_RECOVERY_NAV_STATES):
+                    op['recovery_nav_seen'] = True
 
     def on_position(self, msg):
         arrived_at = time.monotonic()
@@ -303,6 +309,7 @@ class FlightAdapter(Node):
                 'goal': goal, 'kind': kind, 'target': target, 'start': now,
                 'px4_start_us': 0, 'stream_started_at': 0.0,
                 'offboard_acquired': False, 'arm_commanded': False,
+                'recovery_nav_seen': False,
                 'cancelled': False, 'ground_z': self.position.z,
                 'timeout': req.timeout_s, 'hold': None, 'done': None,
                 'tolerance': getattr(req, 'tolerance_m', 0.35),
@@ -335,6 +342,8 @@ class FlightAdapter(Node):
                 if op['done'] is not None:
                     success, message = op['done']
                     if cancel_requested:
+                        if not goal.is_cancel_requested:
+                            continue
                         success = False
                         self.hover_target = None
                     self.active = None
@@ -454,15 +463,16 @@ class FlightAdapter(Node):
                     op['done'] = (True, 'landed and disarmed')
                 return
             if op['kind'] == 'takeoff':
+                if (op.get('recovery_nav_seen', False)
+                        or ((op.get('arm_commanded', False) or self.armed())
+                            and self.status.nav_state in PX4_RECOVERY_NAV_STATES)):
+                    self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+                    return
                 if (op.get('arm_commanded', False) and self.armed()
                         and self.status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD):
                     op['offboard_acquired'] = True
                 elif op.get('offboard_acquired', False):
                     self.start_recovery('PX4 did not retain Offboard')
-                    return
-                elif ((op.get('arm_commanded', False) or self.armed())
-                      and self.status.nav_state in PX4_RECOVERY_NAV_STATES):
-                    self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
                     return
             target = op['target']
             self.publish_setpoint(target)

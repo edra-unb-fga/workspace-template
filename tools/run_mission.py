@@ -23,6 +23,8 @@ from flight_interfaces.msg import FlightState
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
+MISSION_LATE_ACCEPT_WAIT_S = 2.0
+
 
 def wait(node, future, seconds):
     end = time.monotonic() + seconds
@@ -46,15 +48,45 @@ def cancel_goal_by_uuid(node, goal_uuid, timeout_s=MISSION_CANCEL_TIMEOUT_S):
         node.destroy_client(client)
 
 
-def wait_for_safe_flight_state(node, state, timeout_s):
+def record_flight_state(state, msg):
+    state['msg'] = msg
+    state['seq'] = state.get('seq', 0) + 1
+
+
+def _is_safe_state(msg):
+    return bool(msg is not None and not msg.active and not msg.recovering and msg.safe)
+
+
+def _unresolved_warning(uuid_hex):
+    print(
+        f'unresolved mission execution {uuid_hex}; cancellation or safe landing unconfirmed — inspect /flight/state or restart',
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def wait_for_safe_flight_state(node, state, timeout_s, min_seq):
     end = time.monotonic() + timeout_s
     while rclpy.ok() and time.monotonic() < end:
-        current = state[0]
-        if current is not None and not current.active and not current.recovering and current.safe:
+        if state.get('seq', 0) > min_seq and _is_safe_state(state.get('msg')):
             return True
         rclpy.spin_once(node, timeout_sec=.1)
-    current = state[0]
-    return bool(current is not None and not current.active and not current.recovering and current.safe)
+    return state.get('seq', 0) > min_seq and _is_safe_state(state.get('msg'))
+
+
+def _cancel_handle_and_reconcile(node, handle, state, recovery_wait):
+    try:
+        resp = wait(node, handle.cancel_goal_async(), MISSION_CANCEL_TIMEOUT_S)
+    except (TimeoutError, KeyboardInterrupt, RuntimeError):
+        return False
+    code = getattr(resp, 'return_code', None)
+    if code not in (CancelGoal.Response.ERROR_NONE, CancelGoal.Response.ERROR_GOAL_TERMINATED):
+        return False
+    seq_after_cancel = state.get('seq', 0)
+    try:
+        return wait_for_safe_flight_state(node, state, recovery_wait, min_seq=seq_after_cancel)
+    except (TimeoutError, KeyboardInterrupt, RuntimeError):
+        return False
 
 
 def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_goal_by_uuid):
@@ -65,6 +97,10 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
         handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S)
     except (TimeoutError, KeyboardInterrupt) as exc:
         reconciled = False
+        recovery_wait = (
+            float(params.get('recovery_timeout_s', 65.0))
+            if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
+        )
         if send_future.done():
             try:
                 handle = send_future.result()
@@ -73,40 +109,40 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
             if handle is not None:
                 if not handle.accepted:
                     raise
-                try:
-                    wait(node, handle.cancel_goal_async(), MISSION_CANCEL_TIMEOUT_S)
-                    recovery_wait = (
-                        float(params.get('recovery_timeout_s', 65.0))
-                        if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
-                    )
-                    reconciled = wait_for_safe_flight_state(node, state, recovery_wait)
-                except (TimeoutError, KeyboardInterrupt, RuntimeError):
-                    reconciled = False
+                reconciled = _cancel_handle_and_reconcile(node, handle, state, recovery_wait)
         else:
             try:
                 resp = cancel_by_uuid_fn(node, goal_uuid, MISSION_CANCEL_TIMEOUT_S)
             except Exception:
                 resp = None
-            if resp is not None and resp.return_code == CancelGoal.Response.ERROR_NONE:
-                recovery_wait = (
-                    float(params.get('recovery_timeout_s', 65.0))
-                    if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
-                )
+            code = getattr(resp, 'return_code', None)
+            if code in (CancelGoal.Response.ERROR_NONE, CancelGoal.Response.ERROR_GOAL_TERMINATED):
+                seq_after_cancel = state.get('seq', 0)
                 try:
-                    reconciled = wait_for_safe_flight_state(node, state, recovery_wait)
+                    reconciled = wait_for_safe_flight_state(
+                        node, state, recovery_wait, min_seq=seq_after_cancel
+                    )
                 except (TimeoutError, KeyboardInterrupt, RuntimeError):
                     reconciled = False
-            elif resp is not None and resp.return_code == CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID:
-                current = state[0]
-                reconciled = bool(
-                    current is not None and not current.active and not current.recovering and current.safe
-                )
+            elif code == CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID:
+                try:
+                    wait(node, send_future, min(MISSION_LATE_ACCEPT_WAIT_S, MISSION_CANCEL_TIMEOUT_S))
+                except (TimeoutError, KeyboardInterrupt, RuntimeError):
+                    pass
+                if send_future.done():
+                    try:
+                        handle = send_future.result()
+                    except Exception:
+                        handle = None
+                    if handle is not None:
+                        if not handle.accepted:
+                            reconciled = True
+                        else:
+                            reconciled = _cancel_handle_and_reconcile(
+                                node, handle, state, recovery_wait
+                            )
         if not reconciled:
-            print(
-                f'unresolved mission execution {uuid_hex}; cancellation or safe landing unconfirmed — inspect /flight/state or restart',
-                file=sys.stderr,
-                flush=True,
-            )
+            _unresolved_warning(uuid_hex)
         raise
     if not handle.accepted:
         raise RuntimeError('mission rejected: active execution or scenario mismatch')
@@ -116,15 +152,13 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
             handle.get_result_async(),
             mission_result_timeout_s(params),
         )
-    except (TimeoutError, KeyboardInterrupt):
-        try:
-            wait(node, handle.cancel_goal_async(), MISSION_CANCEL_TIMEOUT_S)
-        except (TimeoutError, KeyboardInterrupt, RuntimeError):
-            print(
-                f'unresolved mission execution {uuid_hex}; cancellation unconfirmed — inspect /flight/state or restart',
-                file=sys.stderr,
-                flush=True,
-            )
+    except (TimeoutError, KeyboardInterrupt) as exc:
+        recovery_wait = (
+            float(params.get('recovery_timeout_s', 65.0))
+            if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
+        )
+        if not _cancel_handle_and_reconcile(node, handle, state, recovery_wait):
+            _unresolved_warning(uuid_hex)
         raise
 
 
@@ -144,14 +178,16 @@ def main():
             response = wait(node, client.call_async(CancelGoal.Request()), 5)
             print(f'cancel response={response.return_code}')
             return 0 if response.return_code == 0 else 1
-        state = [None]
-        sub = node.create_subscription(FlightState, '/flight/state', lambda msg: state.__setitem__(0, msg), 10)
+        state = {'msg': None, 'seq': 0}
+        sub = node.create_subscription(
+            FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10
+        )
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
-        while (state[0] is None or not state[0].ready) and time.monotonic() < deadline:
+        while (state['msg'] is None or not state['msg'].ready) and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=.2)
-            if state[0] and (state[0].active or state[0].recovering or state[0].fault):
-                raise RuntimeError('flight unavailable: ' + state[0].detail)
-        if state[0] is None or not state[0].ready:
+            if state['msg'] and (state['msg'].active or state['msg'].recovering or state['msg'].fault):
+                raise RuntimeError('flight unavailable: ' + state['msg'].detail)
+        if state['msg'] is None or not state['msg'].ready:
             raise RuntimeError('flight adapter not ready; inspect /flight/state or restart')
         client = ActionClient(node, ExecuteTree, '/mission/execute')
         if not client.wait_for_server(timeout_sec=MISSION_SERVER_WAIT_TIMEOUT_S):

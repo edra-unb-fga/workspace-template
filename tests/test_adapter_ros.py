@@ -674,10 +674,10 @@ def test_accepted_cancel_overrides_pending_success_and_recovers(adapter):
             executor.spin_once(timeout_sec=0.01)
         assert adapter.active is not None
 
-        # Simulate target hold completing right before cancel_callback runs.
+        # Simulate target hold completing right before cancel_callback runs while
+        # rclpy has not yet flipped goal.is_cancel_requested to True.
         adapter.active['done'] = (True, 'target held')
         adapter.hover_target = (0.0, 0.0, -2.0)
-        goal.is_cancel_requested = True
         adapter.cancel_callback(goal)
 
         assert adapter.hover_target is None
@@ -688,9 +688,19 @@ def test_accepted_cancel_overrides_pending_success_and_recovers(adapter):
             executor.spin_once(timeout_sec=0.01)
         assert not task.done()
 
-        # Deliver fresh safe confirmation on ground to complete recovery.
+        # Deliver fresh safe confirmation before goal.is_cancel_requested flips True:
+        # execute() must wait until rclpy transitions the goal into CANCELING.
         ready_ground(adapter)
         adapter.control_tick()
+        adapter.wake_actions()
+        for _ in range(5):
+            executor.spin_once(timeout_sec=0.01)
+        assert not task.done()
+        goal.canceled.assert_not_called()
+        goal.succeed.assert_not_called()
+        goal.abort.assert_not_called()
+
+        goal.is_cancel_requested = True
         adapter.wake_actions()
         executor.spin_until_future_complete(task, timeout_sec=1.0)
         assert task.done()
@@ -701,6 +711,58 @@ def test_accepted_cancel_overrides_pending_success_and_recovers(adapter):
         goal.succeed.assert_not_called()
     finally:
         executor.shutdown()
+
+
+def test_takeoff_latches_transient_recovery_nav_state_between_ticks(adapter):
+    from unittest.mock import Mock
+
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='transient-recovery'), BeginExecution.Response()).accepted
+    adapter.active = {
+        'kind': 'takeoff',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 1_000_000,
+        'stream_started_at': time.monotonic() - 2.0,
+        'offboard_acquired': False,
+        'arm_commanded': True,
+        'recovery_nav_seen': False,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': None,
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+    adapter.send_land = Mock()
+
+    # Two status updates between ticks: AUTO_LAND followed by AUTO_LOITER.
+    time.sleep(0.01)
+    s_land = VehicleStatus()
+    s_land.timestamp = 2_600_000
+    s_land.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    s_land.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LAND
+    s_land.pre_flight_checks_pass = True
+    adapter.on_status(s_land)
+
+    time.sleep(0.01)
+    s_loiter = VehicleStatus()
+    s_loiter.timestamp = 2_700_000
+    s_loiter.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    s_loiter.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+    s_loiter.pre_flight_checks_pass = True
+    adapter.on_status(s_loiter)
+
+    assert adapter.active['recovery_nav_seen'] is True
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    adapter.send_land.assert_called_once()
+    adapter.publish_setpoint.assert_not_called()
+    adapter.command.assert_not_called()
 
 
 @pytest.mark.parametrize('bad_val', [float('nan'), float('inf'), float('-inf')])

@@ -26,18 +26,26 @@ def test_distribution_uses_interpolated_quantiles_and_ignores_nonfinite():
     assert sample.distribution([])['median'] is None
 
 
-def test_benchmark_skips_teardown_when_startup_fails(monkeypatch):
+def _load_benchmark(tmp_path, monkeypatch):
     import json
-    import shutil
-    import subprocess
     import sys
 
     bench_spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).resolve().parents[1] / 'tools/benchmark.py')
     benchmark = importlib.util.module_from_spec(bench_spec)
     bench_spec.loader.exec_module(benchmark)
+    monkeypatch.setattr(benchmark, 'ROOT', tmp_path)
+    (tmp_path / 'artifacts').mkdir(parents=True, exist_ok=True)
+    runtime_dir = tmp_path / '.runtime'
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    (runtime_dir / 'launch.json').write_text(json.dumps({'image': 'reference-starter:local', 'overlays': []}))
+    return benchmark, runtime_dir, sys
 
-    out_dir = benchmark.ROOT / 'artifacts' / 'test_benchmark_startup_fail'
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
+    import subprocess
+
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    out_dir = tmp_path / 'artifacts' / 'test_benchmark_startup_fail'
     calls = []
 
     def fake_run(cmd, **_kwargs):
@@ -49,82 +57,150 @@ def test_benchmark_skips_teardown_when_startup_fails(monkeypatch):
     monkeypatch.setattr(subprocess, 'run', fake_run)
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
     try:
-        try:
-            benchmark.main()
-        except subprocess.CalledProcessError:
-            pass
-        else:
-            raise AssertionError('expected CalledProcessError when startup fails')
-        assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
-        assert not any('logs' in c for c in calls)
-    finally:
-        shutil.rmtree(out_dir, ignore_errors=True)
+        benchmark.main()
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError('expected CalledProcessError when startup fails')
+    assert not any(c[:2] == ['docker', 'logs'] or c[:2] == ['docker', 'stop'] or c[:2] == ['docker', 'rm'] for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
 
 
-def test_benchmark_tears_down_owned_trial_and_refuses_foreign_container(monkeypatch, capsys):
-    import json
-    import shutil
+def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, monkeypatch, capsys):
     import subprocess
-    import sys
+
+    benchmark, runtime_dir, sys = _load_benchmark(tmp_path, monkeypatch)
+    out_dir = tmp_path / 'artifacts' / 'test_benchmark_missing_id'
+    calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    # Subcase A: compose ps returns empty container ID after demo('up') succeeds.
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: '\n')
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
+    try:
+        benchmark.main()
+    except RuntimeError as exc:
+        assert 'did not start a reference container' in str(exc)
+    else:
+        raise AssertionError('expected RuntimeError for missing container ID')
+    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' in capsys.readouterr().err
+
+    # Subcase B: .runtime/launch.json missing after demo('up') succeeds.
+    calls.clear()
+    (runtime_dir / 'launch.json').unlink()
+    try:
+        benchmark.main()
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError('expected FileNotFoundError when launch.json missing')
+    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' in capsys.readouterr().err
+
+
+def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, monkeypatch, capsys):
+    import subprocess
     from unittest.mock import Mock
 
-    bench_spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).resolve().parents[1] / 'tools/benchmark.py')
-    benchmark = importlib.util.module_from_spec(bench_spec)
-    bench_spec.loader.exec_module(benchmark)
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    out_dir = tmp_path / 'artifacts' / 'test_benchmark_owned'
+    calls = []
 
-    runtime_dir = benchmark.ROOT / '.runtime'
-    runtime_dir.mkdir(exist_ok=True)
-    launch_file = runtime_dir / 'launch.json'
-    orig_launch = launch_file.read_text() if launch_file.exists() else None
-    out_dir = benchmark.ROOT / 'artifacts' / 'test_benchmark_ownership'
-    out_dir.mkdir(parents=True, exist_ok=True)
+    def fake_run_owned(cmd, **_kwargs):
+        calls.append(cmd)
+        if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
 
+    def fake_check_output(cmd, **_kw):
+        if cmd[:2] == ['docker', 'inspect']:
+            return '[{"Image": "sha256:test"}]'
+        return 'cid-owned\n'
+
+    monkeypatch.setattr(subprocess, 'run', fake_run_owned)
+    monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
+    monkeypatch.setattr(subprocess, 'Popen', lambda cmd, **_kw: (calls.append(cmd), Mock(poll=lambda: None, wait=lambda timeout=None: 1))[1])
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
     try:
-        launch_file.write_text(json.dumps({'image': 'reference-starter:local', 'overlays': []}))
+        benchmark.main()
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError('expected CalledProcessError from sample failure')
 
-        # Subcase A: Owned trial tears down on failure.
-        calls = []
+    assert ['docker', 'exec', 'cid-owned', 'bash', '/opt/reference/tools/inside.sh', 'python3', '/opt/reference/tools/run_mission.py', '--cancel'] in calls
+    assert ['docker', 'logs', 'cid-owned'] in calls
+    assert ['docker', 'stop', '-t', '10', 'cid-owned'] in calls
+    assert ['docker', 'rm', '-f', 'cid-owned'] in calls
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' not in capsys.readouterr().err
 
-        def fake_run_owned(cmd, **_kwargs):
-            calls.append(cmd)
-            if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
-                raise subprocess.CalledProcessError(1, cmd)
-            return subprocess.CompletedProcess(cmd, 0)
 
-        def fake_check_output(cmd, **_kw):
-            if len(cmd) >= 2 and cmd[0] == 'docker' and cmd[1] == 'inspect':
-                return '[{"Image": "sha256:test"}]'
-            return 'cid-owned\n'
+def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(tmp_path, monkeypatch, capsys):
+    import json
+    import subprocess
+    from unittest.mock import Mock
 
-        monkeypatch.setattr(subprocess, 'run', fake_run_owned)
-        monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
-        monkeypatch.setattr(subprocess, 'Popen', lambda *_args, **_kw: Mock(poll=lambda: None, wait=lambda timeout=None: 1))
-        monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
-        try:
-            benchmark.main()
-        except subprocess.CalledProcessError:
-            pass
-        assert any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
 
-        # Subcase B: Container replaced externally -> refuse demo('down').
-        calls.clear()
-        ps_ids = iter(['cid-owned\n', 'cid-foreign\n'])
+    # Case A: Replacement container started DURING the finally cancel wait.
+    out_a = tmp_path / 'artifacts' / 'test_benchmark_replace_cleanup'
+    calls = []
 
-        def fake_check_output_changed(cmd, **_kw):
-            if len(cmd) >= 2 and cmd[0] == 'docker' and cmd[1] == 'inspect':
-                return '[{"Image": "sha256:test"}]'
-            return next(ps_ids)
+    def fake_run_fail_sample(cmd, **_kwargs):
+        calls.append(cmd)
+        if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
 
-        monkeypatch.setattr(subprocess, 'check_output', fake_check_output_changed)
-        try:
-            benchmark.main()
-        except subprocess.CalledProcessError:
-            pass
-        assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
-        assert 'refusing teardown' in capsys.readouterr().err
-    finally:
-        if orig_launch is None:
-            launch_file.unlink(missing_ok=True)
-        else:
-            launch_file.write_text(orig_launch)
-        shutil.rmtree(out_dir, ignore_errors=True)
+    # 1st ps -q -> initial capture; 2nd ps -q -> pre-cancel check; 3rd ps -a -q -> replacement detected!
+    ps_ids = iter(['cid-owned\n', 'cid-owned\n', 'cid-foreign\n'])
+
+    def fake_check_output_a(cmd, **_kw):
+        if cmd[:2] == ['docker', 'inspect']:
+            return '[{"Image": "sha256:test"}]'
+        return next(ps_ids)
+
+    monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
+    monkeypatch.setattr(subprocess, 'check_output', fake_check_output_a)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Mock(poll=lambda: None, wait=lambda timeout=None: 1))
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_a)])
+    try:
+        benchmark.main()
+    except subprocess.CalledProcessError:
+        pass
+    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' in capsys.readouterr().err
+
+    # Case B: Replacement detected before normal-path cancellation raises without cancelling foreign container.
+    out_b = tmp_path / 'artifacts' / 'test_benchmark_replace_normal'
+    calls.clear()
+    ps_ids_b = iter(['cid-owned\n', 'cid-foreign\n', 'cid-foreign\n', 'cid-foreign\n'])
+
+    def fake_check_output_b(cmd, **_kw):
+        if cmd[:2] == ['docker', 'inspect']:
+            return '[{"Image": "sha256:test"}]'
+        return next(ps_ids_b)
+
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, **_kw: (calls.append(cmd), subprocess.CompletedProcess(cmd, 0))[1])
+    monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Mock(poll=lambda: None, terminate=Mock()))
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
+    try:
+        benchmark.main()
+    except RuntimeError as exc:
+        assert 'reference container changed outside benchmark' in str(exc)
+    else:
+        raise AssertionError('expected RuntimeError when container replaced before normal cancel')
+    assert not any('--cancel' in c for c in calls)
+    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' in capsys.readouterr().err
