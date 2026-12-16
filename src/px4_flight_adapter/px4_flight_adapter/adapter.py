@@ -93,6 +93,11 @@ class FlightAdapter(Node):
                              or msg.arming_state == VehicleStatus.ARMING_STATE_ARMED)
                         and msg.nav_state in PX4_RECOVERY_NAV_STATES):
                     op['recovery_nav_seen'] = True
+                    if op['done'] is not None and op['done'][0]:
+                        op['done'] = None
+                        self.hover_target = None
+                        if self.recovery is None:
+                            self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
 
     def on_position(self, msg):
         arrived_at = time.monotonic()
@@ -339,6 +344,19 @@ class FlightAdapter(Node):
                     if self.recovery is None and op['done'] is None:
                         self.hover_target = None
                         self.start_recovery('action cancelled')
+                takeoff_recovery = (
+                    op['kind'] == 'takeoff'
+                    and (op.get('recovery_nav_seen', False)
+                         or ((op.get('arm_commanded', False) or self.armed())
+                             and self.status is not None
+                             and self.status.nav_state in PX4_RECOVERY_NAV_STATES))
+                )
+                if takeoff_recovery and (op['done'] is None or op['done'][0]):
+                    op['recovery_nav_seen'] = True
+                    op['done'] = None
+                    self.hover_target = None
+                    if self.recovery is None:
+                        self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
                 if op['done'] is not None:
                     success, message = op['done']
                     if cancel_requested:
@@ -437,6 +455,17 @@ class FlightAdapter(Node):
                     if op['done'] is None:
                         self.start_recovery('action cancelled')
                         return
+            if (op is not None and not self.fault and op['kind'] == 'takeoff'
+                    and (op['done'] is None or op['done'][0])
+                    and (op.get('recovery_nav_seen', False)
+                         or ((op.get('arm_commanded', False) or self.armed())
+                             and self.status is not None
+                             and self.status.nav_state in PX4_RECOVERY_NAV_STATES))):
+                op['recovery_nav_seen'] = True
+                op['done'] = None
+                self.hover_target = None
+                self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+                return
             if self.fault or (op is not None and op['done'] is not None):
                 return
             if op is None:
@@ -463,11 +492,6 @@ class FlightAdapter(Node):
                     op['done'] = (True, 'landed and disarmed')
                 return
             if op['kind'] == 'takeoff':
-                if (op.get('recovery_nav_seen', False)
-                        or ((op.get('arm_commanded', False) or self.armed())
-                            and self.status.nav_state in PX4_RECOVERY_NAV_STATES)):
-                    self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
-                    return
                 if (op.get('arm_commanded', False) and self.armed()
                         and self.status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD):
                     op['offboard_acquired'] = True

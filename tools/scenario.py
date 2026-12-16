@@ -20,11 +20,15 @@ MISSION_DISCOVERY_TIMEOUT_S = MISSION_SERVER_WAIT_TIMEOUT_S + MISSION_GOAL_ACCEP
 MISSION_RESULT_BUFFER_S = 25.0
 MISSION_CANCEL_TIMEOUT_S = 5.0
 VERIFY_SUBPROCESS_BUFFER_S = 10.0
+DEFAULT_RECOVERY_TIMEOUT_S = 65.0
+
+
+def recovery_timeout_s(params):
+    return float(params.get('recovery_timeout_s', DEFAULT_RECOVERY_TIMEOUT_S))
 
 
 def mission_result_timeout_s(params):
-    recovery_budget = float(params.get('recovery_timeout_s', 65.0))
-    return float(params['mission_timeout_s']) + recovery_budget + MISSION_RESULT_BUFFER_S
+    return float(params['mission_timeout_s']) + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
 
 
 def verify_mission_timeout_s(params):
@@ -33,6 +37,7 @@ def verify_mission_timeout_s(params):
         + MISSION_DISCOVERY_TIMEOUT_S
         + mission_result_timeout_s(params)
         + MISSION_CANCEL_TIMEOUT_S
+        + recovery_timeout_s(params)
         + VERIFY_SUBPROCESS_BUFFER_S
     )
 

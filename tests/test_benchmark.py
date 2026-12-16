@@ -106,22 +106,26 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
 
 
 def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, monkeypatch, capsys):
+    import json
     import subprocess
     from unittest.mock import Mock
 
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_owned'
     calls = []
+    captured_trial_ids = []
 
-    def fake_run_owned(cmd, **_kwargs):
+    def fake_run_owned(cmd, **kwargs):
         calls.append(cmd)
+        if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
+            captured_trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
         if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
             raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
     def fake_check_output(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return '[{"Image": "sha256:test"}]'
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': captured_trial_ids[-1]}}}])
         return 'cid-owned\n'
 
     monkeypatch.setattr(subprocess, 'run', fake_run_owned)
@@ -135,6 +139,7 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
     else:
         raise AssertionError('expected CalledProcessError from sample failure')
 
+    assert len(captured_trial_ids) == 1 and len(captured_trial_ids[0]) == 32
     assert ['docker', 'exec', 'cid-owned', 'bash', '/opt/reference/tools/inside.sh', 'python3', '/opt/reference/tools/run_mission.py', '--cancel'] in calls
     assert ['docker', 'logs', 'cid-owned'] in calls
     assert ['docker', 'stop', '-t', '10', 'cid-owned'] in calls
@@ -153,9 +158,12 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     # Case A: Replacement container started DURING the finally cancel wait.
     out_a = tmp_path / 'artifacts' / 'test_benchmark_replace_cleanup'
     calls = []
+    trial_ids = []
 
-    def fake_run_fail_sample(cmd, **_kwargs):
+    def fake_run_fail_sample(cmd, **kwargs):
         calls.append(cmd)
+        if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
+            trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
         if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
             raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0)
@@ -165,7 +173,7 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
     def fake_check_output_a(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return '[{"Image": "sha256:test"}]'
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
         return next(ps_ids)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
@@ -183,14 +191,21 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     # Case B: Replacement detected before normal-path cancellation raises without cancelling foreign container.
     out_b = tmp_path / 'artifacts' / 'test_benchmark_replace_normal'
     calls.clear()
+    trial_ids.clear()
     ps_ids_b = iter(['cid-owned\n', 'cid-foreign\n', 'cid-foreign\n', 'cid-foreign\n'])
+
+    def fake_run_b(cmd, **kwargs):
+        calls.append(cmd)
+        if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
+            trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
+        return subprocess.CompletedProcess(cmd, 0)
 
     def fake_check_output_b(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return '[{"Image": "sha256:test"}]'
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
         return next(ps_ids_b)
 
-    monkeypatch.setattr(subprocess, 'run', lambda cmd, **_kw: (calls.append(cmd), subprocess.CompletedProcess(cmd, 0))[1])
+    monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Mock(poll=lambda: None, terminate=Mock()))
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
@@ -200,6 +215,41 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
         assert 'reference container changed outside benchmark' in str(exc)
     else:
         raise AssertionError('expected RuntimeError when container replaced before normal cancel')
+    assert not any('--cancel' in c for c in calls)
+    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
+    assert 'refusing teardown' in capsys.readouterr().err
+
+
+def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_path, monkeypatch, capsys):
+    import json
+    import subprocess
+
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    out_dir = tmp_path / 'artifacts' / 'test_benchmark_replace_before_lookup'
+    calls = []
+    popen_calls = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def fake_check_output(cmd, **_kw):
+        if cmd[:2] == ['docker', 'inspect']:
+            return json.dumps([{'Image': 'sha256:other', 'Config': {'Labels': {'reference.trial_id': ''}}}])
+        return 'cid-foreign-b\n'
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
+    monkeypatch.setattr(subprocess, 'Popen', lambda cmd, **_kw: popen_calls.append(cmd))
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
+    try:
+        benchmark.main()
+    except RuntimeError as exc:
+        assert 'reference container changed outside benchmark' in str(exc)
+    else:
+        raise AssertionError('expected RuntimeError when foreign container present at first lookup')
+    assert not popen_calls
     assert not any('--cancel' in c for c in calls)
     assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)

@@ -13,6 +13,7 @@ from scenario import (
     MISSION_READY_TIMEOUT_S,
     MISSION_SERVER_WAIT_TIMEOUT_S,
     mission_result_timeout_s,
+    recovery_timeout_s,
 )
 import rclpy
 from rclpy.action import ActionClient
@@ -98,51 +99,54 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
     except (TimeoutError, KeyboardInterrupt) as exc:
         reconciled = False
         recovery_wait = (
-            float(params.get('recovery_timeout_s', 65.0))
+            recovery_timeout_s(params)
             if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
         )
-        if send_future.done():
-            try:
-                handle = send_future.result()
-            except Exception:
-                handle = None
-            if handle is not None:
-                if not handle.accepted:
-                    raise
-                reconciled = _cancel_handle_and_reconcile(node, handle, state, recovery_wait)
-        else:
-            try:
-                resp = cancel_by_uuid_fn(node, goal_uuid, MISSION_CANCEL_TIMEOUT_S)
-            except Exception:
-                resp = None
-            code = getattr(resp, 'return_code', None)
-            if code in (CancelGoal.Response.ERROR_NONE, CancelGoal.Response.ERROR_GOAL_TERMINATED):
-                seq_after_cancel = state.get('seq', 0)
+        try:
+            if send_future.done():
                 try:
-                    reconciled = wait_for_safe_flight_state(
-                        node, state, recovery_wait, min_seq=seq_after_cancel
-                    )
-                except (TimeoutError, KeyboardInterrupt, RuntimeError):
-                    reconciled = False
-            elif code == CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID:
+                    handle = send_future.result()
+                except Exception:
+                    handle = None
+                if handle is not None:
+                    if not handle.accepted:
+                        reconciled = True
+                        raise
+                    reconciled = _cancel_handle_and_reconcile(node, handle, state, recovery_wait)
+            else:
                 try:
-                    wait(node, send_future, min(MISSION_LATE_ACCEPT_WAIT_S, MISSION_CANCEL_TIMEOUT_S))
-                except (TimeoutError, KeyboardInterrupt, RuntimeError):
-                    pass
-                if send_future.done():
+                    resp = cancel_by_uuid_fn(node, goal_uuid, MISSION_CANCEL_TIMEOUT_S)
+                except Exception:
+                    resp = None
+                code = getattr(resp, 'return_code', None)
+                if code in (CancelGoal.Response.ERROR_NONE, CancelGoal.Response.ERROR_GOAL_TERMINATED):
+                    seq_after_cancel = state.get('seq', 0)
                     try:
-                        handle = send_future.result()
-                    except Exception:
-                        handle = None
-                    if handle is not None:
-                        if not handle.accepted:
-                            reconciled = True
-                        else:
-                            reconciled = _cancel_handle_and_reconcile(
-                                node, handle, state, recovery_wait
-                            )
-        if not reconciled:
-            _unresolved_warning(uuid_hex)
+                        reconciled = wait_for_safe_flight_state(
+                            node, state, recovery_wait, min_seq=seq_after_cancel
+                        )
+                    except (TimeoutError, KeyboardInterrupt, RuntimeError):
+                        reconciled = False
+                elif code == CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID:
+                    try:
+                        wait(node, send_future, min(MISSION_LATE_ACCEPT_WAIT_S, MISSION_CANCEL_TIMEOUT_S))
+                    except (TimeoutError, KeyboardInterrupt, RuntimeError):
+                        pass
+                    if send_future.done():
+                        try:
+                            handle = send_future.result()
+                        except Exception:
+                            handle = None
+                        if handle is not None:
+                            if not handle.accepted:
+                                reconciled = True
+                            else:
+                                reconciled = _cancel_handle_and_reconcile(
+                                    node, handle, state, recovery_wait
+                                )
+        finally:
+            if not reconciled:
+                _unresolved_warning(uuid_hex)
         raise
     if not handle.accepted:
         raise RuntimeError('mission rejected: active execution or scenario mismatch')
@@ -153,12 +157,16 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
             mission_result_timeout_s(params),
         )
     except (TimeoutError, KeyboardInterrupt) as exc:
+        reconciled = False
         recovery_wait = (
-            float(params.get('recovery_timeout_s', 65.0))
+            recovery_timeout_s(params)
             if isinstance(exc, TimeoutError) else MISSION_CANCEL_TIMEOUT_S
         )
-        if not _cancel_handle_and_reconcile(node, handle, state, recovery_wait):
-            _unresolved_warning(uuid_hex)
+        try:
+            reconciled = _cancel_handle_and_reconcile(node, handle, state, recovery_wait)
+        finally:
+            if not reconciled:
+                _unresolved_warning(uuid_hex)
         raise
 
 

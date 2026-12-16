@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,21 +66,26 @@ def main():
         compose = None
         env = None
         script_root = '/opt/reference'
+        trial_id = uuid.uuid4().hex
         with (trial/'mission.log').open('w') as log:
             try:
-                demo('up' if args.headless else 'gui', 'benchmark', *launch)
+                demo('up' if args.headless else 'gui', 'benchmark', *launch, env=os.environ | {'REFERENCE_TRIAL_ID': trial_id})
                 started_by_trial = True
                 launch_data = json.loads((ROOT/'.runtime/launch.json').read_text())
                 compose = ['docker', 'compose', '-f', 'compose.yaml']
                 for overlay in launch_data['overlays']:
                     compose += ['-f', overlay]
-                env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid())}
+                env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid()), 'REFERENCE_TRIAL_ID': trial_id}
                 script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
-                container = _current_reference_container(compose, env)
-                if not container:
+                candidate = _current_reference_container(compose, env)
+                if not candidate:
                     raise RuntimeError('benchmark did not start a reference container')
+                identity = json.loads(subprocess.check_output(['docker', 'inspect', candidate], text=True))[0]
+                labels = identity.get('Config', {}).get('Labels') or {}
+                if labels.get('reference.trial_id') != trial_id:
+                    raise RuntimeError('reference container changed outside benchmark before ownership check')
+                container = candidate
                 mission = subprocess.Popen(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py'), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-                identity = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
                 output = f'/artifacts/{relative}/trial-{index+1}/sample.json'
                 with (trial/'sample.log').open('w') as sample_log:
                     subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/benchmark_sample.py', '--warmup', str(args.warmup), '--seconds', str(args.seconds), '--output', output), cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT, timeout=args.warmup+args.seconds+180, check=True)

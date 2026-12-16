@@ -295,6 +295,7 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.MISSION_DISCOVERY_TIMEOUT_S
         + default_result_timeout
         + scenario.MISSION_CANCEL_TIMEOUT_S
+        + scenario.recovery_timeout_s(default_params)
     )
 
     custom_params = {'mission_timeout_s': 120.0, 'recovery_timeout_s': 180.0}
@@ -306,4 +307,5 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.MISSION_DISCOVERY_TIMEOUT_S
         + custom_result_timeout
         + scenario.MISSION_CANCEL_TIMEOUT_S
+        + scenario.recovery_timeout_s(custom_params)
     )

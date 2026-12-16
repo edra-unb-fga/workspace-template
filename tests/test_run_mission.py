@@ -336,3 +336,32 @@ def test_accepted_goal_result_interrupt_cancels_and_warns_when_unconfirmed(monke
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_interrupt_during_uuid_cancel_still_emits_unresolved_warning(monkeypatch, capsys):
+    rclpy.init(domain_id=180)
+    node = rclpy.create_node('test_run_mission_interrupt_during_uuid_cancel')
+    try:
+        sent_uuids = []
+
+        class PendingClient:
+            def send_goal_async(self, _goal, goal_uuid=None):
+                sent_uuids.append(goal_uuid)
+                return Future()
+
+        def interrupting_cancel(_node, _goal_uuid, _timeout_s):
+            raise KeyboardInterrupt()
+
+        monkeypatch.setattr(run_mission, 'MISSION_GOAL_ACCEPT_TIMEOUT_S', 0.03)
+        with pytest.raises(KeyboardInterrupt):
+            run_mission.execute_mission(
+                node, PendingClient(), SimpleNamespace(),
+                {'mission_timeout_s': 60.0, 'recovery_timeout_s': 0.05},
+                _fresh_state(), cancel_by_uuid_fn=interrupting_cancel,
+            )
+        err = capsys.readouterr().err
+        assert 'unresolved mission execution' in err
+        assert bytes(sent_uuids[0].uuid).hex() in err
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

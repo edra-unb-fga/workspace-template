@@ -765,6 +765,105 @@ def test_takeoff_latches_transient_recovery_nav_state_between_ticks(adapter):
     adapter.command.assert_not_called()
 
 
+def test_takeoff_recovery_latch_overrides_pending_success(adapter):
+    from unittest.mock import Mock
+    from flight_interfaces.action import Takeoff
+
+    ready_ground(adapter)
+    identifier = 'recovery-over-takeoff-done'
+    assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
+    adapter.send_land = Mock()
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+
+    # Subcase A: Pre-tick recovery latch overrides pending takeoff success and hover handoff.
+    goal = Mock()
+    goal.request = Takeoff.Goal(execution_id=identifier, altitude_m=2.0, timeout_s=90.0)
+    goal.is_cancel_requested = False
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(adapter)
+    task = executor.create_task(adapter.execute, goal, 'takeoff', Takeoff)
+    try:
+        for _ in range(20):
+            if adapter.active is not None and adapter.waiters:
+                break
+            executor.spin_once(timeout_sec=0.01)
+        assert adapter.active is not None
+
+        adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+        adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        adapter.landed.landed = False
+        adapter.active['arm_commanded'] = True
+        adapter.active['done'] = (True, 'target held')
+        adapter.active['recovery_nav_seen'] = True
+        adapter.hover_target = (0.0, 0.0, -2.0)
+
+        adapter.control_tick()
+        adapter.wake_actions()
+        for _ in range(5):
+            executor.spin_once(timeout_sec=0.01)
+        assert not task.done()
+        assert adapter.hover_target is None
+        assert adapter.recovery is not None
+        adapter.send_land.assert_called_once()
+        goal.succeed.assert_not_called()
+
+        ready_ground(adapter)
+        adapter.control_tick()
+        adapter.wake_actions()
+        executor.spin_until_future_complete(task, timeout_sec=1.0)
+        assert task.done()
+        result = task.result()
+        assert not result.success
+        assert adapter.hover_target is None
+        goal.abort.assert_called_once()
+        goal.succeed.assert_not_called()
+    finally:
+        executor.shutdown()
+
+    # Subcase B: on_status arriving with AUTO_LAND clears pending success immediately.
+    adapter.fault = False
+    adapter.recovery = None
+    adapter.active = None
+    adapter.execution = None
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='on-status-over-done'), BeginExecution.Response()).accepted
+    adapter.send_land = Mock()
+    adapter.hover_target = (0.0, 0.0, -2.0)
+    adapter.active = {
+        'kind': 'takeoff',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 1_000_000,
+        'stream_started_at': time.monotonic() - 2.0,
+        'offboard_acquired': False,
+        'arm_commanded': True,
+        'recovery_nav_seen': False,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': (True, 'target held'),
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    time.sleep(0.01)
+    s_land = VehicleStatus()
+    s_land.timestamp = 2_800_000
+    s_land.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    s_land.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LAND
+    s_land.pre_flight_checks_pass = True
+    adapter.on_status(s_land)
+
+    assert adapter.active['recovery_nav_seen'] is True
+    assert adapter.active['done'] is None
+    assert adapter.hover_target is None
+    assert adapter.recovery is not None
+    adapter.send_land.assert_called_once()
+
+
 @pytest.mark.parametrize('bad_val', [float('nan'), float('inf'), float('-inf')])
 def test_nonfinite_position_telemetry_does_not_crash_and_triggers_recovery(adapter, bad_val):
     from unittest.mock import Mock

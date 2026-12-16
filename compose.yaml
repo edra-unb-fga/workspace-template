@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     image: ${REFERENCE_IMAGE:-reference-starter:local}
+    labels:
+      reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
     ipc: host
     volumes:
