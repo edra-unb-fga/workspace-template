@@ -445,3 +445,293 @@ def test_blocked_pre_command_telemetry_callbacks_do_not_satisfy_safe(adapter):
     adapter.on_status(post_status)
     adapter.on_landed(post_landed)
     assert adapter.safe()
+
+
+def test_takeoff_prestream_starts_at_first_published_heartbeat(adapter):
+    from unittest.mock import Mock
+    from flight_interfaces.action import Takeoff
+
+    ready_ground(adapter)
+    adapter.status.timestamp = 5_000_000
+    identifier = 'prestream-heartbeat-owner'
+    assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
+
+    goal = Mock()
+    goal.request = Takeoff.Goal(execution_id=identifier, altitude_m=2.0, timeout_s=90.0)
+    goal.is_cancel_requested = False
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(adapter)
+    task = executor.create_task(adapter.execute, goal, 'takeoff', Takeoff)
+    try:
+        for _ in range(20):
+            if adapter.active is not None and adapter.waiters:
+                break
+            executor.spin_once(timeout_sec=0.01)
+        assert adapter.active is not None
+        assert adapter.active['px4_start_us'] == 0
+
+        adapter.publish_setpoint = Mock()
+        adapter.command = Mock()
+        # Tick 1 publishes the initial setpoint even though status is already 5 s old.
+        adapter.control_tick()
+        assert adapter.publish_setpoint.call_count == 1
+        assert adapter.active['stream_started_at'] > 0.0
+        assert adapter.active['px4_start_us'] == 0
+        assert adapter.command.call_count == 0
+
+        # A status arriving after stream start latches px4_start_us, without arming before +1.2 s.
+        time.sleep(0.01)
+        s1 = VehicleStatus()
+        s1.timestamp = 6_000_000
+        s1.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+        s1.pre_flight_checks_pass = True
+        adapter.on_status(s1)
+        adapter.control_tick()
+        assert adapter.active['px4_start_us'] == 6_000_000
+        assert adapter.command.call_count == 0
+
+        s2 = VehicleStatus()
+        s2.timestamp = 7_199_999
+        s2.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+        s2.pre_flight_checks_pass = True
+        adapter.on_status(s2)
+        adapter.control_tick()
+        assert adapter.command.call_count == 0
+
+        s3 = VehicleStatus()
+        s3.timestamp = 7_200_000
+        s3.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+        s3.pre_flight_checks_pass = True
+        adapter.on_status(s3)
+        adapter.control_tick()
+        assert adapter.command.call_count == 2
+        assert adapter.active['arm_commanded'] is True
+
+        adapter.active['done'] = (False, 'test cleanup')
+        adapter.wake_actions()
+        executor.spin_until_future_complete(task, timeout_sec=1.0)
+        assert task.done()
+    finally:
+        executor.shutdown()
+
+
+def test_takeoff_does_not_reclaim_offboard_after_px4_recovery(adapter):
+    from unittest.mock import Mock
+
+    # Case A: Offboard was established, then PX4 enters AUTO_LAND within 30 s.
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='offboard-lost'), BeginExecution.Response()).accepted
+    adapter.active = {
+        'kind': 'takeoff',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 1_000_000,
+        'stream_started_at': time.monotonic() - 2.0,
+        'offboard_acquired': False,
+        'arm_commanded': True,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': None,
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    adapter.status.timestamp = 2_500_000
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    adapter.landed.landed = False
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+    adapter.send_land = Mock()
+
+    adapter.control_tick()
+    assert adapter.active['offboard_acquired'] is True
+    assert adapter.recovery is None
+    assert adapter.command.call_count == 0
+
+    adapter.publish_setpoint.reset_mock()
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LAND
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    adapter.send_land.assert_called_once()
+    adapter.publish_setpoint.assert_not_called()
+    adapter.command.assert_not_called()
+
+    # Case B: ARM/OFFBOARD sent before Offboard was observed, then PX4 enters AUTO_LAND.
+    adapter.fault = False
+    adapter.recovery = None
+    adapter.active = None
+    adapter.execution = None
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='failsafe-before-offboard'), BeginExecution.Response()).accepted
+    adapter.active = {
+        'kind': 'takeoff',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 1_000_000,
+        'stream_started_at': time.monotonic() - 2.0,
+        'offboard_acquired': False,
+        'arm_commanded': False,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': None,
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    adapter.status.timestamp = 2_500_000
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+    adapter.command = Mock()
+    adapter.send_land = Mock()
+    adapter.control_tick()
+    assert adapter.active['arm_commanded'] is True
+    assert adapter.command.call_count == 2
+
+    adapter.command.reset_mock()
+    adapter.publish_setpoint.reset_mock()
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LAND
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    adapter.send_land.assert_called_once()
+    adapter.publish_setpoint.assert_not_called()
+    adapter.command.assert_not_called()
+
+
+def test_takeoff_ignores_residual_disarmed_offboard_before_arming(adapter):
+    from unittest.mock import Mock
+
+    # Segment 2 after Land can see brief disarmed OFFBOARD before PX4 applies AUTO_LOITER.
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='multiflight-seg2'), BeginExecution.Response()).accepted
+    adapter.active = {
+        'kind': 'takeoff',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 0,
+        'stream_started_at': 0.0,
+        'offboard_acquired': False,
+        'arm_commanded': False,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': None,
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    adapter.status.timestamp = 30_636_000
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+
+    adapter.control_tick()
+    assert adapter.active['offboard_acquired'] is False
+    assert adapter.recovery is None
+    assert adapter.publish_setpoint.call_count == 1
+    assert adapter.command.call_count == 0
+
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+    adapter.control_tick()
+    assert adapter.active['offboard_acquired'] is False
+    assert adapter.recovery is None
+
+
+def test_accepted_cancel_overrides_pending_success_and_recovers(adapter):
+    from unittest.mock import Mock
+    from flight_interfaces.action import GoTo
+
+    ready_ground(adapter)
+    identifier = 'cancel-over-done-owner'
+    assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    adapter.landed.landed = False
+    adapter.send_land = Mock()
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+
+    goal = Mock()
+    goal.request = GoTo.Goal(execution_id=identifier, tolerance_m=0.35, hold_s=0.1, timeout_s=90.0)
+    goal.request.position_enu_m.x = 0.0
+    goal.request.position_enu_m.y = 0.0
+    goal.request.position_enu_m.z = 2.0
+    goal.is_cancel_requested = False
+
+    executor = SingleThreadedExecutor()
+    executor.add_node(adapter)
+    task = executor.create_task(adapter.execute, goal, 'goto', GoTo)
+    try:
+        for _ in range(20):
+            if adapter.active is not None and adapter.waiters:
+                break
+            executor.spin_once(timeout_sec=0.01)
+        assert adapter.active is not None
+
+        # Simulate target hold completing right before cancel_callback runs.
+        adapter.active['done'] = (True, 'target held')
+        adapter.hover_target = (0.0, 0.0, -2.0)
+        goal.is_cancel_requested = True
+        adapter.cancel_callback(goal)
+
+        assert adapter.hover_target is None
+        assert adapter.active['done'] is None
+        assert adapter.recovery is not None
+        adapter.send_land.assert_called_once()
+        for _ in range(5):
+            executor.spin_once(timeout_sec=0.01)
+        assert not task.done()
+
+        # Deliver fresh safe confirmation on ground to complete recovery.
+        ready_ground(adapter)
+        adapter.control_tick()
+        adapter.wake_actions()
+        executor.spin_until_future_complete(task, timeout_sec=1.0)
+        assert task.done()
+        result = task.result()
+        assert not result.success
+        assert adapter.hover_target is None
+        goal.canceled.assert_called_once()
+        goal.succeed.assert_not_called()
+    finally:
+        executor.shutdown()
+
+
+@pytest.mark.parametrize('bad_val', [float('nan'), float('inf'), float('-inf')])
+def test_nonfinite_position_telemetry_does_not_crash_and_triggers_recovery(adapter, bad_val):
+    from unittest.mock import Mock
+
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='nan-owner'), BeginExecution.Response()).accepted
+    adapter.send_land = Mock()
+    adapter.active = {
+        'kind': 'goto',
+        'goal': Mock(is_cancel_requested=False),
+        'target': (0.0, 0.0, -2.0),
+        'start': time.monotonic(),
+        'px4_start_us': 1_000_000,
+        'stream_started_at': time.monotonic() - 2.0,
+        'offboard_acquired': True,
+        'arm_commanded': True,
+        'cancelled': False,
+        'ground_z': 0.0,
+        'timeout': 90.0,
+        'hold': None,
+        'done': None,
+        'tolerance': 0.35,
+        'hold_s': 1.0,
+    }
+    adapter.position.x = bad_val
+    adapter.publish_state()
+    assert not adapter.ready()
+    assert not adapter.safe()
+
+    adapter.control_tick()
+    assert adapter.recovery is not None
+    adapter.send_land.assert_called_once()

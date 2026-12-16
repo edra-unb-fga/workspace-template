@@ -16,6 +16,7 @@ from visualization_msgs.msg import Marker,MarkerArray
 from diagnostic_msgs.msg import DiagnosticArray,DiagnosticStatus,KeyValue
 from tf2_ros import Buffer,TransformListener
 from tf2_geometry_msgs import do_transform_pose
+from camera_tools.probe import calibration_error
 from .geometry import pose_candidates,quaternion_from_matrix
 
 
@@ -30,6 +31,7 @@ class ArucoNode(Node):
         self.dictionary_name=self.declare_parameter('dictionary','DICT_4X4_50').value
         self.target=int(self.declare_parameter('target_id',7).value)
         self.max_age=float(self.declare_parameter('max_age_s',.5).value)
+        self.optical_frame=self.declare_parameter('optical_frame','camera_optical_frame').value
         self.body_frame=self.declare_parameter('body_frame','base_link').value
         dictionary=cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,self.dictionary_name))
         self.detector=cv2.aruco.ArucoDetector(dictionary)
@@ -88,9 +90,13 @@ class ArucoNode(Node):
         stamp=stamp_ns(image.header);self.last_stamp=stamp
         if not self._is_fresh(stamp):
             self.state='stale';return
+        if image.header.frame_id!=self.optical_frame:
+            self.state='unexpected_frame';return
         matching=[i for i in infos if i.header.frame_id==image.header.frame_id and i.width==image.width and i.height==image.height and abs(stamp_ns(i.header)-stamp)<=50_000_000]
         if not matching:self.state='camera_info_mismatch';return
         info=min(matching,key=lambda i:abs(stamp_ns(i.header)-stamp))
+        if calibration_error(info):
+            self.state='invalid_calibration';return
         if info.distortion_model not in ('plumb_bob','rational_polynomial',''):
             self.state='unsupported_distortion';return
         k=np.asarray(info.k,dtype=np.float64).reshape(3,3);d=np.asarray(info.d,dtype=np.float64)

@@ -33,16 +33,23 @@ def main():
     for index in range(args.repeats):
         trial = directory/f'trial-{index+1}'; trial.mkdir(exist_ok=True)
         mission = None
+        started_by_trial = False
+        container = ''
+        compose = None
+        env = None
         with (trial/'mission.log').open('w') as log:
             try:
                 demo('up' if args.headless else 'gui', 'benchmark', *launch)
-                mission = subprocess.Popen([str(ROOT/'tools/demo'), 'mission'], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                started_by_trial = True
                 launch_data = json.loads((ROOT/'.runtime/launch.json').read_text())
                 compose = ['docker', 'compose', '-f', 'compose.yaml']
                 for overlay in launch_data['overlays']:
                     compose += ['-f', overlay]
                 env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid())}
                 container = subprocess.check_output([*compose, 'ps', '-q', 'reference'], cwd=ROOT, env=env, text=True).strip()
+                if not container:
+                    raise RuntimeError('benchmark did not start a reference container')
+                mission = subprocess.Popen([str(ROOT/'tools/demo'), 'mission'], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
                 identity = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
                 script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
                 output = f'/artifacts/{relative}/trial-{index+1}/sample.json'
@@ -70,16 +77,34 @@ def main():
                 reports.append(report)
                 print(f"trial {index+1}: RTF p10={report['rtf']['p10']:.3f}, median={report['rtf']['median']:.3f}; CPU median={report['cpu_percent']['median']:.1f}%; RAM max={report['memory_mib']['max']:.0f} MiB; camera={report['camera']['wall_hz']:.1f} wall Hz", flush=True)
             finally:
-                # Attempt recovery on any failed sampling path before shutdown.
-                if mission and mission.poll() is None:
-                    try:
-                        demo('mission', '--cancel', timeout=15)
-                        mission.wait(timeout=80)
-                    except (subprocess.SubprocessError, RuntimeError):
-                        mission.terminate()
-                with (trial/'container.log').open('w') as log:
-                    subprocess.run(['docker','compose','logs','--no-color'], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-                demo('down')
+                if started_by_trial:
+                    ownership_changed = False
+                    if compose and container:
+                        current_container = subprocess.check_output(
+                            [*compose, 'ps', '-q', 'reference'], cwd=ROOT, env=env, text=True
+                        ).strip()
+                        ownership_changed = bool(current_container and current_container != container)
+                    if not ownership_changed:
+                        # Attempt recovery on any failed sampling path before shutdown.
+                        if mission and mission.poll() is None:
+                            try:
+                                demo('mission', '--cancel', timeout=15)
+                                mission.wait(timeout=80)
+                            except (subprocess.SubprocessError, RuntimeError):
+                                mission.terminate()
+                        with (trial/'container.log').open('w') as log:
+                            subprocess.run(
+                                [*(compose or ['docker', 'compose']), 'logs', '--no-color'],
+                                cwd=ROOT,
+                                env=env,
+                                stdout=log,
+                                stderr=subprocess.STDOUT,
+                            )
+                        demo('down')
+                    else:
+                        if mission and mission.poll() is None:
+                            mission.terminate()
+                        print('reference container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
     (directory/'summary.json').write_text(json.dumps({'schema':1,'trials':reports}, indent=2))
     lines = ['# Benchmark results', '', '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz |', '|---|---:|---:|---:|---:|']
     for i,r in enumerate(reports,1):

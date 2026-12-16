@@ -38,7 +38,7 @@ time. No tree or vision node sends stabilization or rate commands.
 ## Official BT integration
 
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
-with Jazzy BT.CPP 4.10.0. A small tracked patch runs the completion hook on exceptions,
+with Jazzy `ros-jazzy-behaviortree-cpp` (`4.10.*`, enforced at build time by `docker/check-bt-version.sh` on both desktop and ARM64 images). A small tracked patch runs the completion hook on exceptions,
 joins `TreeExecutionServer`'s worker thread on destruction, and
 corrects action-handle initialization/assignment. The official action/service wrappers and
 plugin loader remain in use. `mission_executor/plugins` holds flight task plugins; XML uses

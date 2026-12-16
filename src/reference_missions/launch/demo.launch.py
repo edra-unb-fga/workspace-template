@@ -121,6 +121,7 @@ def generate_launch_description():
     if perception['kind'] == 'aruco':
         nodes.append(Node(package='aruco_perception', executable='aruco_node', output='screen',
                           parameters=[{'use_sim_time': True,
+                                       'optical_frame': camera['expected_frame'],
                                        'dictionary': perception.get('dictionary', 'DICT_4X4_50'),
                                        'target_id': int(perception.get('target_id', 7)),
                                        'marker_size_m': float(perception.get('marker_size_m', .5))}]))

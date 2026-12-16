@@ -3,11 +3,13 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/aruco_perception'))
 from aruco_perception.node import ArucoNode
 
@@ -110,3 +112,129 @@ def test_stale_result_before_publish_is_dropped():
         assert dict((kv.key, kv.value) for kv in diag.values)['stale_results']=='1'
     finally:
         node.destroy_node();rclpy.shutdown()
+
+
+def test_wrong_optical_frame_is_rejected_even_when_info_matches():
+    import numpy as np
+    from sensor_msgs.msg import CameraInfo
+    from unittest.mock import Mock
+
+    rclpy.init(domain_id=178)
+    node = ArucoNode()
+    try:
+        image = node.bridge.cv2_to_imgmsg(np.full((240, 320), 255, dtype=np.uint8), encoding='mono8')
+        image.header.frame_id = 'base_link'
+        image.header.stamp = node.get_clock().now().to_msg()
+        info = CameraInfo(header=image.header, width=320, height=240, k=[400., 0., 160., 0., 400., 120., 0., 0., 1.])
+        node.tf.lookup_transform = Mock()
+        node.optical = Mock(); node.body = Mock(); node.markers = Mock()
+        node.process(image, [info])
+        assert node.state == 'unexpected_frame'
+        assert node.count == 0
+        node.tf.lookup_transform.assert_not_called()
+        node.optical.publish.assert_not_called()
+        node.body.publish.assert_not_called()
+        node.markers.publish.assert_not_called()
+    finally:
+        node.destroy_node(); rclpy.shutdown()
+
+
+@pytest.mark.parametrize('k_vals', [
+    [400., 0., 450., 0., 400., 120., 0., 0., 1.],
+    [400., 0., 160., 0., 400., 120., 1., 0., 1.],
+    [400., 0., 160., 0., 400., 120., 0., 0., 2.],
+    [-400., 0., 160., 0., 400., 120., 0., 0., 1.],
+    [400., 0., float('nan'), 0., 400., 120., 0., 0., 1.],
+])
+def test_malformed_calibration_is_rejected(k_vals):
+    import numpy as np
+    from sensor_msgs.msg import CameraInfo
+    from unittest.mock import Mock
+
+    rclpy.init(domain_id=179)
+    node = ArucoNode()
+    try:
+        image = node.bridge.cv2_to_imgmsg(np.full((240, 320), 255, dtype=np.uint8), encoding='mono8')
+        image.header.frame_id = 'camera_optical_frame'
+        image.header.stamp = node.get_clock().now().to_msg()
+        info = CameraInfo(header=image.header, width=320, height=240, k=k_vals, d=[0.] * 5)
+        node.optical = Mock(); node.body = Mock(); node.markers = Mock()
+        node.process(image, [info])
+        assert node.state == 'invalid_calibration'
+        assert node.count == 0
+        node.optical.publish.assert_not_called()
+        node.body.publish.assert_not_called()
+    finally:
+        node.destroy_node(); rclpy.shutdown()
+
+
+def test_nonidentity_mount_transform_publishes_expected_body_pose():
+    import cv2
+    import numpy as np
+    import yaml
+    from geometry_msgs.msg import TransformStamped
+    from sensor_msgs.msg import CameraInfo
+    from unittest.mock import Mock
+    from aruco_perception.geometry import object_corners
+
+    cameras = yaml.safe_load((Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text())
+    mount = cameras['gz_x500_mono_cam_down']
+
+    rclpy.init(domain_id=180)
+    node = ArucoNode()
+    try:
+        width, height = 640, 480
+        k = np.array([[600., 0., 320.], [0., 600., 240.], [0., 0., 1.]])
+        dist = np.zeros(5)
+        # Place simulated marker squarely in view along downward optical +Z with non-identity pose.
+        rvec_opt = np.array([np.pi, 0.15, 0.5])
+        tvec_opt = np.array([0.0, 0.0, 2.0])
+        marker_img = cv2.aruco.generateImageMarker(
+            cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200
+        )
+        padded = np.full((280, 280), 255, dtype=np.uint8)
+        padded[40:240, 40:240] = marker_img
+        projected = cv2.projectPoints(object_corners(.5), rvec_opt, tvec_opt, k, dist)[0].reshape(4, 2)
+        src_pts = np.array([[40., 40.], [240., 40.], [240., 240.], [40., 240.]], dtype=np.float32)
+        homography = cv2.getPerspectiveTransform(src_pts, projected.astype(np.float32))
+        canvas = cv2.warpPerspective(padded, homography, (width, height), flags=cv2.INTER_LINEAR, borderValue=255)
+
+        image = node.bridge.cv2_to_imgmsg(canvas, encoding='mono8')
+        image.header.frame_id = 'camera_optical_frame'
+        image.header.stamp = node.get_clock().now().to_msg()
+        info = CameraInfo(header=image.header, width=width, height=height, k=k.flatten().tolist(), d=[0.] * 5)
+
+        tf = TransformStamped()
+        tf.header.frame_id = 'base_link'
+        tf.child_frame_id = 'camera_optical_frame'
+        tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = mount['translation']
+        tf.transform.rotation.x, tf.transform.rotation.y, tf.transform.rotation.z, tf.transform.rotation.w = mount['rotation_xyzw']
+        node.tf.lookup_transform = Mock(return_value=tf)
+        node.optical = Mock(); node.body = Mock(); node.markers = Mock()
+
+        node.process(image, [info])
+        assert node.state == 'observed'
+        assert node.count == 1
+        body_det = node.body.publish.call_args.args[0].detections[0]
+        pose = body_det.bbox.center
+        assert np.isclose(pose.position.x, 0.0, atol=0.05)
+        assert np.isclose(pose.position.y, 0.0, atol=0.05)
+        assert np.isclose(pose.position.z, -2.14, atol=0.05)
+
+        qx, qy, qz, qw = mount['rotation_xyzw']
+        r_bo = np.array([
+            [1 - 2*(qy*qy + qz*qz), 2*(qx*qy - qz*qw),     2*(qx*qz + qy*qw)],
+            [2*(qx*qy + qz*qw),     1 - 2*(qx*qx + qz*qz), 2*(qy*qz - qx*qw)],
+            [2*(qx*qz - qy*qw),     2*(qy*qz + qx*qw),     1 - 2*(qx*qx + qy*qy)],
+        ])
+        px, py, pz, pw = pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w
+        r_body_actual = np.array([
+            [1 - 2*(py*py + pz*pz), 2*(px*py - pz*pw),     2*(px*pz + py*pw)],
+            [2*(px*py + pz*pw),     1 - 2*(px*px + pz*pz), 2*(py*pz - px*pw)],
+            [2*(px*pz - py*pw),     2*(py*pz + px*pw),     1 - 2*(px*px + py*py)],
+        ])
+        r_body_expected = r_bo @ cv2.Rodrigues(rvec_opt)[0]
+        angle_err = np.arccos(np.clip((np.trace(r_body_actual.T @ r_body_expected) - 1.0) / 2.0, -1.0, 1.0))
+        assert angle_err < 0.05
+    finally:
+        node.destroy_node(); rclpy.shutdown()

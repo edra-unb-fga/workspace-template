@@ -15,3 +15,9 @@ def test_calibration_rejects_nonfinite_focal_length_and_distortion():
     assert calibration_error(info)
     info.d[0] = 0.; info.k[4] = -1.
     assert calibration_error(info)
+    info.k[4] = 400.; info.k[6] = 1.
+    assert calibration_error(info)
+    info.k[6] = 0.; info.k[8] = 2.
+    assert calibration_error(info)
+    info.k = [400., 0., 320.]
+    assert calibration_error(info)

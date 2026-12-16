@@ -22,6 +22,14 @@ from .control_lease import telemetry_fresh, action_live, handoff_live, offboard_
 from .goals import valid_takeoff, valid_goto, valid_land
 
 
+PX4_RECOVERY_NAV_STATES = (
+    VehicleStatus.NAVIGATION_STATE_AUTO_LAND,
+    VehicleStatus.NAVIGATION_STATE_AUTO_RTL,
+    VehicleStatus.NAVIGATION_STATE_DESCEND,
+    VehicleStatus.NAVIGATION_STATE_TERMINATION,
+)
+
+
 class FlightAdapter(Node):
     def __init__(self):
         super().__init__('flight_adapter')
@@ -92,11 +100,18 @@ class FlightAdapter(Node):
             if arrived_at >= self.landed_at:
                 self.landed, self.landed_at = msg, arrived_at
 
+    def _position_finite(self):
+        return (self.position is not None
+                and math.isfinite(self.position.x)
+                and math.isfinite(self.position.y)
+                and math.isfinite(self.position.z))
+
     def ready(self):
         now = time.monotonic()
         return (self.status is not None and self.position is not None
                 and self.get_clock().now().nanoseconds > 0
                 and telemetry_fresh(now, self.status_at, self.position_at)
+                and self._position_finite()
                 and self.position.xy_valid and self.position.z_valid)
 
     def armed(self):
@@ -208,7 +223,7 @@ class FlightAdapter(Node):
         msg.landed = bool(self.landed and self.landed.landed)
         msg.armed = self.armed()
         msg.fault, msg.detail = self.fault, self.detail
-        if self.position:
+        if self._position_finite() and self.position.xy_valid and self.position.z_valid:
             xyz = ned_to_enu(self.position.x, self.position.y, self.position.z)
             msg.position_enu_m.x, msg.position_enu_m.y, msg.position_enu_m.z = xyz
         self.state_pub.publish(msg)
@@ -227,7 +242,20 @@ class FlightAdapter(Node):
             self.reserved = True
             return GoalResponse.ACCEPT
 
-    def cancel_callback(self, _goal):
+    def cancel_callback(self, goal):
+        wake = False
+        with self.lock:
+            op = self.active
+            if op is not None and op.get('goal') is goal:
+                wake = True
+                op['cancelled'] = True
+                if op['done'] is None or op['done'][0]:
+                    op['done'] = None
+                    self.hover_target = None
+                    if self.recovery is None:
+                        self.start_recovery('action cancelled')
+        if wake:
+            self.wake_actions()
         return CancelResponse.ACCEPT
 
     async def takeoff(self, goal):
@@ -271,11 +299,15 @@ class FlightAdapter(Node):
                 result.success, result.message = False, 'invalid goal or vehicle state'
                 self._complete_pending_finish_locked()
                 return result
-            self.active = {'goal': goal, 'kind': kind, 'target': target, 'start': now,
-                           'px4_start_us': self.status.timestamp, 'ground_z': self.position.z,
-                           'timeout': req.timeout_s, 'hold': None, 'done': None,
-                           'tolerance': getattr(req, 'tolerance_m', 0.35),
-                           'hold_s': getattr(req, 'hold_s', 1.0)}
+            self.active = {
+                'goal': goal, 'kind': kind, 'target': target, 'start': now,
+                'px4_start_us': 0, 'stream_started_at': 0.0,
+                'offboard_acquired': False, 'arm_commanded': False,
+                'cancelled': False, 'ground_z': self.position.z,
+                'timeout': req.timeout_s, 'hold': None, 'done': None,
+                'tolerance': getattr(req, 'tolerance_m', 0.35),
+                'hold_s': getattr(req, 'hold_s', 1.0),
+            }
             if kind == 'land':
                 self.hover_target = None
                 self.send_land()
@@ -291,15 +323,25 @@ class FlightAdapter(Node):
                     result.success, result.message = False, 'action ownership lost'
                     goal.abort()
                     return result
-                if goal.is_cancel_requested and self.recovery is None and op['done'] is None:
-                    self.start_recovery('action cancelled')
+                cancel_requested = bool(goal.is_cancel_requested or op.get('cancelled'))
+                if cancel_requested:
+                    op['cancelled'] = True
+                    if op['done'] is not None and op['done'][0]:
+                        op['done'] = None
+                        self.hover_target = None
+                    if self.recovery is None and op['done'] is None:
+                        self.hover_target = None
+                        self.start_recovery('action cancelled')
                 if op['done'] is not None:
                     success, message = op['done']
+                    if cancel_requested:
+                        success = False
+                        self.hover_target = None
                     self.active = None
                     self._complete_pending_finish_locked()
                     result = action_type.Result()
                     result.success, result.message = success, message
-                    if goal.is_cancel_requested:
+                    if cancel_requested:
                         goal.canceled()
                     elif success:
                         goal.succeed()
@@ -376,6 +418,16 @@ class FlightAdapter(Node):
                 elif now - self.land_sent_at > 1.0:
                     self.send_land()
                 return
+            if op is not None and not self.fault:
+                goal = op.get('goal')
+                if op.get('cancelled') or (goal is not None and getattr(goal, 'is_cancel_requested', False)):
+                    op['cancelled'] = True
+                    self.hover_target = None
+                    if op['done'] is not None and op['done'][0]:
+                        op['done'] = None
+                    if op['done'] is None:
+                        self.start_recovery('action cancelled')
+                        return
             if self.fault or (op is not None and op['done'] is not None):
                 return
             if op is None:
@@ -392,7 +444,7 @@ class FlightAdapter(Node):
                 self.start_recovery('mission ended before safe landing')
                 return
             if not action_live(now, op['start'], op['timeout'], self.status_at, self.position_at) or not self.ready():
-                self.start_recovery('timeout or stale PX4 telemetry')
+                self.start_recovery('timeout, stale, or invalid PX4 telemetry')
                 return
             if op['kind'] == 'land':
                 if now - self.land_sent_at > 1.0 and (self.landed is None or not self.landed.landed):
@@ -401,16 +453,35 @@ class FlightAdapter(Node):
                     self.restore_idle_mode()
                     op['done'] = (True, 'landed and disarmed')
                 return
+            if op['kind'] == 'takeoff':
+                if (op.get('arm_commanded', False) and self.armed()
+                        and self.status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD):
+                    op['offboard_acquired'] = True
+                elif op.get('offboard_acquired', False):
+                    self.start_recovery('PX4 did not retain Offboard')
+                    return
+                elif ((op.get('arm_commanded', False) or self.armed())
+                      and self.status.nav_state in PX4_RECOVERY_NAV_STATES):
+                    self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+                    return
             target = op['target']
             self.publish_setpoint(target)
             if op['kind'] == 'takeoff':
+                if op.get('stream_started_at', 0.0) == 0.0:
+                    op['stream_started_at'] = time.monotonic()
+                if (op['px4_start_us'] == 0
+                        and self.status_at > op['stream_started_at']
+                        and self.status.timestamp > 0):
+                    op['px4_start_us'] = self.status.timestamp
                 if (offboard_stream_ready(op['px4_start_us'], self.status.timestamp)
                         and now - self.mode_sent_at > 1.0
-                        and self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD):
+                        and (not self.armed()
+                             or self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD)):
                     self.command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1)
                     self.command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1, 6)
+                    op['arm_commanded'] = True
                     self.mode_sent_at = time.monotonic()
-            if self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+            if not self.armed() or self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
                 if op['kind'] == 'goto' or now - op['start'] > 30:
                     self.start_recovery('PX4 did not enter or retain Offboard')
                 return

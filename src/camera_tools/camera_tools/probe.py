@@ -10,9 +10,11 @@ from sensor_msgs.msg import Image, CameraInfo
 
 
 def calibration_error(msg):
-    if (msg.width <= 0 or msg.height <= 0 or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
+    if (msg.width <= 0 or msg.height <= 0 or len(msg.k) != 9
+        or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
         or msg.k[0] <= 0 or msg.k[4] <= 0 or not 0 <= msg.k[2] <= msg.width
-        or not 0 <= msg.k[5] <= msg.height or msg.k[8] != 1):
+        or not 0 <= msg.k[5] <= msg.height
+        or msg.k[6] != 0 or msg.k[7] != 0 or msg.k[8] != 1):
         return 'invalid camera calibration'
     return None
 
