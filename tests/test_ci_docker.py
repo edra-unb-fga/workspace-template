@@ -1,0 +1,354 @@
+import re
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _logical_instructions(path: Path) -> list[str]:
+    """Return Dockerfile logical instructions with backslash continuations joined."""
+    instructions: list[str] = []
+    buf: list[str] = []
+    for raw in path.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.endswith('\\'):
+            buf.append(line[:-1].rstrip())
+        else:
+            buf.append(line)
+            instructions.append(' '.join(buf))
+            buf = []
+    if buf:
+        instructions.append(' '.join(buf))
+    return instructions
+
+
+def _find_index(instructions: list[str], predicate, description: str) -> int:
+    for idx, instr in enumerate(instructions):
+        if predicate(instr):
+            return idx
+    raise AssertionError(f'Missing expected instruction: {description}')
+
+
+def test_dockerfile_arm64_layer_and_prebuild_ordering():
+    instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile.arm64')
+
+    idx_px4_clone = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ') and 'px4_msgs.git' in s,
+        'clone px4_msgs',
+    )
+    idx_px4_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'colcon build' in s
+        and '--packages-select px4_msgs' in s
+        and '--symlink-install' in s,
+        'pre-build px4_msgs',
+    )
+    idx_app_deps = _find_index(
+        instructions,
+        lambda s: s.startswith('COPY ') and 'application-dependencies.sh' in s,
+        'copy application-dependencies.sh',
+    )
+    idx_req_copy = _find_index(
+        instructions,
+        lambda s: s.startswith('COPY ')
+        and 'docker/requirements.txt' in s
+        and 'docker/vision-requirements.txt' in s
+        and 'docker/check-bt-version.sh' in s
+        and '/opt/reference/docker/' in s,
+        'copy requirements and check-bt-version.sh',
+    )
+    idx_req_run = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and '-r /opt/reference/docker/requirements.txt' in s
+        and '/opt/reference/docker/check-bt-version.sh' in s,
+        'pip install requirements and check BT version',
+    )
+    idx_cpp_copy = [
+        _find_index(
+            instructions,
+            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            f'copy C++ package {pkg}',
+        )
+        for pkg in ('flight_interfaces', 'mission_executor', 'downstream_example')
+    ]
+    idx_cpp_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/reference/install/setup.bash' in s
+        and 'source /opt/reference/vendor-install/setup.bash' in s
+        and 'source /opt/reference/vision-install/setup.bash' in s
+        and '--packages-select flight_interfaces mission_executor downstream_example' in s
+        and '--symlink-install' in s,
+        'colcon build C++ packages',
+    )
+    idx_py_copy = [
+        _find_index(
+            instructions,
+            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            f'copy Python/sim package {pkg}',
+        )
+        for pkg in (
+            'px4_flight_adapter',
+            'reference_missions',
+            'reference_sim',
+            'camera_tools',
+            'aruco_perception',
+        )
+    ]
+    idx_py_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/reference/install/setup.bash' in s
+        and 'source /opt/reference/vendor-install/setup.bash' in s
+        and 'source /opt/reference/vision-install/setup.bash' in s
+        and '--packages-select px4_flight_adapter reference_missions reference_sim camera_tools aruco_perception' in s
+        and '--symlink-install' in s,
+        'colcon build Python/sim packages',
+    )
+
+    assert idx_px4_clone < idx_px4_build < idx_app_deps
+    assert idx_app_deps < idx_req_copy < idx_req_run < min(idx_cpp_copy)
+    assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
+    assert max(idx_py_copy) < idx_py_build
+
+
+def test_dockerfile_desktop_layer_ordering_and_package_coverage():
+    instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
+
+    idx_px4_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'colcon build' in s
+        and '--packages-select px4_msgs' in s
+        and '--symlink-install' in s,
+        'pre-build px4_msgs',
+    )
+    idx_req_copy = _find_index(
+        instructions,
+        lambda s: s.startswith('COPY ')
+        and 'docker/requirements.txt' in s
+        and 'docker/vision-requirements.txt' in s
+        and 'docker/check-bt-version.sh' in s
+        and '/opt/reference/docker/' in s,
+        'copy requirements and check-bt-version.sh',
+    )
+    idx_req_run = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and '-r /opt/reference/docker/requirements.txt' in s
+        and '/opt/reference/docker/check-bt-version.sh' in s,
+        'pip install requirements and check BT version',
+    )
+    cpp_pkgs = ('flight_interfaces', 'mission_executor', 'downstream_example')
+    idx_cpp_copy = [
+        _find_index(
+            instructions,
+            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            f'copy C++ package {pkg}',
+        )
+        for pkg in cpp_pkgs
+    ]
+    idx_cpp_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/reference/install/setup.bash' in s
+        and 'source /opt/reference/vendor-install/setup.bash' in s
+        and 'source /opt/reference/vision-install/setup.bash' in s
+        and '--packages-select flight_interfaces mission_executor downstream_example' in s
+        and '--symlink-install' in s,
+        'colcon build C++ packages',
+    )
+    py_pkgs = (
+        'px4_flight_adapter',
+        'reference_missions',
+        'reference_sim',
+        'camera_tools',
+        'aruco_perception',
+        'reference_bringup',
+    )
+    idx_py_copy = [
+        _find_index(
+            instructions,
+            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            f'copy Python/sim/bringup package {pkg}',
+        )
+        for pkg in py_pkgs
+    ]
+    idx_py_build = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/reference/install/setup.bash' in s
+        and 'source /opt/reference/vendor-install/setup.bash' in s
+        and 'source /opt/reference/vision-install/setup.bash' in s
+        and '--packages-select' in s
+        and all(pkg in s for pkg in py_pkgs)
+        and '--symlink-install' in s,
+        'colcon build Python/sim/bringup packages',
+    )
+    idx_copy_all = _find_index(
+        instructions,
+        lambda s: s == 'COPY . /opt/reference/',
+        'final COPY . /opt/reference/',
+    )
+    idx_chmod = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN chmod +x ')
+        and '/opt/reference/docker/entrypoint.sh' in s
+        and '/opt/reference/tools/bin/gz' in s,
+        'chmod entrypoints after COPY .',
+    )
+
+    assert idx_px4_build < idx_req_copy < idx_req_run < min(idx_cpp_copy)
+    assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
+    assert max(idx_py_copy) < idx_py_build < idx_copy_all < idx_chmod
+
+    # Every tracked ROS package under src/ (excluding cloned px4_msgs) must be built in one of the layers.
+    repo_src_pkgs = {
+        p.parent.name
+        for p in (ROOT / 'src').glob('*/package.xml')
+        if p.parent.name != 'px4_msgs'
+    }
+    assert set(cpp_pkgs) | set(py_pkgs) == repo_src_pkgs
+
+
+def test_bounded_build_parallelism_in_dockerfile_and_vision_script():
+    dockerfile = (ROOT / 'docker' / 'Dockerfile').read_text(encoding='utf-8')
+    vision_sh = (ROOT / 'docker' / 'vision-source.sh').read_text(encoding='utf-8')
+
+    for name, text in (('docker/Dockerfile', dockerfile), ('docker/vision-source.sh', vision_sh)):
+        assert '-j2' not in text, f'{name} still hardcodes -j2'
+        assert 'jobs=$(nproc)' in text, f'{name} must compute jobs from nproc'
+        cap_matches = re.findall(r'\(\(\s*jobs\s*>\s*(\d+)\s*\)\).*?jobs=(\d+)', text)
+        assert cap_matches, f'{name} must cap parallel jobs'
+        for cond_cap, assign_cap in cap_matches:
+            assert int(cond_cap) == int(assign_cap)
+            assert 1 <= int(assign_cap) <= 4
+        # Ensure no unbounded -j flag or literal -j > 4 exists.
+        for literal in re.findall(r'-j(\d+)', text):
+            assert int(literal) <= 4
+
+    assert 'make px4_sitl_default -j"$jobs"' in dockerfile
+    assert 'cmake --build build -j"$jobs"' in dockerfile
+    assert 'cmake --build /tmp/opencv5-build -j"$jobs"' in vision_sh
+
+
+def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
+    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    jobs = ci['jobs']
+
+    assert 'desktop' not in jobs
+    assert set(jobs.keys()) == {
+        'desktop-build',
+        'desktop-core',
+        'desktop-missions',
+        'desktop-aruco',
+        'arm64',
+    }
+
+    def _build_step(job_dict: dict) -> dict:
+        matches = [
+            step
+            for step in job_dict['steps']
+            if str(step.get('uses', '')).startswith('docker/build-push-action@')
+        ]
+        assert len(matches) == 1
+        return matches[0]
+
+    # arm64 builds without loading image into daemon, keeping GHA max cache.
+    arm_build = _build_step(jobs['arm64'])['with']
+    assert arm_build['file'] == 'docker/Dockerfile.arm64'
+    assert arm_build['load'] is False
+    assert arm_build['cache-from'] == 'type=gha,scope=arm64'
+    assert arm_build['cache-to'] == 'type=gha,scope=arm64,mode=max'
+
+    # desktop-build populates the desktop GHA cache without loading into daemon.
+    desktop_build = _build_step(jobs['desktop-build'])['with']
+    assert desktop_build['file'] == 'docker/Dockerfile'
+    assert desktop_build['load'] is False
+    assert desktop_build['cache-from'] == 'type=gha,scope=desktop'
+    assert desktop_build['cache-to'] == 'type=gha,scope=desktop,mode=max'
+
+    expected_artifacts = {
+        'desktop-core': 'desktop-core-logs',
+        'desktop-missions': 'desktop-missions-logs',
+        'desktop-aruco': 'desktop-aruco-logs',
+    }
+    for job_name, artifact_name in expected_artifacts.items():
+        job = jobs[job_name]
+        needs = job['needs']
+        assert needs == ['desktop-build'] or needs == 'desktop-build'
+        uses_list = [str(step.get('uses', '')) for step in job['steps']]
+        assert './.github/actions/prepare-runner' in uses_list
+        assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
+
+        bwith = _build_step(job)['with']
+        assert bwith['load'] is True
+        assert bwith['cache-from'] == 'type=gha,scope=desktop'
+        assert 'cache-to' not in bwith
+
+        joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
+        tag_idx = joined_runs.index('docker tag reference-starter:ci reference-starter:local')
+        demo_idx = joined_runs.index('tools/demo')
+        assert tag_idx < demo_idx
+
+        cleanup_steps = [
+            step for step in job['steps'] if step.get('name') == 'Logs and cleanup'
+        ]
+        assert len(cleanup_steps) == 1
+        assert cleanup_steps[0].get('if') == 'always()'
+
+        upload_steps = [
+            step
+            for step in job['steps']
+            if str(step.get('uses', '')).startswith('actions/upload-artifact@')
+        ]
+        assert len(upload_steps) == 1
+        assert upload_steps[0].get('if') == 'always()'
+        assert upload_steps[0]['with']['name'] == artifact_name
+
+    # Coverage invariants across the three parallel desktop verification jobs.
+    core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
+    assert 'pytest -q /opt/reference/tests' in core_runs
+    assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
+    assert 'x500_down' in core_runs
+    assert 'verify' in core_runs
+    assert 'tools/measure.sh' in core_runs
+    assert 'image-id.txt' in core_runs
+
+    missions_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-missions']['steps'])
+    assert 'downstream_example' in missions_runs
+    assert 'mission_route' in missions_runs
+    assert 'tools/demo verify' in missions_runs
+
+    aruco_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-aruco']['steps'])
+    assert 'mission_multi_flight' in aruco_runs
+    assert 'tools/demo verify' in aruco_runs
+    assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
+    assert 'evaluate-aruco --seconds 60' in aruco_runs
+    assert 'tools/demo mission' in aruco_runs
+
+
+def test_prepare_runner_action_has_disk_headroom_threshold():
+    action_path = ROOT / '.github' / 'actions' / 'prepare-runner' / 'action.yaml'
+    action = yaml.safe_load(action_path.read_text(encoding='utf-8'))
+    steps = action['runs']['steps']
+    assert len(steps) == 1
+    step = steps[0]
+    assert step['if'] == "runner.environment == 'github-hosted'"
+    script = step['run']
+    assert 'df -BG --output=avail /' in script
+    assert re.search(r'<\s*28\b', script)
+    rm_idx = script.index('sudo rm -rf')
+    cond_idx = script.index('28')
+    assert cond_idx < rm_idx
