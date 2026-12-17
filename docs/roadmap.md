@@ -24,7 +24,7 @@ Current evidence and remaining gates belong in [verification](verification.md). 
 | PX4 precision landing comparison | Compare a supported [precision-landing pathway](https://docs.px4.io/main/en/advanced_features/precland) with ROS-generated position goals using a qualified fixture |
 | Alternative PX4 adapter | Evaluate C++ examples and the [PX4 ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) behind the existing task boundary |
 | Optical-flow positioning | Independently qualify PX4's stock flow model and estimator configuration; no companion-camera flow pipeline is implied |
-| FOSS graphical BT viewer | Verify exact BT.CPP/Jazzy compatibility and adapt logs/topics without making flight depend on the GUI |
+| FOSS graphical BT viewer | Verify exact BT.CPP/Lyrical compatibility and adapt logs/topics without making flight depend on the GUI |
 | Pi camera/flight controller | Choose concrete hardware/link, calibration and container devices; perform camera then flight validation separately |
 | Optional inference backends | Compare CPU/GPU/runtime variants against the same freshness contract after measured CPU baseline |
 | Separate SDK or world-assets repository | Demonstrate independent consumers/releases before introducing submodule and compatibility overhead |

@@ -28,6 +28,21 @@ PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_DESCEND,
     VehicleStatus.NAVIGATION_STATE_TERMINATION,
 )
+VEHICLE_STATUS_TOPIC = (
+    f'/fmu/out/vehicle_status_v{VehicleStatus.MESSAGE_VERSION}'
+    if getattr(VehicleStatus, 'MESSAGE_VERSION', 0)
+    else '/fmu/out/vehicle_status'
+)
+VEHICLE_LOCAL_POSITION_TOPIC = (
+    f'/fmu/out/vehicle_local_position_v{VehicleLocalPosition.MESSAGE_VERSION}'
+    if getattr(VehicleLocalPosition, 'MESSAGE_VERSION', 0)
+    else '/fmu/out/vehicle_local_position'
+)
+VEHICLE_LAND_DETECTED_TOPIC = (
+    f'/fmu/out/vehicle_land_detected_v{VehicleLandDetected.MESSAGE_VERSION}'
+    if getattr(VehicleLandDetected, 'MESSAGE_VERSION', 0)
+    else '/fmu/out/vehicle_land_detected'
+)
 
 
 class FlightAdapter(Node):
@@ -61,9 +76,9 @@ class FlightAdapter(Node):
         self.mode_pub = self.create_publisher(OffboardControlMode, '/fmu/in/offboard_control_mode', 10)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, '/fmu/in/trajectory_setpoint', 10)
         self.command_pub = self.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', 10)
-        self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1', self.on_status, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1', self.on_position, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected', self.on_landed, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group)
         common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback,
                       callback_group=self.group)
         self.takeoff_server = ActionServer(self, Takeoff, '/flight/takeoff', self.takeoff, **common)

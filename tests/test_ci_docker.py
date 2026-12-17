@@ -38,6 +38,8 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
     arm_text = (ROOT / 'docker' / 'Dockerfile.arm64').read_text(encoding='utf-8')
     assert 'reference_sim' not in arm_text
     assert 'reference_bringup' not in arm_text
+    assert 'vision-install' not in arm_text
+    assert 'vision-source.sh' not in arm_text
     instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile.arm64')
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in instructions)
 
@@ -49,6 +51,7 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
     idx_px4_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'colcon build' in s
         and '--packages-select px4_msgs' in s
         and '--symlink-install' in s,
@@ -63,7 +66,6 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         instructions,
         lambda s: s.startswith('COPY ')
         and 'docker/requirements.txt' in s
-        and 'docker/vision-requirements.txt' in s
         and 'docker/check-bt-version.sh' in s
         and '/opt/reference/docker/' in s,
         'copy requirements and check-bt-version.sh',
@@ -86,10 +88,9 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
     idx_cpp_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and 'source /opt/reference/vision-install/setup.bash' in s
         and '--packages-select flight_interfaces mission_executor downstream_example' in s
         and '--symlink-install' in s,
         'colcon build C++ packages',
@@ -110,10 +111,9 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
     idx_py_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and 'source /opt/reference/vision-install/setup.bash' in s
         and '--packages-select px4_flight_adapter reference_missions camera_tools aruco_perception' in s
         and '--symlink-install' in s,
         'colcon build Python/mission packages',
@@ -126,11 +126,18 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
 
 
 def test_dockerfile_desktop_layer_ordering_and_package_coverage():
+    desktop_text = (ROOT / 'docker' / 'Dockerfile').read_text(encoding='utf-8')
+    assert 'vision-install' not in desktop_text
+    assert 'vision-source.sh' not in desktop_text
+    assert not (ROOT / 'docker' / 'vision-source.sh').exists()
+    assert not (ROOT / 'docker' / 'vision-requirements.txt').exists()
+    assert not (ROOT / 'docker' / 'patches' / 'cv-bridge-opencv5.patch').exists()
     instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
 
     idx_px4_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'colcon build' in s
         and '--packages-select px4_msgs' in s
         and '--symlink-install' in s,
@@ -140,7 +147,6 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         instructions,
         lambda s: s.startswith('COPY ')
         and 'docker/requirements.txt' in s
-        and 'docker/vision-requirements.txt' in s
         and 'docker/check-bt-version.sh' in s
         and '/opt/reference/docker/' in s,
         'copy requirements and check-bt-version.sh',
@@ -164,10 +170,9 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
     idx_cpp_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and 'source /opt/reference/vision-install/setup.bash' in s
         and '--packages-select flight_interfaces mission_executor downstream_example' in s
         and '--symlink-install' in s,
         'colcon build C++ packages',
@@ -191,10 +196,9 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
     idx_py_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/jazzy/setup.bash' in s
+        and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and 'source /opt/reference/vision-install/setup.bash' in s
         and '--packages-select' in s
         and all(pkg in s for pkg in py_pkgs)
         and '--symlink-install' in s,
@@ -249,7 +253,7 @@ def _assert_bounded_jobs_snippet(text: str, label: str) -> None:
         assert int(literal) <= 4
 
 
-def test_bounded_build_parallelism_in_dockerfile_and_vision_script():
+def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     dockerfile_instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
     px4_instr = dockerfile_instructions[
         _find_index(
@@ -265,12 +269,14 @@ def test_bounded_build_parallelism_in_dockerfile_and_vision_script():
             'bounded Micro-XRCE-DDS-Agent build instruction',
         )
     ]
-    vision_sh = (ROOT / 'docker' / 'vision-source.sh').read_text(encoding='utf-8')
-    assert 'cmake --build /tmp/opencv5-build -j"$jobs"' in vision_sh
+    assert 'gz-jetty' in px4_instr
+    assert '--no-sim-tools' in px4_instr
+    assert '-DUAGENT_SUPERBUILD=ON' in agent_instr
+    assert '-DCMAKE_INSTALL_PREFIX=/opt/microxrce-install' in agent_instr
+    assert '/usr/local/bin/MicroXRCEAgent' in agent_instr
 
     _assert_bounded_jobs_snippet(px4_instr, 'PX4 SITL RUN instruction')
     _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')
-    _assert_bounded_jobs_snippet(vision_sh, 'docker/vision-source.sh')
 
 
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():

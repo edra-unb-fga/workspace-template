@@ -42,14 +42,29 @@ def main():
     adapter_state = {'msg': None, 'at': 0.}
     node.create_subscription(FlightState, '/flight/state',
                              lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10)
-    node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1',
+    status_topic = (
+        f'/fmu/out/vehicle_status_v{VehicleStatus.MESSAGE_VERSION}'
+        if getattr(VehicleStatus, 'MESSAGE_VERSION', 0)
+        else '/fmu/out/vehicle_status'
+    )
+    local_position_topic = (
+        f'/fmu/out/vehicle_local_position_v{VehicleLocalPosition.MESSAGE_VERSION}'
+        if getattr(VehicleLocalPosition, 'MESSAGE_VERSION', 0)
+        else '/fmu/out/vehicle_local_position'
+    )
+    land_detected_topic = (
+        f'/fmu/out/vehicle_land_detected_v{VehicleLandDetected.MESSAGE_VERSION}'
+        if getattr(VehicleLandDetected, 'MESSAGE_VERSION', 0)
+        else '/fmu/out/vehicle_land_detected'
+    )
+    node.create_subscription(VehicleStatus, status_topic,
                              lambda msg: state.update(nav=msg.nav_state, ready=msg.pre_flight_checks_pass,
                                                       armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED),
                              qos_profile_sensor_data)
-    node.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1',
+    node.create_subscription(VehicleLocalPosition, local_position_topic,
                              lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
                              qos_profile_sensor_data)
-    node.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected',
+    node.create_subscription(VehicleLandDetected, land_detected_topic,
                              lambda msg: state.update(landed=msg.landed), qos_profile_sensor_data)
     if not spin_until(node, lambda: state['ready'] and state['position'], 60):
         raise SystemExit('PX4 preflight or local position unavailable')

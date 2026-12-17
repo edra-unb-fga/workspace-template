@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 project(downstream_example)
 set(CMAKE_CXX_STANDARD 17)
 find_package(ament_cmake REQUIRED)
@@ -7,8 +7,11 @@ find_package(behaviortree_ros2 REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 add_library(example_nodes SHARED src/report_execution.cpp)
 target_compile_definitions(example_nodes PRIVATE BT_PLUGIN_EXPORT)
-ament_target_dependencies(example_nodes rclcpp behaviortree_ros2)
-target_link_libraries(example_nodes behaviortree_cpp::behaviortree_cpp)
+target_link_libraries(example_nodes
+  rclcpp::rclcpp
+  behaviortree_ros2::behaviortree_ros2
+  behaviortree_cpp::behaviortree_cpp
+)
 install(TARGETS example_nodes LIBRARY DESTINATION share/${PROJECT_NAME}/plugins)
 install(DIRECTORY config trees DESTINATION share/${PROJECT_NAME})
 ament_package()

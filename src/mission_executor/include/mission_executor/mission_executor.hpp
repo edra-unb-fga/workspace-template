@@ -97,7 +97,7 @@ public:
     transitions_ = node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
     client_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     finish_ = node->create_client<FinishSrv>(
-        "/flight/finish_execution", rmw_qos_profile_services_default, client_group_);
+        "/flight/finish_execution", rclcpp::ServicesQoS(), client_group_);
   }
 
   ~MissionExecutor() override {

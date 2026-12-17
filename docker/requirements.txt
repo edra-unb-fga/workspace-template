@@ -1,11 +1,4 @@
 PyYAML==6.0.3
-# Jazzy launch_testing uses pytest's removed path hook; pytest 9 fails at startup.
-pytest==8.4.2
-pygments==2.21.0
-iniconfig==2.3.0
-packaging==26.3
-pluggy==1.6.0
+pytest==9.0.2
 # colcon-core 0.21.x requires setuptools < 80.
 setuptools==79.0.1
-
--r vision-requirements.txt

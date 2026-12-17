@@ -1,12 +1,15 @@
-"""The exact image/NumPy ABI failure discovered during dependency qualification."""
+"""Verify distro OpenCV 4.10, NumPy 2, ArUco, and ROS 2 Lyrical cv_bridge ABI compatibility."""
 import numpy as np
 from cv_bridge import CvBridge
 import cv2
 
 
 def test_opencv_numpy_bridge_color_and_depth():
-    assert cv2.__version__.startswith('5.')
+    assert cv2.__version__.startswith('4.10.')
     assert np.__version__.startswith('2.')
+    assert hasattr(cv2, 'aruco')
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    assert dictionary is not None
     bridge = CvBridge()
     rgb = np.arange(90, dtype=np.uint8).reshape(5, 6, 3)
     msg = bridge.cv2_to_imgmsg(rgb, encoding='rgb8')

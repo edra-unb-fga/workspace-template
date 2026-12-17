@@ -13,7 +13,7 @@ Status is published much less often than position when Gazebo runs slowly; a two
 status limit caused an unnecessary Land request on a constrained runner. Control, action
 wake-up and state timers use a steady clock, so cancellation and safety deadlines continue
 when Gazebo is paused. Message stamps, target holds and Offboard prestream use simulation
-time. See [PX4's ROS 2 time guidance](https://docs.px4.io/v1.17/en/ros2/user_guide).
+time. See [PX4's ROS 2 time guidance](https://docs.px4.io/main/en/ros2/user_guide).
 
 An execution ID reserves the adapter. GoTo coordinates are offsets from the execution's
 fixed ENU origin, captured before the first takeoff; they are not offsets from the latest
@@ -37,4 +37,4 @@ telemetry stops; it reports recovery as unconfirmed instead of claiming success.
 
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
-Relevant upstream references: [PX4 v1.17 Offboard mode](https://docs.px4.io/v1.17/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.
+Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.

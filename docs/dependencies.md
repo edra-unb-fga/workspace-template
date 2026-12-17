@@ -2,14 +2,14 @@
 
 | Input | Version | Immutable reference |
 | --- | --- | --- |
-| ROS base | Jazzy / Ubuntu 24.04, multiarchitecture OCI index | `ros:jazzy-ros-base-noble@sha256:c3706ef0a0aa45413c07803cf433602f543b22e45b4855f6fca955c2d8ecc4e8` |
-| PX4 SITL and its Gazebo asset submodule | v1.17.0 | `d6f12ad1c4f70ad3230afd7d86e971421e02fef4` |
-| `px4_msgs` | v1.17.0 | `86d8239e962f6939e05c3737784f60c02fa884db` |
-| Micro XRCE-DDS Agent | v2.4.3 | `73622810d984349b80bbac0ef55fc0b694d62222` |
+| ROS base | Lyrical / Ubuntu 26.04, multiarchitecture OCI index | `ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f` |
+| PX4 SITL and its Gazebo asset submodule | v1.18.0 | `935addf1d6bec6e955b155494a52e7eb4b750eb3` |
+| `px4_msgs` | release/1.18 | `b04f358bc492c8ae27bc2036a698374f8ce74f22` |
+| Micro XRCE-DDS Agent | 2.4.x (`v2.4.3` + MTU/CVE backports) | `a8653414cd039df90b6f4916be91f7443e6ab894` |
 | BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
-| Project Python tools | PyYAML, pytest, and their direct dependencies | Exact versions in `docker/requirements.txt` |
+| Project Python tools | PyYAML, pytest, setuptools | Exact versions in `docker/requirements.txt` |
 
-The Dockerfile verifies the PX4 checkout SHA. Other Git checkouts use full SHAs. PX4's setup script, Gazebo apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-jazzy-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.10.0` in local cached base images, `4.11.0` in current Jazzy apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. The Python vision/inference inputs are locked, but apt transitive packages are not snapshotted. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
+The Dockerfile verifies the PX4, Micro XRCE-DDS Agent, and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
 exceptions, exposes `stopAndJoin()` to cancel/join `TreeExecutionServer`'s worker thread
@@ -25,50 +25,53 @@ upgrade, check upstream requirements and run the affected integration tests. Rec
 the date and evidence for exceptions here. ROS/PX4 releases remain a coordinated,
 qualified baseline rather than independently moving to their newest release.
 
-Checked on 2026-10-01: OpenCV 5.0.0, NumPy 2.5.3 and PyYAML 6.0.3
-are current stable releases. Pytest 9.1.1 was tried: Jazzy's `launch_testing`
-plugin fails at startup because its `pytest_pycollect_makemodule(path, parent)`
-hook uses the removed `path` argument. We retain pytest 8.4.2, the latest 8.x
-release, so the distro's ROS testing plugins remain usable.
-`setuptools` is pinned to 79.0.1, the newest stable
-release satisfying `colcon-core`'s explicit `<80` requirement. PX4's upstream
-setup otherwise installs 84.0.0 and leaves a dependency conflict. The project
-requirements restore the compatible version before any application colcon build.
+Checked on 2026-12-17 (Issue #48 migration): Ubuntu 26.04 (`resolute`) / ROS 2 Lyrical
+ships Python 3.14.4, GCC 15.2.0, distro `python3-opencv` 4.10.0 (with `cv2.aruco`),
+`python3-numpy` 2.3.5 (with PyPI NumPy 2.x also ABI-compatible), `ros-lyrical-cv-bridge`
+4.1.0, `ros-lyrical-behaviortree-cpp` 4.11.1, and `ros-lyrical-launch-testing` 3.9.8
+which works cleanly with `pytest==9.0.2`. `setuptools` remains pinned to `79.0.1`,
+the newest stable release satisfying `colcon-core`'s explicit `<80` requirement,
+because PX4's upstream setup installs `setuptools<=81.0.0`. The project requirements
+restore the compatible version before any application colcon build.
 
-The Agent is intentionally 2.4.3: PX4 v1.17’s XRCE client uses the 2.x protocol,
-and its [versioned compatibility guide](https://docs.px4.io/v1.17/en/middleware/uxrce_dds#micro-xrce-dds-agent-installation)
-identifies Agent 3.x as incompatible and lists 2.4.3 for Jazzy’s DDS libraries.
-Jazzy/Harmonic remain the requested, qualified platform baseline; switching ROS
-distribution or Gazebo major requires a coordinated compatibility experiment.
-`px4_msgs` must match the PX4 firmware definitions, so it is upgraded with PX4.
-Distro OpenCV 4 stays with native Gazebo/PX4 processes because those binaries
-were built against that ABI; the project’s Python vision path uses rebuilt OpenCV 5.
+PX4 v1.18.0 SITL (`default.px4board`) enables `CONFIG_MODULES_UXRCE_DDS_CLIENT=y`
+without `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3`, so its XRCE client still speaks the 2.x
+protocol and requires Micro XRCE-DDS Agent `2.4.x` (Agent `3.x` is incompatible with
+`< v3.0.0` clients). Because ROS 2 Lyrical ships FastDDS `3.6.2` (`ros-lyrical-fastdds`),
+Agent `2.4.x` is built with `-DUAGENT_SUPERBUILD=ON` (bundled FastDDS 2.14 / FastCDR 2.2)
+into an isolated prefix `/opt/microxrce-install`, with `/usr/local/bin/MicroXRCEAgent`
+setting `LD_LIBRARY_PATH=/opt/microxrce-install/lib` solely for the Agent process.
+ROS 2 Lyrical nodes (`rclcpp`, `rclpy`, `mission_executor`) continue to link exclusively
+against `/opt/ros/lyrical/lib` FastDDS 3.x without library shadowing.
+
+PX4's `Tools/setup/ubuntu.sh` still defaults to Gazebo Harmonic, so `docker/Dockerfile`
+runs it with `--no-nuttx --no-sim-tools` and explicitly installs OSRF `gz-jetty`
+(`libgz-sim10-dev`) from the OSRF `resolute main` repository before building `px4_sitl_default`.
+`px4_msgs` `release/1.18` matches PX4 v1.18.0 firmware definitions, including the
+`VehicleStatus` version bump from `_v1` to `_v4` (`/fmu/out/vehicle_status_v4`) and
+PX4's `mono_cam` sensor rename from `imager` to `camera`.
 
 ## Python vision stack qualification
 
-The reference uses OpenCV Python 5.0.0 (`opencv-python-headless==5.0.0.93`) and
-NumPy 2.5.3. Merely installing that wheel with Jazzy's binary `cv_bridge` is insufficient:
-its NumPy extension was built for 1.x, and native OpenCV 4 and Python OpenCV 5 use different
-type codes. Both failures were reproduced locally.
+Ubuntu 26.04 and ROS 2 Lyrical natively ship compatible NumPy 2 ABI packages:
+`python3-opencv` (`4.10.0+dfsg-7ubuntu5`, including `cv2.aruco`), `python3-numpy`
+(`2.3.5` on ARM64; PX4's Python requirements also satisfy NumPy `2.x` ABI on desktop),
+and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). The legacy Jazzy OpenCV 5
+and `cv_bridge` source rebuild scripts and patches have been removed.
 
-The image builds minimal native OpenCV 5.0.0 at commit
-`40738fb16ceddb5fb3fea747585f7ce6abb0605b` and the Jazzy-compatible `cv_bridge` 4.1.0
-source at `f5b738d9694f0cee5904440d03912fc249943f8a`, against NumPy 2 headers. The tracked
-compatibility patch selects OpenCV 5, uses C++17 and replaces removed C headers. Color,
-PNG and floating depth round trips are enforced by `test_vision_abi.py`.
-
-Gazebo/PX4 components that use native OpenCV 4 retain their distro libraries and run in
-separate processes from the OpenCV 5 perception nodes. Do not load both native OpenCV
-majors into one process or pass C++ Mat objects across them. ROS messages are the boundary.
-The active Python perception environment uses NumPy 2; the apt-managed NumPy package can
-remain on disk as a distro dependency, but Python resolves the qualified pinned wheel.
+Color (`rgb8`/`bgr8`), compressed PNG, floating-point depth (`32FC1`), and `cv2.aruco`
+(`DICT_4X4_50`) round trips are enforced by `tests/test_vision_abi.py`. On the desktop
+image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility for
+`ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` alongside distro OpenCV 4.10 and
+`ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for
+follow-up landing-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Gazebo vendor isolation
 
-ROS Jazzy's `setup.bash` prepends `/opt/ros/jazzy/opt/gz_*_vendor/lib` and vendor
-`GZ_CONFIG_PATH` entries ahead of the OS-installed Gazebo Harmonic binaries. If `apt`
-upgrades system `gz-sim8`/`gz-transport13` in a fresh build ahead of ROS's vendor build,
-running `gz` or `px4` with ROS vendor paths first fails with symbol and version mismatches.
+ROS Lyrical's `setup.bash` prepends `/opt/ros/lyrical/opt/gz_*_vendor/lib` and vendor
+`GZ_CONFIG_PATH` entries ahead of the OS-installed OSRF Gazebo Jetty binaries. If `apt`
+upgrades system `gz-sim10`/`gz-transport15` in a fresh build ahead of ROS's vendor build,
+running `gz` or `px4` with ROS vendor paths first can fail with symbol and version mismatches.
 `tools/bin/gz-env` and `tools/bin/gz` strip ROS `gz_*_vendor` / `sdformat_vendor` entries
 from `LD_LIBRARY_PATH` and set `GZ_CONFIG_PATH=/usr/share/gz` for Gazebo CLI tools,
 `gz sim`, and PX4 SITL while keeping ROS vendor libraries intact for `ros_gz_bridge` and RViz.

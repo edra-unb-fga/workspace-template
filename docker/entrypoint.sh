@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-source /opt/ros/jazzy/setup.bash
+source /opt/ros/lyrical/setup.bash
 source /opt/reference/vendor-install/setup.bash
-source /opt/reference/vision-install/setup.bash
 source /opt/reference/install/setup.bash
 root="${REFERENCE_ROOT:-/opt/reference}"
 if [[ "$root" != /opt/reference ]]; then

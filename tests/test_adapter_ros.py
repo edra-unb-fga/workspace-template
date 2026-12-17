@@ -13,7 +13,12 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from px4_msgs.msg import VehicleLocalPosition, VehicleStatus, VehicleLandDetected
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
-from px4_flight_adapter.adapter import FlightAdapter
+from px4_flight_adapter.adapter import FlightAdapter, VEHICLE_STATUS_TOPIC
+
+
+def test_vehicle_status_topic_matches_px4_msgs_version():
+    assert VehicleStatus.MESSAGE_VERSION == 4
+    assert VEHICLE_STATUS_TOPIC == '/fmu/out/vehicle_status_v4'
 
 
 @pytest.fixture

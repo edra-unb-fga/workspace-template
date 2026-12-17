@@ -66,7 +66,7 @@ ros2 node list
 ros2 action list -t
 ros2 topic echo --once /clock
 ros2 param get /flight_adapter use_sim_time
-ros2 topic echo --once /fmu/out/vehicle_status_v1
+ros2 topic echo --once /fmu/out/vehicle_status_v4
 ros2 topic hz /camera/image_raw   # Ctrl-C after observing a rate
 ```
 
@@ -74,7 +74,7 @@ The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/i
 
 ```bash
 timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint \
-  /fmu/out/vehicle_status_v1 /fmu/out/vehicle_local_position_v1 \
+  /fmu/out/vehicle_status_v4 /fmu/out/vehicle_local_position_v1 \
   /clock /mission/state /mission/transitions /flight/state \
   /camera/image_raw /camera/camera_info
 ```

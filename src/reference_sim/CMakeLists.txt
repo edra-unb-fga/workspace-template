@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 project(reference_sim)
 find_package(ament_cmake REQUIRED)
 install(DIRECTORY gz DESTINATION share/${PROJECT_NAME})
