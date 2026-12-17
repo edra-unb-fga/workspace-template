@@ -22,9 +22,8 @@ RUN source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash
     colcon build --base-paths src --packages-select flight_interfaces mission_executor downstream_example --symlink-install --event-handlers console_direct+
 COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
 COPY src/reference_missions /opt/reference/src/reference_missions
-COPY src/reference_sim /opt/reference/src/reference_sim
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
 RUN source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions reference_sim camera_tools aruco_perception --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception --symlink-install --event-handlers console_direct+
 CMD ["bash"]

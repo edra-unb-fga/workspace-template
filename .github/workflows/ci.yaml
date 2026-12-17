@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   desktop-build:
     runs-on: ubuntu-24.04
@@ -120,10 +123,13 @@ jobs:
           tools/demo verify > artifacts/mission_multi_flight.log 2>&1
           tools/demo down
           tools/demo up aruco_inspection --camera-resolution 360p
+          evaluation_pid=""
+          trap 'if [[ -n "$evaluation_pid" ]]; then kill "$evaluation_pid" 2>/dev/null || true; fi' EXIT
           tools/demo evaluate-aruco --seconds 60 --output /artifacts/aruco-evaluation.json > artifacts/aruco-evaluation.log 2>&1 &
           evaluation_pid=$!
           tools/demo mission
           wait "$evaluation_pid"
+          evaluation_pid=""
           tools/demo down
       - name: Logs and cleanup
         if: always()

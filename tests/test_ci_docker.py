@@ -34,6 +34,9 @@ def _find_index(instructions: list[str], predicate, description: str) -> int:
 
 
 def test_dockerfile_arm64_layer_and_prebuild_ordering():
+    arm_text = (ROOT / 'docker' / 'Dockerfile.arm64').read_text(encoding='utf-8')
+    assert 'reference_sim' not in arm_text
+    assert 'reference_bringup' not in arm_text
     instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile.arm64')
 
     idx_px4_clone = _find_index(
@@ -98,7 +101,6 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         for pkg in (
             'px4_flight_adapter',
             'reference_missions',
-            'reference_sim',
             'camera_tools',
             'aruco_perception',
         )
@@ -110,9 +112,9 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
         and 'source /opt/reference/vision-install/setup.bash' in s
-        and '--packages-select px4_flight_adapter reference_missions reference_sim camera_tools aruco_perception' in s
+        and '--packages-select px4_flight_adapter reference_missions camera_tools aruco_perception' in s
         and '--symlink-install' in s,
-        'colcon build Python/sim packages',
+        'colcon build Python/mission packages',
     )
 
     assert idx_px4_clone < idx_px4_build < idx_app_deps
@@ -245,6 +247,8 @@ def test_bounded_build_parallelism_in_dockerfile_and_vision_script():
 
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    assert ci['concurrency']['group'] == '${{ github.workflow }}-${{ github.ref }}'
+    assert 'pull_request' in str(ci['concurrency']['cancel-in-progress'])
     jobs = ci['jobs']
 
     assert 'desktop' not in jobs
@@ -352,3 +356,4 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     rm_idx = script.index('sudo rm -rf')
     cond_idx = script.index('28')
     assert cond_idx < rm_idx
+    assert 'wait "$pid"' in script
