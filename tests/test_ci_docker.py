@@ -1,4 +1,5 @@
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -38,6 +39,7 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
     assert 'reference_sim' not in arm_text
     assert 'reference_bringup' not in arm_text
     instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile.arm64')
+    assert not any(re.match(r'^COPY\s+\.\s', s) for s in instructions)
 
     idx_px4_clone = _find_index(
         instructions,
@@ -215,34 +217,60 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
     assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
     assert max(idx_py_copy) < idx_py_build < idx_copy_all < idx_chmod
 
-    # Every tracked ROS package under src/ (excluding cloned px4_msgs) must be built in one of the layers.
-    repo_src_pkgs = {
-        p.parent.name
-        for p in (ROOT / 'src').glob('*/package.xml')
-        if p.parent.name != 'px4_msgs'
-    }
+    # Every tracked ROS package under src/ (excluding cloned px4_msgs and COLCON_IGNORE subtrees)
+    # must be built in one of the layers.
+    src_root = ROOT / 'src'
+    repo_src_pkgs: set[str] = set()
+    for manifest in src_root.rglob('package.xml'):
+        if 'px4_msgs' in manifest.relative_to(src_root).parts:
+            continue
+        if any(
+            (parent / 'COLCON_IGNORE').exists()
+            for parent in (manifest.parent, *manifest.parents)
+            if parent == src_root or src_root in parent.parents
+        ):
+            continue
+        pkg_name = ET.parse(manifest).getroot().findtext('name')
+        assert pkg_name, f'Missing package <name> in {manifest}'
+        repo_src_pkgs.add(pkg_name.strip())
     assert set(cpp_pkgs) | set(py_pkgs) == repo_src_pkgs
 
 
+def _assert_bounded_jobs_snippet(text: str, label: str) -> None:
+    assert '-j2' not in text, f'{label} still hardcodes -j2'
+    assert 'jobs=$(nproc)' in text, f'{label} must compute jobs from nproc'
+    cap_matches = re.findall(r'\(\(\s*jobs\s*>\s*(\d+)\s*\)\).*?jobs=(\d+)', text)
+    assert cap_matches, f'{label} must cap parallel jobs'
+    for cond_cap, assign_cap in cap_matches:
+        assert int(cond_cap) == int(assign_cap)
+        assert 1 <= int(assign_cap) <= 4
+    # Ensure no unbounded -j flag or literal -j > 4 exists.
+    for literal in re.findall(r'-j(\d+)', text):
+        assert int(literal) <= 4
+
+
 def test_bounded_build_parallelism_in_dockerfile_and_vision_script():
-    dockerfile = (ROOT / 'docker' / 'Dockerfile').read_text(encoding='utf-8')
+    dockerfile_instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
+    px4_instr = dockerfile_instructions[
+        _find_index(
+            dockerfile_instructions,
+            lambda s: s.startswith('RUN ') and 'make px4_sitl_default -j"$jobs"' in s,
+            'bounded PX4 SITL build instruction',
+        )
+    ]
+    agent_instr = dockerfile_instructions[
+        _find_index(
+            dockerfile_instructions,
+            lambda s: s.startswith('RUN ') and 'cmake --build build -j"$jobs"' in s,
+            'bounded Micro-XRCE-DDS-Agent build instruction',
+        )
+    ]
     vision_sh = (ROOT / 'docker' / 'vision-source.sh').read_text(encoding='utf-8')
-
-    for name, text in (('docker/Dockerfile', dockerfile), ('docker/vision-source.sh', vision_sh)):
-        assert '-j2' not in text, f'{name} still hardcodes -j2'
-        assert 'jobs=$(nproc)' in text, f'{name} must compute jobs from nproc'
-        cap_matches = re.findall(r'\(\(\s*jobs\s*>\s*(\d+)\s*\)\).*?jobs=(\d+)', text)
-        assert cap_matches, f'{name} must cap parallel jobs'
-        for cond_cap, assign_cap in cap_matches:
-            assert int(cond_cap) == int(assign_cap)
-            assert 1 <= int(assign_cap) <= 4
-        # Ensure no unbounded -j flag or literal -j > 4 exists.
-        for literal in re.findall(r'-j(\d+)', text):
-            assert int(literal) <= 4
-
-    assert 'make px4_sitl_default -j"$jobs"' in dockerfile
-    assert 'cmake --build build -j"$jobs"' in dockerfile
     assert 'cmake --build /tmp/opencv5-build -j"$jobs"' in vision_sh
+
+    _assert_bounded_jobs_snippet(px4_instr, 'PX4 SITL RUN instruction')
+    _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')
+    _assert_bounded_jobs_snippet(vision_sh, 'docker/vision-source.sh')
 
 
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
@@ -297,11 +325,17 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
 
         bwith = _build_step(job)['with']
+        assert bwith['context'] == desktop_build['context']
+        assert bwith['file'] == desktop_build['file']
+        assert bwith['tags'] == desktop_build['tags']
         assert bwith['load'] is True
+        assert bwith['cache-from'] == desktop_build['cache-from']
         assert bwith['cache-from'] == 'type=gha,scope=desktop'
         assert 'cache-to' not in bwith
+        assert bwith.get('no-cache') is not True
 
         joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
+        assert 'artifacts/image-id.txt' in joined_runs
         tag_idx = joined_runs.index('docker tag reference-starter:ci reference-starter:local')
         demo_idx = joined_runs.index('tools/demo')
         assert tag_idx < demo_idx
@@ -334,6 +368,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'downstream_example' in missions_runs
     assert 'mission_route' in missions_runs
     assert 'tools/demo verify' in missions_runs
+    assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-aruco']['steps'])
     assert 'mission_multi_flight' in aruco_runs
@@ -341,6 +376,9 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'evaluate-aruco --seconds 60' in aruco_runs
     assert 'tools/demo mission' in aruco_runs
+    assert 'wait "$evaluation_pid"' in aruco_runs
+    assert 'artifacts/mission_multi_flight-container.log' in aruco_runs
+    assert 'artifacts/aruco_inspection-container.log' in aruco_runs
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():
@@ -351,9 +389,10 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     step = steps[0]
     assert step['if'] == "runner.environment == 'github-hosted'"
     script = step['run']
-    assert 'df -BG --output=avail /' in script
-    assert re.search(r'<\s*28\b', script)
+    assert 'df -B1 --output=avail /' in script
+    assert '28 * 1024 * 1024 * 1024' in script
+    assert 'avail_bytes < threshold_bytes' in script
     rm_idx = script.index('sudo rm -rf')
-    cond_idx = script.index('28')
+    cond_idx = script.index('avail_bytes < threshold_bytes')
     assert cond_idx < rm_idx
     assert 'wait "$pid"' in script

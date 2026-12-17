@@ -8,9 +8,10 @@ runs:
       shell: bash
       run: |
         df -h /
-        avail_gib="$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')"
-        echo "Available root disk space: ${avail_gib} GiB"
-        if (( avail_gib < 28 )); then
+        avail_bytes="$(df -B1 --output=avail / | tail -n1 | tr -dc '0-9')"
+        threshold_bytes=$((28 * 1024 * 1024 * 1024))
+        echo "Available root disk space: ${avail_bytes} bytes (threshold: ${threshold_bytes} bytes)"
+        if (( avail_bytes < threshold_bytes )); then
           # These preinstalled SDKs are not used by the ROS/PX4 container build.
           # Never run this cleanup on a contributor or self-hosted machine.
           pids=()
@@ -23,5 +24,5 @@ runs:
           done
           df -h /
         else
-          echo "Skipping SDK cleanup (${avail_gib} GiB >= 28 GiB threshold)"
+          echo "Skipping SDK cleanup (${avail_bytes} bytes >= ${threshold_bytes} bytes threshold)"
         fi

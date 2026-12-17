@@ -79,7 +79,8 @@ are trusted code, so retain package-local paths and review them as application c
 Scenarios select `mission.package` and `mission.name`; `--mission` selects another
 configuration within that same package. A new composition of existing nodes needs only
 new YAML/XML resources. Use a new package for a coherent reusable mission/plugin or a
-different launch graph with dependencies of its own. Shared flight ownership stays in
+different launch graph with dependencies of its own. Register any new package under `src/`
+in the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
 the adapter.
 
 The example plugin logs the execution ID and returns immediately. Synchronous tree nodes

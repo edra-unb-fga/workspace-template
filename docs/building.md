@@ -16,7 +16,9 @@ layers. Application builds are split into separate `pip`/BT-check, C++ (`flight_
 `mission_executor`, `downstream_example`), Python/resource/sim/bringup, and final repository
 context layers, so Python, tool, or scenario edits reuse the cached `px4_msgs`, `pip`, and C++
 layers. Documentation and Compose files are excluded from the image context, so editing those
-alone does not invalidate any Docker layer.
+alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires
+adding its `COPY` and `--packages-select` entries to `docker/Dockerfile` (and
+`docker/Dockerfile.arm64` when companion-eligible), which `tests/test_ci_docker.py` verifies.
 For faster source iteration use the mounted workspace below. The test host lacks Buildx;
 Compose warns and successfully uses the classic builder. Other hosts can use BuildKit's
 `--progress plain`. See [Compose build options](https://docs.docker.com/reference/cli/docker/compose/build/).
