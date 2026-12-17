@@ -1,26 +1,159 @@
 # Verification and evidence
 
-PR checks build the desktop image, run scenario/bridge/frame unit tests, run one default headless flight and camera probe, and build the ROS companion image on a native ARM64 runner. The weekly/manual matrix repeats the flight on all four vehicles. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
+Latest local status (2026-12-16): after the final PR #46 audit-hardening follow-up fixes, clean image `sha256:e5cee197d6ad60fb82db4be9830d8790c102b7856fd8b63f609ef405022dbfdf` passed **12/12 C++ executor gtests**, **93/93 pytest tests**, live headless `x500_down` (`verify`: `status=4`, `image=594 info=904 fps=19.9 errors=[]`), repeated-takeoff `mission_multi_flight` (`verify`: `status=4`, `image=547 info=904 fps=18.3 errors=[]`), PX4 Offboard-loss `failsafe` (`nav_state=18; landed=True, armed=False, adapter_released=True`), and a 1-trial trial-ID-labeled `benchmark --headless` smoke (`cancel response=0`, `RTF p10=0.999`, `median=1.000`, `CPU median=439.6%`, `RAM max=1280 MiB`, `camera=19.2 wall Hz`). Preceding hardening image `sha256:dccde64701fe30b90e66778a2bfae55a7f456e0a8c9fccd5f9569d86368fc125` additionally verified the full four-vehicle matrix (`x500`, `x500_front`, `x500_depth`), `measure`, calibrated `aruco_inspection` evaluation, and build-time `ros-jazzy-behaviortree-cpp` verification ([check-bt-version.sh](../docker/check-bt-version.sh) accepts qualified `4.10.*` and `4.11.*` so CI's current Jazzy `4.11.0-1noble.*` build succeeds while blocking unexpected minor drift). The prior `sha256:08a6a820a256…` stabilization build also verified `mission_route`, `mission_hover`, `x500_down --mission hover`, `downstream_example`, `--dev`, and the `apt-drift-probe` (`--software`). Documentation finalization (`docs/verification.md`) runs as a doc-only update on top of `sha256:e5cee197d6ad60fb82db4be9830d8790c102b7856fd8b63f609ef405022dbfdf`. Earlier historical records cover the [2026-10-08 GUI follow-up](gui-audit.md#completed-audit-2026-10-08) (all 13 named scenarios plus three world/profile variants) and [2026-10-01 clean baseline](#current-clean-image-qualification-2026-10-01). Hosted CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
+
+PR checks build the desktop image, run scenario/bridge/frame/lifecycle unit and C++ executor tests, run default headless flight/camera plus mission/ArUco checks, and build the ROS companion image on a native ARM64 runner. The manual matrix (`workflow_dispatch`, single-build sequential job) repeats the flight on all four vehicles and runs the Offboard-loss test. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
 
 Pass criteria: PX4 action servers accept a ready mission, the tree returns success, PX4 reports landed and disarmed, the configured Gazebo world appears in actual topics, and each expected camera produces nonempty Image/CameraInfo frames with valid dimensions, focal length, frame ID, and advancing timestamps. The base model expects no camera. `tools/demo verify` applies the same checks locally.
 
 Record elapsed mission time, `docker stats --no-stream`, camera frame counts/rate, and Gazebo `/world/<name>/stats` real-time factor when comparing variants or container layouts. There is no performance threshold until a baseline is measured. Keep logs and image digests with each result. A successful source build alone does not establish flight or camera correctness.
 
-## Local snapshot: 2026-09-26
+## Pre-merge audit hardening qualification (2026-12-16)
 
-On one Linux x86-64 desktop (Intel i7-13700T, 24 logical CPUs, 14.87 GiB visible to Docker), the single-container checks completed as follows. Each camera probe checked actual frame contents, frame ID, calibration, and advancing timestamps; counts vary with load.
+Latest clean local image `reference-starter:local` (`sha256:e5cee197d6ad60fb82db4be9830d8790c102b7856fd8b63f609ef405022dbfdf`, built with cached base layers 1–13 and verified `ros-jazzy-behaviortree-cpp=4.10.0-1noble.20260902.082337`) plus preceding hardening image `sha256:dccde64701fe30b90e66778a2bfae55a7f456e0a8c9fccd5f9569d86368fc125` qualified all pre-merge audit fixes before doc-only `docs/verification.md` finalization:
 
-| Scenario | Mission and landing | Observed 30-second camera probe |
-| --- | --- | --- |
-| `x500` | Passed | No camera expected or observed |
-| `x500_front` | Passed | 163 RGB frames, 276 camera-info messages |
-| `x500_down` | Passed | 223 RGB frames, 445 camera-info messages |
-| `x500_depth` | Passed | 123 RGB, 290 camera-info, 189 depth frames |
+- **C++ & Python unit/lifecycle suites (inside clean container `sha256:e5cee197d6ad…`):** `test_mission_executor` **12/12 passed** (`2132 ms`); `python3 -m pytest -q /opt/reference/tests` **93 passed** (`6.32s`, zero failures/skips), adding regressions for post-heartbeat takeoff prestream gating, Offboard-loss vs. residual disarmed `OFFBOARD` handoff in `mission_multi_flight`, transient recovery nav-state latching and pending takeoff success override, cancellation overriding pending target hold deferred until `is_cancel_requested`, nonfinite position telemetry safety, pre-assigned goal-UUID submission/result timeout/interrupt cancellation requiring fresh post-cancel `/flight/state` and preserving unresolved warnings across interrupts, verifier recovery-wait budget scaling, `benchmark.py` per-trial `reference.trial_id` label ownership and fail-closed container-ID binding with `tmp_path` isolation, ArUco `optical_frame` and `CameraInfo` validation, parameterized 6-DoF transform-direction tests across all three `cameras.yaml` mounts, and `docker/check-bt-version.sh`.
+- **Headless live checks on latest clean image `sha256:e5cee197d6ad…`:**
+  - `x500_down` (`verify`): `mission status=4: landed and disarmed confirmed`, `image=594 info=904 fps=19.9 errors=[]`.
+  - `mission_multi_flight` (`verify`): `mission status=4: landed and disarmed confirmed`, `image=547 info=904 fps=18.3 errors=[]`.
+  - `x500` (`failsafe`): `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True`.
+  - `benchmark` (`--headless --repeats 1 --warmup 5 --seconds 5`): `cancel response=0`, `RTF p10=0.999`, `median=1.000`, `CPU median=439.6%`, `RAM max=1280 MiB`, `camera=19.2 wall Hz`, owned container stopped and removed cleanly.
+- **Full four-vehicle & ArUco qualification on preceding `sha256:dccde64701fe…` (same camera/BT/world stack):**
 
-The separate heartbeat-loss run entered PX4's landing response and reached `landed=True, armed=False` while the adapter was paused. The final unmounted desktop image passed 12 unit tests and the default flight/camera check. One post-mission resource sample was 517.97% Docker CPU and 912.3 MiB memory; adjacent Gazebo real-time-factor samples were 0.126 and 0.165. These are observations from this host, not acceptance thresholds. The local test used direct Docker commands because this host does not have the Compose plugin; the GitHub workflow exercises the Compose entrypoint.
+| Check / Scenario | Camera / Evaluation | Flight & Completion |
+|---|---|---|
+| `x500_down` (`verify` + `measure`) | `image=559 info=882 fps=19.2 errors=[]`; `gazebo-stats.txt` (`sim_time 40.332s–44.120s`, RTF `0.997–1.001`) | `status=4: landed and disarmed confirmed` |
+| `x500` (`verify`) | No camera expected or observed | `status=4: landed and disarmed confirmed` |
+| `x500_front` (`verify`) | `image=654 info=903 fps=21.9 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500_depth` (`verify`) | `image=490 info=901 depth=611 depth_info=900 fps=16.5 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `mission_multi_flight` (`verify`) | `image=540 info=894 fps=18.3 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `aruco_inspection` (`evaluate-aruco --seconds 60` + `mission`) | `217` aligned poses, `pos p95=0.02232 m`, `ori p95=6.962 deg`, `received_frames=748`, `empty_frames=531`, `detection_coverage=0.2901`, `unmatched_observations=0`, `errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500` (`failsafe`) | N/A | `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True` |
 
-## Shared-clock regression: 2026-09-26
+### Prior stabilization baseline (`b0df5e2`, `sha256:08a6a820a256…`)
 
-The later shared-clock image passed 14 unit tests and all four missions. The base x500 had no camera. The front camera yielded 344 RGB and 528 camera-info messages; the depth model yielded 256 RGB, 470 camera-info, and 313 depth messages. The default downward model also passed with a two-CPU Docker limit, yielding 61 RGB and 136 camera-info messages in the 30-second wall-clock probe. Its mission completed despite slow simulation, after a prior two-second status freshness rule had caused an unnecessary Land request. The separate heartbeat-loss test again ended `landed=True, armed=False`. PX4 reported `UXRCE_DDS_SYNCT=0`, and the ROS adapter reported `use_sim_time=true`.
+The immediately preceding stabilization image (`sha256:08a6a820a25608f4d1c74785040c2d8ccf74dea9a642d285b70a7654fea9ec5c`, committed at `b0df5e2`) also verified `mission_route` (`status=4`), `mission_hover` (`status=4`), `x500_down --mission hover` (`status=4`), `downstream_example` (`status=4`, log `Downstream example execution ... (downstream-scenario)`), `x500_down --dev` (`dev-build` + `62 passed` + `verify`), and the `--software` `apt-drift-probe` (`libgz-sim8`/`gz-sim8-cli` `8.16.0-1~noble`, `libgz-transport13`/`gz-transport13-cli` `13.7.1-1~noble`, `ros-jazzy-ros-gz-bridge=1.0.25-1noble.20261105.093704`, Mesa `25.2.8-0ubuntu0.24.04.5`).
+- **Remaining unverified paths:** refreshed GitHub Actions desktop + native ARM64 runs on the final hardening commit, AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, GPU inference, and 2-class landing-pad detection (deferred from this PR to [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
-In the optional X11 GUI profile, Gazebo's GUI process and RViz remained running, and a ten-second camera probe observed 101 RGB and 179 camera-info messages. Mesa reported a driver warning on this host; visual rendering quality was not inspected. Raspberry Pi camera operation and real flight remain unverified.
+## Current clean-image qualification (2026-10-01)
+
+Source `22cd03c` built desktop image
+`sha256:7faf786fb222149216982e269d886556847d4e0a609cd51a36352feee17fb60c`.
+It passed 45 tests and the default unmounted headless flight/camera gate:
+579 RGB frames / 894 CameraInfo messages, no probe errors, mission success and
+fresh landed/disarmed confirmation. The active Python vision stack is OpenCV 5
+and NumPy 2; color, PNG and float-depth ABI round trips are included in the suite.
+
+The four-vehicle matrix used `9f6b32a`, image
+`sha256:fde071e9541d0d4d8e32a865044b9e5e147da7e3a9d4ebbf6a937b46ba95ed20`,
+and passed 42 tests plus these 30-wall-second actual-camera checks:
+
+| Scenario | RGB / RGB CameraInfo | Depth / depth CameraInfo | Flight |
+|---|---:|---:|---|
+| x500_down | 583 / 875 | — | Success, landed/disarmed |
+| x500_front | 606 / 881 | — | Success, landed/disarmed |
+| x500_depth | 499 / 895 | 579 / 894 | Success, landed/disarmed |
+| x500 | No camera expected or observed | — | Success, landed/disarmed |
+
+Subsequent changes centered the RViz view, kept the BT transition publisher
+available between executions, isolated Gazebo CLI/`px4` runtime environments from ROS
+`gz_*_vendor` drift, fixed adapter/executor completion ownership, added mission-owned
+blackboard parameter forwarding, and removed the broken stock-COCO YOLO example in favor of
+domain-specific landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+Camera mappings, transforms and stock models
+are unchanged. Camera probes check their actual dimensions, calibration,
+frame IDs and advancing timestamps; topic names alone do not qualify a camera.
+
+## Runtime and graphical checks
+
+The latest `22cd03c` clean image passed downstream-plugin and repeated multi-flight
+checks, including a second whole execution, plus the Offboard-loss test. Route
+execution passed in clean image `c29a2cff…` at `ec0b4a2`. An independent observer
+measured 2.949 m above ground for the route's second 3 m waypoint. The multi-flight
+tree completed two takeoff/land segments, then a second whole execution. Earlier
+busy/overlap and airborne cancellation checks rejected competing ownership and
+confirmed safe landing. The corrected heartbeat-loss harness observed PX4 leave
+Offboard into `nav_state=18` (AUTO_LAND), land and disarm, then release adapter
+ownership after resuming it. The earlier harness failure occurred before takeoff
+because it reserved execution ahead of public adapter readiness.
+
+Full restart preserved the running container/configuration on invalid input,
+accepted active cancellation across clean→development and development→clean
+source-root changes, and recreated a SIGSTOP-stalled mission process despite
+unavailable cancellation. Recreation took 4–7 wall seconds on this host, followed
+by fresh readiness. Land success now requires the same fresh landed/disarmed confirmation as execution
+completion. A regression reproduces stale landed telemetry, keeps the action
+pending, then accepts fresh confirmation; it prevents a successful tree from
+being reported failed during delayed telemetry delivery. Completion diagnostics
+distinguish an unavailable service, a deadline and an unsafe response.
+
+The suite separately exercises timeout, estimator reset,
+recovery-unconfirmed rejection and paused-simulation safety timers in an isolated
+ROS domain. Fake telemetry never enters the real simulator.
+
+The clean `ec0b4a2` fast-profile yard passed GUI flight and camera checks.
+The final saved RViz view was visually checked in `01ae421`, image
+`sha256:e71a2f35575736fb27d7da477502114c88b372c05250d8460f58801a11fdedf7`:
+Gazebo showed the spawned stock model and distinct marker/distractor, while RViz
+painted the real front image, TF axes and green body-relative target geometry.
+An airborne MarkerArray subscriber received the target pose; 385 paired optical/body
+observations arrived with no probe errors, followed by confirmed landing.
+The [camera guide](camera.md#inspect-the-fiducial-pose-in-rviz) includes the screenshot
+and runnable probe/mission sequence. The obsolete MarkerArray property and view
+framing failures were found by inspection, not by a topic-presence check.
+
+The [front/downward accuracy fixtures](camera.md#known-fixtures-and-their-limits)
+remain source-overlay accuracy evidence, separately from clean transport/GUI gates.
+Front position error p95 was 0.109 m, downward 0.0215 m. These are calibrated
+simulated fixtures; arbitrary view angles, depth pose accuracy, world-frame
+localization and hardware accuracy are unqualified.
+
+A bounded rosbag check at `b2f91a3` captured all 15 node transitions observed by
+an independent subscriber, with one execution ID, after keeping the transition
+publisher alive between missions. The second explicit mission also succeeded.
+Its 45-wall-second bag was finalized after SIGINT; an earlier per-execution
+publisher had caused the recorder to miss the first two transitions. This checks
+a pre-discovered recorder, not replay for late volatile subscribers.
+
+## Landing-pad detection follow-up
+
+The legacy stock-COCO YOLO example (`yolo_perception`) was removed before merging so
+unqualified general-object detection artifacts do not ship with the core baseline.
+Domain-specific 2-class blue/yellow landing-pad detection and its unified LiteRT/NCNN
+manifest contract are tracked separately in
+[issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31).
+
+## CI and reproducibility
+
+[Run 36918430021](https://github.com/edra-unb-fga/workspace-template/actions/runs/36918430021)
+passed desktop build/tests, default flight/camera, downstream/route/multi-flight,
+calibrated ArUco and native ARM64 build at `9f6b32a`. Its headless 360p ArUco evaluator
+matched 98 poses, position error p95 0.03495 m, orientation p95 8.20 degrees, no
+unmatched poses or evaluator errors. This checks the software-rendered hosted path,
+not a GPU GUI. The [next run](https://github.com/edra-unb-fga/workspace-template/actions/runs/36921876000)
+at `e0c3153` passed its build, 44 tests, default flight and native ARM64 build,
+but the downstream mission reported failure after its tree succeeded. A local
+regression reproduced the stale-Land completion boundary; `22cd03c` fixes it and
+adds completion diagnostics. The [current run](https://github.com/edra-unb-fga/workspace-template/actions/runs/36927010601)
+passed the desktop build, 45 tests, default flight/camera, selectable mission and
+calibrated ArUco gates, plus the native ARM64 companion build at `22cd03c`.
+Its 360p evaluator matched 177 poses, with position error p95 0.04085 m, orientation
+p95 9.23 degrees and no unmatched poses or errors. This qualifies the fix on the
+software-rendered hosted path; GPU GUI checks remain local.
+A prior image import ran out of disposable-runner disk; the checked-in hosted-only
+SDK cleanup and Buildx cache path subsequently passed.
+
+Local evidence was retained under `artifacts/` alongside controlled graphics measurements
+committed under [benchmarks](performance.md#controlled-comparison-2026-10-01).
+Source-mounted incremental colcon build/run and clean downstream-plugin execution
+were both qualified. Documentation and Compose changes do not rebuild the
+unchanged PX4/Agent/message layers.
+
+These are local image IDs, not published GHCR manifest digests. Review and current
+merge/check status are tracked in [PR #46](https://github.com/edra-unb-fga/workspace-template/pull/46).
+This qualification did not publish a new release or registry image. Fresh consumption of the older
+private release remains pending separate Docker GHCR authentication (#11); GitHub
+repository access works. AMD/NVIDIA GUI hardware, Pi camera/real flight and GPU
+inference remain unvalidated. Later deployment/vision work is listed in the
+[roadmap](roadmap.md). [Earlier qualification records](verification-history.md)
+preserve the historical images, failed/throwaway trials and their limits.

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Generate run-local scene/camera variants; stock physics is never modified."""
+import json
+import math
+import re
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import cv2
+import numpy as np
+from ament_index_python.packages import get_package_share_directory
+
+
+def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
+    output=Path(output);models=output/'models';worlds=output/'worlds'
+    models.mkdir(parents=True,exist_ok=True);worlds.mkdir(parents=True,exist_ok=True)
+    share=Path(get_package_share_directory('reference_sim'))/'gz'
+    name=data['world'];source=share/'worlds'/f'{name}.sdf'
+    if not source.is_file():source=upstream/'worlds'/f'{name}.sdf'
+    tree=ET.parse(source);world=tree.getroot().find('world')
+    world.set('name',name)
+    if name == 'benchmark_yard':
+        target=models/'benchmark_mower'
+        shutil.copytree(upstream/'models/lawnmower', target, dirs_exist_ok=True)
+        mower=ET.parse(target/'model.sdf');model=mower.getroot().find('model')
+        model.set('name','benchmark_mower')
+        static=model.find('static')
+        if static is None:static=ET.SubElement(model,'static')
+        static.text='true'
+        # Parked scenery retains visuals/collisions; no drive plugins or sensors.
+        for parent in model.iter():
+            for child in list(parent):
+                if child.tag in ('plugin','sensor'):parent.remove(child)
+                if child.tag=='uri' and child.text:child.text=child.text.replace('model://lawnmower/','model://benchmark_mower/')
+        mower.write(target/'model.sdf')
+    graphics=data.get('graphics',{})
+    gui=Path('/usr/share/gz/gz-sim8/gui/gui.config').read_text()
+    width,height=graphics.get('gui_size',[1280,720])
+    gui=re.sub(r'<width>\d+</width>',f'<width>{width}</width>',gui,count=1)
+    gui=re.sub(r'<height>\d+</height>',f'<height>{height}</height>',gui,count=1)
+    gui=gui.replace('show_again="true"','show_again="false"')
+    (output/'gui.config').write_text(gui)
+    shadows=graphics.get('shadows',True)
+    scene=world.find('scene')
+    if scene is not None:
+        element=scene.find('shadows')
+        if element is None:element=ET.SubElement(scene,'shadows')
+        element.text=str(shadows).lower()
+    for light in world.findall('light'):
+        element=light.find('cast_shadows')
+        if element is not None:element.text=str(shadows).lower()
+    physics=world.find('physics')
+    if physics is not None:
+        element=physics.find('real_time_factor')
+        if element is None:element=ET.SubElement(physics,'real_time_factor')
+        element.text=str(data.get('max_rtf',1.0))
+    spawn=data.get('spawn_pose_enu',[0,0,0,0,0,0])
+    marker=data.get('marker',{'offset_enu_m':[0,0,.001],'yaw_rad':0.,'id':7,'dictionary':'DICT_4X4_50','size_m':.5})
+    reference_include=next((item for item in world.findall('include') if item.findtext('name')=='reference_marker'),None)
+    if reference_include is not None:
+        model=models/'reference_marker';shutil.copytree(share/'models/reference_marker',model,dirs_exist_ok=True)
+        dictionary=cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,marker['dictionary']))
+        code=cv2.aruco.generateImageMarker(dictionary,int(marker['id']),800)
+        paper=np.full((1000,1000),255,dtype=np.uint8);paper[100:900,100:900]=code
+        cv2.imwrite(str(model/'materials/textures/marker.png'),paper)
+        model_tree=ET.parse(model/'model.sdf')
+        model_tree.getroot().find('.//plane/size').text=f"{marker['size_m']*1.25} {marker['size_m']*1.25}"
+        model_tree.write(model/'model.sdf')
+        offset=marker['offset_enu_m'];pose=[spawn[i]+offset[i] for i in range(3)]+[0,0,marker['yaw_rad']]
+        element=reference_include.find('pose')
+        if element is None:element=ET.SubElement(reference_include,'pose')
+        element.text=' '.join(map(str,pose))
+    for index, distractor in enumerate(data.get('distractors', [])):
+        model_name = f'reference_distractor_{index}'
+        target = models/model_name
+        shutil.copytree(share/'models/reference_marker', target, dirs_exist_ok=True)
+        model_tree = ET.parse(target/'model.sdf')
+        model_tree.getroot().find('model').set('name', model_name)
+        model_tree.getroot().find('.//plane/size').text = f"{distractor['size_m']*1.25} {distractor['size_m']*1.25}"
+        # Ogre texture resources can alias identical basenames across model paths.
+        texture_name = f'{model_name}.png'
+        for uri in model_tree.getroot().iter('albedo_map'):
+            uri.text = f'model://{model_name}/materials/textures/{texture_name}'
+        model_tree.write(target/'model.sdf')
+        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,distractor['dictionary']))
+        paper = np.full((1000,1000),255,dtype=np.uint8)
+        paper[100:900,100:900] = cv2.aruco.generateImageMarker(dictionary,distractor['id'],800)
+        cv2.imwrite(str(target/'materials/textures'/texture_name),paper)
+        include = ET.SubElement(world,'include')
+        ET.SubElement(include,'uri').text = f'model://{model_name}'
+        ET.SubElement(include,'name').text = model_name
+        ET.SubElement(include,'pose').text = ' '.join(map(str,[spawn[i]+distractor['offset_enu_m'][i] for i in range(3)]+[0,0,distractor.get('yaw_rad',0.)]))
+    resolution=graphics.get('camera_resolution','stock')
+    if resolution!='stock':
+        width,height={'720p':(1280,720),'360p':(640,360)}[resolution]
+        model_name='OakD-Lite' if data['camera']['kind']=='depth' else 'mono_cam'
+        if data['camera']['kind']!='none':
+            target=models/model_name;shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
+            model_tree=ET.parse(target/'model.sdf')
+            for sensor in model_tree.getroot().findall('.//sensor'):
+                if sensor.get('name') not in ('imager','IMX214'):continue
+                sensor.find('camera/image/width').text=str(width)
+                sensor.find('camera/image/height').text=str(height)
+            model_tree.write(target/'model.sdf')
+    # PX4 spawns the top model through an absolute file URI, so resource-path
+    # precedence alone only overrides included child models.
+    model_name=data['vehicle'].removeprefix('gz_')
+    target=models/model_name
+    shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
+    if data.get('evaluation', {}).get('ground_truth', False):
+        model_tree=ET.parse(target/'model.sdf')
+        plugin=ET.SubElement(model_tree.getroot().find('model'),'plugin',
+                             filename='gz-sim-pose-publisher-system',name='gz::sim::systems::PosePublisher')
+        for key,value in {'publish_model_pose':'true','publish_link_pose':'false',
+                          'publish_nested_model_pose':'false','use_pose_vector_msg':'false',
+                          'update_frequency':'60','topic':'/evaluation/vehicle_pose'}.items():
+            ET.SubElement(plugin,key).text=value
+        model_tree.write(target/'model.sdf')
+    destination=worlds/f'{name}.sdf';tree.write(destination,encoding='unicode')
+    (output/'resolved.json').write_text(json.dumps({'world':str(destination),'models':str(models),'scenario':data},indent=2))
+    return destination
+
+
+if __name__=='__main__':
+    print(prepare(json.loads(Path(sys.argv[1]).read_text())))

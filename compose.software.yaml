@@ -1,0 +1,4 @@
+services:
+  reference:
+    environment:
+      LIBGL_ALWAYS_SOFTWARE: '1'

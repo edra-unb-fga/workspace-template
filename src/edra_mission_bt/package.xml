@@ -1,2 +1,0 @@
-<?xml version="1.0"?>
-<package format="3"><name>edra_mission_bt</name><version>0.1.0</version><description>Explicit BehaviorTree.CPP waypoint mission</description><maintainer email="edra@example.invalid">EDRA</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>rclcpp_action</depend><depend>edra_interfaces</depend><depend>behaviortree_cpp</depend><depend>px4_msgs</depend><export><build_type>ament_cmake</build_type></export></package>

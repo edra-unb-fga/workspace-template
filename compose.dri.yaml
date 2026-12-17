@@ -1,0 +1,8 @@
+services:
+  reference:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - '${REFERENCE_RENDER_GID:-0}'
+    environment:
+      DRI_PRIME: ${REFERENCE_DRI_PRIME:-}

@@ -1,7 +1,0 @@
-float32 altitude_m
-float32 timeout_s
----
-bool success
-string message
----
-float32 altitude_m

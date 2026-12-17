@@ -1,0 +1,9 @@
+# Goals belong to a mission execution; no implicit global owner.
+string execution_id
+float32 altitude_m
+float32 timeout_s
+---
+bool success
+string message
+---
+float32 altitude_m

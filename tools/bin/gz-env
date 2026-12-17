@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Isolate OSRF Gazebo binaries and PX4 SITL from ROS gz_*_vendor libraries
+# that can lag behind apt-upgraded /usr/lib/x86_64-linux-gnu Gazebo packages.
+clean_ld=()
+if [[ -n "${LD_LIBRARY_PATH:-}" ]]; then
+  IFS=':' read -ra parts <<< "${LD_LIBRARY_PATH}"
+  for entry in "${parts[@]}"; do
+    [[ -z "$entry" ]] && continue
+    if [[ "$entry" =~ ^/opt/ros/[^/]+/opt/(gz_[^/]*_vendor|sdformat_vendor)(/.*)?$ ]]; then
+      continue
+    fi
+    clean_ld+=("$entry")
+  done
+fi
+
+if [[ ${#clean_ld[@]} -gt 0 ]]; then
+  export LD_LIBRARY_PATH="$(IFS=':'; printf '%s' "${clean_ld[*]}")"
+else
+  unset LD_LIBRARY_PATH || true
+fi
+
+export GZ_CONFIG_PATH=/usr/share/gz
+exec "$@"

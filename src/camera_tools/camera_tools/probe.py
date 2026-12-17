@@ -1,0 +1,109 @@
+"""Observe actual frames and CameraInfo, not merely names in the ROS graph."""
+import argparse
+import time
+import math
+from collections import deque
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import Image, CameraInfo
+
+
+def calibration_error(msg):
+    if (msg.width <= 0 or msg.height <= 0 or len(msg.k) != 9
+        or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
+        or msg.k[0] <= 0 or msg.k[4] <= 0 or not 0 <= msg.k[2] <= msg.width
+        or not 0 <= msg.k[5] <= msg.height
+        or msg.k[6] != 0 or msg.k[7] != 0 or msg.k[8] != 1):
+        return 'invalid camera calibration'
+    return None
+
+
+def unmatched_frames(images, calibrations):
+    return sum(not any(abs(stamp-info_stamp) <= .05 and width == iw and height == ih
+                       for info_stamp, iw, ih in calibrations)
+               for stamp, width, height in images)
+
+
+class Probe(Node):
+    def __init__(self, frame, depth=False):
+        super().__init__('camera_probe')
+        self.frame = frame
+        self.image_count = self.info_count = self.depth_count = 0
+        self.first_image_stamp = self.last_image_stamp = None
+        self.errors = []
+        self.images, self.calibrations = deque(maxlen=4096), deque(maxlen=4096)
+        self.depth_images, self.depth_calibrations = deque(maxlen=4096), deque(maxlen=4096)
+        self.create_subscription(Image, '/camera/image_raw', self.image, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, '/camera/camera_info', self.info, qos_profile_sensor_data)
+        if depth:
+            self.create_subscription(Image, '/camera/depth/image_raw', self.depth, qos_profile_sensor_data)
+            self.create_subscription(CameraInfo, '/camera/depth/camera_info', self.depth_info, qos_profile_sensor_data)
+        self.depth_required = depth
+
+    def check(self, msg):
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+        if not msg.header.frame_id or self.frame != msg.header.frame_id:
+            self.errors.append(f'unexpected frame {msg.header.frame_id}')
+        return stamp
+
+    def image(self, msg):
+        stamp = self.check(msg)
+        if self.first_image_stamp is None:
+            self.first_image_stamp = stamp
+        if self.last_image_stamp is not None and stamp <= self.last_image_stamp:
+            self.errors.append('image timestamp did not advance')
+        self.last_image_stamp = stamp
+        if msg.width == 0 or msg.height == 0 or not msg.data:
+            self.errors.append('empty image frame')
+        self.image_count += 1
+        self.images.append((stamp, msg.width, msg.height))
+
+    def info(self, msg):
+        stamp = self.check(msg)
+        error = calibration_error(msg)
+        if error: self.errors.append(error)
+        self.info_count += 1
+        self.calibrations.append((stamp, msg.width, msg.height))
+
+    def depth(self, msg):
+        stamp = self.check(msg)
+        if self.depth_images and stamp <= self.depth_images[-1][0]:
+            self.errors.append('depth timestamp did not advance')
+        if msg.width == 0 or msg.height == 0 or not msg.data:
+            self.errors.append('empty depth frame')
+        self.depth_count += 1
+        self.depth_images.append((stamp, msg.width, msg.height))
+
+    def depth_info(self, msg):
+        stamp = self.check(msg)
+        error = calibration_error(msg)
+        if error: self.errors.append('depth '+error)
+        self.depth_calibrations.append((stamp, msg.width, msg.height))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--frame', default='camera_optical_frame')
+    parser.add_argument('--depth', action='store_true')
+    parser.add_argument('--seconds', type=float, default=15)
+    args = parser.parse_args()
+    rclpy.init()
+    node = Probe(args.frame, args.depth)
+    end = time.monotonic() + args.seconds
+    while rclpy.ok() and time.monotonic() < end:
+        rclpy.spin_once(node, timeout_sec=0.2)
+    if unmatched_frames(node.images, node.calibrations):
+        node.errors.append('RGB image/calibration dimensions or timestamps do not associate')
+    if args.depth and unmatched_frames(node.depth_images, node.depth_calibrations):
+        node.errors.append('depth image/calibration dimensions or timestamps do not associate')
+    ok = (node.image_count >= 2 and node.info_count >= 1
+          and (not args.depth or node.depth_count >= 2)
+          and node.first_image_stamp is not None and node.last_image_stamp > node.first_image_stamp
+          and not node.errors)
+    duration = (node.last_image_stamp - node.first_image_stamp) if node.first_image_stamp is not None else 0
+    fps = (node.image_count - 1) / duration if duration > 0 else 0
+    print(f'image={node.image_count} info={node.info_count} depth={node.depth_count} depth_info={len(node.depth_calibrations)} fps={fps:.1f} errors={sorted(set(node.errors))}')
+    node.destroy_node()
+    rclpy.shutdown()
+    raise SystemExit(0 if ok else 1)

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gz-env" "${GZ_REAL_BIN:-/usr/bin/gz}" "$@"

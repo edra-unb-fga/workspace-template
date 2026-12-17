@@ -1,16 +1,22 @@
-schema: 1
+schema: 2
 name: x500_down
 vehicle: gz_x500_mono_cam_down
-world: edra_marker
+world: marker
 camera:
   kind: mono
   gazebo_rgb_sensor: imager
-  expected_frame: camera_link
+  expected_frame: camera_optical_frame
   image_topic: /camera/image_raw
   info_topic: /camera/camera_info
 mission:
-  takeoff_m: 2.0
-  waypoint_enu_m: [2.0, 0.0, 2.0]
-  tolerance_m: 0.35
-  hold_s: 2.0
-  timeout_s: 90.0
+  name: waypoint
+  package: reference_missions
+  parameters:
+    takeoff_m: 2.0
+    waypoint_enu_m:
+    - 2.0
+    - 0.0
+    - 2.0
+    tolerance_m: 0.35
+    hold_s: 2.0
+    timeout_s: 90.0

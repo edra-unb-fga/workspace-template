@@ -1,0 +1,215 @@
+diff --git a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
+index 11bfc96..25f3616 100644
+--- a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
++++ b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
+@@ -393,6 +393,7 @@ inline NodeStatus RosActionNode<T>::tick()
+   {
+     setStatus(NodeStatus::RUNNING);
+ 
++    goal_handle_.reset();
+     goal_received_ = false;
+     future_goal_handle_ = {};
+     on_feedback_state_change_ = NodeStatus::RUNNING;
+@@ -420,7 +421,7 @@ inline NodeStatus RosActionNode<T>::tick()
+         };
+     //--------------------
+     goal_options.result_callback = [this](const WrappedResult& result) {
+-      if(goal_handle_->get_goal_id() == result.goal_id)
++      if(goal_handle_ && goal_handle_->get_goal_id() == result.goal_id)
+       {
+         RCLCPP_DEBUG(logger(), "result_callback");
+         result_ = result;
+@@ -430,7 +431,7 @@ inline NodeStatus RosActionNode<T>::tick()
+     //--------------------
+     goal_options.goal_response_callback =
+         [this](typename GoalHandle::SharedPtr const future_handle) {
+-          auto goal_handle_ = future_handle.get();
++          goal_handle_ = future_handle;
+           if(!goal_handle_)
+           {
+             RCLCPP_ERROR(logger(), "Goal was rejected by server");
+diff --git a/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp b/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp
+index a7e0a19..318c05a 100644
+--- a/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp
++++ b/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp
+@@ -82,6 +82,9 @@ public:
+   /// @brief The behavior tree factory
+   BT::BehaviorTreeFactory& factory();
+ 
++  /// @brief Request the active tree loop to stop and join its worker thread.
++  void stopAndJoin();
++
+ protected:
+   /**
+    * @brief Callback invoked when a goal is received and before the tree is created.
+diff --git a/behaviortree_ros2/src/tree_execution_server.cpp b/behaviortree_ros2/src/tree_execution_server.cpp
+index 6701eea..753b772 100644
+--- a/behaviortree_ros2/src/tree_execution_server.cpp
++++ b/behaviortree_ros2/src/tree_execution_server.cpp
+@@ -14,9 +14,13 @@
+ #ifdef _MSC_VER
+ #pragma warning(push)
+ #pragma warning(disable : 4244)
++#include <atomic>
++#include <mutex>
+ #include <thread>
+ #pragma warning(pop)
+ #else
++#include <atomic>
++#include <mutex>
+ #include <thread>
+ #endif
+ 
+@@ -42,7 +46,10 @@ using GetTrees = btcpp_ros2_interfaces::srv::GetTrees;
+ struct TreeExecutionServer::Pimpl
+ {
+   rclcpp_action::Server<ExecuteTree>::SharedPtr action_server;
++  std::mutex action_thread_mutex;
+   std::thread action_thread;
++  bool stopping{false};
++  std::atomic<bool> stop_requested{false};
+ 
+   std::shared_ptr<bt_server::ParamListener> param_listener;
+   bt_server::Params params;
+@@ -105,7 +112,31 @@ TreeExecutionServer::TreeExecutionServer(const rclcpp::Node::SharedPtr& node)
+ }
+ 
+ TreeExecutionServer::~TreeExecutionServer()
+-{}
++{
++  stopAndJoin();
++}
++
++void TreeExecutionServer::stopAndJoin()
++{
++  if(!p_)
++  {
++    return;
++  }
++  std::thread worker;
++  {
++    std::lock_guard<std::mutex> lock(p_->action_thread_mutex);
++    p_->stopping = true;
++    p_->stop_requested.store(true);
++    if(p_->action_thread.joinable())
++    {
++      worker = std::move(p_->action_thread);
++    }
++  }
++  if(worker.joinable())
++  {
++    worker.join();
++  }
++}
+ 
+ void TreeExecutionServer::executeRegistration()
+ {
+@@ -141,6 +172,13 @@ TreeExecutionServer::handle_goal(const rclcpp_action::GoalUUID& /* uuid */,
+   RCLCPP_INFO(kLogger, "Received goal request to execute Behavior Tree: %s",
+               goal->target_tree.c_str());
+ 
++  {
++    std::lock_guard<std::mutex> lock(p_->action_thread_mutex);
++    if(p_->stopping || p_->stop_requested.load())
++    {
++      return rclcpp_action::GoalResponse::REJECT;
++    }
++  }
+   if(!onGoalReceived(goal->target_tree, goal->payload))
+   {
+     return rclcpp_action::GoalResponse::REJECT;
+@@ -164,13 +202,43 @@ rclcpp_action::CancelResponse TreeExecutionServer::handle_cancel(
+ void TreeExecutionServer::handle_accepted(
+     const std::shared_ptr<GoalHandleExecuteTree> goal_handle)
+ {
+-  // Join the previous execute thread before replacing it with a new one
+-  if(p_->action_thread.joinable())
++  auto abort_on_shutdown = [goal_handle]() {
++    auto action_result = std::make_shared<ExecuteTree::Result>();
++    BT::NodeStatus failure_status = BT::NodeStatus::FAILURE;
++    action_result->node_status = ConvertNodeStatus(failure_status);
++    action_result->return_message = "Action Server shutting down";
++    if(rclcpp::ok() && goal_handle->is_active())
++    {
++      goal_handle->abort(action_result);
++    }
++  };
++  std::thread previous_thread;
++  {
++    std::lock_guard<std::mutex> lock(p_->action_thread_mutex);
++    if(p_->stopping)
++    {
++      abort_on_shutdown();
++      return;
++    }
++    if(p_->action_thread.joinable())
++    {
++      previous_thread = std::move(p_->action_thread);
++    }
++  }
++  if(previous_thread.joinable())
+   {
+-    p_->action_thread.join();
++    previous_thread.join();
++  }
++  {
++    std::lock_guard<std::mutex> lock(p_->action_thread_mutex);
++    if(p_->stopping)
++    {
++      abort_on_shutdown();
++      return;
++    }
++    // To avoid blocking the executor start a new thread to process the goal
++    p_->action_thread = std::thread{ [=]() { execute(goal_handle); } };
+   }
+-  // To avoid blocking the executor start a new thread to process the goal
+-  p_->action_thread = std::thread{ [=]() { execute(goal_handle); } };
+ }
+ 
+ void TreeExecutionServer::execute(
+@@ -230,7 +298,30 @@ void TreeExecutionServer::execute(
+       if(goal_handle->is_canceling())
+       {
+         stop_action(status, "Action Server canceling and halting Behavior Tree");
+-        goal_handle->canceled(action_result);
++        if(rclcpp::ok() && goal_handle->is_active())
++        {
++          goal_handle->canceled(action_result);
++        }
++        return;
++      }
++      if(p_->stop_requested.load())
++      {
++        p_->tree.haltTree();
++        status = BT::NodeStatus::FAILURE;
++        action_result->node_status = ConvertNodeStatus(status);
++        if(auto msg = onTreeExecutionCompleted(status, false))
++        {
++          action_result->return_message = msg.value();
++        }
++        else
++        {
++          action_result->return_message = "Action Server stopped and aborted Behavior Tree";
++        }
++        RCLCPP_WARN(kLogger, action_result->return_message.c_str());
++        if(rclcpp::ok() && goal_handle->is_active())
++        {
++          goal_handle->abort(action_result);
++        }
+         return;
+       }
+ 
+@@ -264,6 +355,13 @@ void TreeExecutionServer::execute(
+   {
+     action_result->return_message = std::string("Behavior Tree exception:") + ex.what();
+     RCLCPP_ERROR(kLogger, action_result->return_message.c_str());
++    p_->tree.haltTree();
++    if(auto msg = onTreeExecutionCompleted(BT::NodeStatus::FAILURE, false))
++    {
++      action_result->return_message += "; " + msg.value();
++    }
++    status = BT::NodeStatus::FAILURE;
++    action_result->node_status = ConvertNodeStatus(status);
+     goal_handle->abort(action_result);
+     return;
+   }

@@ -1,0 +1,10 @@
+services:
+  reference:
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    working_dir: /workspace
+    entrypoint: ["bash", "/workspace/docker/entrypoint.sh"]
+    environment:
+      REFERENCE_ROOT: /workspace
+      HOME: /tmp/reference-home
+    volumes:
+      - .:/workspace

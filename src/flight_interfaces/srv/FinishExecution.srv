@@ -1,0 +1,12 @@
+string execution_id
+bool success
+string reason
+---
+uint8 STATUS_REJECTED=0
+uint8 STATUS_RELEASED=1
+uint8 STATUS_RECOVERING=2
+uint8 STATUS_UNCONFIRMED=3
+bool accepted
+bool safe
+uint8 status
+string message

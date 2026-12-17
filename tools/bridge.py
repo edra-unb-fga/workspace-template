@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 
-def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None):
+def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None, depth_info_topic='/camera_info'):
     if kind == 'none':
         return []
     model = vehicle.removeprefix('gz_')
@@ -23,6 +23,8 @@ def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None):
     info = [t for t in scoped if t.endswith('/camera_info') and is_rgb_stream(t)]
     if not rgb or not info:
         raise ValueError(f'RGB image and camera_info missing for {model}: {scoped}')
+    if len(rgb) != 1 or len(info) != 1:
+        raise ValueError(f'ambiguous RGB camera selection for {model}')
     mappings = [(rgb[0], '/camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
                 (info[0], '/camera/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo')]
     if kind == 'depth':
@@ -32,6 +34,10 @@ def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None):
         if not depth:
             raise ValueError(f'depth stream missing: {topics}')
         mappings.append((depth[0], '/camera/depth/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'))
+        depth_info = [t for t in topics if t == depth_info_topic]
+        if len(depth_info) != 1:
+            raise ValueError(f'depth CameraInfo missing for {depth[0]}')
+        mappings.append((depth_info[0], '/camera/depth/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo'))
     return mappings
 
 
@@ -47,7 +53,9 @@ def main():
     parser.add_argument('--kind', choices=['none', 'mono', 'depth'], required=True)
     parser.add_argument('--rgb-sensor')
     parser.add_argument('--depth-topic')
-    parser.add_argument('--output', default='/tmp/edra-bridge.yaml')
+    parser.add_argument('--depth-info-topic', default='/camera_info')
+    parser.add_argument('--frame', default='camera_optical_frame')
+    parser.add_argument('--output', default='/tmp/reference-bridge.yaml')
     args = parser.parse_args()
     if args.kind == 'none':
         return
@@ -61,11 +69,11 @@ def main():
         if raw.returncode == 0:
             try:
                 mappings = select_topics(raw.stdout.splitlines(), args.vehicle, args.kind,
-                                         args.rgb_sensor, args.depth_topic)
+                                         args.rgb_sensor, args.depth_topic, args.depth_info_topic)
                 Path(args.output).write_text(yaml.safe_dump(bridge_config(mappings)))
                 print(mappings, flush=True)
                 subprocess.run(['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
-                                '-p', f'config_file:={args.output}'], check=True)
+                                '-p', f'config_file:={args.output}', '-p', f'override_frame_id:={args.frame}'], check=True)
                 return
             except ValueError:
                 pass

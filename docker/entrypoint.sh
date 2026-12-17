@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 set -eo pipefail
 source /opt/ros/jazzy/setup.bash
-source /opt/edra/install/setup.bash
+source /opt/reference/vendor-install/setup.bash
+source /opt/reference/vision-install/setup.bash
+source /opt/reference/install/setup.bash
+root="${REFERENCE_ROOT:-/opt/reference}"
+if [[ "$root" != /opt/reference ]]; then
+  test -r "$root/install/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
+  source "$root/install/setup.bash"
+fi
 set -u
+_gz_bin_dir="${REFERENCE_ROOT:-/opt/reference}/tools/bin"
+export PATH="${_gz_bin_dir}:${PATH}"
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
-scenario_file=/run/edra/scenario.json
+scenario_file=/run/reference/scenario.json
 test -r "$scenario_file"
 readarray -t settings < <(python3 - "$scenario_file" <<'PY'
 import json,sys
@@ -15,6 +24,7 @@ for key in ('vehicle','world'):
 print(d['camera']['kind'])
 print(d['camera'].get('gazebo_rgb_sensor',''))
 print(d['camera'].get('gazebo_depth_topic',''))
+print(d.get('max_rtf', 1.0))
 PY
 )
 export PX4_SIM_MODEL="${settings[0]}"
@@ -27,10 +37,24 @@ case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
 esac
-export GZ_SIM_RESOURCE_PATH="/opt/edra/src/edra_sim/gz/worlds:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
-ln -sf /opt/edra/src/edra_sim/gz/worlds/edra_marker.sdf /opt/px4/Tools/simulation/gz/worlds/edra_marker.sdf
+export GZ_SIM_RESOURCE_PATH="$root/src/reference_sim/gz/worlds:$root/src/reference_sim/gz/models:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+# Start Gazebo ourselves using the configured assets; PX4 attaches through its
+# supported standalone simulator mode and still spawns the stock vehicle.
+export PX4_GZ_STANDALONE=1
+export GZ_SIM_SERVER_CONFIG_PATH=/opt/px4/Tools/simulation/gz/server.config
+export GZ_SIM_SYSTEM_PLUGIN_PATH="/opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
+export PX4_GZ_MODELS=/opt/px4/Tools/simulation/gz/models
+world_file=$(python3 "$root/tools/prepare_sim.py" "$scenario_file")
+export PX4_GZ_MODELS=/tmp/reference-assets/models
+export GZ_SIM_RESOURCE_PATH="/tmp/reference-assets/models:/tmp/reference-assets/worlds:$GZ_SIM_RESOURCE_PATH"
+export PX4_GZ_MODEL_POSE="$(python3 - "$scenario_file" <<'PYPOSE'
+import json,sys
+print(','.join(map(str,json.load(open(sys.argv[1])).get('spawn_pose_enu',[0,0,0,0,0,0]))))
+PYPOSE
+)"
+test -r "$world_file"
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
-if [[ "${EDRA_HEADLESS:-1}" == 1 ]]; then
+if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then
   export HEADLESS=1 GZ_SIM_HEADLESS_RENDERING=1
 else
   unset HEADLESS GZ_SIM_HEADLESS_RENDERING
@@ -39,12 +63,25 @@ export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
 pids=()
 stop_all() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; }
 trap stop_all EXIT INT TERM
+mkdir -p "${HOME:-/tmp/reference-home}"
+gz_args=(--render-engine ogre2 -r -s)
+if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then gz_args+=(--headless-rendering); fi
+gz sim "${gz_args[@]}" "$world_file" & pids+=("$!")
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
+  gz sim -g --gui-config /tmp/reference-assets/gui.config & pids+=("$!")
+fi
 MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
-cd /opt/px4/build/px4_sitl_default/rootfs
-/opt/px4/build/px4_sitl_default/bin/px4 -d & pids+=("$!")
+# A fresh writable PX4 state also works for the unprivileged development UID.
+mkdir -p /tmp/reference-px4
+cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
+cd /tmp/reference-px4
+"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4 -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & pids+=("$!")
 connected=0
 for attempt in {1..90}; do
-  if /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
+  for pid in "${pids[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then echo "startup component $pid stopped" >&2; exit 1; fi
+  done
+  if "$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
     connected=1
     break
   fi
@@ -52,15 +89,32 @@ for attempt in {1..90}; do
 done
 if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
 # The x500 airframe changes this default after rcS applies environment overrides.
-/opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
-ros2 launch edra_bringup sim.launch.py & pids+=("$!")
-if [[ "${settings[2]}" != none ]]; then
-  bridge_args=(--vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
-  if [[ "${settings[2]}" == depth ]]; then bridge_args+=(--depth-topic "${settings[4]}"); fi
-  python3 /opt/edra/tools/bridge.py "${bridge_args[@]}" & pids+=("$!")
+"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
+if [[ "${settings[5]}" != 1.0 ]]; then
+  physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \
+    --reqtype gz.msgs.Physics --reptype gz.msgs.Boolean --timeout 5000 \
+    --req "real_time_factor: ${settings[5]}")
+  if [[ "$physics_result" != *'data: true'* ]]; then
+    echo "Gazebo rejected real-time-factor cap ${settings[5]}: $physics_result" >&2
+    exit 1
+  fi
+  echo "Gazebo real-time-factor cap: ${settings[5]}"
 fi
-if [[ "${EDRA_HEADLESS:-1}" == 0 ]]; then
-  rviz2 -d /opt/edra/src/edra_bringup/config/camera.rviz --ros-args -p use_sim_time:=true & pids+=("$!")
+readarray -t launch_selection < <(python3 - "$scenario_file" <<'PYLAUNCH'
+import json,sys
+d=json.load(open(sys.argv[1]));print(d['launch']['package']);print(d['launch']['file'])
+PYLAUNCH
+)
+ros2 launch "${launch_selection[0]}" "${launch_selection[1]}" & pids+=("$!")
+if [[ "${settings[2]}" != none ]]; then
+  bridge_args=(--frame camera_optical_frame --vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
+  if [[ "${settings[2]}" == depth ]]; then
+    bridge_args+=(--depth-topic "${settings[4]}" --depth-info-topic "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["camera"].get("gazebo_depth_info_topic","/camera_info"))')")
+  fi
+  python3 "$root/tools/bridge.py" "${bridge_args[@]}" & pids+=("$!")
+fi
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["graphics"]["rviz"])')" == True ]]; then
+  rviz2 -d "$root/src/reference_bringup/config/camera.rviz" --ros-args -p use_sim_time:=true & pids+=("$!")
 fi
 while true; do
   for pid in "${pids[@]}"; do

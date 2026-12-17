@@ -1,15 +1,32 @@
 name: Experiment
-description: Propose one bounded comparison or integration experiment
+description: Answer one bounded technical question before adopting a change
+labels: [experiment]
 body:
   - type: textarea
     id: question
     attributes:
-      label: Question and competing options
+      label: Decision to make
+      description: State the question, candidate options, and why the answer matters.
     validations:
       required: true
   - type: textarea
-    id: measure
+    id: method
     attributes:
-      label: Measurement, acceptance rule, and evidence
+      label: Fixed setup and variants
+      description: Identify scenario, image, hardware, controls, and one changed variable at a time.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Measurements and evidence
+      description: Define warmup, sample duration/repeats, source/image identity, raw artifact location, and correctness checks. Mark throwaway or invalid trials explicitly.
+    validations:
+      required: true
+  - type: textarea
+    id: decision_rule
+    attributes:
+      label: Decision rule and follow-up
+      description: Explain what result would justify adopting, rejecting, or testing further.
     validations:
       required: true

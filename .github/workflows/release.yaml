@@ -10,8 +10,9 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -19,25 +20,25 @@ jobs:
       - name: Build and test release candidate
         run: |
           docker build -f docker/Dockerfile -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} .
-          docker tag ghcr.io/${{ github.repository }}:${{ github.ref_name }} edra-reference:local
-          docker run --rm --entrypoint python3 ghcr.io/${{ github.repository }}:${{ github.ref_name }} -m pytest -q /opt/edra/tests
+          docker tag ghcr.io/${{ github.repository }}:${{ github.ref_name }} reference-starter:local
+          docker run --rm --entrypoint bash ghcr.io/${{ github.repository }}:${{ github.ref_name }} /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
           mkdir -p .runtime artifacts
           for scenario in x500 x500_front x500_down x500_depth; do
-            docker run --rm --entrypoint python3 edra-reference:local /opt/edra/tools/scenario.py "$scenario" > .runtime/scenario.json
+            docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json
             docker compose up -d --no-build
-            docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/verify.py
+            docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
             docker compose down
           done
-          docker run --rm --entrypoint python3 edra-reference:local /opt/edra/tools/scenario.py x500 > .runtime/scenario.json
+          docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py x500 > .runtime/scenario.json
           docker compose up -d --no-build
-          docker compose exec -T edra bash /opt/edra/tools/inside.sh python3 /opt/edra/tools/failsafe.py
+          docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py
           docker compose down
       - name: Push private GHCR image and record digest
         run: |
           docker push ghcr.io/${{ github.repository }}:${{ github.ref_name }}
           docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/${{ github.repository }}:${{ github.ref_name }} | tee artifacts/image-digest.txt
           cat artifacts/image-digest.txt >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image-digest
           path: artifacts/image-digest.txt

@@ -1,18 +1,26 @@
-schema: 1
+schema: 2
 name: x500_depth
 vehicle: gz_x500_depth
-world: edra_marker
+world: marker
 camera:
   kind: depth
   gazebo_rgb_sensor: IMX214
   gazebo_depth_topic: /depth_camera
-  expected_frame: camera_link
+  gazebo_depth_info_topic: /camera_info
+  expected_frame: camera_optical_frame
   image_topic: /camera/image_raw
   info_topic: /camera/camera_info
   depth_topic: /camera/depth/image_raw
+  depth_info_topic: /camera/depth/camera_info
 mission:
-  takeoff_m: 2.0
-  waypoint_enu_m: [2.0, 0.0, 2.0]
-  tolerance_m: 0.35
-  hold_s: 2.0
-  timeout_s: 90.0
+  name: waypoint
+  package: reference_missions
+  parameters:
+    takeoff_m: 2.0
+    waypoint_enu_m:
+    - 2.0
+    - 0.0
+    - 2.0
+    tolerance_m: 0.35
+    hold_s: 2.0
+    timeout_s: 90.0

@@ -1,0 +1,15 @@
+schema: 2
+name: mission_route
+vehicle: gz_x500_mono_cam_down
+world: marker
+camera:
+  kind: mono
+  gazebo_rgb_sensor: imager
+  expected_frame: camera_optical_frame
+  image_topic: /camera/image_raw
+  info_topic: /camera/camera_info
+mission:
+  name: route
+  package: reference_missions
+  parameters:
+    route_waypoint_enu_m: [0.0, 2.0, 3.0]

@@ -1,8 +1,8 @@
 import math
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/edra_px4'))
-from edra_px4.goals import valid_takeoff, valid_goto, valid_land
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
+from px4_flight_adapter.goals import valid_takeoff, valid_goto, valid_land
 
 
 def test_action_contract_rejects_unsafe_inputs_and_state():

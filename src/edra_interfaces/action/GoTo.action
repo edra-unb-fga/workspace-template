@@ -1,9 +1,0 @@
-geometry_msgs/Point position_enu_m
-float32 tolerance_m
-float32 hold_s
-float32 timeout_s
----
-bool success
-string message
----
-float32 distance_m

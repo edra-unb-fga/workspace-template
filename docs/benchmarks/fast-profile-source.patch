@@ -1,0 +1,100 @@
+diff --git a/profiles/fast.yaml b/profiles/fast.yaml
+index 99b1c88..9b54bfe 100644
+--- a/profiles/fast.yaml
++++ b/profiles/fast.yaml
+@@ -2,5 +2,5 @@ schema: 1
+ name: fast
+ camera_resolution: 360p
+ shadows: false
+-gui_size: [960, 540]
++gui_size: [1280, 720]
+ rviz: true
+diff --git a/tests/test_scenario.py b/tests/test_scenario.py
+index 12496c1..c26de99 100644
+--- a/tests/test_scenario.py
++++ b/tests/test_scenario.py
+@@ -69,3 +69,17 @@ def test_downstream_resources_register_package_local_plugin():
+     data = scenario.load_scenario('downstream_example')
+     assert data['mission']['tree'] == 'ExampleInspection'
+     assert data['mission']['plugins'] == ['downstream_example/plugins']
++
++
++def test_explicit_profile_replaces_scenario_settings_and_rejects_typos(tmp_path):
++    import yaml
++    path=Path(__file__).resolve().parents[1]/'scenarios/x500_down.yaml'
++    data=yaml.safe_load(path.read_text())
++    data['graphics']={'camera_resolution':'360p','shadows':False}
++    (tmp_path/'x500_down.yaml').write_text(yaml.safe_dump(data))
++    assert scenario.load_scenario('x500_down',root=tmp_path)['graphics']['camera_resolution']=='360p'
++    assert scenario.load_scenario('x500_down',root=tmp_path,profile='normal')['graphics']['camera_resolution']=='stock'
++    data['graphics']['shadow']=False
++    (tmp_path/'x500_down.yaml').write_text(yaml.safe_dump(data))
++    with pytest.raises(ValueError,match='graphics fields'):
++        scenario.load_scenario('x500_down',root=tmp_path)
+diff --git a/tools/demo b/tools/demo
+index caef965..36f9559 100755
+--- a/tools/demo
++++ b/tools/demo
+@@ -44,10 +44,18 @@ case "$action" in
+       esac
+     done
+     render_node=''
++    automatic_render_node=''
+     for device in /dev/dri/renderD*; do
+-      if [[ -r "$device" && -w "$device" ]]; then render_node="$device"; break; fi
++      if [[ -r "$device" && -w "$device" ]]; then
++        if [[ -z "$render_node" ]]; then render_node="$device"; fi
++        vendor="$(cat "/sys/class/drm/${device##*/}/device/vendor" 2>/dev/null || true)"
++        if [[ -z "$automatic_render_node" && ( "$vendor" == 0x8086 || "$vendor" == 0x1002 ) ]]; then
++          automatic_render_node="$device"
++        fi
++      fi
+     done
+     if [[ "$graphics" == auto ]]; then
++      render_node="$automatic_render_node"
+       if [[ -n "$render_node" ]]; then graphics=dri
+       else graphics=software; echo 'No accessible DRI render device: software rendering (see docs/graphics.md)' >&2; fi
+     fi
+@@ -58,6 +66,8 @@ case "$action" in
+     elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
+     else overlays+=(compose.software.yaml); fi
+     for overlay in "${overlays[@]}"; do compose+=(-f "$overlay"); done
++    # Validate into a separate file before cancelling/resetting an existing run.
++    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+     if ((restart)); then
+       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
+       if [[ -n "$("${compose[@]}" ps -q reference)" ]]; then
+@@ -71,7 +81,6 @@ case "$action" in
+       echo 'Another reference simulator is running. Stop it from its checkout before startup; the baseline uses shared PX4/Gazebo ports.' >&2
+       exit 2
+     fi
+-    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+     mv .runtime/scenario.json.tmp .runtime/scenario.json
+     python3 - "$REFERENCE_IMAGE" "${overlays[@]}" <<'PY'
+ import json, sys
+diff --git a/tools/scenario.py b/tools/scenario.py
+index 48329ac..8738386 100755
+--- a/tools/scenario.py
++++ b/tools/scenario.py
+@@ -151,7 +151,11 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
+     if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
+         raise ValueError('max_rtf must be between 0.25 and 1.0')
+     data['max_rtf'] = cap
+-    profile = profile or data.get('graphics', {}).get('profile', 'normal')
++    explicit_profile = profile is not None
++    scenario_graphics = data.get('graphics', {})
++    if not isinstance(scenario_graphics, dict) or set(scenario_graphics)-{'profile','camera_resolution','shadows','gui_size','rviz'}:
++        raise ValueError('invalid graphics fields')
++    profile = profile or scenario_graphics.get('profile', 'normal')
+     identifier(profile, 'graphics profile')
+     profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
+     settings = yaml.safe_load(profile_path.read_text())
+@@ -160,7 +164,7 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
+     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
+     graphics.update(data.get('graphics', {}))
+     # An explicitly chosen profile replaces the scenario's graphics settings.
+-    if profile != data.get('graphics', {}).get('profile', 'normal'):
++    if explicit_profile:
+         graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
+     for key, value in [('camera_resolution', camera_resolution), ('shadows', shadows),
+                        ('gui_size', gui_size), ('rviz', rviz)]:

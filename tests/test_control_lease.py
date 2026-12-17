@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/edra_px4'))
-from edra_px4.control_lease import action_live, handoff_live, telemetry_fresh, offboard_stream_ready
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
+from px4_flight_adapter.control_lease import action_live, handoff_live, telemetry_fresh, offboard_stream_ready
 
 
 def test_stalled_mission_cannot_hold_setpoint_forever():

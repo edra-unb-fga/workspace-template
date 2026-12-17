@@ -1,0 +1,3730 @@
+{
+  "schema": 1,
+  "date": "2026-10-01",
+  "host": {
+    "platform": "Linux-7.0.0-30-generic-x86_64-with-glibc2.39",
+    "logical_cpus": 24,
+    "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700T",
+    "render_nodes": [
+      "/dev/dri/renderD128"
+    ],
+    "gpu_counters": "unavailable",
+    "pci_drivers": "00:00.0 Host bridge [0600]: Intel Corporation Device [8086:a703] (rev 01)\n\tSubsystem: ASRock Incorporation Device [1849:a703]\n\tKernel modules: ie31200_edac\n00:02.0 VGA compatible controller [0300]: Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] [8086:a780] (rev 04)\n\tSubsystem: ASRock Incorporation Raptor Lake-S GT1 [UHD Graphics 770] [1849:a780]\n\tKernel driver in use: i915\n\tKernel modules: i915, xe\n00:06.0 PCI bridge [0604]: Intel Corporation Raptor Lake PCIe 4.0 Graphics Port [8086:a74d] (rev 01)\n\tKernel driver in use: pcieport\n\tKernel modules: shpchp\n00:14.0 USB controller [0c03]: Intel Corporation Alder Lake-S PCH USB 3.2 Gen 2x2 XHCI Controller [8086:7ae0] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH USB 3.2 Gen 2x2 XHCI Controller [1849:7ae0]\n\tKernel driver in use: xhci_hcd\n\tKernel modules: xhci_pci\n00:14.2 RAM memory [0500]: Intel Corporation Alder Lake-S PCH Shared SRAM [8086:7aa7] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH Shared SRAM [1849:7aa7]\n00:14.3 Network controller [0280]: Intel Corporation Alder Lake-S PCH CNVi WiFi [8086:7af0] (rev 11)\n\tSubsystem: Intel Corporation Alder Lake-S PCH CNVi WiFi [8086:0090]\n\tKernel driver in use: iwlwifi\n\tKernel modules: iwlwifi\n00:15.0 Serial bus controller [0c80]: Intel Corporation Alder Lake-S PCH Serial IO I2C Controller #0 [8086:7acc] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH Serial IO I2C Controller [1849:7acc]\n\tKernel driver in use: intel-lpss\n\tKernel modules: intel_lpss_pci\n00:15.2 Serial bus controller [0c80]: Intel Corporation Alder Lake-S PCH Serial IO I2C Controller #2 [8086:7ace] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH Serial IO I2C Controller [1849:7ace]\n\tKernel driver in use: intel-lpss\n\tKernel modules: intel_lpss_pci\n00:16.0 Communication controller [0780]: Intel Corporation Alder Lake-S PCH HECI Controller #1 [8086:7ae8] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH HECI Controller [1849:7ae8]\n\tKernel driver in use: mei_me\n\tKernel modules: mei_me\n00:17.0 SATA controller [0106]: Intel Corporation Alder Lake-S PCH SATA Controller [AHCI Mode] [8086:7ae2] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH SATA Controller [AHCI Mode] [1849:7ae2]\n\tKernel driver in use: ahci\n\tKernel modules: ahci\n00:1b.0 PCI bridge [0604]: Intel Corporation Alder Lake-S PCH PCI Express Root Port #21 [8086:7ac4] (rev 11)\n\tSubsystem: ASRock Incorporation Device [1849:7ac4]\n\tKernel driver in use: pcieport\n\tKernel modules: shpchp\n00:1c.0 PCI bridge [0604]: Intel Corporation Alder Lake-S PCH PCI Express Root Port #2 [8086:7ab9] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH PCI Express Root Port [1849:7ab9]\n\tKernel driver in use: pcieport\n\tKernel modules: shpchp\n00:1f.0 ISA bridge [0601]: Intel Corporation Alder Lake-S PCH PCI Express Root Port #????? [8086:7a85] (rev 11)\n\tSubsystem: ASRock Incorporation Device [1849:7a85]\n00:1f.3 Audio device [0403]: Intel Corporation Alder Lake-S HD Audio Controller [8086:7ad0] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S HD Audio Controller [1849:0269]\n\tKernel driver in use: snd_hda_intel\n\tKernel modules: snd_soc_avs, snd_sof_pci_intel_tgl, snd_hda_intel\n00:1f.4 SMBus [0c05]: Intel Corporation Alder Lake-S PCH SMBus Controller [8086:7aa3] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH SMBus Controller [1849:7aa3]\n\tKernel driver in use: i801_smbus\n\tKernel modules: i2c_i801\n00:1f.5 Serial bus controller [0c80]: Intel Corporation Alder Lake-S PCH SPI Controller [8086:7aa4] (rev 11)\n\tSubsystem: ASRock Incorporation Alder Lake-S PCH SPI Controller [1849:7aa4]\n\tKernel driver in use: intel-spi\n\tKernel modules: spi_intel_pci\n01:00.0 Non-Volatile memory controller [0108]: SK hynix BC901 NVMe Solid State Drive (DRAM-less) [1c5c:1d59] (rev 03)\n\tSubsystem: SK hynix BC901 NVMe Solid State Drive (DRAM-less) [1c5c:1d59]\n\tKernel driver in use: nvme\n\tKernel modules: nvme\n03:00.0 Unassigned class [ff00]: Realtek Semiconductor Co., Ltd. Realtek RealManage BMC [10ec:816e] (rev 1a)\n\tSubsystem: Realtek Semiconductor Co., Ltd. Realtek RealManage BMC [10ec:8168]\n03:00.1 Ethernet controller [0200]: Realtek Semiconductor Co., Ltd. RTL8111/8168/8211/8411 PCI Express Gigabit Ethernet Controller [10ec:8168] (rev 1a)\n\tSubsystem: ASRock Incorporation RTL8111/8168/8411 PCI Express Gigabit Ethernet Controller [1849:811f]\n\tKernel driver in use: r8169\n\tKernel modules: r8169\n03:00.2 Serial controller [0700]: Realtek Semiconductor Co., Ltd. RTL8111xP UART #1 [10ec:816a] (rev 1a)\n\tSubsystem: Realtek Semiconductor Co., Ltd. RTL8111xP UART [10ec:8168]\n\tKernel driver in use: serial\n\tKernel modules: 8250_pci\n03:00.4 USB controller [0c03]: Realtek Semiconductor Co., Ltd. RTL811x EHCI host controller [10ec:816d] (rev 1a)\n\tSubsystem: Realtek Semiconductor Co., Ltd. RTL811x EHCI host controller [10ec:8168]\n\tKernel driver in use: ehci-pci\n\tKernel modules: ehci_pci\n03:00.7 IPMI Interface [0c07]: Realtek Semiconductor Co., Ltd. RTL8111xP IPMI interface [10ec:816c] (rev 1a)\n\tSubsystem: Realtek Semiconductor Co., Ltd. RTL8111xP IPMI interface [10ec:8168]\n\tKernel modules: ipmi_si\n"
+  },
+  "local_image_id": "sha256:b54b9b9609b310018cfb6511e79e41989756a03232c04e10b14d8687a027fa5b",
+  "scope": "source-overlay experiments; three stable-hover trials per condition, 30 s warmup and 120 s measurement; not a released image",
+  "conditions": [
+    {
+      "name": "baseline-marker-relative",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "marker"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00161161599681,
+          "elapsed_sim_s": 119.96000000000001,
+          "clock_rtf": 0.999653241190377,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9984034780206732,
+            "median": 0.999839525756366,
+            "p95": 1.0011642665290463,
+            "max": 1.0821658792557187
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 383.27754476464526,
+            "median": 419.33922249022527,
+            "p95": 469.37453170596456,
+            "max": 506.46176799952514
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 1983.5765625,
+            "median": 1996.09765625,
+            "p95": 2010.01015625,
+            "max": 2014.15234375
+          },
+          "camera": {
+            "frames": 1930,
+            "wall_hz": 16.08311733492354,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.29634,
+              "median": 30.1017,
+              "p95": 31.14334,
+              "max": 32.0559
+            },
+            "gazebo_topic": "/world/marker/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.10291171363697,
+            "age_sim_s": {
+              "count": 1930,
+              "p10": 0.01999999999999602,
+              "median": 0.027999999999991587,
+              "p95": 0.04399999999999693,
+              "max": 0.056000000000011596
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "marker"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00284236200241,
+          "elapsed_sim_s": 119.912,
+          "clock_rtf": 0.9992429982472552,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9984644615094698,
+            "median": 0.9997498126093946,
+            "p95": 1.0011729242989718,
+            "max": 1.0795790073702858
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 386.2446019910848,
+            "median": 427.5427572573667,
+            "p95": 484.23332135674525,
+            "max": 511.0637492668884
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 1993.5,
+            "median": 2007.203125,
+            "p95": 2024.00859375,
+            "max": 2028.59765625
+          },
+          "camera": {
+            "frames": 1884,
+            "wall_hz": 15.699628133112853,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.74664,
+              "median": 30.5261,
+              "p95": 31.54904,
+              "max": 32.6708
+            },
+            "gazebo_topic": "/world/marker/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 15.70632590417723,
+            "age_sim_s": {
+              "count": 1884,
+              "p10": 0.01999999999999602,
+              "median": 0.027999999999991587,
+              "p95": 0.04399999999999693,
+              "max": 0.056000000000011596
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "marker"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00127972500195,
+          "elapsed_sim_s": 119.96000000000001,
+          "clock_rtf": 0.9996560059601319,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.998463738738162,
+            "median": 0.9997985405941328,
+            "p95": 1.0011234356983523,
+            "max": 1.11792517559111
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 393.24135187049666,
+            "median": 425.2282605589209,
+            "p95": 476.89584398329225,
+            "max": 493.3867107025316
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2034.89453125,
+            "median": 2048.37109375,
+            "p95": 2064.404296875,
+            "max": 2069.57421875
+          },
+          "camera": {
+            "frames": 1957,
+            "wall_hz": 16.308159417005484,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.62966,
+              "median": 30.4421,
+              "p95": 31.53437,
+              "max": 32.4633
+            },
+            "gazebo_topic": "/world/marker/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.33757642577929,
+            "age_sim_s": {
+              "count": 1957,
+              "p10": 0.01999999999999602,
+              "median": 0.027999999999991587,
+              "p95": 0.04399999999999693,
+              "max": 0.056000000000011596
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-normal",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00876370100013,
+          "elapsed_sim_s": 119.592,
+          "clock_rtf": 0.9965272227781756,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9986790971024304,
+            "median": 0.9998152841262576,
+            "p95": 1.0010277555213978,
+            "max": 1.2444203303438208
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 411.8267328171948,
+            "median": 460.66519099374324,
+            "p95": 505.8273252389249,
+            "max": 537.864863908485
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2220.30546875,
+            "median": 2240.9140625,
+            "p95": 2256.596875,
+            "max": 2265.13671875
+          },
+          "camera": {
+            "frames": 1718,
+            "wall_hz": 14.315621184802543,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.04008,
+              "median": 30.10195,
+              "p95": 31.026574999999998,
+              "max": 32.7425
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.360990297758446,
+            "age_sim_s": {
+              "count": 1718,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00322148000123,
+          "elapsed_sim_s": 119.52,
+          "clock_rtf": 0.9959732624337776,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9984165612550364,
+            "median": 0.9997728016308294,
+            "p95": 1.0012790339095141,
+            "max": 3.3281968162469258
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 427.2040204100107,
+            "median": 463.8768578998316,
+            "p95": 511.0218224372573,
+            "max": 552.6078733098412
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2446.71171875,
+            "median": 2455.76171875,
+            "p95": 2467.192578125,
+            "max": 2473.6015625
+          },
+          "camera": {
+            "frames": 1817,
+            "wall_hz": 15.141260189442553,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.45648,
+              "median": 30.3551,
+              "p95": 31.676470000000002,
+              "max": 32.2174
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 15.197161411260627,
+            "age_sim_s": {
+              "count": 1817,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.06400000000000006
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00282236599742,
+          "elapsed_sim_s": 119.52800000000002,
+          "clock_rtf": 0.9960432400118955,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9984738825985388,
+            "median": 0.9998417750391001,
+            "p95": 1.0011776351967832,
+            "max": 1.0685244745530897
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 421.4917635385167,
+            "median": 458.76513914826324,
+            "p95": 503.0686425010061,
+            "max": 524.7450587196284
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2496.0234375,
+            "median": 2509.90625,
+            "p95": 2526.746484375,
+            "max": 2530.04296875
+          },
+          "camera": {
+            "frames": 1735,
+            "wall_hz": 14.457993285428003,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.016,
+              "median": 30.042,
+              "p95": 31.351249999999997,
+              "max": 32.22
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.539173598068153,
+            "age_sim_s": {
+              "count": 1735,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.06800000000001205
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "3eb05cb377027103b088f7d1aba3d5804e65e08b",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-720p",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "720p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00373032900097,
+          "elapsed_sim_s": 119.184,
+          "clock_rtf": 0.993169126270045,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9985471638084141,
+            "median": 0.9998165336660723,
+            "p95": 1.0008999592037429,
+            "max": 1.796899180928431
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 391.09341950631574,
+            "median": 442.3807800365531,
+            "p95": 498.42595061018034,
+            "max": 507.57756662820384
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2416.33671875,
+            "median": 2429.92578125,
+            "p95": 2445.131640625,
+            "max": 2451.89453125
+          },
+          "camera": {
+            "frames": 1901,
+            "wall_hz": 15.841174226736438,
+            "gazebo_wall_hz": {
+              "count": 301,
+              "p10": 29.2989,
+              "median": 30.2698,
+              "p95": 31.599,
+              "max": 32.5435
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 15.948695564583822,
+            "age_sim_s": {
+              "count": 1901,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                720
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": false
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "720p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00060119500267,
+          "elapsed_sim_s": 119.316,
+          "clock_rtf": 0.9942950186233636,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9986424953593273,
+            "median": 0.9998491477599722,
+            "p95": 1.0010487111533004,
+            "max": 1.0284447241814094
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 396.5523408612285,
+            "median": 434.93277898422997,
+            "p95": 494.3808359992318,
+            "max": 530.9421247788381
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2148.115625,
+            "median": 2161.484375,
+            "p95": 2175.719140625,
+            "max": 2181.8046875
+          },
+          "camera": {
+            "frames": 1910,
+            "wall_hz": 15.916586925229009,
+            "gazebo_wall_hz": {
+              "count": 301,
+              "p10": 29.0223,
+              "median": 30.0524,
+              "p95": 31.3203,
+              "max": 31.9619
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.002749555712033,
+            "age_sim_s": {
+              "count": 1910,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.05999999999999517
+            },
+            "dimensions": [
+              [
+                1280,
+                720
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "720p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00294576700253,
+          "elapsed_sim_s": 119.19200000000001,
+          "clock_rtf": 0.9932422844971068,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9987123102827893,
+            "median": 0.999828154539453,
+            "p95": 1.0009089756174863,
+            "max": 1.172210636873761
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 399.86525782823367,
+            "median": 444.56026154764857,
+            "p95": 495.51613745458303,
+            "max": 515.6748278447981
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2138.35625,
+            "median": 2151.671875,
+            "p95": 2166.803125,
+            "max": 2174.39453125
+          },
+          "camera": {
+            "frames": 1948,
+            "wall_hz": 16.232934846301465,
+            "gazebo_wall_hz": {
+              "count": 301,
+              "p10": 28.9189,
+              "median": 30.1255,
+              "p95": 31.2311,
+              "max": 31.8388
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.343764690081258,
+            "age_sim_s": {
+              "count": 1948,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.056000000000011596
+            },
+            "dimensions": [
+              [
+                1280,
+                720
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-360p",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00045327500266,
+          "elapsed_sim_s": 119.732,
+          "clock_rtf": 0.9977628978251654,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9989514506103558,
+            "median": 0.9998990101999699,
+            "p95": 1.0007493611264788,
+            "max": 1.1888842885671833
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 342.91518252221437,
+            "median": 380.20938335058486,
+            "p95": 425.1856785032611,
+            "max": 444.8782918861023
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2383.2375,
+            "median": 2408.203125,
+            "p95": 2437.475390625,
+            "max": 2443.5859375
+          },
+          "camera": {
+            "frames": 3569,
+            "wall_hz": 29.741554324140708,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.28921,
+              "median": 30.07145,
+              "p95": 31.12319,
+              "max": 32.5856
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 29.810841521288683,
+            "age_sim_s": {
+              "count": 3569,
+              "p10": 0.015999999999991132,
+              "median": 0.020000000000010232,
+              "p95": 0.02800000000002001,
+              "max": 0.04399999999999693
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.0007957209964,
+          "elapsed_sim_s": 119.71199999999999,
+          "clock_rtf": 0.9975933849499811,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9990094572611835,
+            "median": 0.9999147572679428,
+            "p95": 1.0008171922584215,
+            "max": 1.18076544891374
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 344.9560759001318,
+            "median": 382.92910572470424,
+            "p95": 425.783446580485,
+            "max": 439.41595078791795
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2188.21875,
+            "median": 2218.8046875,
+            "p95": 2245.56328125,
+            "max": 2249.2890625
+          },
+          "camera": {
+            "frames": 3579,
+            "wall_hz": 29.82480223148876,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.23064,
+              "median": 30.0929,
+              "p95": 31.08536,
+              "max": 32.9526
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 29.894392086090505,
+            "age_sim_s": {
+              "count": 3579,
+              "p10": 0.015999999999991132,
+              "median": 0.02400000000000091,
+              "p95": 0.02800000000002001,
+              "max": 0.04399999999999693
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.0012714120021,
+          "elapsed_sim_s": 119.732,
+          "clock_rtf": 0.9977560953410435,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9990011986024456,
+            "median": 0.9999235058518023,
+            "p95": 1.000776452411144,
+            "max": 1.090428410239886
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 346.36168196650334,
+            "median": 379.3484758630143,
+            "p95": 422.97750644168326,
+            "max": 444.2706592382987
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2154.890625,
+            "median": 2234.02734375,
+            "p95": 2264.10859375,
+            "max": 2270.53515625
+          },
+          "camera": {
+            "frames": 3598,
+            "wall_hz": 29.983015660283588,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.26506,
+              "median": 30.0397,
+              "p95": 31.00929,
+              "max": 32.4604
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 30.044101433296586,
+            "age_sim_s": {
+              "count": 3598,
+              "p10": 0.015999999999991132,
+              "median": 0.02400000000000091,
+              "p95": 0.031999999999996476,
+              "max": 0.044000000000004036
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-no-shadows",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00393146200076,
+          "elapsed_sim_s": 120.00399999999999,
+          "clock_rtf": 1.000000571131282,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9988777109514624,
+            "median": 0.9998417750391001,
+            "p95": 1.0007834633381203,
+            "max": 1.0644780996936964
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 370.1910020146316,
+            "median": 406.9871074753016,
+            "p95": 443.44042506305476,
+            "max": 460.7295282009222
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2118.15234375,
+            "median": 2133.1953125,
+            "p95": 2147.986328125,
+            "max": 2155.86328125
+          },
+          "camera": {
+            "frames": 1961,
+            "wall_hz": 16.341131295527184,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.55152,
+              "median": 30.1141,
+              "p95": 30.93125,
+              "max": 31.5141
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.33986928104575,
+            "age_sim_s": {
+              "count": 1961,
+              "p10": 0.015999999999991132,
+              "median": 0.020000000000010232,
+              "p95": 0.03200000000001069,
+              "max": 0.04800000000000182
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00388301000203,
+          "elapsed_sim_s": 120.00400000000002,
+          "clock_rtf": 1.0000009748851042,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9989027053791388,
+            "median": 0.9998327779678848,
+            "p95": 1.0008740633312878,
+            "max": 1.132361446376599
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 371.1188045888814,
+            "median": 400.86071137258,
+            "p95": 435.6502597122906,
+            "max": 461.561286597296
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2120.75625,
+            "median": 2134.29296875,
+            "p95": 2150.00625,
+            "max": 2157.0234375
+          },
+          "camera": {
+            "frames": 1925,
+            "wall_hz": 16.041147600528525,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.49992,
+              "median": 30.1351,
+              "p95": 30.804299999999998,
+              "max": 31.7935
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.044029352901934,
+            "age_sim_s": {
+              "count": 1925,
+              "p10": 0.015999999999991132,
+              "median": 0.020000000000010232,
+              "p95": 0.03200000000000358,
+              "max": 0.04400000000001114
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00015812399943,
+          "elapsed_sim_s": 120.0,
+          "clock_rtf": 0.9999986823017412,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9987818108006857,
+            "median": 0.9998334027592808,
+            "p95": 1.0008544169053881,
+            "max": 1.0503964458785857
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 372.5860684536661,
+            "median": 402.8788818900521,
+            "p95": 444.944782657584,
+            "max": 462.60976896822183
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2123.1125,
+            "median": 2137.90234375,
+            "p95": 2152.80546875,
+            "max": 2162.140625
+          },
+          "camera": {
+            "frames": 1924,
+            "wall_hz": 16.033312206237916,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.414720000000003,
+              "median": 30.0844,
+              "p95": 30.90628,
+              "max": 31.4639
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 16.035690460306874,
+            "age_sim_s": {
+              "count": 1924,
+              "p10": 0.015999999999991132,
+              "median": 0.020000000000010232,
+              "p95": 0.03200000000001069,
+              "max": 0.0519999999999925
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-small-window",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                960,
+                540
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00002828899596,
+          "elapsed_sim_s": 119.59199999999998,
+          "clock_rtf": 0.9965997650599437,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9985045397637172,
+            "median": 0.9998035386046642,
+            "p95": 1.0010760065456505,
+            "max": 1.0518462926494088
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 410.10693581144943,
+            "median": 459.2501477928413,
+            "p95": 507.86609700644664,
+            "max": 529.0313422826008
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2394.65,
+            "median": 2407.41796875,
+            "p95": 2422.701953125,
+            "max": 2430.3984375
+          },
+          "camera": {
+            "frames": 1789,
+            "wall_hz": 14.908329818819317,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.04817,
+              "median": 30.045099999999998,
+              "p95": 31.25557,
+              "max": 32.8503
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.954834392773503,
+            "age_sim_s": {
+              "count": 1789,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                960,
+                540
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00141823299782,
+          "elapsed_sim_s": 119.576,
+          "clock_rtf": 0.9964548899566185,
+          "rtf": {
+            "count": 1172,
+            "p10": 0.9983910928637487,
+            "median": 0.9997914185153278,
+            "p95": 1.0010350827897987,
+            "max": 1.022894684553344
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 422.2740084999006,
+            "median": 466.78091810386786,
+            "p95": 518.4302101650793,
+            "max": 541.243696864939
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2439.4890625,
+            "median": 2453.8515625,
+            "p95": 2467.336328125,
+            "max": 2474.0
+          },
+          "camera": {
+            "frames": 1896,
+            "wall_hz": 15.79981326819553,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.121199999999998,
+              "median": 30.08025,
+              "p95": 31.230715,
+              "max": 32.5316
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 15.8673008004823,
+            "age_sim_s": {
+              "count": 1896,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000000358,
+              "p95": 0.04800000000000182,
+              "max": 0.06399999999999295
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                960,
+                540
+              ],
+              "profile": "normal",
+              "rviz": true,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00244397400093,
+          "elapsed_sim_s": 119.58800000000001,
+          "clock_rtf": 0.9965463705548304,
+          "rtf": {
+            "count": 1172,
+            "p10": 0.9985513516288679,
+            "median": 0.9997699279522174,
+            "p95": 1.0009841801608557,
+            "max": 3.344319422636695
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 407.0296250929025,
+            "median": 453.2821765599563,
+            "p95": 514.5670940473301,
+            "max": 543.9052713255763
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2420.28046875,
+            "median": 2435.54296875,
+            "p95": 2449.68828125,
+            "max": 2456.875
+          },
+          "camera": {
+            "frames": 1783,
+            "wall_hz": 14.858030727993299,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.52284,
+              "median": 30.46725,
+              "p95": 31.558495,
+              "max": 32.8721
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.909139587028546,
+            "age_sim_s": {
+              "count": 1783,
+              "p10": 0.02400000000000091,
+              "median": 0.031999999999996476,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-no-rviz",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": false,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00283779900201,
+          "elapsed_sim_s": 119.53999999999999,
+          "clock_rtf": 0.9961431095506488,
+          "rtf": {
+            "count": 1172,
+            "p10": 0.9987541041935318,
+            "median": 0.9998442742558467,
+            "p95": 1.0008798609749243,
+            "max": 1.0446231678615414
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 404.45959937891325,
+            "median": 441.0109026639039,
+            "p95": 482.29370101957846,
+            "max": 504.4072472818313
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2300.38671875,
+            "median": 2314.8671875,
+            "p95": 2332.81640625,
+            "max": 2338.41015625
+          },
+          "camera": {
+            "frames": 1828,
+            "wall_hz": 15.232973099034517,
+            "gazebo_wall_hz": {
+              "count": 302,
+              "p10": 29.22291,
+              "median": 30.16885,
+              "p95": 31.31213,
+              "max": 32.1063
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 15.297920085742037,
+            "age_sim_s": {
+              "count": 1828,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": false,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00212401799945,
+          "elapsed_sim_s": 119.428,
+          "clock_rtf": 0.9952157178658493,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9985390873886671,
+            "median": 0.9998407753570867,
+            "p95": 1.0010096057997395,
+            "max": 1.5552274889569129
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 407.1020507406094,
+            "median": 445.87658606940977,
+            "p95": 490.55349035348394,
+            "max": 517.620624307041
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2050.30625,
+            "median": 2062.6953125,
+            "p95": 2082.043359375,
+            "max": 2088.15625
+          },
+          "camera": {
+            "frames": 1732,
+            "wall_hz": 14.433077865690215,
+            "gazebo_wall_hz": {
+              "count": 301,
+              "p10": 29.358,
+              "median": 30.3523,
+              "p95": 31.4997,
+              "max": 32.1651
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.502345844504024,
+            "age_sim_s": {
+              "count": 1732,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "stock",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "normal",
+              "rviz": false,
+              "shadows": true
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00175830099761,
+          "elapsed_sim_s": 119.5,
+          "clock_rtf": 0.9958187420909362,
+          "rtf": {
+            "count": 1174,
+            "p10": 0.9986197826410977,
+            "median": 0.9998600195975063,
+            "p95": 1.0010213546040752,
+            "max": 1.1212012999207872
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 404.66948805328786,
+            "median": 441.98147870777154,
+            "p95": 487.3133790135044,
+            "max": 512.1878005406722
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2039.28203125,
+            "median": 2055.1171875,
+            "p95": 2073.777734375,
+            "max": 2078.41796875
+          },
+          "camera": {
+            "frames": 1775,
+            "wall_hz": 14.791449934823529,
+            "gazebo_wall_hz": {
+              "count": 301,
+              "p10": 29.1705,
+              "median": 30.1224,
+              "p95": 31.2047,
+              "max": 32.1662
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 14.858119199973197,
+            "age_sim_s": {
+              "count": 1775,
+              "p10": 0.02400000000000091,
+              "median": 0.03200000000001069,
+              "p95": 0.04800000000000182,
+              "max": 0.060000000000002274
+            },
+            "dimensions": [
+              [
+                1280,
+                960
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    },
+    {
+      "name": "yard-fast",
+      "trials": [
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "fast",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00360224700125,
+          "elapsed_sim_s": 120.004,
+          "clock_rtf": 1.0000033145088256,
+          "rtf": {
+            "count": 1173,
+            "p10": 0.9991075471837276,
+            "median": 0.9999407535103545,
+            "p95": 1.0006969354294828,
+            "max": 1.1033584853094713
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 307.42716724855933,
+            "median": 347.22980395127234,
+            "p95": 391.89787270610066,
+            "max": 409.11893538325705
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2156.92734375,
+            "median": 2181.1015625,
+            "p95": 2212.172265625,
+            "max": 2216.6484375
+          },
+          "camera": {
+            "frames": 3550,
+            "wall_hz": 29.582445306042555,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.914620000000003,
+              "median": 30.4941,
+              "p95": 31.1986,
+              "max": 31.486
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 29.57795779577958,
+            "age_sim_s": {
+              "count": 3550,
+              "p10": 0.003999999999990678,
+              "median": 0.012000000000000455,
+              "p95": 0.016000000000005343,
+              "max": 0.02400000000000091
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "fast",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00058926399652,
+          "elapsed_sim_s": 119.99599999999998,
+          "clock_rtf": 0.999961756321159,
+          "rtf": {
+            "count": 1175,
+            "p10": 0.9992584503042689,
+            "median": 0.9999552520024729,
+            "p95": 1.000616730122452,
+            "max": 1.0305573125126404
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 261.9924275192985,
+            "median": 345.3789282770913,
+            "p95": 392.22403184492225,
+            "max": 409.6200370856517
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2060.98515625,
+            "median": 2082.53515625,
+            "p95": 2114.7296875,
+            "max": 2119.171875
+          },
+          "camera": {
+            "frames": 3537,
+            "wall_hz": 29.474855262741592,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.53358,
+              "median": 30.1252,
+              "p95": 30.85032,
+              "max": 31.1964
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 29.469613628029474,
+            "age_sim_s": {
+              "count": 3537,
+              "p10": 0.003999999999990678,
+              "median": 0.008000000000009777,
+              "p95": 0.016000000000005343,
+              "max": 0.020000000000010232
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        },
+        {
+          "schema": 1,
+          "scenario": {
+            "camera": {
+              "expected_frame": "camera_optical_frame",
+              "extrinsics": {
+                "rotation_xyzw": [
+                  -0.70710678037,
+                  0.70710678037,
+                  -3.405673e-05,
+                  3.405673e-05
+                ],
+                "translation": [
+                  0.0,
+                  0.0,
+                  -0.14
+                ]
+              },
+              "gazebo_rgb_sensor": "imager",
+              "image_topic": "/camera/image_raw",
+              "info_topic": "/camera/camera_info",
+              "kind": "mono"
+            },
+            "graphics": {
+              "camera_resolution": "360p",
+              "gui_size": [
+                1280,
+                720
+              ],
+              "profile": "fast",
+              "rviz": true,
+              "shadows": false
+            },
+            "launch": {
+              "file": "demo.launch.py",
+              "package": "reference_missions"
+            },
+            "marker": {
+              "dictionary": "DICT_4X4_50",
+              "id": 7,
+              "offset_enu_m": [
+                0,
+                0,
+                0.001
+              ],
+              "size_m": 0.5,
+              "yaw_rad": 0.0
+            },
+            "max_rtf": 1.0,
+            "mission": {
+              "name": "hover",
+              "package": "reference_missions",
+              "parameters": {
+                "hold_s": 200.0,
+                "mission_timeout_s": 600.0,
+                "route_waypoint_enu_m": [
+                  0.0,
+                  2.0,
+                  2.0
+                ],
+                "takeoff_m": 2.0,
+                "timeout_s": 260.0,
+                "tolerance_m": 0.35,
+                "waypoint_enu_m": [
+                  2.0,
+                  0.0,
+                  2.0
+                ]
+              },
+              "plugins": [],
+              "tree": "Hover"
+            },
+            "name": "benchmark",
+            "perception": {
+              "kind": "none"
+            },
+            "schema": 2,
+            "spawn_pose_enu": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "vehicle": "gz_x500_mono_cam_down",
+            "world": "benchmark_yard"
+          },
+          "warmup_s": 30.0,
+          "elapsed_wall_s": 120.00022557500051,
+          "elapsed_sim_s": 120.0,
+          "clock_rtf": 0.9999981202118626,
+          "rtf": {
+            "count": 1175,
+            "p10": 0.9991691908193312,
+            "median": 0.999970000899973,
+            "p95": 1.0007957577298228,
+            "max": 1.1580886557399073
+          },
+          "cpu_percent": {
+            "count": 119,
+            "p10": 322.227938307994,
+            "median": 358.7183010381044,
+            "p95": 397.039206383619,
+            "max": 427.0427820041018
+          },
+          "memory_mib": {
+            "count": 119,
+            "p10": 2379.621875,
+            "median": 2458.21875,
+            "p95": 2487.39453125,
+            "max": 2494.5
+          },
+          "camera": {
+            "frames": 3576,
+            "wall_hz": 29.799943982313508,
+            "gazebo_wall_hz": {
+              "count": 303,
+              "p10": 29.86176,
+              "median": 30.4996,
+              "p95": 31.29991,
+              "max": 31.5292
+            },
+            "gazebo_topic": "/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/imager/image",
+            "simulation_hz": 29.802594284571004,
+            "age_sim_s": {
+              "count": 3576,
+              "p10": 0.003999999999990678,
+              "median": 0.012000000000000455,
+              "p95": 0.016000000000005343,
+              "max": 0.020000000000010232
+            },
+            "dimensions": [
+              [
+                640,
+                360
+              ]
+            ]
+          },
+          "source": {
+            "commit": "a739434e5c9dc152ad80ec62ade9766da8360063",
+            "dirty": true
+          },
+          "launch": {
+            "image": "reference-starter:local",
+            "overlays": [
+              "compose.gui.yaml",
+              "compose.dev.yaml",
+              "compose.dri.yaml"
+            ]
+          },
+          "safe_landing": true
+        }
+      ]
+    }
+  ]
+}

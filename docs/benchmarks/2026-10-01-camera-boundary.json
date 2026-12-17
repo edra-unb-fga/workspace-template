@@ -1,0 +1,83 @@
+{
+  "source": "ec0b4a2183d23e9a54033e5055d0fed8478c2b67",
+  "image_id": "sha256:c29a2cffe4dbd8487fbbb09a614dfb88774c0428d4caf14fb1ca7445475be844",
+  "settings": {
+    "scenario": "benchmark",
+    "world": "marker",
+    "graphics": "automatic Intel DRI",
+    "gazebo_gui": true,
+    "rviz": true,
+    "max_rtf": 1,
+    "protocol": "one fresh run per resolution, raw then decoded subscribers sequentially; raw warmup 20s, decoded warmup 10s, each sample 60 wall seconds",
+    "source_camera_hz": "approximately 30, Gazebo wall-time publication probe",
+    "mission": "ground-relative hover, explicit cancellation and confirmed landing"
+  },
+  "traces": {
+    "stock-raw": {
+      "mode": "serialized_cdr",
+      "warmup_s": 20.0,
+      "elapsed_wall_s": 60.00330297500477,
+      "elapsed_sim_s": 59.976,
+      "frames": 919,
+      "wall_hz": 15.315823536961332,
+      "payload_mib_per_s": 53.845685351042526,
+      "payload_scope": "serialized CDR bytes",
+      "process_cpu_percent": 29.18743157738411,
+      "dimensions": [],
+      "advancing_image_stamps": null,
+      "scope": "subscriber reception diagnostic; raw mode does not validate image content or calibration"
+    },
+    "360p-decoded": {
+      "mode": "decoded_image",
+      "warmup_s": 10.0,
+      "elapsed_wall_s": 60.00397837100172,
+      "elapsed_sim_s": 59.999999999999986,
+      "frames": 1797,
+      "wall_hz": 29.94801426147505,
+      "payload_mib_per_s": 19.741122682124665,
+      "payload_scope": "Image.data bytes",
+      "process_cpu_percent": 25.633205359985244,
+      "dimensions": [
+        [
+          640,
+          360
+        ]
+      ],
+      "advancing_image_stamps": true,
+      "scope": "subscriber reception diagnostic; raw mode does not validate image content or calibration"
+    },
+    "stock-decoded": {
+      "mode": "decoded_image",
+      "warmup_s": 10.0,
+      "elapsed_wall_s": 60.00175989099807,
+      "elapsed_sim_s": 59.97600000000003,
+      "frames": 949,
+      "wall_hz": 15.816202753452508,
+      "payload_mib_per_s": 55.60383780510647,
+      "payload_scope": "Image.data bytes",
+      "process_cpu_percent": 33.2892435759983,
+      "dimensions": [
+        [
+          1280,
+          960
+        ]
+      ],
+      "advancing_image_stamps": true,
+      "scope": "subscriber reception diagnostic; raw mode does not validate image content or calibration"
+    },
+    "360p-raw": {
+      "mode": "serialized_cdr",
+      "warmup_s": 20.0,
+      "elapsed_wall_s": 60.00045256400335,
+      "elapsed_sim_s": 60.00000000000001,
+      "frames": 1788,
+      "wall_hz": 29.799775228240396,
+      "payload_mib_per_s": 19.645339033580093,
+      "payload_scope": "serialized CDR bytes",
+      "process_cpu_percent": 24.63123087985909,
+      "dimensions": [],
+      "advancing_image_stamps": null,
+      "scope": "subscriber reception diagnostic; raw mode does not validate image content or calibration"
+    }
+  }
+}

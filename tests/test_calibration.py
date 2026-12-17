@@ -1,0 +1,23 @@
+from types import SimpleNamespace
+from camera_tools.probe import calibration_error, unmatched_frames
+
+
+def test_camera_info_must_match_dimensions_and_image_time():
+    assert unmatched_frames([(1.,640,480)], [(1.01,640,480)]) == 0
+    assert unmatched_frames([(1.,640,480)], [(1.1,640,480)]) == 1
+    assert unmatched_frames([(1.,640,480)], [(1.,1280,720)]) == 1
+
+
+def test_calibration_rejects_nonfinite_focal_length_and_distortion():
+    info = SimpleNamespace(width=640,height=480,k=[400.,0.,320.,0.,400.,240.,0.,0.,1.],d=[0.]*5)
+    assert calibration_error(info) is None
+    info.d[0] = float('nan')
+    assert calibration_error(info)
+    info.d[0] = 0.; info.k[4] = -1.
+    assert calibration_error(info)
+    info.k[4] = 400.; info.k[6] = 1.
+    assert calibration_error(info)
+    info.k[6] = 0.; info.k[8] = 2.
+    assert calibration_error(info)
+    info.k = [400., 0., 320.]
+    assert calibration_error(info)
