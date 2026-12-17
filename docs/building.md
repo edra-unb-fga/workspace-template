@@ -8,10 +8,17 @@ tools/demo build
 # Without Compose: docker build -f docker/Dockerfile -t reference-starter:local .
 ```
 
-The first build is large. Docker's [layer cache](https://docs.docker.com/build/cache/) preserves
-the costly pinned PX4, Agent, messages, OpenCV and BT layers before the application copy.
-Source edits rebuild the final copy/colcon layer. Documentation and Compose files are
-excluded from the image context, so editing those alone does not rebuild colcon.
+The first build is large. Native source builds (PX4 SITL, Micro XRCE-DDS Agent, and OpenCV 5)
+cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without
+OOM-thrashing high-core laptops. Docker's [layer cache](https://docs.docker.com/build/cache/)
+preserves the costly pinned PX4, Agent, `px4_msgs`, OpenCV, and BT layers before the application
+layers. Application builds are split into separate `pip`/BT-check, C++ (`flight_interfaces`,
+`mission_executor`, `downstream_example`), Python/resource/sim/bringup, and final repository
+context layers, so Python, tool, or scenario edits reuse the cached `px4_msgs`, `pip`, and C++
+layers. Documentation and Compose files are excluded from the image context, so editing those
+alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires
+adding its `COPY` and `--packages-select` entries to `docker/Dockerfile` (and
+`docker/Dockerfile.arm64` when companion-eligible), which `tests/test_ci_docker.py` verifies.
 For faster source iteration use the mounted workspace below. The test host lacks Buildx;
 Compose warns and successfully uses the classic builder. Other hosts can use BuildKit's
 `--progress plain`. See [Compose build options](https://docs.docker.com/reference/cli/docker/compose/build/).

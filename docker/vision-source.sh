@@ -8,7 +8,9 @@ cmake -S /opt/reference/vendor/opencv -B /tmp/opencv5-build \
   -DBUILD_LIST=core,imgproc,imgcodecs -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF \
   -DBUILD_EXAMPLES=OFF -DBUILD_opencv_python3=OFF -DBUILD_opencv_apps=OFF \
   -DWITH_IPP=OFF -DWITH_OPENCL=OFF -DWITH_FFMPEG=OFF -DWITH_V4L=OFF
-cmake --build /tmp/opencv5-build -j2
+jobs=$(nproc)
+if ((jobs > 4)); then jobs=4; fi
+cmake --build /tmp/opencv5-build -j"$jobs"
 cmake --install /tmp/opencv5-build
 printf '%s\n' /opt/opencv5/lib > /etc/ld.so.conf.d/reference-opencv5.conf
 ldconfig
