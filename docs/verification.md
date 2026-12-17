@@ -1,6 +1,6 @@
 # Verification and evidence
 
-Latest local status (2026-12-17, Issue #48 stack migration): clean image `reference-starter:local` (`sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c`, Ubuntu 26.04 / ROS 2 Lyrical / Gazebo Jetty `1.0.0-2~resolute` (`libgz-sim10-dev=10.7.0-1~resolute`) / PX4 `v1.18.0` / `px4_msgs` `release/1.18` / isolated Micro-XRCE-DDS-Agent `2.4.x` / distro OpenCV `4.10.0` / `ros-lyrical-cv-bridge=4.1.0-3resolute.20261126.013516` / `ros-lyrical-behaviortree-cpp=4.11.1-1resolute.20261126.021605`) passed **12/12 C++ executor gtests**, **99/99 pytest tests**, the full four-vehicle headless matrix (`x500`, `x500_down`, `x500_front`, `x500_depth`), `measure` (`RTF=0.9997`, `cpu=197.27%`, `mem=1.002GiB`), `downstream_example`, `mission_route`, `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p` (`269` aligned poses, `pos p95=0.0443 m`, `ori p95=9.22 deg`, `unmatched=0`, `errors=[]`), PX4 Offboard-loss `failsafe` (`nav_state=18; landed=True, armed=False, adapter_released=True`), and a transient `--rm` `cp314` wheel smoke test for `ai-edge-litert==2.5.0` and `ncnn==1.0.20261020`. Documentation updates (`README.md`, `docs/`) are excluded from the Docker context via `.dockerignore`, preserving `sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c`. Hosted CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
+Latest local status (2026-12-17, Issue #48 post-audit rebuild): clean image `reference-starter:local` (`sha256:221c5cfd7d9a5de4a6ab3651ae068d8bcadb6534c7036564476421010b45be9b`, Ubuntu 26.04 / ROS 2 Lyrical / Gazebo Jetty `1.0.0-2~resolute` / PX4 `v1.18.0` / `px4_msgs` `v1.18.0` `df266a08` / isolated Micro-XRCE-DDS-Agent `2.4.x` with full-SHA superbuild pins / distro OpenCV `4.10.0` / `ros-lyrical-cv-bridge` / `ros-lyrical-behaviortree-cpp=4.11.1`) passed **12/12 C++ executor gtests**, **99/99 pytest tests** (zero `rcl` timer callback teardown errors), `x500_down` (`verify`: `status=4`, `image=492 info=886 fps=16.7 errors=[]`, `measure`: `RTF=1.0007`, `cpu=310.04%`, `mem=978.1MiB`), and PX4 Offboard-loss `failsafe` (`nav_state=18; landed=True, armed=False, adapter_released=True`). Preceding migration build `sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c` (identical Gazebo/RViz rendering and mission packages) additionally passed the full four-vehicle matrix (`x500`, `x500_down`, `x500_front`, `x500_depth`), `downstream_example`, `mission_route`, `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p` (`269` aligned poses), live X11/DRI GUI verification (`Gazebo Jetty 10.7.0`, Intel `Mesa 26.2.4` DRI, `RViz2 15.3.1` at `31 fps`), and the transient `--rm` `cp314` `ai-edge-litert==2.5.0` `Interpreter.invoke()` + `ncnn==1.0.20261020` `Net.extract()` real inference smoke test. Documentation updates (`README.md`, `docs/`) are excluded from the Docker context via `.dockerignore`, preserving `sha256:221c5cfd7d9a5de4a6ab3651ae068d8bcadb6534c7036564476421010b45be9b`. Hosted CI provenance is recorded below; hosted checks do not qualify GPU GUI or hardware operation.
 
 PR checks build the desktop image, run scenario/bridge/frame/lifecycle unit and C++ executor tests, run default headless flight/camera plus mission/ArUco checks, and build the ROS companion image on a native ARM64 runner. The manual matrix (`workflow_dispatch`, single-build sequential job) repeats the flight on all four vehicles and runs the Offboard-loss test. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
 
@@ -10,17 +10,24 @@ Record elapsed mission time, `docker stats --no-stream`, camera frame counts/rat
 
 ## Ubuntu 26.04 / ROS 2 Lyrical / Gazebo Jetty / PX4 v1.18 migration qualification (2026-12-17)
 
-Clean local image `reference-starter:local` (`sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c`) verified on branch `feat/stack-migration-lyrical-px4-1.18`:
+Post-audit clean local image `reference-starter:local` (`sha256:221c5cfd7d9a5de4a6ab3651ae068d8bcadb6534c7036564476421010b45be9b`, built with PX4 SITL layer cached, pinning Micro-XRCE-DDS-Agent superbuild dependencies and `px4_msgs` `v1.18.0` `df266a085bee25557883dd387efcaee2d837f39c` and explicitly destroying `ActionServer` handles in `FlightAdapter.destroy_node()`) plus preceding migration image `sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c` verified on branch `feat/stack-migration-lyrical-px4-1.18`:
 
 - **Verified component versions & isolation:**
   - Base: `ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f` (Python `3.14.4`, GCC `15.2.0`), `ros-lyrical-fastdds=3.6.2-1resolute.20260728.174239`, `ros-lyrical-behaviortree-cpp=4.11.1-1resolute.20261126.021605`, `ros-lyrical-cv-bridge=4.1.0-3resolute.20261126.013516`, `ros-lyrical-ros-gz-bridge=3.0.12-1resolute.20261126.014257`, `ros-lyrical-rviz2=15.3.1-1resolute.20261130.185223`, `ros-lyrical-vision-msgs=4.3.0-1resolute.20261125.005816`, `python3-opencv=4.10.0+dfsg-7ubuntu5`, `python3-numpy=1:2.3.5+ds-3ubuntu1` (desktop runtime `numpy 2.5.5` from PX4 requirements), `gz-jetty=1.0.0-2~resolute`, `libgz-sim10-dev=10.7.0-1~resolute`.
-  - FastDDS isolation verified via `ldd`: `MicroXRCEAgent` links solely against `/opt/microxrce-install/lib` (`libmicroxrcedds_agent.so.2.4`, `libfastrtps.so.2.14.8`, `libfastcdr.so.2.2.9`); `/usr/local/lib` contains no FastDDS/FastCDR libraries; ROS 2 Lyrical nodes (`mission_runner`, `rclpy`) use `/opt/ros/lyrical/lib` FastDDS 3.6.2 exclusively.
-- **Unit & lifecycle suites (inside clean container):**
-  - `test_mission_executor`: **12/12 passed** (`2100 ms`).
-  - `python3 -m pytest -q /opt/reference/tests`: **99 passed** (`6.94s`, zero failures/skips), including `test_vision_abi.py` (OpenCV `4.10.0`, NumPy `2.*`, `cv2.aruco`, `CvBridge` color/PNG/depth), `test_adapter_ros.py` (`VehicleStatus.MESSAGE_VERSION == 4`, `/fmu/out/vehicle_status_v4`), `test_bridge.py` (`camera` sensor), `test_gz_env.py` (Lyrical paths), and `test_ci_docker.py`.
-- **Transient throwaway `cp314` wheel smoke test (not baked into baseline image):**
-  - `ai-edge-litert==2.5.0` (`cp314` manylinux wheel) and `ncnn==1.0.20261020` (`cp314` manylinux wheel) installed cleanly alongside `numpy 2.5.5` (no downgrade/conflict), `cv2 4.10.0` (`aruco: True`), and `ros-lyrical-cv-bridge`; verified `ai_edge_litert.interpreter.Interpreter`, `ncnn.Net()`, `ncnn.Mat.from_pixels(...)`, and `CvBridge` color + depth round trips (`CP314_LITERT_NCNN_OPENCV_CVBRIDGE_OK`).
-- **Headless simulation & verification matrix:**
+  - FastDDS isolation verified via `ldd`: `MicroXRCEAgent` links solely against `/opt/microxrce-install/lib` (`libmicroxrcedds_agent.so.2.4`, `libfastrtps.so.2.14.8`, `libfastcdr.so.2.2.9`); `/usr/local/lib` contains no FastDDS/FastCDR libraries; ROS 2 Lyrical nodes (`mission_runner`, `rclpy`) use `/opt/ros/lyrical/lib` FastDDS 3.x exclusively.
+- **Unit & lifecycle suites (on latest `sha256:221c5cfd7d9a…`):**
+  - `test_mission_executor`: **12/12 passed** (`2121 ms`).
+  - `python3 -m pytest -q /opt/reference/tests`: **99 passed** (`6.96s`, zero failures/skips and **zero** `Failed to remove timer jump callback` stderr errors), including `test_vision_abi.py` (OpenCV `4.10.0`, NumPy `2.*`, `cv2.aruco` generate + `CvBridge` roundtrip + `ArucoDetector.detectMarkers`, float depth), `test_adapter_ros.py` (`VehicleStatus.MESSAGE_VERSION == 4`, `/fmu/out/vehicle_status_v4`), `test_bridge.py`, `test_gz_env.py`, and `test_ci_docker.py`.
+- **Transient throwaway `cp314` model-invocation smoke test (`amd64`, not baked into baseline image):**
+  - `ai-edge-litert==2.5.0` (`cp314` manylinux wheel) and `ncnn==1.0.20261020` (`cp314` manylinux wheel) ran alongside `numpy 2.5.5`, `cv2 4.10.0`, and `ros-lyrical-cv-bridge` without conflict:
+  - LiteRT built a valid TFLite v3 `RELU` FlatBuffer, ran `ai_edge_litert.interpreter.Interpreter.invoke()` on `[[-2.0, 0.0, 1.5, 3.0]]` → `[[0.0, 0.0, 1.5, 3.0]]`.
+  - NCNN loaded `ReLU` graphs via `ncnn.Net()`, ran `Extractor.extract()` on cloned 1D `[-2.0, 0.0, 1.5, 3.0]` → `[0.0, 0.0, 1.5, 3.0]` and `ncnn.Mat.from_pixels` `(16, 16, 3)` RGB → `(3, 16, 16)` (owned NCNN buffers via `.clone()` or `from_pixels`; bare uncloned 1D NumPy views segfault in NCNN `extract()`).
+- **Latest headless verify & failsafe (`sha256:221c5cfd7d9a…`):**
+  - `x500_down` (`verify` + `measure`): `mission status=4: landed and disarmed confirmed`, `image=492 info=886 depth=0 depth_info=0 fps=16.7 errors=[]`, `cpu=310.04% mem=978.1MiB`, `real_time_factor=1.0007`.
+  - `x500` (`failsafe`): `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True`.
+- **Live X11/DRI GUI audit (`sha256:45054f8c10b9…`, `tools/demo gui`):**
+  - Hardware DRI verified inside container (`glx`/Ogre2 `GL_VERSION=4.6 Mesa 26.2.4`, `Mesa Intel(R) Graphics (RPL-S)`, `RViz2 15.3.1` at `31 fps`, zero crashes): both `x500_down` (`image=99 info=289 fps=10.8 errors=[]`, `status=4`) and `aruco_inspection --camera-resolution 360p` (`image=239 info=388 fps=18.7 errors=[]`, `/diagnostics` `observed`, `/perception/aruco/markers` green 3D overlay visible over ID `7`, `status=4`) verified visually.
+- **Full preceding headless four-vehicle & ArUco matrix (`sha256:45054f8c10b9…`):**
 
 | Check / Scenario | Camera / Evaluation / Stats | Flight & Completion |
 |---|---|---|
@@ -34,7 +41,7 @@ Clean local image `reference-starter:local` (`sha256:45054f8c10b923f9881d511b76f
 | `aruco_inspection --camera-resolution 360p` (`evaluate-aruco --seconds 60` + `mission`) | `269` aligned poses, `pos p95=0.0443 m`, `ori p95=9.22 deg`, `received_frames=978`, `empty_frames=709`, `detection_coverage=0.2751`, `unmatched_observations=0`, `errors=[]` | `status=4: landed and disarmed confirmed` |
 | `x500` (`failsafe`) | N/A | `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True` |
 
-- **Remaining unverified paths:** native `linux/arm64` build of `docker/Dockerfile.arm64` (to be exercised by the `arm64` GitHub Actions runner on PR), live X11/DRI GUI inspection (`tools/demo gui`), AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, and 2-class landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- **Remaining unverified paths:** native `linux/arm64` build & LiteRT/NCNN runtime qualification on `ubuntu-24.04-arm` (to be exercised in PR CI via temporary ARM64 smoke check), AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, and 2-class landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Pre-merge audit hardening qualification (2026-12-16)
 
@@ -63,13 +70,13 @@ Latest clean local image `reference-starter:local` (`sha256:e5cee197d6ad60fb82db
 The immediately preceding stabilization image (`sha256:08a6a820a25608f4d1c74785040c2d8ccf74dea9a642d285b70a7654fea9ec5c`, committed at `b0df5e2`) also verified `mission_route` (`status=4`), `mission_hover` (`status=4`), `x500_down --mission hover` (`status=4`), `downstream_example` (`status=4`, log `Downstream example execution ... (downstream-scenario)`), `x500_down --dev` (`dev-build` + `62 passed` + `verify`), and the `--software` `apt-drift-probe` (`libgz-sim8`/`gz-sim8-cli` `8.16.0-1~noble`, `libgz-transport13`/`gz-transport13-cli` `13.7.1-1~noble`, `ros-jazzy-ros-gz-bridge=1.0.25-1noble.20261105.093704`, Mesa `25.2.8-0ubuntu0.24.04.5`).
 - **Remaining unverified paths:** refreshed GitHub Actions desktop + native ARM64 runs on the final hardening commit, AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, GPU inference, and 2-class landing-pad detection (deferred from this PR to [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
-## Current clean-image qualification (2026-10-01)
+## Historical Jazzy clean-image qualification (2026-10-01)
 
 Source `22cd03c` built desktop image
 `sha256:7faf786fb222149216982e269d886556847d4e0a609cd51a36352feee17fb60c`.
 It passed 45 tests and the default unmounted headless flight/camera gate:
 579 RGB frames / 894 CameraInfo messages, no probe errors, mission success and
-fresh landed/disarmed confirmation. The active Python vision stack is OpenCV 5
+fresh landed/disarmed confirmation. That historical Jazzy vision stack used OpenCV 5
 and NumPy 2; color, PNG and float-depth ABI round trips are included in the suite.
 
 The four-vehicle matrix used `9f6b32a`, image

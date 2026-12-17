@@ -28,21 +28,14 @@ PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_DESCEND,
     VehicleStatus.NAVIGATION_STATE_TERMINATION,
 )
-VEHICLE_STATUS_TOPIC = (
-    f'/fmu/out/vehicle_status_v{VehicleStatus.MESSAGE_VERSION}'
-    if getattr(VehicleStatus, 'MESSAGE_VERSION', 0)
-    else '/fmu/out/vehicle_status'
-)
-VEHICLE_LOCAL_POSITION_TOPIC = (
-    f'/fmu/out/vehicle_local_position_v{VehicleLocalPosition.MESSAGE_VERSION}'
-    if getattr(VehicleLocalPosition, 'MESSAGE_VERSION', 0)
-    else '/fmu/out/vehicle_local_position'
-)
-VEHICLE_LAND_DETECTED_TOPIC = (
-    f'/fmu/out/vehicle_land_detected_v{VehicleLandDetected.MESSAGE_VERSION}'
-    if getattr(VehicleLandDetected, 'MESSAGE_VERSION', 0)
-    else '/fmu/out/vehicle_land_detected'
-)
+def versioned_px4_topic(base_topic, msg_cls):
+    version = getattr(msg_cls, 'MESSAGE_VERSION', 0)
+    return f'{base_topic}_v{version}' if version else base_topic
+
+
+VEHICLE_STATUS_TOPIC = versioned_px4_topic('/fmu/out/vehicle_status', VehicleStatus)
+VEHICLE_LOCAL_POSITION_TOPIC = versioned_px4_topic('/fmu/out/vehicle_local_position', VehicleLocalPosition)
+VEHICLE_LAND_DETECTED_TOPIC = versioned_px4_topic('/fmu/out/vehicle_land_detected', VehicleLandDetected)
 
 
 class FlightAdapter(Node):
@@ -89,6 +82,11 @@ class FlightAdapter(Node):
         self.create_timer(0.1, self.control_tick, clock=self.wall_clock, callback_group=self.group)
         self.create_timer(0.1, self.wake_actions, clock=self.wall_clock, callback_group=self.group)
         self.create_timer(0.2, self.publish_state, clock=self.wall_clock, callback_group=self.group)
+
+    def destroy_node(self):
+        for server in (self.takeoff_server, self.goto_server, self.land_server):
+            server.destroy()
+        return super().destroy_node()
 
     def wake_actions(self):
         with self.lock:

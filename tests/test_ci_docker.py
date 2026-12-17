@@ -45,8 +45,17 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
 
     idx_px4_clone = _find_index(
         instructions,
-        lambda s: s.startswith('RUN ') and 'px4_msgs.git' in s,
-        'clone px4_msgs',
+        lambda s: s.startswith('RUN ')
+        and 'px4_msgs.git' in s
+        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
+        'clone px4_msgs at pinned v1.18.0 SHA',
+    )
+    idx_px4_clone = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'px4_msgs.git' in s
+        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
+        'clone px4_msgs at pinned v1.18.0 SHA',
     )
     idx_px4_build = _find_index(
         instructions,
@@ -134,6 +143,13 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
     assert not (ROOT / 'docker' / 'patches' / 'cv-bridge-opencv5.patch').exists()
     instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
 
+    idx_px4_clone = _find_index(
+        instructions,
+        lambda s: s.startswith('RUN ')
+        and 'px4_msgs.git' in s
+        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
+        'clone px4_msgs at pinned v1.18.0 SHA',
+    )
     idx_px4_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
@@ -217,7 +233,7 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         'chmod entrypoints after COPY .',
     )
 
-    assert idx_px4_build < idx_req_copy < idx_req_run < min(idx_cpp_copy)
+    assert idx_px4_clone < idx_px4_build < idx_req_copy < idx_req_run < min(idx_cpp_copy)
     assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
     assert max(idx_py_copy) < idx_py_build < idx_copy_all < idx_chmod
 
@@ -274,6 +290,9 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     assert '-DUAGENT_SUPERBUILD=ON' in agent_instr
     assert '-DCMAKE_INSTALL_PREFIX=/opt/microxrce-install' in agent_instr
     assert '/usr/local/bin/MicroXRCEAgent' in agent_instr
+    assert '04073a5edf29fc27715281a2e603ed8d941e0134' in agent_instr
+    assert '31319a188b5f7c3b08813bfc7fd75ad8b5f842ea' in agent_instr
+    assert '0f0775770fd1c506fa9c5ad566bd6ba59659db66' in agent_instr
 
     _assert_bounded_jobs_snippet(px4_instr, 'PX4 SITL RUN instruction')
     _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')

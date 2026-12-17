@@ -4,12 +4,13 @@
 | --- | --- | --- |
 | ROS base | Lyrical / Ubuntu 26.04, multiarchitecture OCI index | `ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f` |
 | PX4 SITL and its Gazebo asset submodule | v1.18.0 | `935addf1d6bec6e955b155494a52e7eb4b750eb3` |
-| `px4_msgs` | release/1.18 | `b04f358bc492c8ae27bc2036a698374f8ce74f22` |
+| `px4_msgs` | v1.18.0 | `df266a085bee25557883dd387efcaee2d837f39c` |
 | Micro XRCE-DDS Agent | 2.4.x (`v2.4.3` + MTU/CVE backports) | `a8653414cd039df90b6f4916be91f7443e6ab894` |
+| Micro XRCE-DDS Agent superbuild dependencies | Fast-CDR `2.2.x` / Fast-DDS `2.14.x` / foonathan `v0.7-3` | `04073a5edf29fc27715281a2e603ed8d941e0134`, `31319a188b5f7c3b08813bfc7fd75ad8b5f842ea`, `0f0775770fd1c506fa9c5ad566bd6ba59659db66` |
 | BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
 | Project Python tools | PyYAML, pytest, setuptools | Exact versions in `docker/requirements.txt` |
 
-The Dockerfile verifies the PX4, Micro XRCE-DDS Agent, and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
+The Dockerfile verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
 exceptions, exposes `stopAndJoin()` to cancel/join `TreeExecutionServer`'s worker thread
@@ -38,7 +39,7 @@ PX4 v1.18.0 SITL (`default.px4board`) enables `CONFIG_MODULES_UXRCE_DDS_CLIENT=y
 without `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3`, so its XRCE client still speaks the 2.x
 protocol and requires Micro XRCE-DDS Agent `2.4.x` (Agent `3.x` is incompatible with
 `< v3.0.0` clients). Because ROS 2 Lyrical ships FastDDS `3.6.2` (`ros-lyrical-fastdds`),
-Agent `2.4.x` is built with `-DUAGENT_SUPERBUILD=ON` (bundled FastDDS 2.14 / FastCDR 2.2)
+Agent `2.4.x` is built with `-DUAGENT_SUPERBUILD=ON` (bundled FastDDS 2.14 / FastCDR 2.2 / foonathan memory, pinned to full SHAs in `docker/Dockerfile`)
 into an isolated prefix `/opt/microxrce-install`, with `/usr/local/bin/MicroXRCEAgent`
 setting `LD_LIBRARY_PATH=/opt/microxrce-install/lib` solely for the Agent process.
 ROS 2 Lyrical nodes (`rclcpp`, `rclpy`, `mission_executor`) continue to link exclusively
@@ -47,7 +48,7 @@ against `/opt/ros/lyrical/lib` FastDDS 3.x without library shadowing.
 PX4's `Tools/setup/ubuntu.sh` still defaults to Gazebo Harmonic, so `docker/Dockerfile`
 runs it with `--no-nuttx --no-sim-tools` and explicitly installs OSRF `gz-jetty`
 (`libgz-sim10-dev`) from the OSRF `resolute main` repository before building `px4_sitl_default`.
-`px4_msgs` `release/1.18` matches PX4 v1.18.0 firmware definitions, including the
+`px4_msgs` `v1.18.0` matches PX4 v1.18.0 firmware definitions, including the
 `VehicleStatus` version bump from `_v1` to `_v4` (`/fmu/out/vehicle_status_v4`) and
 PX4's `mono_cam` sensor rename from `imager` to `camera`.
 
@@ -60,9 +61,9 @@ and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). The legacy Jazzy OpenC
 and `cv_bridge` source rebuild scripts and patches have been removed.
 
 Color (`rgb8`/`bgr8`), compressed PNG, floating-point depth (`32FC1`), and `cv2.aruco`
-(`DICT_4X4_50`) round trips are enforced by `tests/test_vision_abi.py`. On the desktop
+(`DICT_4X4_50` marker generate, `CvBridge` round trip, and `ArucoDetector.detectMarkers`) are enforced by `tests/test_vision_abi.py`. On the desktop
 image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility for
-`ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` alongside distro OpenCV 4.10 and
+`ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` (both package imports and actual tensor inference) alongside distro OpenCV 4.10 and
 `ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for
 follow-up landing-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 

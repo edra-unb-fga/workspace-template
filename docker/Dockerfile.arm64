@@ -3,8 +3,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
-    cd /opt/reference/src/px4_msgs && git checkout b04f358bc492c8ae27bc2036a698374f8ce74f22 && \
-    test "$(git rev-parse HEAD)" = b04f358bc492c8ae27bc2036a698374f8ce74f22
+    cd /opt/reference/src/px4_msgs && git checkout df266a085bee25557883dd387efcaee2d837f39c && \
+    test "$(git rev-parse HEAD)" = df266a085bee25557883dd387efcaee2d837f39c
 RUN source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/

@@ -24,6 +24,14 @@ RUN cd /opt/px4 && PIP_IGNORE_INSTALLED=1 bash Tools/setup/ubuntu.sh --no-nuttx 
 RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrce && \
     cd /opt/microxrce && git checkout a8653414cd039df90b6f4916be91f7443e6ab894 && \
     test "$(git rev-parse HEAD)" = a8653414cd039df90b6f4916be91f7443e6ab894 && \
+    sed -i \
+      -e 's/set(_fastcdr_tag 2\.2\.x)/set(_fastcdr_tag 04073a5edf29fc27715281a2e603ed8d941e0134)/' \
+      -e 's/set(_fastdds_tag 2\.14\.x)/set(_fastdds_tag 31319a188b5f7c3b08813bfc7fd75ad8b5f842ea)/' \
+      -e 's/set(_foonathan_memory_tag v0\.7-3)/set(_foonathan_memory_tag 0f0775770fd1c506fa9c5ad566bd6ba59659db66)/' \
+      CMakeLists.txt && \
+    grep -q 'set(_fastcdr_tag 04073a5edf29fc27715281a2e603ed8d941e0134)' CMakeLists.txt && \
+    grep -q 'set(_fastdds_tag 31319a188b5f7c3b08813bfc7fd75ad8b5f842ea)' CMakeLists.txt && \
+    grep -q 'set(_foonathan_memory_tag 0f0775770fd1c506fa9c5ad566bd6ba59659db66)' CMakeLists.txt && \
     jobs=$(nproc) && if ((jobs > 4)); then jobs=4; fi && \
     export CMAKE_BUILD_PARALLEL_LEVEL="$jobs" && \
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -35,8 +43,8 @@ RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrc
     chmod +x /usr/local/bin/MicroXRCEAgent && \
     rm -rf /opt/microxrce/build
 RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
-    cd /opt/reference/src/px4_msgs && git checkout b04f358bc492c8ae27bc2036a698374f8ce74f22 && \
-    test "$(git rev-parse HEAD)" = b04f358bc492c8ae27bc2036a698374f8ce74f22
+    cd /opt/reference/src/px4_msgs && git checkout df266a085bee25557883dd387efcaee2d837f39c && \
+    test "$(git rev-parse HEAD)" = df266a085bee25557883dd387efcaee2d837f39c
 RUN source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
