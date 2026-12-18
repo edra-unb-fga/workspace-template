@@ -9,6 +9,7 @@ log
 *.pyc
 README.md
 AGENTS.md
-docs/
+docs/*
+!docs/dependencies.md
 .vscode/
 compose*.yaml

@@ -88,6 +88,7 @@ def test_camera_mount_basis_directions_and_body_pose_transforms(vehicle, expecte
     assert angle_err < 1e-3
 
 
+@pytest.mark.sim
 def test_asset_dictionary_id_and_coded_size():
     asset=Path(__file__).resolve().parents[1]/'src/reference_sim/gz/models/reference_marker/materials/textures/marker.png'
     image=cv2.imread(str(asset),cv2.IMREAD_GRAYSCALE)

@@ -34,10 +34,18 @@ Warmup plus measurement is bounded to 180 seconds by the current extended-hover 
 
 The report contains requested settings, local image ID, host CPU/kernel and PCI driver
 metadata where available, RTF p10/median, total ROS-clock advancement per wall second,
-cgroup CPU percentages (100% is one logical CPU), peak cgroup memory including file cache,
-actual Gazebo publication-rate windows, ROS subscriber wall/simulation rates, frame age
-in simulation seconds and image dimensions. GPU utilization/VRAM counters are currently
-explicitly unavailable. The collector itself adds subscribers and consumes CPU; keep it
+and actual Gazebo and ROS camera rates. Schema 2 adds startup and cancellation times,
+PX4 command acknowledgments, and fresh camera Hz. Fresh frames have a newer timestamp
+than every earlier frame in the window, a complete payload and estimated wall latency
+of at most 250 ms. The estimate uses local receipt times of adjacent simulation clock
+updates. Frames without a clock estimate do not count as fresh.
+
+The host samples Docker during the measurement window and sums CPU and memory across
+owned services at each tick before computing percentiles and peaks. CPU at 100% means
+one logical core. Docker API memory includes file cache. The Docker CLI fallback
+reports cache-adjusted memory and its use is counted in `resource_accounting`.
+The original in-container cgroup readings remain in `sample_container_resources`.
+GPU utilization and VRAM counters are unavailable. The collector itself adds subscribers and consumes CPU; keep it
 identical across comparisons. Per-trial variations matter: do not hide a poor p10 behind
 a good median or infer GPU headroom from low CPU usage alone.
 
@@ -201,3 +209,16 @@ timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
 ```
 
 In a host terminal, run `docker stats --no-stream` for the container identified by `docker compose ps -q reference`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
+
+## Monolith Schema-2 Headless Baseline (PR 24a)
+
+Measured on the same i7-13700T / Intel UHD 770 host (`/dev/dri/renderD128` via `compose.dri.yaml`) using clean image `sha256:8a974d244d4c0ef301f1540aebfb5cf885de5ebe4277dc9c7bf67f9611ee89ef` at commit `525284dbf0e8b54489db04409ff991e02d335b9e` (`dirty: false`) before the container split. Both runs used `tools/demo benchmark --headless --repeats 2 --warmup 10 --seconds 30` in `benchmark_yard` with Docker Unix-socket host resource sampling (`docker_host_contemporaneous`, `0` CLI fallback samples) and confirmed `goal_status=5` (`CANCELED`) landings across all trials.
+
+| Condition | Trial | RTF p10 / median | Host CPU median | Host RAM max MiB | Gazebo Hz median | ROS / Fresh Hz | Wall latency med / p95 ms | Command ACK med ms | Startup ready / hover s | Cancel s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock 1280×960 | 1 | 0.218 / 1.000 | 319.5% | 1181 | 29.8 | 12.4 / 12.4 | 38.7 / 103.6 | 15.9 | 14.22 / 17.51 | 8.85 |
+| Stock 1280×960 | 2 | 0.999 / 1.000 | 337.8% | 1236 | 29.8 | 10.0 / 10.0 | 34.4 / 46.0 | 10.3 | 17.17 / 14.97 | 8.45 |
+| 360p (640×360) | 1 | 0.999 / 1.000 | 252.5% | 1157 | 29.7 | 23.4 / 23.4 | 22.7 / 30.1 | 5.8 | 14.07 / 15.20 | 9.25 |
+| 360p (640×360) | 2 | 0.999 / 1.000 | 255.8% | 1056 | 30.1 | 22.6 / 22.6 | 23.0 / 30.2 | 15.8 | 13.84 / 14.90 | 8.20 |
+
+This bounded `2 × (10s warmup + 30s)` headless series establishes the single-container control baseline for comparing the upcoming `core` + `sim` split on stock `1280×960` and `360p` streams (`freshness_threshold_s = 0.25`, `fresh_fraction = 1.0` on all four trials). Note that `3×120s` GUI baselines were not re-run in this slice and remain comparable to the earlier schema-1 runs only within protocol differences.

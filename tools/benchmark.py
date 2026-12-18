@@ -2,15 +2,24 @@
 """Run fresh Compose trials, preserving raw evidence and cancelling into safe landing."""
 import argparse
 import datetime
+import http.client
 import json
+import math
 import os
 from pathlib import Path
 import platform
+import re
+import socket
 import subprocess
 import sys
+import threading
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / 'tools') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'tools'))
+from benchmark_sample import distribution
 
 
 def _current_reference_container(compose, env, include_stopped=False):
@@ -40,6 +49,226 @@ def _container_exec(container, *cmd):
     return ['docker', 'exec', container, 'bash', '/opt/reference/tools/inside.sh', *cmd]
 
 
+GOAL_STATUS_NAMES = {
+    0: 'UNKNOWN', 1: 'ACCEPTED', 2: 'EXECUTING', 3: 'CANCELING',
+    4: 'SUCCEEDED', 5: 'CANCELED', 6: 'ABORTED',
+}
+
+
+def parse_terminal_mission_status(log_text):
+    for line in reversed(log_text.splitlines()):
+        match = re.fullmatch(r'mission status=(\d+):\s*(.*)', line)
+        if match:
+            return int(match[1]), match[2]
+    raise RuntimeError('missing terminal mission status in mission.log')
+
+
+def verify_cancellation(rc, log_text, elapsed):
+    status, message = parse_terminal_mission_status(log_text)
+    if rc != 1 or status != 5 or 'landed and disarmed confirmed' not in message:
+        raise RuntimeError(f'benchmark cancellation did not confirm safe landing: exit {rc}, status {status}: {message}')
+    return {'exit_code': rc, 'goal_status': status, 'goal_status_name': GOAL_STATUS_NAMES.get(status, 'UNKNOWN'),
+            'message': message, 'cancel_to_landed_wall_s': elapsed}
+
+
+def wait_for_ready_file(path, sample_proc, timeout=150):
+    deadline = time.monotonic() + timeout
+    while True:
+        rc = sample_proc.poll()
+        if rc is not None:
+            tail = (path.parent / 'sample.log').read_text(errors='replace')[-2000:]
+            raise RuntimeError(f'benchmark sampler exited before readiness (exit {rc}): {tail}')
+        if path.is_file():
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError('timed out waiting for sampler readiness')
+        time.sleep(.1)
+
+
+def _default_docker_sock():
+    host = os.environ.get('DOCKER_HOST', '')
+    return host.removeprefix('unix://') if host.startswith('unix://') else '/var/run/docker.sock'
+
+
+def read_container_stat_unix(container_id, sock_path=None):
+    """One snapshot of cumulative cgroup CPU nanoseconds and memory bytes."""
+    conn = http.client.HTTPConnection('localhost', timeout=3)
+    try:
+        conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.sock.settimeout(3)
+        conn.sock.connect(sock_path or _default_docker_sock())
+        conn.request('GET', f'/containers/{container_id}/stats?stream=false&one-shot=true')
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise OSError(f'Docker stats HTTP {response.status}')
+            data = json.load(response)
+            return {'cpu_ns': int(data['cpu_stats']['cpu_usage']['total_usage']),
+                    'memory_bytes': int(data['memory_stats']['usage'])}
+    finally:
+        conn.close()
+
+
+def read_container_stat(container_id):
+    try:
+        return read_container_stat_unix(container_id)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        # Docker CLI reports an interval CPU percentage and cache-adjusted memory.
+        data = json.loads(subprocess.check_output(
+            ['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', container_id],
+            text=True, timeout=5))
+        usage = data['MemUsage'].split('/')[0].strip()
+        match = re.fullmatch(r'([\d.]+)\s*([KMGT]?)i?B', usage, re.IGNORECASE)
+        if not match:
+            raise ValueError(f'unknown docker memory unit: {usage}')
+        powers = {'': 0, 'K': 1, 'M': 2, 'G': 3, 'T': 4}
+        return {'cpu_percent': float(data['CPUPerc'].rstrip('%')),
+                'memory_bytes': float(match[1]) * 1024 ** powers[match[2].upper()]}
+
+
+def compute_contemporaneous_series(ticks, include_per_service=False):
+    """Ticks are (monotonic seconds, {service: Docker stats}). Only sum complete ticks."""
+    services = sorted({name for _, stats in ticks for name in stats})
+    cpu, memory = [], []
+    per_service = {name: {'cpu_percent': [], 'memory_mib': []} for name in services}
+    previous = {}
+    for wall, stats in ticks:
+        tick_cpu = {}
+        tick_mem = {}
+        for name in services:
+            stat = stats.get(name)
+            if not stat:
+                continue
+            if 'cpu_percent' in stat:
+                percent = stat['cpu_percent']
+            else:
+                prev = previous.get(name)
+                if prev is not None and wall > prev[1] and stat['cpu_ns'] >= prev[0]:
+                    percent = (stat['cpu_ns'] - prev[0]) / 1e9 / (wall - prev[1]) * 100
+                else:
+                    percent = None
+                if prev is None or wall > prev[1]:
+                    previous[name] = (stat['cpu_ns'], wall)
+                if percent is None:
+                    continue
+            if not math.isfinite(percent) or percent < 0 or stat['memory_bytes'] < 0:
+                continue
+            tick_cpu[name] = percent
+            tick_mem[name] = stat['memory_bytes'] / 1024**2
+        if tick_cpu and len(tick_cpu) == len(services):
+            cpu.append(sum(tick_cpu.values()))
+            memory.append(sum(tick_mem.values()))
+            for name in services:
+                per_service[name]['cpu_percent'].append(tick_cpu[name])
+                per_service[name]['memory_mib'].append(tick_mem[name])
+    result = {'cpu_percent': cpu, 'memory_mib': memory}
+    if include_per_service:
+        result['per_service'] = per_service
+    return result
+
+
+class ResourceSampler(threading.Thread):
+    def __init__(self, services, window_file):
+        super().__init__(daemon=True)
+        self.services = services
+        self.window_file = window_file
+        self.finished = threading.Event()
+        self.ticks = []
+        self.errors = []
+
+    def window_state(self):
+        try:
+            state = json.loads(self.window_file.read_text())['state']
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            self.errors.append(f'cannot read measurement window: {exc}')
+            return 'done'
+        return state
+
+    def run(self):
+        while not self.finished.is_set():
+            state = self.window_state()
+            if state == 'done':
+                return
+            if state != 'measuring':
+                self.finished.wait(.1)
+                continue
+            start = time.monotonic()
+            stats = {}
+            for name, container in self.services.items():
+                try:
+                    stats[name] = read_container_stat(container)
+                except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+                    self.errors.append(str(exc))
+                    stats[name] = {}
+            if self.window_state() != 'measuring':
+                return
+            self.ticks.append((time.monotonic(), stats))
+            self.finished.wait(max(0., 1 - (time.monotonic() - start)))
+
+    def stop(self):
+        self.finished.set()
+        self.join()
+
+    def summary(self):
+        series = compute_contemporaneous_series(self.ticks, include_per_service=True)
+        return {
+            'source': 'docker_host_contemporaneous',
+            'services': self.services, 'ticks': len(self.ticks),
+            'complete_ticks': len(series['cpu_percent']),
+            'errors': self.errors,
+            'docker_stats_fallback_samples': sum('cpu_percent' in stat for _, stats in self.ticks
+                                                 for stat in stats.values()),
+            'cpu_percent': distribution(series['cpu_percent']),
+            'memory_mib': distribution(series['memory_mib']),
+            'per_service': {
+                name: {
+                    'container_id': cid,
+                    'cpu_percent': distribution(series['per_service'].get(name, {}).get('cpu_percent', [])),
+                    'memory_mib': distribution(series['per_service'].get(name, {}).get('memory_mib', [])),
+                }
+                for name, cid in self.services.items()
+            },
+        }
+
+
+def validate_resource_coverage(resource_summary, seconds):
+    complete = resource_summary.get('complete_ticks', resource_summary['cpu_percent']['count'])
+    if complete < 1:
+        raise RuntimeError(f'no contemporaneous host resource samples: {resource_summary}')
+    if resource_summary.get('docker_stats_fallback_samples', 0) > 0:
+        n_services = max(1, len(resource_summary.get('services') or {'reference': ''}))
+        expected = max(1, math.floor(seconds / (2.5 * n_services)))
+        min_complete = max(1, math.ceil(0.6 * expected))
+    else:
+        expected = max(1, math.floor(seconds) - 1)
+        min_complete = max(1, math.ceil(0.8 * expected))
+    if complete < min_complete:
+        raise RuntimeError(
+            f'insufficient contemporaneous host resource samples: got {complete}, '
+            f'need at least {min_complete} over {seconds}s: {resource_summary}'
+        )
+    return min_complete
+
+
+def enrich_report(report, resources, cancellation, ready_elapsed, launch_epoch, launch_elapsed):
+    report['schema'] = 2
+    report['sample_container_resources'] = {key: report[key] for key in ('cpu_percent', 'memory_mib')}
+    report['resource_accounting'] = resources
+    report['cpu_percent'] = resources['cpu_percent']
+    report['memory_mib'] = resources['memory_mib']
+    report['cancellation'] = cancellation
+    timing = report['timing']
+    first_armed = timing.get('first_armed_epoch_s')
+    report['startup'] = {
+        'container_up_to_sampler_ready_wall_s': ready_elapsed,
+        'container_up_to_mission_launch_wall_s': launch_elapsed,
+        'mission_launch_epoch_s': launch_epoch,
+        'mission_launch_to_armed_wall_s': first_armed - launch_epoch if first_armed is not None else None,
+        'mission_launch_to_hover_ready_wall_s': timing['hover_ready_epoch_s'] - launch_epoch,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repeats', type=int, default=3)
@@ -48,18 +277,24 @@ def main():
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--output', help='Artifact directory; default is timestamped')
     args, launch = parser.parse_known_args()
-    if args.repeats < 1 or args.seconds <= 0 or args.warmup < 0 or args.seconds+args.warmup > 180:
+    if (not math.isfinite(args.warmup) or not math.isfinite(args.seconds) or args.repeats < 1
+            or args.seconds <= 0 or args.warmup < 0 or args.seconds + args.warmup > 180):
         parser.error('use positive repeats/seconds and a total warmup+measurement <=180 seconds')
-    directory = Path(args.output or ROOT/'artifacts'/('benchmark-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))).resolve()
-    directory.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    directory = Path(args.output or ROOT / 'artifacts' / f'benchmark-{timestamp}').resolve()
     if not directory.is_relative_to(ROOT/'artifacts'):
         parser.error('output must be under this checkout\'s artifacts directory')
+    directory.mkdir(parents=True, exist_ok=True)
     relative = directory.relative_to(ROOT/'artifacts')
     reports = []
-    def demo(*arguments, **kwargs):
-        return subprocess.run([str(ROOT/'tools/demo'), *arguments], cwd=ROOT, check=True, **kwargs)
     for index in range(args.repeats):
-        trial = directory/f'trial-{index+1}'; trial.mkdir(exist_ok=True)
+        trial = directory / f'trial-{index+1}'
+        # A previous run's readiness signal must never authorize takeoff.
+        try:
+            trial.mkdir()
+        except FileExistsError:
+            parser.error(f'trial already exists, choose a fresh output directory: {trial}')
+        sample_proc = None
         mission = None
         started_by_trial = False
         container = ''
@@ -69,13 +304,16 @@ def main():
         trial_id = uuid.uuid4().hex
         with (trial/'mission.log').open('w') as log:
             try:
-                demo('up' if args.headless else 'gui', 'benchmark', *launch, env=os.environ | {'REFERENCE_TRIAL_ID': trial_id})
+                trial_start_wall = time.monotonic()
+                subprocess.run([str(ROOT/'tools/demo'), 'up' if args.headless else 'gui', 'benchmark', *launch],
+                               cwd=ROOT, check=True, env=os.environ | {'REFERENCE_TRIAL_ID': trial_id})
                 started_by_trial = True
                 launch_data = json.loads((ROOT/'.runtime/launch.json').read_text())
                 compose = ['docker', 'compose', '-f', 'compose.yaml']
                 for overlay in launch_data['overlays']:
                     compose += ['-f', overlay]
-                env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid()), 'REFERENCE_TRIAL_ID': trial_id}
+                env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_TRIAL_ID': trial_id,
+                                    'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid())}
                 script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
                 candidate = _current_reference_container(compose, env)
                 if not candidate:
@@ -85,16 +323,44 @@ def main():
                 if labels.get('reference.trial_id') != trial_id:
                     raise RuntimeError('reference container changed outside benchmark before ownership check')
                 container = candidate
-                mission = subprocess.Popen(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py'), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-                output = f'/artifacts/{relative}/trial-{index+1}/sample.json'
+                output = Path('/artifacts') / relative / trial.name
+                sample_cmd = _container_exec(
+                    container, 'python3', f'{script_root}/tools/benchmark_sample.py',
+                    '--warmup', str(args.warmup), '--seconds', str(args.seconds),
+                    '--ready-file', f'{output}/sampler-ready.json',
+                    '--window-file', f'{output}/measuring-window.json',
+                    '--output', f'{output}/sample.json')
                 with (trial/'sample.log').open('w') as sample_log:
-                    subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/benchmark_sample.py', '--warmup', str(args.warmup), '--seconds', str(args.seconds), '--output', output), cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT, timeout=args.warmup+args.seconds+180, check=True)
+                    sample_proc = subprocess.Popen(sample_cmd, cwd=ROOT, env=env, stdout=sample_log,
+                                                   stderr=subprocess.STDOUT)
+                wait_for_ready_file(trial/'sampler-ready.json', sample_proc)
+                ready_elapsed = time.monotonic() - trial_start_wall
+                mission_launch_epoch_s = time.time()
+                mission_launch_wall = time.monotonic()
+                mission = subprocess.Popen(
+                    _container_exec(container, 'python3', f'{script_root}/tools/run_mission.py'),
+                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                resources = ResourceSampler({'reference': container}, trial/'measuring-window.json')
+                resources.start()
+                try:
+                    sample_rc = sample_proc.wait(timeout=args.warmup + args.seconds + 180)
+                finally:
+                    resources.stop()
+                if sample_rc != 0:
+                    raise subprocess.CalledProcessError(sample_rc, sample_cmd)
                 if not _owns_container(compose, env, container):
                     raise RuntimeError('reference container changed outside benchmark')
-                subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'), cwd=ROOT, check=True, timeout=15)
-                if mission.wait(timeout=80) != 1 or 'landed and disarmed confirmed' not in (trial/'mission.log').read_text():
-                    raise RuntimeError('benchmark cancellation did not confirm safe landing')
+                resource_summary = resources.summary()
+                validate_resource_coverage(resource_summary, args.seconds)
+                cancel_sent_wall = time.monotonic()
+                subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
+                               cwd=ROOT, check=True, timeout=15)
+                rc = mission.wait(timeout=80)
+                cancel_to_landed_wall_s = time.monotonic() - cancel_sent_wall
+                cancellation = verify_cancellation(rc, (trial/'mission.log').read_text(), cancel_to_landed_wall_s)
                 report = json.loads((trial/'sample.json').read_text())
+                enrich_report(report, resource_summary, cancellation, ready_elapsed, mission_launch_epoch_s,
+                              mission_launch_wall - trial_start_wall)
                 report['image_id'] = identity['Image']
                 report['source'] = {'commit': subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
                                     'dirty': bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())}
@@ -113,6 +379,13 @@ def main():
                 reports.append(report)
                 print(f"trial {index+1}: RTF p10={report['rtf']['p10']:.3f}, median={report['rtf']['median']:.3f}; CPU median={report['cpu_percent']['median']:.1f}%; RAM max={report['memory_mib']['max']:.0f} MiB; camera={report['camera']['wall_hz']:.1f} wall Hz", flush=True)
             finally:
+                if sample_proc and sample_proc.poll() is None:
+                    sample_proc.terminate()
+                    try:
+                        sample_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        sample_proc.kill()
+                        sample_proc.wait()
                 if started_by_trial:
                     if not container:
                         if mission and mission.poll() is None:
@@ -142,10 +415,22 @@ def main():
                             subprocess.run(['docker', 'rm', '-f', container], cwd=ROOT, env=env)
                         else:
                             print('reference container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
-    (directory/'summary.json').write_text(json.dumps({'schema':1,'trials':reports}, indent=2))
-    lines = ['# Benchmark results', '', '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz |', '|---|---:|---:|---:|---:|']
-    for i,r in enumerate(reports,1):
-        lines.append(f"| {i} | {r['rtf']['p10']:.3f} / {r['rtf']['median']:.3f} | {r['cpu_percent']['median']:.1f}% | {r['memory_mib']['max']:.0f} | {r['camera']['wall_hz']:.1f} |")
+    write_summary(directory, reports)
+
+
+def write_summary(directory, reports):
+    (directory/'summary.json').write_text(json.dumps({'schema': 2, 'trials': reports}, indent=2))
+    lines = ['# Benchmark results', '',
+             '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz | Fresh camera Hz | Latency p95 ms | Cancel s |',
+             '|---|---:|---:|---:|---:|---:|---:|---:|']
+    for i, r in enumerate(reports, 1):
+        camera = r['camera']
+        p95 = camera['latency_wall_s']['p95']
+        latency = f'{1000 * p95:.1f}' if p95 is not None else 'unavailable'
+        lines.append(f"| {i} | {r['rtf']['p10']:.3f} / {r['rtf']['median']:.3f} | "
+                     f"{r['cpu_percent']['median']:.1f}% | {r['memory_mib']['max']:.0f} | "
+                     f"{camera['wall_hz']:.1f} | {camera['fresh_wall_hz']:.1f} | {latency} | "
+                     f"{r['cancellation']['cancel_to_landed_wall_s']:.2f} |")
     (directory/'summary.md').write_text('\n'.join(lines)+'\n')
     print(f'Evidence: {directory}')
 

@@ -24,12 +24,12 @@ jobs:
           docker run --rm --entrypoint bash ghcr.io/${{ github.repository }}:${{ github.ref_name }} /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
           mkdir -p .runtime artifacts
           for scenario in x500 x500_front x500_down x500_depth; do
-            docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json
+            docker run --rm --entrypoint bash reference-starter:local /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json
             docker compose up -d --no-build
             docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py
             docker compose down
           done
-          docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py x500 > .runtime/scenario.json
+          docker run --rm --entrypoint bash reference-starter:local /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py x500 > .runtime/scenario.json
           docker compose up -d --no-build
           docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py
           docker compose down

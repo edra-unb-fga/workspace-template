@@ -1,11 +1,19 @@
+import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
 import yaml
+
+pytestmark = pytest.mark.repo
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _pins():
+    return json.loads((ROOT / 'docker/pins.json').read_text())
 
 
 def _logical_instructions(path: Path) -> list[str]:
@@ -47,7 +55,7 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         instructions,
         lambda s: s.startswith('RUN ')
         and 'px4_msgs.git' in s
-        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
+        and _pins()['px4_msgs']['sha'] in s,
         'clone px4_msgs at pinned v1.18.0 SHA',
     )
     idx_px4_build = _find_index(
@@ -68,6 +76,7 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         instructions,
         lambda s: s.startswith('COPY ')
         and 'docker/requirements.txt' in s
+        and 'docker/constraints.txt' in s
         and 'docker/check-bt-version.sh' in s
         and '/opt/reference/docker/' in s,
         'copy requirements and check-bt-version.sh',
@@ -76,6 +85,7 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         instructions,
         lambda s: s.startswith('RUN ')
         and '-r /opt/reference/docker/requirements.txt' in s
+        and '-c /opt/reference/docker/constraints.txt' in s
         and '/opt/reference/docker/check-bt-version.sh' in s,
         'pip install requirements and check BT version',
     )
@@ -140,7 +150,7 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         instructions,
         lambda s: s.startswith('RUN ')
         and 'px4_msgs.git' in s
-        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
+        and _pins()['px4_msgs']['sha'] in s,
         'clone px4_msgs at pinned v1.18.0 SHA',
     )
     idx_px4_build = _find_index(
@@ -156,6 +166,7 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         instructions,
         lambda s: s.startswith('COPY ')
         and 'docker/requirements.txt' in s
+        and 'docker/constraints.txt' in s
         and 'docker/check-bt-version.sh' in s
         and '/opt/reference/docker/' in s,
         'copy requirements and check-bt-version.sh',
@@ -164,6 +175,7 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         instructions,
         lambda s: s.startswith('RUN ')
         and '-r /opt/reference/docker/requirements.txt' in s
+        and '-c /opt/reference/docker/constraints.txt' in s
         and '/opt/reference/docker/check-bt-version.sh' in s,
         'pip install requirements and check BT version',
     )
@@ -283,9 +295,8 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     assert '-DUAGENT_SUPERBUILD=ON' in agent_instr
     assert '-DCMAKE_INSTALL_PREFIX=/opt/microxrce-install' in agent_instr
     assert '/usr/local/bin/MicroXRCEAgent' in agent_instr
-    assert '04073a5edf29fc27715281a2e603ed8d941e0134' in agent_instr
-    assert '31319a188b5f7c3b08813bfc7fd75ad8b5f842ea' in agent_instr
-    assert '0f0775770fd1c506fa9c5ad566bd6ba59659db66' in agent_instr
+    for sha in _pins()['micro_xrce_dds_agent']['superbuild'].values():
+        assert sha in agent_instr
 
     _assert_bounded_jobs_snippet(px4_instr, 'PX4 SITL RUN instruction')
     _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')
@@ -376,8 +387,9 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     # Coverage invariants across the three parallel desktop verification jobs.
     core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
     assert 'pytest -q /opt/reference/tests' in core_runs
-    assert any('--tmpfs /opt/px4:ro' in line and 'pytest -q -m core /opt/reference/tests' in line
-               for line in core_runs.splitlines())
+    masked = ('/opt/px4', '/opt/reference/src/reference_sim', '/opt/reference/src/reference_bringup')
+    assert any(all(f'--tmpfs {path}:ro' in line for path in masked)
+               and 'pytest -q -m core /opt/reference/tests' in line for line in core_runs.splitlines())
     assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
     assert 'x500_down' in core_runs
     assert 'verify' in core_runs
@@ -416,3 +428,62 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     cond_idx = script.index('avail_bytes < threshold_bytes')
     assert cond_idx < rm_idx
     assert 'wait "$pid"' in script
+
+
+def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
+    pins = _pins()
+    assert pins['schema'] == 1
+    docker = ROOT / 'docker'
+    docs = (ROOT / 'docs/dependencies.md').read_text()
+    desktop = _logical_instructions(docker / 'Dockerfile')
+    arm = _logical_instructions(docker / 'Dockerfile.arm64')
+    bt = pins['behaviortree_cpp']
+    for instructions, sources in [(desktop, ('px4_msgs', 'px4', 'micro_xrce_dds_agent')),
+                                  (arm, ('px4_msgs',))]:
+        assert instructions[0] == 'FROM ' + pins['base_image']
+        assert any(bt['apt_package'] in line.split() for line in instructions if 'apt-get install' in line)
+        for name in sources:
+            pin = pins[name]
+            clone, = [line for line in instructions if pin['repo'] in line.split()]
+            assert re.fullmatch('[0-9a-f]{40}', pin['sha'])
+            assert f"git checkout {pin['sha']}" in clone
+            assert 'test "$(git rev-parse HEAD)" = ' + pin['sha'] in clone
+            assert any(pin['version'] in line and pin['sha'] in line for line in docs.splitlines())
+    assert pins['base_image'] in docs
+    assert f"client still speaks the {pins['px4']['xrce_protocol']}" in docs
+    assert pins['px4']['version'] == pins['px4_msgs']['version']
+    agent = pins['micro_xrce_dds_agent']
+    assert set(agent['superbuild']) == {'fastcdr_sha', 'fastdds_sha', 'foonathan_memory_sha'}
+    for key, sha in agent['superbuild'].items():
+        tag = f"set(_{key.removesuffix('_sha')}_tag {sha})"
+        assert any(line.count(tag) == 2 for line in desktop)
+        assert sha in docs
+    wrappers = pins['behaviortree_ros2']
+    script = (docker / 'bt-source.sh').read_text()
+    assert f"git clone {wrappers['repo']} " in script
+    assert f"checkout {wrappers['sha']}\n" in script
+    assert f"rev-parse HEAD)\" = {wrappers['sha']}\n" in script
+    assert wrappers['sha'] in docs
+    check = (docker / 'check-bt-version.sh').read_text()
+    assert f" {bt['apt_package']})" in check and bt['apt_package'] in docs
+    assert f" =~ {bt['allowed_minor_regex']} ]]" in check
+    minors = re.findall(r'`(\d+\.\d+\.)\*`', docs)
+    assert set(minors) == {f'4.{i}.' for i in range(100) if re.match(bt['allowed_minor_regex'], f'4.{i}.')}
+    assert set(pins['python']) == {'requirements', 'constraints'}
+    for filename, versions in pins['python'].items():
+        expected = [name + ('==' if filename == 'requirements' else '') + version
+                    for name, version in versions.items()]
+        lines = (docker / f'{filename}.txt').read_text().splitlines()
+        assert sorted(line for line in lines if line and not line.startswith('#')) == sorted(expected)
+        assert all(f'`{entry}`' in docs for entry in expected)
+
+
+def test_scenario_preflight_uses_sourced_environment():
+    for file, count in [('tools/demo', 1), ('.github/workflows/matrix.yaml', 2),
+                        ('.github/workflows/release.yaml', 2)]:
+        calls = [line for line in (ROOT / file).read_text().splitlines() if 'scenario.py' in line]
+        assert len(calls) == count
+        for line in calls:
+            assert '--entrypoint python3' not in line
+            assert '--entrypoint bash' in line
+            assert '/opt/reference/tools/inside.sh python3 ' in line

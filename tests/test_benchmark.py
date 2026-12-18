@@ -1,18 +1,26 @@
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 pytestmark = pytest.mark.sim
 
-spec = importlib.util.spec_from_file_location('benchmark_sample', Path(__file__).resolve().parents[1]/'tools/benchmark_sample.py')
-sample = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sample)
+
+def _load_sample():
+    path = Path(__file__).resolve().parents[1] / 'tools/benchmark_sample.py'
+    spec = importlib.util.spec_from_file_location('benchmark_sample', path)
+    sample = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sample)
+    return sample
 
 
 def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
-    import time
-    from types import SimpleNamespace
+    sample = _load_sample()
     state = SimpleNamespace(armed=True, landed=False, fault=False, recovering=False,
                             position_enu_m=SimpleNamespace(z=1.25))
     node = SimpleNamespace(flight=state, flight_at=time.monotonic(), ground_z=-.75)
@@ -22,6 +30,7 @@ def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
 
 
 def test_distribution_uses_interpolated_quantiles_and_ignores_nonfinite():
+    sample = _load_sample()
     result = sample.distribution([3, 1, 2, float('nan')])
     assert result['count'] == 3
     assert result['p10'] == 1.2
@@ -31,10 +40,10 @@ def test_distribution_uses_interpolated_quantiles_and_ignores_nonfinite():
 
 
 def _load_benchmark(tmp_path, monkeypatch):
-    import json
     import sys
 
-    bench_spec = importlib.util.spec_from_file_location('benchmark', Path(__file__).resolve().parents[1] / 'tools/benchmark.py')
+    tools = Path(__file__).resolve().parents[1] / 'tools'
+    bench_spec = importlib.util.spec_from_file_location('benchmark', tools / 'benchmark.py')
     benchmark = importlib.util.module_from_spec(bench_spec)
     bench_spec.loader.exec_module(benchmark)
     monkeypatch.setattr(benchmark, 'ROOT', tmp_path)
@@ -45,9 +54,41 @@ def _load_benchmark(tmp_path, monkeypatch):
     return benchmark, runtime_dir, sys
 
 
-def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
-    import subprocess
+def _mock_processes(monkeypatch, calls, sample_rc=0):
+    def popen(cmd, stdout, **kwargs):
+        calls.append(cmd)
+        trial = Path(stdout.name).parent
+        ready = trial / 'sampler-ready.json'
+        proc = Mock()
+        proc.returncode = None
+        is_sampler = '--ready-file' in cmd
+        if is_sampler:
+            assert cmd[6].endswith('/benchmark_sample.py')
+            assert cmd[cmd.index('--ready-file') + 1].endswith('/trial-1/sampler-ready.json')
+            assert cmd[cmd.index('--window-file') + 1].endswith('/trial-1/measuring-window.json')
+        else:
+            assert cmd[6].endswith('/run_mission.py')
+            assert ready.is_file(), 'mission launched before readiness'
+            stdout.write('mission status=5: canceled, landed and disarmed confirmed\n')
+            stdout.flush()
 
+        def poll():
+            if is_sampler and not ready.exists():
+                ready.write_text('{"ground_z_m": 0.5, "ready_wall_epoch_s": 1}')
+            return proc.returncode
+
+        def wait(timeout):
+            proc.returncode = sample_rc if is_sampler else 1
+            return proc.returncode
+
+        proc.poll.side_effect = poll
+        proc.wait.side_effect = wait
+        return proc
+
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+
+
+def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_startup_fail'
     calls = []
@@ -71,8 +112,6 @@ def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
 
 
 def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, monkeypatch, capsys):
-    import subprocess
-
     benchmark, runtime_dir, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_missing_id'
     calls = []
@@ -96,6 +135,7 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
     assert 'refusing teardown' in capsys.readouterr().err
 
     # Subcase B: .runtime/launch.json missing after demo('up') succeeds.
+    monkeypatch.setattr(sys, 'argv', [*sys.argv[:-1], str(out_dir.with_name('missing_launch'))])
     calls.clear()
     (runtime_dir / 'launch.json').unlink()
     try:
@@ -110,10 +150,6 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
 
 
 def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, monkeypatch, capsys):
-    import json
-    import subprocess
-    from unittest.mock import Mock
-
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_owned'
     calls = []
@@ -123,8 +159,6 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
         calls.append(cmd)
         if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
             captured_trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
-        if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
-            raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
     def fake_check_output(cmd, **_kw):
@@ -134,7 +168,7 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
 
     monkeypatch.setattr(subprocess, 'run', fake_run_owned)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
-    monkeypatch.setattr(subprocess, 'Popen', lambda cmd, **_kw: (calls.append(cmd), Mock(poll=lambda: None, wait=lambda timeout=None: 1))[1])
+    _mock_processes(monkeypatch, calls, sample_rc=1)
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
     try:
         benchmark.main()
@@ -153,10 +187,6 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
 
 
 def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(tmp_path, monkeypatch, capsys):
-    import json
-    import subprocess
-    from unittest.mock import Mock
-
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
 
     # Case A: Replacement container started DURING the finally cancel wait.
@@ -168,8 +198,6 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
         calls.append(cmd)
         if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
             trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
-        if 'benchmark_sample.py' in ' '.join(map(str, cmd)):
-            raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
     # 1st ps -q -> initial capture; 2nd ps -q -> pre-cancel check; 3rd ps -a -q -> replacement detected!
@@ -182,7 +210,7 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
     monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_a)
-    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Mock(poll=lambda: None, wait=lambda timeout=None: 1))
+    _mock_processes(monkeypatch, calls, sample_rc=1)
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_a)])
     try:
         benchmark.main()
@@ -211,7 +239,9 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
     monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
-    monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: Mock(poll=lambda: None, terminate=Mock()))
+    _mock_processes(monkeypatch, calls)
+    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
+        'complete_ticks': 100, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 100}})
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
     try:
         benchmark.main()
@@ -226,9 +256,6 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
 
 def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_path, monkeypatch, capsys):
-    import json
-    import subprocess
-
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_replace_before_lookup'
     calls = []
@@ -258,3 +285,321 @@ def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_pa
     assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('value', ['nan', 'inf', '-inf'])
+@pytest.mark.parametrize('flag', ['--warmup', '--seconds', '--freshness-threshold-s'])
+def test_reject_nonfinite_durations(tmp_path, monkeypatch, flag, value):
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    modules = [_load_sample()]
+    if flag != '--freshness-threshold-s':
+        modules.append(benchmark)
+    for module in modules:
+        monkeypatch.setattr(sys, 'argv', ['cli', f'{flag}={value}', '--output', str(tmp_path/'artifacts')])
+        with pytest.raises(SystemExit) as exc:
+            module.main()
+        assert exc.value.code == 2
+
+
+def test_incomplete_samples_are_rejected():
+    sample = _load_sample()
+    with pytest.raises(RuntimeError, match='Gazebo camera source rate'):
+        sample.validate_samples([1], [], [100], [1, 2], 1)
+    for images, elapsed in [([], 1), ([1], 1), ([3, 3], 1), ([3, 2], 1), ([1, 2], 0)]:
+        with pytest.raises(RuntimeError):
+            sample.validate_samples([1], [30], [100], images, elapsed)
+
+
+def test_cancel_requires_last_status_and_confirmation_in_same_message(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    success = 'mission status=5: canceled, landed and disarmed confirmed'
+    aborted = 'mission status=6: aborted, landed and disarmed confirmed'
+    assert benchmark.verify_cancellation(1, aborted + '\n' + success + '\ninfo', 4) == {
+        'exit_code': 1, 'goal_status': 5, 'goal_status_name': 'CANCELED',
+        'message': 'canceled, landed and disarmed confirmed', 'cancel_to_landed_wall_s': 4}
+    for rc, log in [(1, success + '\n' + aborted), (1, 'landed and disarmed confirmed'),
+                    (1, success + '\nmission status=5: canceled'), (0, success)]:
+        with pytest.raises(RuntimeError):
+            benchmark.verify_cancellation(rc, log, 4)
+
+
+def test_ready_file_wait_fails_immediately_on_sampler_exit(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    (tmp_path/'sample.log').write_text('error in sampler')
+    with pytest.raises(RuntimeError, match='error in sampler'):
+        benchmark.wait_for_ready_file(tmp_path/'sampler-ready.json', Mock(poll=lambda: 1))
+    with pytest.raises(RuntimeError, match='timed out'):
+        benchmark.wait_for_ready_file(tmp_path/'sampler-ready.json', Mock(poll=lambda: None), timeout=0)
+
+
+def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monkeypatch):
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    output = tmp_path / 'artifacts' / 'synchronized'
+    trial = output / 'trial-1'
+    calls, labels = [], {}
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'up':
+            labels['reference.trial_id'] = kwargs['env']['REFERENCE_TRIAL_ID']
+        if '--cancel' in cmd:
+            (trial/'sample.json').write_text(json.dumps({
+                'schema': 2, 'rtf': {'p10': .9, 'median': 1}, 'cpu_percent': {'median': 7},
+                'memory_mib': {'max': 8}, 'camera': {'wall_hz': 30, 'fresh_wall_hz': 29,
+                                                     'latency_wall_s': {'p95': .012}},
+                'timing': {'first_armed_epoch_s': time.time() + 1, 'hover_ready_epoch_s': time.time() + 9}}))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def check_output(cmd, **kwargs):
+        if cmd[:2] == ['docker', 'inspect']:
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': labels}}])
+        return 'cid-owned\n'
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr(subprocess, 'check_output', check_output)
+    monkeypatch.setattr(benchmark.platform, 'platform', lambda: 'test')
+    _mock_processes(monkeypatch, calls)
+    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
+        'complete_ticks': 100, 'docker_stats_fallback_samples': 0,
+        'cpu_percent': {'median': 60, 'count': 100}, 'memory_mib': {'max': 70}})
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(output)])
+    benchmark.main()
+    assert [cmd[6].split('/')[-1] for cmd in calls if cmd[:2] == ['docker', 'exec']] == [
+        'benchmark_sample.py', 'run_mission.py', 'run_mission.py']
+    report = json.loads((trial/'sample.json').read_text())
+    assert report['safe_landing'] and report['cancellation']['goal_status'] == 5
+    assert report['startup']['mission_launch_to_hover_ready_wall_s'] >= 9
+    assert report['sample_container_resources'] == {'cpu_percent': {'median': 7}, 'memory_mib': {'max': 8}}
+    assert report['cpu_percent']['median'] == 60 and report['memory_mib']['max'] == 70
+    assert json.loads((output/'summary.json').read_text()) == {'schema': 2, 'trials': [report]}
+    assert '| 29.0 | 12.0 |' in (output/'summary.md').read_text()
+
+
+def test_contemporaneous_sums_exclude_incomplete_ticks_and_counter_resets(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+
+    def stat(cpu, memory):
+        return {'cpu_ns': cpu * 10_000_000, 'memory_bytes': memory * 1024**2}
+
+    ticks = [
+        (1, {'core': stat(0, 0), 'sim': stat(0, 0)}),
+        (2, {'core': stat(10, 10), 'sim': stat(50, 50)}),
+        (3, {'core': stat(50, 40), 'sim': stat(70, 20)}),
+        (3, {'core': stat(60, 100), 'sim': stat(80, 100)}),
+        (4, {'core': stat(0, 100), 'sim': stat(90, 100)}),
+        (5, {'core': stat(100, 100)}),
+        (6, {'core': stat(150, 30), 'sim': stat(110, 40)}),
+    ]
+    result = benchmark.compute_contemporaneous_series(ticks)
+    assert result == {'cpu_percent': [60, 60, 60], 'memory_mib': [60, 60, 70]}
+
+    sampler = benchmark.ResourceSampler({'core': 'cid-a', 'sim': 'cid-b'}, tmp_path / 'unused')
+    sampler.ticks = ticks
+    summary = sampler.summary()
+    assert summary['source'] == 'docker_host_contemporaneous'
+    assert summary['per_service']['core']['cpu_percent']['median'] == 40
+    assert summary['per_service']['sim']['cpu_percent']['median'] == 20
+    assert summary['per_service']['core']['memory_mib']['max'] == 40
+    assert summary['per_service']['sim']['memory_mib']['max'] == 50
+
+
+def test_docker_stats_cli_fallback(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    monkeypatch.setattr(benchmark, 'read_container_stat_unix', Mock(side_effect=OSError))
+    cli = Mock(return_value='{"CPUPerc":"136.4%","MemUsage":"1.5GiB / 32GiB"}')
+    monkeypatch.setattr(subprocess, 'check_output', cli)
+    stats = benchmark.read_container_stat('cid')
+    assert cli.call_args.args[0] == ['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', 'cid']
+    assert benchmark.compute_contemporaneous_series([(1, {'reference': stats})]) == {
+        'cpu_percent': [136.4], 'memory_mib': [1536]}
+
+
+def test_sim_stamp_interpolation_clamping_and_extrapolation():
+    estimate = _load_sample().estimate_wall_time_for_sim_stamp
+    history = [(2, 20), (3, 22), (4, 26)]
+    assert estimate([], 1) is None
+    assert estimate(history, 1) == 19
+    assert estimate(history, 3) == 22
+    assert estimate(history, 3.5) == 24
+    assert estimate(history, 5) == 26
+
+
+def test_camera_freshness_requires_new_high_water_mark_payload_and_recent_clock():
+    node = _load_sample().Sample(.25)
+    node.measuring = True
+    msg = SimpleNamespace(header=SimpleNamespace(), width=2, height=1, step=2)
+
+    def frame(stamp, arrival, data=b'12'):
+        msg.header.stamp = SimpleNamespace(sec=int(stamp), nanosec=round((stamp-int(stamp))*1e9))
+        msg.data = data
+        node.image(msg, arrival, arrival)
+
+    frame(9, 9.1)  # No clock observation yet.
+    node.clock_history = [(9, 9), (12, 12)]
+    frame(10, 10.1)
+    frame(9.8, 10.11)
+    frame(10, 10.15)
+    frame(10.2, 10.21, b'1')
+    frame(11, 11.5)
+    frame(12, 12.25)
+    assert node.fresh_frames == 2
+    assert node.duplicate_stamps == node.out_of_order_stamps == node.invalid_payload_frames == 1
+    assert len(node.wall_latencies) == 6
+    assert node.camera_report(4, '/image', [30], 3)['fresh_wall_hz'] == .5
+
+
+def test_command_ack_tracker_matches_fifo_per_id_and_expires_old_commands():
+    sample = _load_sample()
+    node = sample.Sample(.25)
+    assert not node.measuring
+    tracker = node.commands
+    for sent in [1, 2, 11]:
+        tracker.sent(400, sent)
+    tracker.ack(176, 0, 11.5)
+    tracker.ack(400, 1, 12)
+    tracker.ack(400, 0, 12.5)
+    tracker.ack(400, 0, 13)
+    assert tracker.pairs == [{'command': 400, 'result': 1, 'latency_wall_s': 10},
+                             {'command': 400, 'result': 0, 'latency_wall_s': 1.5}]
+    assert sample.versioned_px4_topic('/command', SimpleNamespace(MESSAGE_VERSION=3)) == '/command_v3'
+    assert sample.versioned_px4_topic('/ack', SimpleNamespace()) == '/ack'
+
+
+def test_ground_capture_and_readiness_precede_arming():
+    node = _load_sample().Sample(.25)
+    msg = SimpleNamespace(landed=True, armed=False, fault=False, recovering=False, ready=True,
+                          position_enu_m=SimpleNamespace(z=-.75))
+    assert not node.ready_to_fly()
+    node.state(msg)
+    assert node.ready_to_fly()
+    node.flight_at -= 3
+    assert not node.ready_to_fly()
+    for field in ('fault', 'recovering', 'ready', 'landed'):
+        setattr(msg, field, not getattr(msg, field))
+        node.state(msg)
+        assert not node.ready_to_fly()
+        setattr(msg, field, not getattr(msg, field))
+    msg.armed = True
+    msg.position_enu_m.z = 1.25
+    node.state(msg)
+    assert node.first_armed_epoch_s and node.ground_z == -.75 and not node.ready_to_fly()
+
+
+def test_docker_stats_unix_request_and_counters(tmp_path, monkeypatch):
+    from io import BytesIO
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    sock = Mock()
+    sock.makefile.return_value = BytesIO(
+        b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n'
+        b'{"cpu_stats":{"cpu_usage":{"total_usage":1234}},"memory_stats":{"usage":5678}}')
+    monkeypatch.setattr(benchmark.socket, 'socket', Mock(return_value=sock))
+    assert benchmark.read_container_stat_unix('cid', 'fake.sock') == {
+        'cpu_ns': 1234, 'memory_bytes': 5678}
+    sock.connect.assert_called_once_with('fake.sock')
+    assert sock.sendall.call_args.args[0].startswith(
+        b'GET /containers/cid/stats?stream=false&one-shot=true HTTP/1.1\r\n')
+
+
+def test_resources_only_poll_inside_window(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    window = tmp_path / 'measuring-window.json'
+    sampler = benchmark.ResourceSampler({'reference': 'owned'}, window)
+    states = iter(['measuring', 'measuring', 'done'])
+
+    def advance(_seconds):
+        window.write_text(json.dumps({'state': next(states)}))
+
+    def read(container):
+        assert container == 'owned' and json.loads(window.read_text())['state'] == 'measuring'
+        return {'cpu_percent': 100, 'memory_bytes': 1024**2}
+
+    monkeypatch.setattr(sampler.finished, 'wait', advance)
+    monkeypatch.setattr(benchmark, 'read_container_stat', read)
+    sampler.run()
+    assert sampler.summary()['cpu_percent']['count'] == 2
+
+
+@pytest.mark.parametrize('lost_hover', [False, True])
+def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, monkeypatch, lost_hover):
+    sample = _load_sample()
+    node = sample.Sample(.25)
+    args = SimpleNamespace(ready_file=tmp_path/'ready.json', window_file=tmp_path/'window.json',
+                           warmup=0, seconds=2)
+    now = 0
+    monkeypatch.setattr(sample, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: 100 + now))
+    (tmp_path/'cpu.stat').write_text('usage_usec 50')
+    (tmp_path/'memory.current').write_text('1234')
+    monkeypatch.setattr(sample, 'Path', lambda _: tmp_path)
+
+    def spin():
+        nonlocal now
+        now += 1
+        armed = now > 1
+        if armed:
+            assert json.loads(args.ready_file.read_text())['ground_z_m'] == .5
+        node.state(SimpleNamespace(ready=True, armed=armed, landed=not armed,
+                                   fault=node.measuring and lost_hover, recovering=False,
+                                   position_enu_m=SimpleNamespace(z=2.5 if armed else .5)))
+        if node.measuring:
+            assert json.loads(args.window_file.read_text())['state'] == 'measuring'
+            node.images.append(now)
+        else:
+            assert not args.window_file.exists()
+
+    def run():
+        return sample.collect(args, node, spin, lambda: now, {}, '/image', [1], [30])
+
+    if lost_hover:
+        with pytest.raises(RuntimeError, match='hover lost'):
+            run()
+    else:
+        report = run()
+        assert report['schema'] == 2
+        assert report['timing']['first_armed_epoch_s'] == 102
+        assert report['timing']['hover_ready_epoch_s'] == 107
+        assert report['camera']['frames'] == 2
+    assert not node.measuring and not list(tmp_path.glob('*.tmp'))
+    assert json.loads(args.window_file.read_text()) == {
+        'state': 'done', 'started_epoch_s': 107, 'ended_epoch_s': 100 + now}
+
+
+def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    sampler = benchmark.ResourceSampler({'reference': 'owned'}, tmp_path / 'unused')
+    ticks = [
+        (1.0, {'reference': {'cpu_ns': 0, 'memory_bytes': 1024**2}}),
+        (2.0, {'reference': {'cpu_ns': 10_000_000, 'memory_bytes': 2 * 1024**2}}),
+    ] + [(float(i), {}) for i in range(3, 28)]
+    sampler.ticks = ticks
+    sampler.errors = ['transient docker socket timeout'] * 25
+    summary = sampler.summary()
+    assert summary['ticks'] == 27
+    assert summary['complete_ticks'] == 1
+    for seconds in (30, 120):
+        with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+            benchmark.validate_resource_coverage(summary, seconds)
+
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 24, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 24}},
+        30,
+    ) == 24
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 23, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 23}},
+            30,
+        )
+
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 8, 'docker_stats_fallback_samples': 8, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 8}},
+        30,
+    ) == 8
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 2, 'docker_stats_fallback_samples': 2, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 2}},
+            30,
+        )
+    with pytest.raises(RuntimeError, match='no contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 0, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 0}},
+            30,
+        )

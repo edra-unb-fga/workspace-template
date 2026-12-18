@@ -8,8 +8,8 @@ The [regular walkthrough](walkthrough.md) uses Docker Compose. This path is for 
 docker image inspect reference-starter:local >/dev/null 2>&1 || \
   docker build -f docker/Dockerfile -t reference-starter:local .
 mkdir -p .runtime artifacts
-docker run --rm --entrypoint python3 reference-starter:local \
-  /opt/reference/tools/scenario.py x500_down --max-rtf 1.0 > .runtime/scenario.json
+docker run --rm --entrypoint bash reference-starter:local \
+  /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py x500_down --max-rtf 1.0 > .runtime/scenario.json
 # Front camera? Replace x500_down with x500_front in the scenario command.
 # Depth camera? Replace x500_down with x500_depth.
 # Base vehicle without a camera? Replace x500_down with x500.
