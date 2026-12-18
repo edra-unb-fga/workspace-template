@@ -563,26 +563,6 @@ def test_takeoff_does_not_reclaim_offboard_after_px4_recovery(adapter):
     adapter.control_tick()
     assert adapter.recovery is not None
     adapter.send_land.assert_called_once()
-
-
-def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
-    ready_ground(adapter)
-    adapter.landed_at = time.monotonic() - 4.0
-    assert adapter.safe()
-    begin_reply = adapter.begin_execution(
-        BeginExecution.Request(execution_id='slow-rtf-owner'),
-        BeginExecution.Response(),
-    )
-    assert begin_reply.accepted
-
-    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
-    assert not adapter.safe()
-    finish_reply = adapter.finish_execution(
-        FinishExecution.Request(execution_id='slow-rtf-owner'),
-        FinishExecution.Response(),
-    )
-    assert finish_reply.accepted and not finish_reply.safe
-    assert adapter.recovery is not None
     adapter.publish_setpoint.assert_not_called()
     adapter.command.assert_not_called()
 
@@ -624,26 +604,6 @@ def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
     adapter.control_tick()
     assert adapter.recovery is not None
     adapter.send_land.assert_called_once()
-
-
-def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
-    ready_ground(adapter)
-    adapter.landed_at = time.monotonic() - 4.0
-    assert adapter.safe()
-    begin_reply = adapter.begin_execution(
-        BeginExecution.Request(execution_id='slow-rtf-owner'),
-        BeginExecution.Response(),
-    )
-    assert begin_reply.accepted
-
-    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
-    assert not adapter.safe()
-    finish_reply = adapter.finish_execution(
-        FinishExecution.Request(execution_id='slow-rtf-owner'),
-        FinishExecution.Response(),
-    )
-    assert finish_reply.accepted and not finish_reply.safe
-    assert adapter.recovery is not None
     adapter.publish_setpoint.assert_not_called()
     adapter.command.assert_not_called()
 
@@ -807,26 +767,6 @@ def test_takeoff_latches_transient_recovery_nav_state_between_ticks(adapter):
     adapter.control_tick()
     assert adapter.recovery is not None
     adapter.send_land.assert_called_once()
-
-
-def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
-    ready_ground(adapter)
-    adapter.landed_at = time.monotonic() - 4.0
-    assert adapter.safe()
-    begin_reply = adapter.begin_execution(
-        BeginExecution.Request(execution_id='slow-rtf-owner'),
-        BeginExecution.Response(),
-    )
-    assert begin_reply.accepted
-
-    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
-    assert not adapter.safe()
-    finish_reply = adapter.finish_execution(
-        FinishExecution.Request(execution_id='slow-rtf-owner'),
-        FinishExecution.Response(),
-    )
-    assert finish_reply.accepted and not finish_reply.safe
-    assert adapter.recovery is not None
     adapter.publish_setpoint.assert_not_called()
     adapter.command.assert_not_called()
 
