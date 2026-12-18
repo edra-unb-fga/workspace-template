@@ -35,7 +35,13 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
                 if child.tag=='uri' and child.text:child.text=child.text.replace('model://lawnmower/','model://benchmark_mower/')
         mower.write(target/'model.sdf')
     graphics=data.get('graphics',{})
-    gui=Path('/usr/share/gz/gz-sim8/gui/gui.config').read_text()
+    gui_configs=sorted(
+        Path('/usr/share/gz').glob('gz-sim*/gui/gui.config'),
+        key=lambda path: int(m.group(1)) if (m := re.search(r'gz-sim(\d+)', str(path))) else -1,
+    )
+    if not gui_configs:
+        raise FileNotFoundError('Gazebo gui.config not found under /usr/share/gz/gz-sim*/gui/gui.config')
+    gui=gui_configs[-1].read_text()
     width,height=graphics.get('gui_size',[1280,720])
     gui=re.sub(r'<width>\d+</width>',f'<width>{width}</width>',gui,count=1)
     gui=re.sub(r'<height>\d+</height>',f'<height>{height}</height>',gui,count=1)
@@ -98,8 +104,11 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         if data['camera']['kind']!='none':
             target=models/model_name;shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
             model_tree=ET.parse(target/'model.sdf')
+            target_sensors={'imager','camera','IMX214'}
+            rgb_sensor=data['camera'].get('gazebo_rgb_sensor')
+            if rgb_sensor:target_sensors.add(rgb_sensor)
             for sensor in model_tree.getroot().findall('.//sensor'):
-                if sensor.get('name') not in ('imager','IMX214'):continue
+                if sensor.get('name') not in target_sensors:continue
                 sensor.find('camera/image/width').text=str(width)
                 sensor.find('camera/image/height').text=str(height)
             model_tree.write(target/'model.sdf')

@@ -1,3 +1,0 @@
-# Qualified together with native OpenCV 5 and the rebuilt cv_bridge.
-numpy==2.5.3
-opencv-python-headless==5.0.0.93

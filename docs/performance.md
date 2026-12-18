@@ -2,7 +2,7 @@
 
 ## What the controls mean
 
-`tools/demo gui x500_down --dri --max-rtf 0.5` requests an upper target of roughly 0.5 simulated seconds per wall second. The launcher validates 0.25–1.0 and asks Gazebo's `/world/<world>/set_physics` service to change its real-time factor; it leaves the project's 4 ms physics step unchanged. The PX4, Gazebo, and ROS clocks remain synchronized through the simulation clock. This is a simulation-rate target, not a frame-rate limit or a promise that the GUI will look smooth. If rendering or CPU is too slow, the achieved factor can be lower. PX4 describes the [lockstep clock behavior](https://docs.px4.io/v1.17/en/sim_gazebo_gz/index#change-simulation-speed), and Gazebo exposes the [real-time-factor display](https://gazebosim.org/docs/harmonic/gui/) in its GUI.
+`tools/demo gui x500_down --dri --max-rtf 0.5` requests an upper target of roughly 0.5 simulated seconds per wall second. The launcher validates 0.25–1.0 and asks Gazebo's `/world/<world>/set_physics` service to change its real-time factor; it leaves the project's 4 ms physics step unchanged. The PX4, Gazebo, and ROS clocks remain synchronized through the simulation clock. This is a simulation-rate target, not a frame-rate limit or a promise that the GUI will look smooth. If rendering or CPU is too slow, the achieved factor can be lower. PX4 describes the [lockstep clock behavior](https://docs.px4.io/v1.18/en/sim_gazebo_gz/index#change-simulation-speed), and Gazebo exposes the [real-time-factor display](https://gazebosim.org/docs/jetty/gui/) in its GUI.
 
 No CPU, RAM, or GPU quota is set in `compose.yaml` or `compose.gui.yaml`. Docker's default is [unconstrained host scheduling](https://docs.docker.com/engine/containers/resource_constraints/); a Docker CPU reading of 500% means approximately five logical CPU cores, not five times the entire machine. `--max-rtf` does not enforce a container CPU quota. The flight adapter's timeouts are wall-clock bounded; if a very slow machine cannot finish the mission within its scenario timeout, raise `mission.parameters.timeout_s` and `mission.parameters.mission_timeout_s` deliberately and retest the failsafe behavior. The supported cap starts at 0.25 because substantially slower targets have not been validated against those deadlines.
 
@@ -142,7 +142,7 @@ seconds per sample. The stock decoded payload rate was 55.6 MiB/s versus
 settings, image identity, byte scope and results.
 
 The serialized subscription bypasses normal Python Image conversion through
-[rclpy's `raw` subscription option](https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/node.py).
+[rclpy's `raw` subscription option](https://github.com/ros2/rclpy/blob/lyrical/rclpy/rclpy/node.py).
 It did not recover the stock frames. This narrows the gap to the large-image
 bridge/DDS/reception path before normal decoded callbacks; it does not isolate
 one component or establish a universal bandwidth limit. RViz removal in the

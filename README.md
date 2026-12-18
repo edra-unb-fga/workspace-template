@@ -1,6 +1,6 @@
 # EDRA PX4–ROS 2 reference starter
 
-This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.17.0 SITL, Gazebo Harmonic, Micro XRCE-DDS Agent, ROS 2 Jazzy, and an explicit BehaviorTree.CPP waypoint mission. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
+This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.18.0 SITL, Gazebo Jetty, Micro XRCE-DDS Agent, ROS 2 Lyrical, and an explicit BehaviorTree.CPP waypoint mission. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
 
 Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
 

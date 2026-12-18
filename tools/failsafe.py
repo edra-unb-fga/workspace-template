@@ -11,6 +11,11 @@ from rclpy.qos import qos_profile_sensor_data
 from flight_interfaces.action import Takeoff
 from flight_interfaces.srv import BeginExecution, FinishExecution
 from flight_interfaces.msg import FlightState
+from px4_flight_adapter.adapter import (
+    VEHICLE_LAND_DETECTED_TOPIC,
+    VEHICLE_LOCAL_POSITION_TOPIC,
+    VEHICLE_STATUS_TOPIC,
+)
 from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 
 
@@ -42,14 +47,14 @@ def main():
     adapter_state = {'msg': None, 'at': 0.}
     node.create_subscription(FlightState, '/flight/state',
                              lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10)
-    node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1',
+    node.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC,
                              lambda msg: state.update(nav=msg.nav_state, ready=msg.pre_flight_checks_pass,
                                                       armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED),
                              qos_profile_sensor_data)
-    node.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1',
+    node.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC,
                              lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
                              qos_profile_sensor_data)
-    node.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected',
+    node.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC,
                              lambda msg: state.update(landed=msg.landed), qos_profile_sensor_data)
     if not spin_until(node, lambda: state['ready'] and state['position'], 60):
         raise SystemExit('PX4 preflight or local position unavailable')

@@ -1,29 +1,30 @@
-FROM ros:jazzy-ros-base-noble@sha256:c3706ef0a0aa45413c07803cf433602f543b22e45b4855f6fca955c2d8ecc4e8
+FROM ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN apt-get update && apt-get install -y --no-install-recommends git python3-pip python3-colcon-common-extensions ros-jazzy-behaviortree-cpp && rm -rf /var/lib/apt/lists/*
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
-    cd /opt/reference/src/px4_msgs && git checkout 86d8239e962f6939e05c3737784f60c02fa884db
-RUN source /opt/ros/jazzy/setup.bash && cd /opt/reference && \
+    cd /opt/reference/src/px4_msgs && git checkout df266a085bee25557883dd387efcaee2d837f39c && \
+    test "$(git rev-parse HEAD)" = df266a085bee25557883dd387efcaee2d837f39c
+RUN source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
 COPY docker/patches /tmp/reference-build/patches
-COPY docker/vision-requirements.txt docker/vision-source.sh /tmp/reference-build/
 RUN bash /tmp/reference-build/application-dependencies.sh && \
-    PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /tmp/reference-build/vision-requirements.txt 'setuptools==79.0.1' && \
-    bash /tmp/reference-build/vision-source.sh && bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
-    source /opt/ros/jazzy/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install
-COPY docker/requirements.txt docker/vision-requirements.txt docker/check-bt-version.sh /opt/reference/docker/
+    bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
+    source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
+    colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install
+COPY docker/requirements.txt docker/check-bt-version.sh /opt/reference/docker/
 RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
     bash /opt/reference/docker/check-bt-version.sh
 COPY src/flight_interfaces /opt/reference/src/flight_interfaces
 COPY src/mission_executor /opt/reference/src/mission_executor
 COPY src/downstream_example /opt/reference/src/downstream_example
-RUN source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && \
+RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-select flight_interfaces mission_executor downstream_example --symlink-install --event-handlers console_direct+
 COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
 COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
-RUN source /opt/ros/jazzy/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && source /opt/reference/vision-install/setup.bash && cd /opt/reference && \
+RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception --symlink-install --event-handlers console_direct+
 CMD ["bash"]

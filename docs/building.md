@@ -8,10 +8,10 @@ tools/demo build
 # Without Compose: docker build -f docker/Dockerfile -t reference-starter:local .
 ```
 
-The first build is large. Native source builds (PX4 SITL, Micro XRCE-DDS Agent, and OpenCV 5)
+The first build is large. Native source builds (PX4 SITL and Micro XRCE-DDS Agent)
 cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without
 OOM-thrashing high-core laptops. Docker's [layer cache](https://docs.docker.com/build/cache/)
-preserves the costly pinned PX4, Agent, `px4_msgs`, OpenCV, and BT layers before the application
+preserves the costly pinned PX4, Agent, `px4_msgs`, and BT layers before the application
 layers. Application builds are split into separate `pip`/BT-check, C++ (`flight_interfaces`,
 `mission_executor`, `downstream_example`), Python/resource/sim/bringup, and final repository
 context layers, so Python, tool, or scenario edits reuse the cached `px4_msgs`, `pip`, and C++

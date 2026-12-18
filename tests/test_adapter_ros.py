@@ -13,7 +13,13 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from px4_msgs.msg import VehicleLocalPosition, VehicleStatus, VehicleLandDetected
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
-from px4_flight_adapter.adapter import FlightAdapter
+from px4_flight_adapter.adapter import FlightAdapter, VEHICLE_STATUS_TOPIC
+from px4_flight_adapter.control_lease import LANDED_MAX_AGE_S
+
+
+def test_vehicle_status_topic_matches_px4_msgs_version():
+    assert VehicleStatus.MESSAGE_VERSION == 4
+    assert VEHICLE_STATUS_TOPIC == '/fmu/out/vehicle_status_v4'
 
 
 @pytest.fixture
@@ -60,7 +66,7 @@ def test_admission_requires_preflight_and_exclusive_ownership(adapter):
 def test_stale_landing_cannot_release_execution(adapter):
     ready_ground(adapter)
     adapter.begin_execution(BeginExecution.Request(execution_id='test-owner'), BeginExecution.Response())
-    adapter.landed_at = time.monotonic() - 4
+    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
     result = adapter.finish_execution(FinishExecution.Request(execution_id='test-owner'), FinishExecution.Response())
     assert result.accepted and not result.safe
     assert adapter.recovery is not None
@@ -141,7 +147,7 @@ def test_land_success_is_immediately_confirmable_with_fresh_telemetry(adapter):
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
     operation = {'kind': 'land', 'start': time.monotonic(), 'timeout': 90., 'done': None}
     adapter.active = operation
-    adapter.landed_at = time.monotonic()-4
+    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
     adapter.control_tick()
     assert operation['done'] is None, 'stale landed flags must not complete Land'
     adapter.on_landed(VehicleLandDetected(landed=True))
@@ -219,7 +225,7 @@ def test_publish_state_reports_safe_and_last_released_execution(adapter):
 
     reply = adapter.finish_execution(FinishExecution.Request(execution_id='run-1'), FinishExecution.Response())
     assert reply.status == FinishExecution.Response.STATUS_RELEASED
-    adapter.landed_at = time.monotonic() - 4
+    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
     adapter.publish_state()
     assert observed[-1].safe is False
     assert observed[-1].ready is False
@@ -896,3 +902,23 @@ def test_nonfinite_position_telemetry_does_not_crash_and_triggers_recovery(adapt
     adapter.control_tick()
     assert adapter.recovery is not None
     adapter.send_land.assert_called_once()
+
+
+def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
+    ready_ground(adapter)
+    adapter.landed_at = time.monotonic() - 4.0
+    assert adapter.safe()
+    begin_reply = adapter.begin_execution(
+        BeginExecution.Request(execution_id='slow-rtf-owner'),
+        BeginExecution.Response(),
+    )
+    assert begin_reply.accepted
+
+    adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
+    assert not adapter.safe()
+    finish_reply = adapter.finish_execution(
+        FinishExecution.Request(execution_id='slow-rtf-owner'),
+        FinishExecution.Response(),
+    )
+    assert finish_reply.accepted and not finish_reply.safe
+    assert adapter.recovery is not None

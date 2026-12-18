@@ -18,7 +18,13 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from flight_interfaces.msg import FlightState
 from .execution import ExecutionContext
 from .frames import enu_to_ned, ned_to_enu, distance_enu
-from .control_lease import telemetry_fresh, action_live, handoff_live, offboard_stream_ready
+from .control_lease import (
+    action_live,
+    handoff_live,
+    landed_fresh,
+    offboard_stream_ready,
+    telemetry_fresh,
+)
 from .goals import valid_takeoff, valid_goto, valid_land
 
 
@@ -28,6 +34,14 @@ PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_DESCEND,
     VehicleStatus.NAVIGATION_STATE_TERMINATION,
 )
+def versioned_px4_topic(base_topic, msg_cls):
+    version = getattr(msg_cls, 'MESSAGE_VERSION', 0)
+    return f'{base_topic}_v{version}' if version else base_topic
+
+
+VEHICLE_STATUS_TOPIC = versioned_px4_topic('/fmu/out/vehicle_status', VehicleStatus)
+VEHICLE_LOCAL_POSITION_TOPIC = versioned_px4_topic('/fmu/out/vehicle_local_position', VehicleLocalPosition)
+VEHICLE_LAND_DETECTED_TOPIC = versioned_px4_topic('/fmu/out/vehicle_land_detected', VehicleLandDetected)
 
 
 class FlightAdapter(Node):
@@ -61,9 +75,9 @@ class FlightAdapter(Node):
         self.mode_pub = self.create_publisher(OffboardControlMode, '/fmu/in/offboard_control_mode', 10)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, '/fmu/in/trajectory_setpoint', 10)
         self.command_pub = self.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', 10)
-        self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status_v1', self.on_status, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLocalPosition, '/fmu/out/vehicle_local_position_v1', self.on_position, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLandDetected, '/fmu/out/vehicle_land_detected', self.on_landed, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group)
+        self.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group)
         common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback,
                       callback_group=self.group)
         self.takeoff_server = ActionServer(self, Takeoff, '/flight/takeoff', self.takeoff, **common)
@@ -74,6 +88,11 @@ class FlightAdapter(Node):
         self.create_timer(0.1, self.control_tick, clock=self.wall_clock, callback_group=self.group)
         self.create_timer(0.1, self.wake_actions, clock=self.wall_clock, callback_group=self.group)
         self.create_timer(0.2, self.publish_state, clock=self.wall_clock, callback_group=self.group)
+
+    def destroy_node(self):
+        for server in (self.takeoff_server, self.goto_server, self.land_server):
+            server.destroy()
+        return super().destroy_node()
 
     def wake_actions(self):
         with self.lock:
@@ -129,8 +148,9 @@ class FlightAdapter(Node):
         return self.status is not None and self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED
 
     def safe(self):
+        now = time.monotonic()
         return (self.ready() and self.landed is not None and self.landed.landed
-                and time.monotonic() - self.landed_at < 3.0 and not self.armed()
+                and landed_fresh(now, self.landed_at) and not self.armed()
                 and (self.mode_sent_at == 0.0
                      or (self.status_at > self.mode_sent_at and self.landed_at > self.mode_sent_at)))
 
@@ -139,8 +159,22 @@ class FlightAdapter(Node):
 
     def begin_execution(self, request, response):
         with self.lock:
-            if (self.execution or self.active or self.reserved or self.recovery or not self.safe()
-                    or not self.status.pre_flight_checks_pass):
+            now = time.monotonic()
+            safe = self.safe()
+            ready = self.ready()
+            preflight = bool(self.status and self.status.pre_flight_checks_pass)
+            if (self.execution or self.active or self.reserved or self.recovery or not safe
+                    or not preflight):
+                status_age = now - self.status_at if self.status_at > 0 else float('inf')
+                pos_age = now - self.position_at if self.position_at > 0 else float('inf')
+                landed_age = now - self.landed_at if self.landed_at > 0 else float('inf')
+                self.get_logger().warning(
+                    f'begin_execution rejected for {request.execution_id!r}: '
+                    f'exec={self.execution is not None} active={self.active is not None} '
+                    f'reserved={bool(self.reserved)} recovery={self.recovery is not None} '
+                    f'ready={ready} safe={safe} preflight={preflight} '
+                    f'ages(status={status_age:.2f}s pos={pos_age:.2f}s landed={landed_age:.2f}s)'
+                )
                 response.message = 'busy, recovering, or not landed/disarmed and ready'
                 return response
             # Fresh telemetry confirming safe state explicitly re-establishes readiness.

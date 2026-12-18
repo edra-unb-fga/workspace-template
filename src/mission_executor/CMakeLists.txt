@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.16)
 project(mission_executor)
 set(CMAKE_CXX_STANDARD 17)
 find_package(ament_cmake REQUIRED)
@@ -10,20 +10,35 @@ find_package(behaviortree_cpp REQUIRED)
 
 add_executable(mission_runner src/mission_runner.cpp)
 target_include_directories(mission_runner PRIVATE include)
-ament_target_dependencies(mission_runner rclcpp rclcpp_action flight_interfaces behaviortree_ros2)
-target_link_libraries(mission_runner behaviortree_cpp::behaviortree_cpp)
+target_link_libraries(mission_runner
+  rclcpp::rclcpp
+  rclcpp_action::rclcpp_action
+  ${flight_interfaces_TARGETS}
+  behaviortree_ros2::behaviortree_ros2
+  behaviortree_cpp::behaviortree_cpp
+)
 
 add_library(flight_nodes SHARED src/flight_nodes.cpp)
 target_compile_definitions(flight_nodes PRIVATE BT_PLUGIN_EXPORT)
-ament_target_dependencies(flight_nodes rclcpp rclcpp_action flight_interfaces behaviortree_ros2)
-target_link_libraries(flight_nodes behaviortree_cpp::behaviortree_cpp)
+target_link_libraries(flight_nodes
+  rclcpp::rclcpp
+  rclcpp_action::rclcpp_action
+  ${flight_interfaces_TARGETS}
+  behaviortree_ros2::behaviortree_ros2
+  behaviortree_cpp::behaviortree_cpp
+)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_mission_executor test/test_mission_executor.cpp)
   target_include_directories(test_mission_executor PRIVATE include)
-  ament_target_dependencies(test_mission_executor rclcpp rclcpp_action flight_interfaces behaviortree_ros2)
-  target_link_libraries(test_mission_executor behaviortree_cpp::behaviortree_cpp)
+  target_link_libraries(test_mission_executor
+    rclcpp::rclcpp
+    rclcpp_action::rclcpp_action
+    ${flight_interfaces_TARGETS}
+    behaviortree_ros2::behaviortree_ros2
+    behaviortree_cpp::behaviortree_cpp
+  )
 endif()
 
 install(TARGETS mission_runner DESTINATION lib/${PROJECT_NAME})

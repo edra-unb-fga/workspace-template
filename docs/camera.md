@@ -20,7 +20,7 @@ A Raspberry Pi source can supply the same topics using the Pi stack or
 [`camera_ros`](https://github.com/christianrauch/camera_ros) with libcamera.
 See the [Pi camera documentation](https://www.raspberrypi.com/documentation/computers/camera_software.html).
 Its Docker device access and camera-stack compatibility remain unvalidated until hardware
-is selected. Perception uses [OpenCV 5 and NumPy 2](dependencies.md#python-vision-stack-qualification).
+is selected. Perception uses [distro OpenCV 4.10 and NumPy 2](dependencies.md#python-vision-stack-qualification).
 
 ## ArUco observation example
 
