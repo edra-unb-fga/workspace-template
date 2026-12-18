@@ -997,3 +997,24 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
                 {'rtf': {'count': 20}, 'gazebo_wall_hz': {'count': 20}, 'gazebo_topic': '/cam', 'coverage': bad_cov},
                 seconds=bad_seconds,
             )
+
+    # Required per-stream count/elapsed_s, 1e-4 rounding tolerance, and physical gap consistency.
+    for bad_entry in (
+        {'span_s': 4.0, 'max_gap_s': 1.0, 'last_gap_s': 0.5},
+        {'count': 5, 'span_s': 4.0, 'max_gap_s': 1.0, 'last_gap_s': 0.5},
+        {'elapsed_s': 5.0, 'span_s': 4.0, 'max_gap_s': 1.0, 'last_gap_s': 0.5},
+        {'count': 5, 'elapsed_s': 5.0009, 'span_s': 4.0, 'max_gap_s': 1.0, 'last_gap_s': 0.5},
+        {'count': 5, 'elapsed_s': 5.0, 'span_s': 4.8, 'max_gap_s': 1.0, 'last_gap_s': 1.0},
+        {'count': 5, 'elapsed_s': 5.0, 'span_s': 2.0, 'max_gap_s': 1.0, 'last_gap_s': 0.5},
+    ):
+        with pytest.raises(RuntimeError):
+            benchmark.merge_sim_report(
+                {'camera': {}},
+                {
+                    'rtf': {'count': 5},
+                    'gazebo_wall_hz': {'count': 5},
+                    'gazebo_topic': '/cam',
+                    'coverage': {'elapsed_s': 5.0, 'rtf': dict(bad_entry), 'gazebo_wall_hz': dict(bad_entry)},
+                },
+                seconds=5,
+            )

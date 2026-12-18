@@ -149,11 +149,19 @@ PY
 
 _run_in_service() {
   local service="$1"; shift
-  if [[ -z "${DEMO_FORCE_RUN:-}" && -n "$("${compose[@]}" ps -q "$service")" ]]; then
-    "${compose[@]}" exec -T "$service" bash /opt/reference/tools/inside.sh "$@"
-  else
-    "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh "$@"
+  if [[ -z "${DEMO_FORCE_RUN:-}" ]]; then
+    local running_svc=''
+    if ! running_svc="$("${compose[@]}" ps -q "$service")"; then
+      echo "Failed to list running ${service} container; refusing exec." >&2
+      exit 2
+    fi
+    if [[ -n "$running_svc" ]]; then
+      _verify_project_ownership "exec ${service}"
+      "${compose[@]}" exec -T "$service" bash /opt/reference/tools/inside.sh "$@"
+      return
+    fi
   fi
+  "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh "$@"
 }
 
 case "$action" in
@@ -438,12 +446,21 @@ PY
         bash "${sim_colcon[@]}"
     fi
     ;;
-  mission) "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@";;
+  mission)
+    _verify_project_ownership mission
+    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@"
+    ;;
   aruco|evaluate-aruco)
+    _verify_project_ownership "$action"
     script=aruco_probe.py; if [[ "$action" == evaluate-aruco ]]; then script=evaluate_aruco.py; fi
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/$script" "$@";;
-  camera-trace) "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/camera_trace.py" "$@";;
+    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/$script" "$@"
+    ;;
+  camera-trace)
+    _verify_project_ownership camera-trace
+    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/camera_trace.py" "$@"
+    ;;
   camera)
+    _verify_project_ownership camera
     kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
     if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
     extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
@@ -815,10 +832,15 @@ PY
     fi
     ;;
   verify)
+    _verify_project_ownership verify
     "${compose[@]}" exec -T sim bash /opt/reference/tools/inside.sh python3 "$root/tools/verify.py" --sim-only "$@"
+    _verify_project_ownership verify
     "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/verify.py" --core-only "$@"
     ;;
-  failsafe) "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/failsafe.py" "$@";;
+  failsafe)
+    _verify_project_ownership failsafe
+    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/failsafe.py" "$@"
+    ;;
   measure) bash tools/measure.sh "$@";;
   benchmark) python3 tools/benchmark.py "$@";;
   shell)
@@ -827,6 +849,7 @@ PY
       core|sim) ;;
       *) echo "Usage: tools/demo shell [core|sim]" >&2; exit 2;;
     esac
+    _verify_project_ownership shell
     "${compose[@]}" exec "$svc" bash /opt/reference/tools/inside.sh bash
     ;;
   logs)

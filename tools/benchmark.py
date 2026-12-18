@@ -510,18 +510,30 @@ def merge_sim_report(report, sim_report, seconds=None):
                 raise RuntimeError(
                     f'inconsistent {label} temporal coverage in sim-sample.json: {entry} (elapsed_s={elapsed_s})'
                 )
-            if 'elapsed_s' in entry:
-                entry_elapsed = entry.get('elapsed_s')
-                if not _is_finite_number(entry_elapsed) or abs(entry_elapsed - elapsed_s) > 1e-3:
-                    raise RuntimeError(
-                        f'inconsistent {label} coverage elapsed_s={entry_elapsed!r} != {elapsed_s!r} in sim-sample.json'
-                    )
-            if 'count' in entry:
-                entry_count = entry.get('count')
-                if not isinstance(entry_count, int) or isinstance(entry_count, bool) or entry_count != expected_count:
-                    raise RuntimeError(
-                        f'inconsistent {label} coverage count={entry_count!r} != {expected_count!r} in sim-sample.json'
-                    )
+            entry_elapsed = entry.get('elapsed_s')
+            if not _is_finite_number(entry_elapsed) or abs(entry_elapsed - elapsed_s) > 1e-4:
+                raise RuntimeError(
+                    f'inconsistent {label} coverage elapsed_s={entry_elapsed!r} != {elapsed_s!r} in sim-sample.json'
+                )
+            entry_count = entry.get('count')
+            if not isinstance(entry_count, int) or isinstance(entry_count, bool) or entry_count != expected_count:
+                raise RuntimeError(
+                    f'inconsistent {label} coverage count={entry_count!r} != {expected_count!r} in sim-sample.json'
+                )
+            start_gap = elapsed_s - span_s - last_gap_s
+            if (
+                span_s + last_gap_s > elapsed_s + 1e-4
+                or start_gap > max_gap_s + 1e-4
+                or (entry_count == 1 and span_s > 1e-4)
+                or (entry_count >= 2 and (
+                    max_gap_s * (entry_count + 1) < elapsed_s - 1e-4
+                    or max_gap_s * (entry_count - 1) < span_s - 1e-4
+                ))
+            ):
+                raise RuntimeError(
+                    f'physically inconsistent {label} temporal coverage in sim-sample.json: '
+                    f'{entry} (elapsed_s={elapsed_s})'
+                )
             if seconds >= 2:
                 max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
                 min_span = 0.7 * seconds

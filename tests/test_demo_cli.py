@@ -652,20 +652,64 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
 
     subprocess.run([tools / 'demo', 'verify'], capture_output=True, text=True, check=True)
     calls = (tmp_path / 'calls').read_text().splitlines()
-    assert calls == [
+    exec_calls = [c for c in calls if ' exec ' in c]
+    assert exec_calls == [
         'compose -f compose.yaml exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
         'compose -f compose.yaml exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
     ]
+    assert calls.index('compose -f compose.yaml ps -a -q sim core') < calls.index(exec_calls[0])
 
     (tmp_path / 'calls').unlink()
     subprocess.run([tools / 'demo', 'shell'], capture_output=True, text=True, check=True)
     subprocess.run([tools / 'demo', 'shell', 'sim'], capture_output=True, text=True, check=True)
     subprocess.run([tools / 'demo', 'logs', '--no-follow', '--no-color'], capture_output=True, text=True, check=True)
     shell_calls = (tmp_path / 'calls').read_text().splitlines()
-    assert shell_calls == [
+    action_calls = [c for c in shell_calls if ' exec ' in c or ' logs ' in c]
+    assert action_calls == [
         'compose -f compose.yaml exec core bash /opt/reference/tools/inside.sh bash',
         'compose -f compose.yaml exec sim bash /opt/reference/tools/inside.sh bash',
         'compose -f compose.yaml logs --no-color',
     ]
     bad = subprocess.run([tools / 'demo', 'shell', 'bogus'], capture_output=True, text=True)
     assert bad.returncode == 2
+
+
+@pytest.mark.parametrize('inspect_env', [
+    {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|/other/checkout'},
+    {'STUB_INSPECT_RC': '1'},
+])
+def test_exec_commands_refuse_foreign_ownership_and_inspect_failure(tmp_path, monkeypatch, inspect_env):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "foreign-cid";;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "foreign-cid";;
+  *" inspect "*)
+    if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then exit "$STUB_INSPECT_RC"; fi
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    ;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}}))
+    env = os.environ | {'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
+
+    for cmd in (
+        ['mission', '--cancel'],
+        ['verify'],
+        ['failsafe'],
+        ['aruco'],
+        ['camera-trace'],
+        ['shell', 'core'],
+    ):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res = subprocess.run([tools / 'demo', *cmd], capture_output=True, text=True, env=env)
+        assert res.returncode == 2, f'expected exit 2 for {cmd}, got {res.returncode}: {res.stderr}'
+        recorded = (tmp_path / 'calls').read_text()
+        assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
