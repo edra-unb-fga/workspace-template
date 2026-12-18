@@ -214,7 +214,9 @@ class ResourceSampler(threading.Thread):
         series = compute_contemporaneous_series(self.ticks, include_per_service=True)
         return {
             'source': 'docker_host_contemporaneous',
-            'services': self.services, 'ticks': len(self.ticks), 'errors': self.errors,
+            'services': self.services, 'ticks': len(self.ticks),
+            'complete_ticks': len(series['cpu_percent']),
+            'errors': self.errors,
             'docker_stats_fallback_samples': sum('cpu_percent' in stat for _, stats in self.ticks
                                                  for stat in stats.values()),
             'cpu_percent': distribution(series['cpu_percent']),
@@ -228,6 +230,25 @@ class ResourceSampler(threading.Thread):
                 for name, cid in self.services.items()
             },
         }
+
+
+def validate_resource_coverage(resource_summary, seconds):
+    complete = resource_summary.get('complete_ticks', resource_summary['cpu_percent']['count'])
+    if complete < 1:
+        raise RuntimeError(f'no contemporaneous host resource samples: {resource_summary}')
+    if resource_summary.get('docker_stats_fallback_samples', 0) > 0:
+        n_services = max(1, len(resource_summary.get('services') or {'reference': ''}))
+        expected = max(1, math.floor(seconds / (2.5 * n_services)))
+        min_complete = max(1, math.ceil(0.6 * expected))
+    else:
+        expected = max(1, math.floor(seconds) - 1)
+        min_complete = max(1, math.ceil(0.8 * expected))
+    if complete < min_complete:
+        raise RuntimeError(
+            f'insufficient contemporaneous host resource samples: got {complete}, '
+            f'need at least {min_complete} over {seconds}s: {resource_summary}'
+        )
+    return min_complete
 
 
 def enrich_report(report, resources, cancellation, ready_elapsed, launch_epoch, launch_elapsed):
@@ -327,11 +348,10 @@ def main():
                     resources.stop()
                 if sample_rc != 0:
                     raise subprocess.CalledProcessError(sample_rc, sample_cmd)
-                resource_summary = resources.summary()
-                if not resource_summary['cpu_percent']['count']:
-                    raise RuntimeError(f'no contemporaneous host resource samples: {resource_summary}')
                 if not _owns_container(compose, env, container):
                     raise RuntimeError('reference container changed outside benchmark')
+                resource_summary = resources.summary()
+                validate_resource_coverage(resource_summary, args.seconds)
                 cancel_sent_wall = time.monotonic()
                 subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
                                cwd=ROOT, check=True, timeout=15)

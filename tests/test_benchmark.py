@@ -240,7 +240,8 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
     _mock_processes(monkeypatch, calls)
-    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {'cpu_percent': {'count': 1}})
+    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
+        'complete_ticks': 100, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 100}})
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
     try:
         benchmark.main()
@@ -359,7 +360,8 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
     monkeypatch.setattr(benchmark.platform, 'platform', lambda: 'test')
     _mock_processes(monkeypatch, calls)
     monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
-        'cpu_percent': {'median': 60, 'count': 1}, 'memory_mib': {'max': 70}})
+        'complete_ticks': 100, 'docker_stats_fallback_samples': 0,
+        'cpu_percent': {'median': 60, 'count': 100}, 'memory_mib': {'max': 70}})
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(output)])
     benchmark.main()
     assert [cmd[6].split('/')[-1] for cmd in calls if cmd[:2] == ['docker', 'exec']] == [
@@ -559,3 +561,45 @@ def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, mon
     assert not node.measuring and not list(tmp_path.glob('*.tmp'))
     assert json.loads(args.window_file.read_text()) == {
         'state': 'done', 'started_epoch_s': 107, 'ended_epoch_s': 100 + now}
+
+
+def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    sampler = benchmark.ResourceSampler({'reference': 'owned'}, tmp_path / 'unused')
+    ticks = [
+        (1.0, {'reference': {'cpu_ns': 0, 'memory_bytes': 1024**2}}),
+        (2.0, {'reference': {'cpu_ns': 10_000_000, 'memory_bytes': 2 * 1024**2}}),
+    ] + [(float(i), {}) for i in range(3, 28)]
+    sampler.ticks = ticks
+    sampler.errors = ['transient docker socket timeout'] * 25
+    summary = sampler.summary()
+    assert summary['ticks'] == 27
+    assert summary['complete_ticks'] == 1
+    for seconds in (30, 120):
+        with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+            benchmark.validate_resource_coverage(summary, seconds)
+
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 24, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 24}},
+        30,
+    ) == 24
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 23, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 23}},
+            30,
+        )
+
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 8, 'docker_stats_fallback_samples': 8, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 8}},
+        30,
+    ) == 8
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 2, 'docker_stats_fallback_samples': 2, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 2}},
+            30,
+        )
+    with pytest.raises(RuntimeError, match='no contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 0, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 0}},
+            30,
+        )
