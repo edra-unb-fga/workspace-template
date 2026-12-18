@@ -18,7 +18,13 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from flight_interfaces.msg import FlightState
 from .execution import ExecutionContext
 from .frames import enu_to_ned, ned_to_enu, distance_enu
-from .control_lease import telemetry_fresh, action_live, handoff_live, offboard_stream_ready
+from .control_lease import (
+    action_live,
+    handoff_live,
+    landed_fresh,
+    offboard_stream_ready,
+    telemetry_fresh,
+)
 from .goals import valid_takeoff, valid_goto, valid_land
 
 
@@ -142,8 +148,9 @@ class FlightAdapter(Node):
         return self.status is not None and self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED
 
     def safe(self):
+        now = time.monotonic()
         return (self.ready() and self.landed is not None and self.landed.landed
-                and time.monotonic() - self.landed_at < 3.0 and not self.armed()
+                and landed_fresh(now, self.landed_at) and not self.armed()
                 and (self.mode_sent_at == 0.0
                      or (self.status_at > self.mode_sent_at and self.landed_at > self.mode_sent_at)))
 
@@ -152,8 +159,22 @@ class FlightAdapter(Node):
 
     def begin_execution(self, request, response):
         with self.lock:
-            if (self.execution or self.active or self.reserved or self.recovery or not self.safe()
-                    or not self.status.pre_flight_checks_pass):
+            now = time.monotonic()
+            safe = self.safe()
+            ready = self.ready()
+            preflight = bool(self.status and self.status.pre_flight_checks_pass)
+            if (self.execution or self.active or self.reserved or self.recovery or not safe
+                    or not preflight):
+                status_age = now - self.status_at if self.status_at > 0 else float('inf')
+                pos_age = now - self.position_at if self.position_at > 0 else float('inf')
+                landed_age = now - self.landed_at if self.landed_at > 0 else float('inf')
+                self.get_logger().warning(
+                    f'begin_execution rejected for {request.execution_id!r}: '
+                    f'exec={self.execution is not None} active={self.active is not None} '
+                    f'reserved={bool(self.reserved)} recovery={self.recovery is not None} '
+                    f'ready={ready} safe={safe} preflight={preflight} '
+                    f'ages(status={status_age:.2f}s pos={pos_age:.2f}s landed={landed_age:.2f}s)'
+                )
                 response.message = 'busy, recovering, or not landed/disarmed and ready'
                 return response
             # Fresh telemetry confirming safe state explicitly re-establishes readiness.

@@ -1,7 +1,14 @@
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
-from px4_flight_adapter.control_lease import action_live, handoff_live, telemetry_fresh, offboard_stream_ready
+from px4_flight_adapter.control_lease import (
+    LANDED_MAX_AGE_S,
+    action_live,
+    handoff_live,
+    landed_fresh,
+    offboard_stream_ready,
+    telemetry_fresh,
+)
 
 
 def test_stalled_mission_cannot_hold_setpoint_forever():
@@ -22,3 +29,10 @@ def test_offboard_proof_uses_px4_simulation_time():
     assert not offboard_stream_ready(0, 2_000_000)
     assert not offboard_stream_ready(5_000_000, 6_199_999)
     assert offboard_stream_ready(5_000_000, 6_200_000)
+
+
+def test_landed_fresh_matches_slow_sim_status_budget():
+    assert not landed_fresh(10.0, 0.0)
+    assert landed_fresh(10.0, 6.0)
+    assert not landed_fresh(10.0, 10.0 - LANDED_MAX_AGE_S)
+    assert not landed_fresh(10.0, 1.0)
