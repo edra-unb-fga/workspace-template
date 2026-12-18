@@ -9,6 +9,18 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, CameraInfo
 
 
+def image_error(msg, *, depth):
+    stream = 'depth' if depth else 'RGB'
+    encodings = {'32FC1': 4, '16UC1': 2} if depth else {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}
+    if msg.encoding not in encodings:
+        return f'unexpected {stream} encoding {msg.encoding}'
+    if msg.width <= 0 or msg.height <= 0 or msg.step < msg.width * encodings[msg.encoding]:
+        return f'invalid {stream} dimensions or row stride'
+    if len(msg.data) != msg.step * msg.height:
+        return f'invalid {stream} buffer length'
+    return None
+
+
 def calibration_error(msg):
     if (msg.width <= 0 or msg.height <= 0 or len(msg.k) != 9
         or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
@@ -54,8 +66,9 @@ class Probe(Node):
         if self.last_image_stamp is not None and stamp <= self.last_image_stamp:
             self.errors.append('image timestamp did not advance')
         self.last_image_stamp = stamp
-        if msg.width == 0 or msg.height == 0 or not msg.data:
-            self.errors.append('empty image frame')
+        error = image_error(msg, depth=False)
+        if error:
+            self.errors.append(error)
         self.image_count += 1
         self.images.append((stamp, msg.width, msg.height))
 
@@ -70,8 +83,9 @@ class Probe(Node):
         stamp = self.check(msg)
         if self.depth_images and stamp <= self.depth_images[-1][0]:
             self.errors.append('depth timestamp did not advance')
-        if msg.width == 0 or msg.height == 0 or not msg.data:
-            self.errors.append('empty depth frame')
+        error = image_error(msg, depth=True)
+        if error:
+            self.errors.append(error)
         self.depth_count += 1
         self.depth_images.append((stamp, msg.width, msg.height))
 

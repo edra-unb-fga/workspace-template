@@ -13,4 +13,4 @@ services:
       - ./artifacts:/artifacts
     environment:
       REFERENCE_HEADLESS: '1'
-      ROS_DOMAIN_ID: '0'
+      ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'

@@ -4,6 +4,8 @@ import xml.etree.ElementTree as ET
 import cv2
 import pytest
 
+pytestmark = pytest.mark.sim
+
 ROOT = Path(__file__).resolve().parents[1]
 def module(name):
     spec=importlib.util.spec_from_file_location(name,ROOT/'tools'/f'{name}.py')
@@ -13,7 +15,7 @@ def module(name):
 
 def test_generated_assets_preserve_stock_flight_and_distinguish_marker_identities(tmp_path):
     upstream = Path('/opt/px4/Tools/simulation/gz')
-    if not upstream.exists(): pytest.skip('desktop image owns pinned simulator assets')
+    assert upstream.is_dir(), 'desktop tests require pinned simulator assets (use -m core without PX4)'
     data=module('scenario').load_scenario('aruco_front_inspection',camera_resolution='360p')
     world=module('prepare_sim').prepare(data,tmp_path)
     tree=ET.parse(world)
@@ -37,3 +39,37 @@ def test_generated_assets_preserve_stock_flight_and_distinguish_marker_identitie
     assert camera.findtext('camera/image/height')=='360'
     assert camera.findtext('update_rate')==stock_camera.findtext('update_rate')
     assert camera.findtext('pose')==stock_camera.findtext('pose')
+
+
+@pytest.mark.parametrize('scenario,target,distractor', [
+    ('aruco_front_inspection', (1., 2., .001, 0., 0., 0.), (1.8, 2., .001, 0., 0., 0.)),
+    ('aruco_inspection', (0., 0., .001, 0., 0., 0.), (.7, 0., .001, 0., 0., .3)),
+])
+def test_gazebo_fixture_world_poses(tmp_path, scenario, target, distractor):
+    import os
+    import signal
+    import subprocess
+    import uuid
+
+    data = module('scenario').load_scenario(scenario)
+    world = module('prepare_sim').prepare(data, tmp_path)
+    # A paused, isolated server avoids shared topics with tools/demo test.
+    env = dict(os.environ, GZ_PARTITION=uuid.uuid4().hex,
+               GZ_SIM_RESOURCE_PATH=str(tmp_path / 'models'), HOME=str(tmp_path))
+    server = subprocess.Popen(['gz', 'sim', '-s', str(world)], env=env, start_new_session=True)
+    try:
+        for name, expected in [('reference_marker', target), ('reference_distractor_0', distractor)]:
+            out = subprocess.check_output(['gz', 'model', '-m', name, '-p'],
+                                          env=env, text=True, timeout=15)
+            assert f'Name: {name}' in out, out
+            xyz, rpy = out.strip().splitlines()[-2:]
+            pose = [float(n) for line in (xyz, rpy) for n in line.strip(' []').split()]
+            assert pose == pytest.approx(expected, abs=1e-6)
+    finally:
+        if server.poll() is None:
+            os.killpg(server.pid, signal.SIGINT)
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(server.pid, signal.SIGKILL)
+                server.wait()

@@ -1,6 +1,6 @@
 # Behavior Tree state and viewers
 
-The mission executor uses the official [BehaviorTree.ROS2 execution server and task wrappers](https://behaviortree.dev/docs/ros2_integration/). Each execution has an ID. Its custom status logger publishes every node transition on `/mission/transitions` and writes the same information to container logs. `/mission/state` publishes the execution lifecycle and final safety confirmation; `/flight/state` publishes the adapter's ownership, readiness and recovery state.
+The mission executor uses the official [BehaviorTree.ROS2 execution server and task wrappers](https://behaviortree.dev/docs/ros2_integration/). Each execution has a fresh `run-<UUIDv4>` ID, independent of process and machine uptime. Its custom status logger publishes every node transition on `/mission/transitions` and writes the same information to container logs. `/mission/state` publishes the execution lifecycle and final safety confirmation; `/flight/state` publishes the adapter's ownership, readiness and recovery state.
 
 ## Inspect and record a run
 
