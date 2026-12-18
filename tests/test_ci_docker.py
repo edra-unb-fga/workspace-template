@@ -679,3 +679,19 @@ def test_scenario_preflight_uses_sourced_environment():
     for workflow in (ROOT / '.github/workflows').glob('*.yaml'):
         text = workflow.read_text()
         assert '--entrypoint python3' not in text
+
+
+def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard():
+    doc = (ROOT / 'docs' / 'docker-only-walkthrough.md').read_text(encoding='utf-8')
+    for service_name, image_ref in (('reference-sim', 'reference-sim:local'), ('reference-core', 'reference-core:local')):
+        match = re.search(
+            rf'docker run -d --name {re.escape(service_name)}\b.*?\b{re.escape(image_ref)}',
+            doc,
+            re.DOTALL,
+        )
+        assert match, f'missing docker run block for {service_name}'
+        block = match.group(0)
+        assert '--label reference.stack=edra-reference' in block, service_name
+        assert '--init' in block, service_name
+        assert '--ipc=private' in block, service_name
+        assert '--network reference-sim-bus' in block, service_name

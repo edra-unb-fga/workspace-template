@@ -477,7 +477,9 @@ def merge_sim_report(report, sim_report, seconds=None):
             f'missing Gazebo RTF ({rtf.get("count", 0)}) or camera source rate '
             f'({hz.get("count", 0)}) samples in sim-sample.json (need at least {min_samples})'
         )
-    if seconds is not None and seconds >= 2:
+    if seconds is not None:
+        if not _is_finite_number(seconds) or seconds <= 0:
+            raise RuntimeError(f'invalid requested duration {seconds!r} for sim coverage')
         coverage = sim_report.get('coverage')
         if not isinstance(coverage, dict):
             raise RuntimeError(f'missing Gazebo temporal coverage in sim-sample.json for {seconds}s window')
@@ -490,8 +492,6 @@ def merge_sim_report(report, sim_report, seconds=None):
                 f'invalid Gazebo measurement window elapsed_s={elapsed_s!r} '
                 f'(expected [{min_elapsed:.2f}s, {max_elapsed:.2f}s] for {seconds}s)'
             )
-        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
-        min_span = 0.7 * seconds
         for key, label, expected_count in (
             ('rtf', 'Gazebo RTF', rtf.get('count')),
             ('gazebo_wall_hz', 'Gazebo camera source rate', hz.get('count')),
@@ -506,7 +506,7 @@ def merge_sim_report(report, sim_report, seconds=None):
                 raise RuntimeError(f'invalid {label} temporal coverage in sim-sample.json: {entry}')
             if span_s < 0 or max_gap_s < 0 or last_gap_s < 0:
                 raise RuntimeError(f'invalid negative {label} temporal coverage in sim-sample.json: {entry}')
-            if last_gap_s > max_gap_s + 1e-6 or span_s > elapsed_s + 1.0 or max_gap_s > elapsed_s + 1.0:
+            if last_gap_s > max_gap_s + 1e-4 or span_s > elapsed_s + 1e-4 or max_gap_s > elapsed_s + 1e-4:
                 raise RuntimeError(
                     f'inconsistent {label} temporal coverage in sim-sample.json: {entry} (elapsed_s={elapsed_s})'
                 )
@@ -522,15 +522,18 @@ def merge_sim_report(report, sim_report, seconds=None):
                     raise RuntimeError(
                         f'inconsistent {label} coverage count={entry_count!r} != {expected_count!r} in sim-sample.json'
                     )
-            if max_gap_s > max_allowed_gap or last_gap_s > max_allowed_gap:
-                raise RuntimeError(
-                    f'{label} stream stalled in sim-sample.json: max_gap={max_gap_s:.2f}s '
-                    f'last_gap={last_gap_s:.2f}s (limit {max_allowed_gap:.2f}s)'
-                )
-            if span_s < min_span:
-                raise RuntimeError(
-                    f'{label} stream span {span_s:.2f}s below {min_span:.2f}s in sim-sample.json'
-                )
+            if seconds >= 2:
+                max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
+                min_span = 0.7 * seconds
+                if max_gap_s > max_allowed_gap or last_gap_s > max_allowed_gap:
+                    raise RuntimeError(
+                        f'{label} stream stalled in sim-sample.json: max_gap={max_gap_s:.2f}s '
+                        f'last_gap={last_gap_s:.2f}s (limit {max_allowed_gap:.2f}s)'
+                    )
+                if span_s < min_span:
+                    raise RuntimeError(
+                        f'{label} stream span {span_s:.2f}s below {min_span:.2f}s in sim-sample.json'
+                    )
         report['camera']['gazebo_coverage'] = coverage
     report['rtf'] = rtf
     report['camera']['gazebo_wall_hz'] = hz

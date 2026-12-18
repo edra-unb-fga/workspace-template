@@ -38,6 +38,7 @@ chmod 600 .runtime/xauth
 xauth nlist "$DISPLAY" | sed 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
 
 docker run -d --name reference-sim --init --ipc=private --network reference-sim-bus \
+  --label reference.stack=edra-reference \
   --device /dev/dri:/dev/dri \
   -e REFERENCE_HEADLESS=0 -e DISPLAY="$DISPLAY" \
   -e XAUTHORITY=/run/reference/xauth -e QT_X11_NO_MITSHM=1 \
@@ -69,6 +70,7 @@ if (( ! ready )); then
 fi
 
 docker run -d --name reference-core --init --ipc=private --network reference-sim-bus \
+  --label reference.stack=edra-reference \
   -e ROS_DOMAIN_ID=0 -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET \
   -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
   -v "$PWD/.runtime:/run/reference:ro" -v "$PWD/artifacts:/artifacts" \

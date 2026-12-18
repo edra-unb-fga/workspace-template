@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export REFERENCE_UID="$(id -u)" REFERENCE_GID="$(id -g)"
+export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if (($#)); then shift; fi
 compose=(docker compose -f compose.yaml)
@@ -451,11 +452,15 @@ PY
   test)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; dev_active=0
+    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; dev_active=0; seen_dd=0
     for f in "${compose[@]}"; do
       if [[ "$f" == compose.dev.yaml ]]; then dev_active=1; fi
     done
     for arg in "$@"; do
+      if ((seen_dd)); then
+        pytest_args+=("$arg")
+        continue
+      fi
       if ((prev_m)); then
         if ((has_m)); then
           echo 'Specify -m only once' >&2
@@ -468,9 +473,16 @@ PY
         continue
       fi
       case "$arg" in
+        --) seen_dd=1; pytest_args+=("--");;
         --all) run_all=1;;
         --dev) dev_flag=1;;
         -m) prev_m=1; pytest_args+=("$arg");;
+        -m=*)
+          if ((has_m)); then
+            echo 'Specify -m only once' >&2
+            exit 2
+          fi
+          has_m=1; mark_expr="${arg#-m=}"; pytest_args+=(-m "$mark_expr");;
         -m*)
           if ((has_m)); then
             echo 'Specify -m only once' >&2
@@ -499,7 +511,7 @@ PY
       local suite="$1" suite_root="$2" explicit_m="$3"
       shift 3
       python3 - "$suite" "$suite_root" "$explicit_m" "$@" <<'PY'
-import ast, os, sys
+import ast, os, posixpath, sys
 from pathlib import Path
 
 suite, suite_root, explicit_m = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
@@ -557,16 +569,19 @@ long_value_opts = {
     '--numprocesses', '--dist', '--timeout', '--timeout-method',
     '--cov', '--cov-report', '--cov-config', '--cov-fail-under',
     '--html', '--reruns', '--reruns-delay',
+    '--log-disable', '--config-file', '--typeguard-packages',
+    '--typeguard-typecheck-fail-callback', '--typeguard-forward-ref-policy',
+    '--typeguard-collection-check-strategy',
     '--deselect', '--ignore', '--ignore-glob',
 }
-filter_exact_opts = {'--lf', '--last-failed', '--ff', '--failed-first', '--nf', '--new-first'}
+filter_exact_opts = {'--lf', '--last-failed'}
 filter_value_opts = {'-k', '--deselect', '--ignore', '--ignore-glob'}
-bare_tests_dirs = {'tests', 'tests/', '/workspace/tests', '/workspace/tests/', '/opt/reference/tests', '/opt/reference/tests/'}
 
 cwd_real = os.path.realpath('.')
 has_filter = False
 has_positional = False
-positional_entries = []
+regular_entries = []
+dd_entries = []
 non_positional_args = []
 after_double_dash = False
 
@@ -583,41 +598,42 @@ def _rewrite_selector(tok):
         suffix = '::' + rest
     else:
         path_part, suffix = tok, ''
-    norm = path_part
-    while norm.startswith('./'):
-        norm = norm[2:]
-    host_file = None
-    if norm == 'tests' or norm.startswith('tests/'):
-        rewritten = f'{suite_root}/{norm}'
-        candidate = Path(cwd_real) / norm
-        if candidate.is_file():
-            host_file = candidate
-    elif norm.startswith(('/opt/reference/', '/workspace/')):
-        rewritten = norm
-        rel = norm.split('/', 3)[3] if norm.startswith('/opt/reference/') and len(norm.split('/', 3)) == 4 else (
-            norm.split('/', 2)[2] if norm.startswith('/workspace/') and len(norm.split('/', 2)) == 3 else ''
-        )
-        if rel:
-            candidate = Path(cwd_real) / rel
-            if candidate.is_file():
-                host_file = candidate
+    checkout_rel = None
+    if path_part == '/opt/reference' or path_part.startswith('/opt/reference/'):
+        p = posixpath.normpath(path_part)
+        if p == '/opt/reference':
+            checkout_rel = '.'
+        elif p.startswith('/opt/reference/'):
+            checkout_rel = p[len('/opt/reference/'):]
+    elif path_part == '/workspace' or path_part.startswith('/workspace/'):
+        p = posixpath.normpath(path_part)
+        if p == '/workspace':
+            checkout_rel = '.'
+        elif p.startswith('/workspace/'):
+            checkout_rel = p[len('/workspace/'):]
     elif os.path.isabs(path_part):
         real_p = os.path.realpath(path_part)
-        if real_p == cwd_real or real_p.startswith(cwd_real + os.sep):
-            rel = os.path.relpath(real_p, cwd_real)
-            rewritten = f'{suite_root}/{rel}'
-            if Path(real_p).is_file():
-                host_file = Path(real_p)
-        else:
-            rewritten = path_part
-    elif Path(path_part).exists():
-        rewritten = f'{suite_root}/{norm}'
-        candidate = Path(cwd_real) / norm
+        if real_p == cwd_real:
+            checkout_rel = '.'
+        elif real_p.startswith(cwd_real + os.sep):
+            checkout_rel = Path(os.path.relpath(real_p, cwd_real)).as_posix()
+    else:
+        norm = posixpath.normpath(path_part)
+        if norm != '..' and not norm.startswith('../') and (
+            norm == 'tests' or norm.startswith('tests/') or Path(path_part).exists()
+        ):
+            checkout_rel = norm
+    host_file = None
+    if checkout_rel is not None:
+        rewritten = suite_root if checkout_rel == '.' else f'{suite_root}/{checkout_rel}'
+        candidate = Path(cwd_real) / checkout_rel
         if candidate.is_file():
             host_file = candidate
+        is_narrowing = (suffix != '') or (checkout_rel not in ('tests', '.'))
     else:
         rewritten = path_part
-    return rewritten + suffix, host_file, (suffix != '' or norm.rstrip('/') not in bare_tests_dirs)
+        is_narrowing = True
+    return rewritten + suffix, host_file, is_narrowing
 
 i = 0
 while i < len(args):
@@ -627,7 +643,7 @@ while i < len(args):
         rw, host_file, is_narrowing = _rewrite_selector(tok)
         if is_narrowing:
             has_filter = True
-        positional_entries.append((rw, host_file))
+        dd_entries.append((rw, host_file))
         i += 1
         continue
     if tok == '--':
@@ -684,7 +700,7 @@ while i < len(args):
         rw, host_file, is_narrowing = _rewrite_selector(tok)
         if is_narrowing:
             has_filter = True
-        positional_entries.append((rw, host_file))
+        regular_entries.append((rw, host_file))
         i += 1
         continue
     non_positional_args.append(tok)
@@ -694,17 +710,18 @@ if not has_positional:
     final_args = [f'{suite_root}/tests', *non_positional_args]
     emit = 'run'
 else:
-    if not explicit_m and all(hf is not None and hf.suffix == '.py' for _, hf in positional_entries):
-        selected = [rw for rw, hf in positional_entries if suite in _file_suites(hf)]
-        if not selected:
-            emit = 'skip'
-            final_args = []
-        else:
-            emit = 'run'
-            final_args = [*selected, *non_positional_args]
+    all_entries = [*regular_entries, *dd_entries]
+    ast_narrow = (not explicit_m) and all(hf is not None and hf.suffix == '.py' for _, hf in all_entries)
+    selected_reg = [rw for rw, hf in regular_entries if not ast_narrow or suite in _file_suites(hf)]
+    selected_dd = [rw for rw, hf in dd_entries if not ast_narrow or suite in _file_suites(hf)]
+    if ast_narrow and not selected_reg and not selected_dd:
+        emit = 'skip'
+        final_args = []
     else:
         emit = 'run'
-        final_args = [rw for rw, _ in positional_entries] + non_positional_args
+        final_args = [*non_positional_args, *selected_reg]
+        if selected_dd:
+            final_args.extend(['--', *selected_dd])
 
 out = [emit, '1' if has_filter else '0', *final_args]
 sys.stdout.buffer.write(b'\0'.join(item.encode('utf-8') for item in out) + b'\0')
@@ -842,10 +859,11 @@ PY
     ;;
   down)
     for arg in "$@"; do
-      if [[ "$arg" == --remove-orphans ]]; then
-        echo 'tools/demo down: --remove-orphans is not supported; manage external containers outside this checkout.' >&2
-        exit 2
-      fi
+      case "$arg" in
+        --remove-orphans|--remove-orphans=*)
+          echo 'tools/demo down: --remove-orphans is not supported; manage external containers outside this checkout.' >&2
+          exit 2;;
+      esac
     done
     _verify_project_ownership down
     "${compose[@]}" down "$@"

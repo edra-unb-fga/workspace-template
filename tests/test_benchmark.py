@@ -956,6 +956,14 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
         sim_sample.validate_stream_coverage('Gazebo RTF', [0.1, 2.5, 4.6], 5.0, 5.0, 0.0)
     with pytest.raises(RuntimeError, match='missing or nonfinite'):
         sim_sample.validate_stream_coverage('Gazebo RTF', [0.1, 2.5, 4.6], 5.0, None, 5.0)
+    # Out-of-window pre/post timestamps must never inflate coverage span.
+    with pytest.raises(RuntimeError, match='outside'):
+        sim_sample.validate_stream_coverage('example', [99.25, 100.2, 101.3, 102.2, 103.0], 5.0, 100.0, 105.0)
+    with pytest.raises(RuntimeError, match='outside'):
+        sim_sample.validate_stream_coverage('example', [100.2, 101.3, 102.2, 103.5, 105.1], 5.0, 100.0, 105.0)
+    # Sub-2s windows still validate elapsed duration strictly.
+    with pytest.raises(RuntimeError, match='outside'):
+        sim_sample.validate_stream_coverage('example', [0.05, 0.15], 1.0, 0.0, 0.2)
 
     def _cov(elapsed, span, max_gap=1.0, last_gap=0.5, count=20, entry_elapsed=None):
         ee = elapsed if entry_elapsed is None else entry_elapsed
@@ -976,6 +984,12 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
         (30, _cov(30.0, 35.0, 1.0, 0.5, count=20)),
         (30, _cov(30.0, 28.0, 1.0, 0.5, count=20, entry_elapsed=29.0)),
         (30, _cov(30.0, 28.0, 1.0, 0.5, count=19)),
+        (1, _cov(0.2, 0.1, 0.05, 0.05, count=20)),
+        (1, _cov(None, 0.8, 0.1, 0.1, count=20)),
+        (1, _cov(True, 0.8, 0.1, 0.1, count=20)),
+        (1, _cov(float('nan'), 0.8, 0.1, 0.1, count=20)),
+        (1, _cov(-1.0, 0.8, 0.1, 0.1, count=20)),
+        (1, _cov(1.0, 1.5, 0.5, 0.1, count=20)),
     ]:
         with pytest.raises(RuntimeError):
             benchmark.merge_sim_report(

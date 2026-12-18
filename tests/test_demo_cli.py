@@ -330,11 +330,34 @@ esac
         assert ' down' not in recorded
         assert ' up ' not in recorded
 
-    # 4. --remove-orphans is rejected even when no containers exist.
-    (tmp_path / 'calls').unlink(missing_ok=True)
-    res_ro = subprocess.run([tools / 'demo', 'down', '--remove-orphans'], capture_output=True, text=True, env=base_env)
-    assert res_ro.returncode == 2
-    assert not (tmp_path / 'calls').exists()
+    # 4. --remove-orphans (all spellings) is rejected even when no containers exist;
+    #    COMPOSE_REMOVE_ORPHANS env override is forced to false.
+    for ro_flag in ('--remove-orphans', '--remove-orphans=true', '--remove-orphans=1'):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res_ro = subprocess.run([tools / 'demo', 'down', ro_flag], capture_output=True, text=True, env=base_env)
+        assert res_ro.returncode == 2, f'expected exit 2 for {ro_flag}, got {res_ro.returncode}'
+        assert not (tmp_path / 'calls').exists()
+
+    env_log = tmp_path / 'compose_env'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+echo "COMPOSE_REMOVE_ORPHANS=${COMPOSE_REMOVE_ORPHANS:-UNSET}" >> compose_env
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "";;
+  *" compose "*" ps -q sim core"*) echo "";;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    for cmd in (['down'], ['up', '--restart', '--software']):
+        env_log.unlink(missing_ok=True)
+        res_env = subprocess.run(
+            [tools / 'demo', *cmd], capture_output=True, text=True,
+            env=base_env | {'COMPOSE_REMOVE_ORPHANS': 'true'},
+        )
+        assert res_env.returncode == 0, res_env.stderr
+        assert set(env_log.read_text().splitlines()) == {'COMPOSE_REMOVE_ORPHANS=false'}
 
 
 def test_restart_core_restores_launch_metadata_and_verifies_ownership(tmp_path, monkeypatch):
@@ -521,8 +544,17 @@ exit 0
         )
         assert res_filt.returncode == 0, f'filtered {filter_args} failed: {res_filt.stderr}'
 
-    # 2d. Non-filter value-taking pytest options must NOT mask a missing suite (exit 5).
-    for non_filter in (['--capture', 'sys'], ['--import-mode', 'importlib'], ['--junit-xml', 'result.xml']):
+    # 2d. Non-filter value-taking and ordering pytest options must NOT mask a missing suite (exit 5).
+    for non_filter in (
+        ['--capture', 'sys'],
+        ['--import-mode', 'importlib'],
+        ['--junit-xml', 'result.xml'],
+        ['--ff'],
+        ['--failed-first'],
+        ['--nf'],
+        ['--new-first'],
+        ['--log-disable', 'tools'],
+    ):
         (tmp_path / 'calls').unlink()
         res_nf = subprocess.run(
             [tools / 'demo', 'test', *non_filter],
@@ -531,12 +563,43 @@ exit 0
         assert res_nf.returncode == 5, f'non-filter {non_filter} masked missing suite (rc={res_nf.returncode})'
         nf_calls = (tmp_path / 'calls').read_text()
         assert '/opt/reference/tests' in nf_calls
+        if non_filter == ['--log-disable', 'tools']:
+            assert '--log-disable tools' in nf_calls
+            assert '/opt/reference/tools' not in nf_calls.replace('/opt/reference/tools/inside.sh', '')
 
-    # 2e. Positional node ID rewrites to container root and omits bare tests directory;
-    #     verify actual pytest collection returns exactly 1 test (not 35).
+    # 2e. Equivalent bare tests directory spellings must NOT mask a missing suite.
+    for bare_sel in ('tests/', f'{tmp_path}/tests', 'tests/.'):
+        res_bare = subprocess.run(
+            [tools / 'demo', 'test', bare_sel],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_bare.returncode == 5, f'bare selector {bare_sel!r} masked missing suite (rc={res_bare.returncode})'
+
+    # 2f. --dev rewrites /opt/reference/... selector to /workspace/...;
+    #     -- preserves delimiter before -k; -m=repo works cleanly.
+    (tmp_path / 'calls').unlink()
+    res_rewrite = subprocess.run(
+        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/test_benchmark.py'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '0', 'REPO_RC': '5'},
+    )
+    assert res_rewrite.returncode == 0, res_rewrite.stderr
+    rw_calls = (tmp_path / 'calls').read_text()
+    assert '/workspace/tests/test_benchmark.py' in rw_calls
+    assert '/opt/reference/tests/test_benchmark.py' not in rw_calls
+
+    (tmp_path / 'calls').unlink()
+    res_dd = subprocess.run(
+        [tools / 'demo', 'test', '--', '-k', 'abc'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+    )
+    assert res_dd.returncode == 0, res_dd.stderr
+    assert ' -- -k abc' in (tmp_path / 'calls').read_text()
+
+    # 2g. Positional node ID rewrites to container root and omits bare tests directory;
+    #     verify actual pytest collection returns exactly 1 test (not 39).
     selector = 'tests/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
     rewritten_repo = f'/workspace/{selector}'
-    for cmd_args in (['test', selector], ['test', '-m', 'repo', selector]):
+    for cmd_args in (['test', selector], ['test', '-m', 'repo', selector], ['test', '-m=repo', selector]):
         (tmp_path / 'calls').unlink()
         res_sel = subprocess.run(
             [tools / 'demo', *cmd_args],
@@ -548,6 +611,8 @@ exit 0
         tokens = repo_lines[0].split()
         assert rewritten_repo in tokens
         assert '/workspace/tests' not in tokens
+        if cmd_args[1] == '-m=repo':
+            assert '-m repo' in repo_lines[0]
 
     # Real pytest collection check on the exact node ID args emitted by tools/demo.
     import sys

@@ -127,13 +127,25 @@ def _is_finite_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _filter_to_window(values, timestamps, start, end):
+    if start is None or end is None or len(values) != len(timestamps):
+        return values, timestamps
+    kept = [
+        (v, t) for v, t in zip(values, timestamps)
+        if (not _is_finite_number(t)) or (start <= t <= end)
+    ]
+    return [v for v, _ in kept], [t for _, t in kept]
+
+
 def validate_stream_coverage(label, timestamps, seconds, window_started, window_ended):
     elapsed_s = (
         window_ended - window_started
-        if window_started is not None and window_ended is not None
+        if _is_finite_number(window_started) and _is_finite_number(window_ended)
         else None
     )
-    if seconds is not None and seconds >= 2.0:
+    if seconds is not None:
+        if not _is_finite_number(seconds) or seconds <= 0:
+            raise RuntimeError(f'invalid requested duration {seconds!r} for {label}')
         if not (_is_finite_number(window_started) and _is_finite_number(window_ended) and _is_finite_number(elapsed_s)):
             raise RuntimeError(f'missing or nonfinite {label} measurement window bounds over {seconds}s')
         tol = min(1.0, 0.1 * seconds)
@@ -145,47 +157,48 @@ def validate_stream_coverage(label, timestamps, seconds, window_started, window_
                 f'[{min_elapsed:.2f}s, {max_elapsed:.2f}s] for requested {seconds}s'
             )
     if not timestamps:
-        if seconds is not None and seconds >= 2.0:
+        if seconds is not None:
             raise RuntimeError(f'missing {label} timestamps for temporal coverage over {seconds}s')
         return {'count': 0, 'span_s': 0.0, 'max_gap_s': None, 'last_gap_s': None, 'elapsed_s': elapsed_s}
     if any(not _is_finite_number(t) for t in timestamps):
         raise RuntimeError(f'nonfinite or nonnumeric {label} timestamp(s)')
     ordered = sorted(timestamps)
-    if seconds is not None and seconds >= 2.0:
-        if ordered[0] < window_started - 1.0 or ordered[-1] > window_ended + 1.0:
+    if seconds is not None:
+        if ordered[0] < window_started or ordered[-1] > window_ended:
             raise RuntimeError(
                 f'{label} timestamps [{ordered[0]:.2f}, {ordered[-1]:.2f}] outside '
                 f'measurement window [{window_started:.2f}, {window_ended:.2f}]'
             )
-    start = min(window_started, ordered[0]) if window_started is not None else ordered[0]
-    end = max(window_ended, ordered[-1]) if window_ended is not None else ordered[-1]
+    start = window_started if _is_finite_number(window_started) else ordered[0]
+    end = window_ended if _is_finite_number(window_ended) else ordered[-1]
     points = [start, *ordered, end]
     gaps = [b - a for a, b in zip(points, points[1:])]
     max_gap_s = max(gaps) if gaps else 0.0
     last_gap_s = end - ordered[-1]
     span_s = ordered[-1] - ordered[0]
-    if seconds is not None and seconds >= 2.0:
-        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
-        min_span = 0.7 * seconds
+    if seconds is not None:
         if max_gap_s < 0 or last_gap_s < 0 or span_s < 0:
             raise RuntimeError(f'invalid negative {label} temporal coverage metric')
-        if last_gap_s > max_gap_s + 1e-6 or span_s > elapsed_s + 1.0:
+        if last_gap_s > max_gap_s + 1e-6 or span_s > elapsed_s + 1e-6 or max_gap_s > elapsed_s + 1e-6:
             raise RuntimeError(
                 f'inconsistent {label} temporal coverage: span={span_s:.2f}s '
                 f'max_gap={max_gap_s:.2f}s last_gap={last_gap_s:.2f}s elapsed={elapsed_s:.2f}s'
             )
-        if max_gap_s > max_allowed_gap:
-            raise RuntimeError(
-                f'{label} stream stalled: max gap {max_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s over {seconds}s'
-            )
-        if last_gap_s > max_allowed_gap:
-            raise RuntimeError(
-                f'{label} stream stalled before window end: trailing gap {last_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s'
-            )
-        if span_s < min_span:
-            raise RuntimeError(
-                f'{label} stream covered only {span_s:.2f}s (need at least {min_span:.2f}s over {seconds}s)'
-            )
+        if seconds >= 2.0:
+            max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
+            min_span = 0.7 * seconds
+            if max_gap_s > max_allowed_gap:
+                raise RuntimeError(
+                    f'{label} stream stalled: max gap {max_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s over {seconds}s'
+                )
+            if last_gap_s > max_allowed_gap:
+                raise RuntimeError(
+                    f'{label} stream stalled before window end: trailing gap {last_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s'
+                )
+            if span_s < min_span:
+                raise RuntimeError(
+                    f'{label} stream covered only {span_s:.2f}s (need at least {min_span:.2f}s over {seconds}s)'
+                )
     return {
         'count': len(ordered),
         'span_s': round(span_s, 4),
@@ -215,18 +228,21 @@ def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stre
                     window_started = time.monotonic()
                     measuring_event.set()
             elif state == 'done':
+                measuring_event.clear()
                 window_ended = time.monotonic()
                 break
             time.sleep(.05)
         else:
             raise RuntimeError('timed out waiting for benchmark measurement window completion')
     finally:
+        measuring_event.clear()
         if window_started is not None and window_ended is None:
             window_ended = time.monotonic()
-        measuring_event.clear()
 
     factors, factor_ts = _extract_stream_samples(factors_stream)
     source_rates, rate_ts = _extract_stream_samples(rates_stream)
+    factors, factor_ts = _filter_to_window(factors, factor_ts, window_started, window_ended)
+    source_rates, rate_ts = _filter_to_window(source_rates, rate_ts, window_started, window_ended)
     seconds = getattr(args, 'seconds', None)
     min_samples = max(1, math.ceil(0.5 * math.floor(seconds))) if seconds is not None and seconds >= 2 else 1
     if len(factors) < min_samples:
