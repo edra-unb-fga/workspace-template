@@ -1,4 +1,5 @@
 """Exercise a private copy of the host launcher with a recording Docker stub."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,16 @@ def launch(tmp_path, monkeypatch):
     docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> calls
 case " $* " in
-  *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" compose "*" ps "*) echo "${STUB_PS:-running}";;
+  *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
+  *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
   *" ps "*) echo "${STUB_DOCKER_PS:-}";;
+  *" inspect "*)
+    if [[ -n "${STUB_DOCKER_INSPECT:-}" ]]; then
+      echo "$STUB_DOCKER_INSPECT"
+    fi
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
 esac
 ''')
@@ -35,24 +43,36 @@ esac
     runtime.mkdir()
     (runtime / 'scenario.json').write_text('unchanged')
 
-    def run(*args, vendors=(), output=VALID, rc=0, docker_ps=''):
+    def run(*args, vendors=(), output=VALID, rc=0, docker_ps='', docker_ps_stack='', docker_ps_legacy='',
+            docker_inspect='', compose_ps='running', extra_env=None):
+        (tmp_path / 'calls').unlink(missing_ok=True)
         for index, vendor in enumerate(vendors, 128):
             name = f'renderD{index}'
             device = tmp_path / 'drm' / name / 'device'
-            device.mkdir(parents=True)
+            device.mkdir(parents=True, exist_ok=True)
             (device / 'vendor').write_text(vendor)
             (tmp_path / 'dri').mkdir(exist_ok=True)
             (tmp_path / 'dri' / name).touch()
+        env = os.environ | {
+            'PREFLIGHT': output,
+            'PREFLIGHT_RC': str(rc),
+            'STUB_PS': compose_ps,
+            'STUB_DOCKER_PS': docker_ps,
+            'STUB_DOCKER_PS_STACK': docker_ps_stack,
+            'STUB_DOCKER_PS_LEGACY': docker_ps_legacy,
+            'STUB_DOCKER_INSPECT': docker_inspect,
+        }
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run([tools / 'demo', 'up', '--restart', *args], text=True,
-                                capture_output=True, env=os.environ | {
-                                    'PREFLIGHT': output, 'PREFLIGHT_RC': str(rc),
-                                    'STUB_DOCKER_PS': docker_ps})
+                                capture_output=True, env=env)
         assert not (runtime / 'scenario.json.tmp').exists()
         calls = tmp_path / 'calls'
-        if (result.returncode or '--help' in args or '-h' in args) and not docker_ps:
+        has_foreign = bool(docker_ps or docker_ps_stack or docker_ps_legacy)
+        if (result.returncode or '--help' in args or '-h' in args) and not has_foreign:
             assert (runtime / 'scenario.json').read_text() == 'unchanged'
             assert not (runtime / 'launch.json').exists()
-            if calls.exists():
+            if calls.exists() and not docker_inspect:
                 assert len(calls.read_text().splitlines()) == 1
                 assert ' run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 ' in calls.read_text()
         return result
@@ -76,6 +96,8 @@ def test_dri_on_supported_host(launch, tmp_path, args, vendor):
     result = launch(*args, vendors=('0x10de', vendor))
     assert result.returncode == 0, result.stderr
     launch_meta = json.loads((tmp_path / '.runtime/launch.json').read_text())
+    expected_project = 'edra-ref-' + hashlib.sha256(os.path.realpath(tmp_path).encode()).hexdigest()[:12]
+    assert launch_meta['project_name'] == expected_project
     assert launch_meta['overlays'] == ['compose.dri.yaml']
     assert launch_meta['core_image'] == 'reference-core:local'
     assert launch_meta['sim_image'] == 'reference-sim:local'
@@ -112,18 +134,49 @@ def test_failed_preflight_preserves_exit_code(launch):
     assert launch(output='partial', rc=37).returncode == 37
 
 
-def test_missing_dev_build_does_not_restart(launch):
+def test_missing_dev_build_does_not_restart(launch, tmp_path):
     result = launch('--dev')
     assert result.returncode == 2
     assert 'Run tools/demo dev-build before starting --dev' in result.stderr
 
+    (tmp_path / 'install-core').mkdir()
+    (tmp_path / 'install-core/setup.bash').write_text('#!/usr/bin/env bash\n')
+    assert launch('--dev').returncode == 2
 
-def test_single_instance_guard_checks_sim_core_and_legacy_reference(launch, tmp_path):
-    result = launch(vendors=('0x10de',), docker_ps='foreign-cid')
+    (tmp_path / 'install-sim').mkdir()
+    (tmp_path / 'install-sim/setup.bash').write_text('#!/usr/bin/env bash\n')
+    ok = launch('--dev', vendors=('0x8086',))
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(launch, tmp_path):
+    result = launch(
+        vendors=('0x10de',),
+        docker_ps_stack='foreign-sim\nforeign-core',
+        docker_inspect='edra-ref-other|/other/same/repository',
+    )
     assert result.returncode == 2
     assert 'Another reference simulator is running' in result.stderr
     calls = (tmp_path / 'calls').read_text()
-    assert 'ps -q --filter label=com.docker.compose.service=sim' in calls
+    assert 'label=reference.stack=edra-reference' in calls
+    assert 'label=com.docker.compose.service=reference --filter label=reference.trial_id' in calls
+    assert 'label=com.docker.compose.service=sim' not in calls
+    assert 'label=com.docker.compose.service=core' not in calls
+    assert '--cancel' not in calls
+    assert ' down ' not in calls
+
+    # Colliding COMPOSE_PROJECT_NAME from a different working directory also blocks restart before teardown.
+    (tmp_path / 'calls').unlink()
+    result_proj = launch(
+        vendors=('0x10de',),
+        docker_inspect='colliding|/other/same/repository',
+        extra_env={'COMPOSE_PROJECT_NAME': 'colliding'},
+    )
+    assert result_proj.returncode == 2
+    assert 'Another checkout owns' in result_proj.stderr
+    calls_proj = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls_proj
+    assert ' down ' not in calls_proj
 
 
 def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
@@ -147,7 +200,81 @@ def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
         assert (tmp_path / 'calls').read_text().strip() == expected
 
 
-def test_verify_and_shell_dispatch_to_split_services(tmp_path, monkeypatch):
+def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    res = subprocess.run([tools / 'demo', 'dev-build'], capture_output=True, text=True, check=True)
+    assert res.returncode == 0
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(calls) == 2
+    assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh' in calls[0]
+    assert '--install-base install-core' in calls[0] and 'px4_flight_adapter' in calls[0]
+    assert 'reference_sim' not in calls[0]
+    assert 'run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh' in calls[1]
+    assert '--install-base install-sim' in calls[1] and 'reference_sim reference_bringup' in calls[1]
+    assert 'px4_flight_adapter' not in calls[1]
+    assert (tmp_path / 'install-core').is_dir() and (tmp_path / 'install-sim').is_dir()
+
+
+def test_test_routing_supports_filtered_cross_suite_dev_and_rejects_conflicts(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps "*) echo ""; exit 0;;
+  *" -m core "*) exit "${CORE_RC:-0}";;
+  *" -m sim "*) exit "${SIM_RC:-0}";;
+  *" -m repo "*) exit "${REPO_RC:-0}";;
+esac
+exit 0
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    # 1. Filtered cross-suite -k runs core, sim, and repo, succeeding when only repo matches (core/sim return exit 5).
+    res = subprocess.run(
+        [tools / 'demo', 'test', '--all', '-k', 'test_dri_on_supported_host'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+    )
+    assert res.returncode == 0, res.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert 'bash core /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m core /opt/reference/tests -k test_dri_on_supported_host' in calls
+    assert 'bash sim /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m sim /opt/reference/tests -k test_dri_on_supported_host' in calls
+    assert '/workspace:ro --entrypoint bash core /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo /workspace/tests -k test_dri_on_supported_host' in calls
+
+    # 2. All three suites returning exit 5 preserves exit 5.
+    res_none = subprocess.run(
+        [tools / 'demo', 'test', '-k', 'nonexistent'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '5'},
+    )
+    assert res_none.returncode == 5
+
+    # 3. Conflicting or ambiguous marker expressions are rejected.
+    res_conflict = subprocess.run([tools / 'demo', 'test', '--all', '-m', 'sim'], capture_output=True, text=True)
+    assert res_conflict.returncode == 2
+    assert 'Cannot combine --all with -m' in res_conflict.stderr
+    assert subprocess.run([tools / 'demo', 'test', '-m', 'not sim'], capture_output=True, text=True).returncode == 2
+    assert subprocess.run([tools / 'demo', 'test', '-m', 'core', '-m', 'sim'], capture_output=True, text=True).returncode == 2
+
+    # 4. --dev adds compose.dev.yaml and targets /workspace/tests without forwarding --dev to pytest.
+    (tmp_path / 'calls').unlink()
+    res_dev = subprocess.run([tools / 'demo', 'test', '--dev', '-m', 'core'], capture_output=True, text=True, check=True)
+    dev_calls = (tmp_path / 'calls').read_text()
+    assert '-f compose.dev.yaml' in dev_calls
+    assert '/workspace/tests -m core' in dev_calls
+    assert '--dev' not in dev_calls
+
+
+def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
     shutil.copy2(ROOT / 'tools/demo', tools)
@@ -166,10 +293,12 @@ def test_verify_and_shell_dispatch_to_split_services(tmp_path, monkeypatch):
     (tmp_path / 'calls').unlink()
     subprocess.run([tools / 'demo', 'shell'], capture_output=True, text=True, check=True)
     subprocess.run([tools / 'demo', 'shell', 'sim'], capture_output=True, text=True, check=True)
+    subprocess.run([tools / 'demo', 'logs', '--no-follow', '--no-color'], capture_output=True, text=True, check=True)
     shell_calls = (tmp_path / 'calls').read_text().splitlines()
     assert shell_calls == [
         'compose -f compose.yaml exec core bash /opt/reference/tools/inside.sh bash',
         'compose -f compose.yaml exec sim bash /opt/reference/tools/inside.sh bash',
+        'compose -f compose.yaml logs --no-color',
     ]
     bad = subprocess.run([tools / 'demo', 'shell', 'bogus'], capture_output=True, text=True)
     assert bad.returncode == 2

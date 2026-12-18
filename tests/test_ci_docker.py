@@ -332,7 +332,9 @@ def test_compose_n2_split_and_overlay_contract():
         assert svc['init'] is True
         assert svc['ipc'] == 'private'
         assert svc['networks'] == ['sim_bus']
-        assert svc['labels']['reference.trial_id'] == '${REFERENCE_TRIAL_ID:-}'
+        labels = svc['labels']
+        assert labels['reference.stack'] == 'edra-reference'
+        assert labels['reference.trial_id'] == '${REFERENCE_TRIAL_ID:-}'
         env = svc['environment']
         assert env['ROS_DOMAIN_ID'] == '${ROS_DOMAIN_ID:-0}'
         assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SUBNET'
@@ -355,6 +357,12 @@ def test_compose_n2_split_and_overlay_contract():
     assert set(dev['services'].keys()) == {'sim', 'core'}
     assert dev['services']['sim']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-sim.sh']
     assert dev['services']['core']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-core.sh']
+    assert dev['services']['sim']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-sim'
+    assert dev['services']['core']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-core'
+
+    inside_sh = (ROOT / 'tools' / 'inside.sh').read_text(encoding='utf-8')
+    assert 'install-core' in inside_sh and 'install-sim' in inside_sh
+    assert '-d /opt/px4' in inside_sh
 
 
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
@@ -378,7 +386,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             if str(step.get('uses', '')).startswith('docker/build-push-action@')
         ]
 
-    # desktop-build populates core-amd64 and sim-amd64 caches with mode=min and outputs image IDs.
+    # desktop-build is the sole amd64 cache writer for core-amd64 and sim-amd64 (mode=min).
     db_steps = _build_steps(jobs['desktop-build'])
     assert len(db_steps) == 2
     db_core, db_sim = db_steps[0]['with'], db_steps[1]['with']
@@ -392,7 +400,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert db_sim['cache-to'] == 'type=gha,scope=sim-amd64,mode=min'
     assert set(jobs['desktop-build']['outputs'].keys()) == {'core_image_id', 'sim_image_id'}
 
-    # arm64 builds, loads, verifies isolation, and runs native C++ + -m core tests.
+    # arm64 is the sole cache writer for core-arm64 and executes C++ + -m core tests.
     arm_steps = _build_steps(jobs['arm64'])
     assert len(arm_steps) == 1
     arm_build = arm_steps[0]['with']
@@ -404,6 +412,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert arm_build['cache-from'] == 'type=gha,scope=core-arm64'
     assert arm_build['cache-to'] == 'type=gha,scope=core-arm64,mode=min'
     arm_runs = '\n'.join(step.get('run', '') for step in jobs['arm64']['steps'])
+    assert '! command -v' not in arm_runs
+    assert '/opt/reference/tools/inside.sh bash -c' in arm_runs
+    assert '/opt/microxrce-install' in arm_runs
+    assert 'dpkg-query -s' in arm_runs
     assert '/opt/reference/build/mission_executor/test_mission_executor' in arm_runs
     assert 'pytest -q -m core /opt/reference/tests' in arm_runs
     assert 'arm64-image-id.txt' in arm_runs
@@ -433,17 +445,20 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             assert bstep['provenance'] is False
             assert bstep['cache-from'] == scope
             assert 'cache-to' not in bstep
+            assert bstep.get('no-cache') is not True
 
         joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
         assert 'artifacts/image-id.txt' in joined_runs
         assert 'needs.desktop-build.outputs.core_image_id' in joined_runs
         assert 'needs.desktop-build.outputs.sim_image_id' in joined_runs
-        assert 'docker tag reference-core:ci reference-core:local' in joined_runs
-        assert 'docker tag reference-sim:ci reference-sim:local' in joined_runs
-        assert 'tools/demo' in joined_runs
+        core_tag_idx = joined_runs.index('docker tag reference-core:ci reference-core:local')
+        sim_tag_idx = joined_runs.index('docker tag reference-sim:ci reference-sim:local')
+        demo_idx = joined_runs.index('tools/demo')
+        assert core_tag_idx < demo_idx and sim_tag_idx < demo_idx
 
         cleanup_steps = [step for step in job['steps'] if step.get('name') == 'Logs and cleanup']
         assert len(cleanup_steps) == 1 and cleanup_steps[0].get('if') == 'always()'
+        assert 'tools/demo logs --no-follow --no-color' in cleanup_steps[0]['run']
         upload_steps = [
             step for step in job['steps']
             if str(step.get('uses', '')).startswith('actions/upload-artifact@')
@@ -452,6 +467,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert upload_steps[0]['with']['name'] == artifact_name
 
     core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
+    assert '! command -v' not in core_runs
+    assert '/opt/reference/tools/inside.sh bash -c' in core_runs
+    assert '/opt/microxrce-install' in core_runs
+    assert 'dpkg-query -s' in core_runs
     assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
     assert 'pytest -q -m core /opt/reference/tests' in core_runs
     assert 'pytest -q -m sim /opt/reference/tests' in core_runs
@@ -464,25 +483,61 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'downstream_example' in missions_runs
     assert 'mission_route' in missions_runs
     assert 'tools/demo verify' in missions_runs
+    assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-aruco']['steps'])
     assert 'mission_multi_flight' in aruco_runs
+    assert 'mission_multi_flight-container.log' in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
+    assert 'aruco_inspection-container.log' in aruco_runs
     assert 'evaluate-aruco --seconds 60' in aruco_runs
     assert 'tools/demo mission' in aruco_runs
+    assert 'wait "$evaluation_pid"' in aruco_runs
 
-    # Matrix & release workflows also adopt the split stack via tools/demo.
+    # Matrix & release workflows read caches only (single-writer invariant) and keep tested provenance.
     matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    for bstep in _build_steps(matrix['jobs']['matrix']):
+        assert 'cache-to' not in bstep['with']
     matrix_runs = '\n'.join(step.get('run', '') for step in matrix['jobs']['matrix']['steps'])
     assert 'tools/demo up "$scenario"' in matrix_runs
     assert 'tools/demo failsafe' in matrix_runs
 
     release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
     assert set(release['jobs'].keys()) == {'test-amd64', 'test-arm64', 'publish'}
+    for rel_job in ('test-amd64', 'test-arm64'):
+        for bstep in _build_steps(release['jobs'][rel_job]):
+            assert 'cache-to' not in bstep['with']
+            assert 'platforms' in bstep['with']
+    amd64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-amd64']['steps'])
+    arm64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-arm64']['steps'])
+    for r in (amd64_runs, arm64_runs):
+        assert "tr '[:upper:]' '[:lower:]'" in r
+        assert 'TESTED_CORE_ID=' in r
+        assert "'imagetools', 'inspect', '--raw'" in r
+        assert "cfg != expected_cfg" in r or "cfg != sys.argv[2]" in r
+    assert 'TESTED_SIM_ID=' in amd64_runs
+
     pub_runs = '\n'.join(step.get('run', '') for step in release['jobs']['publish']['steps'])
+    assert "tr '[:upper:]' '[:lower:]'" in pub_runs
+    assert '--prefer-index=false' in pub_runs
+    assert 'docker pull' not in pub_runs
+    assert "'imagetools', 'inspect', '--raw'" in pub_runs
     assert '/core:${{ github.ref_name }}' in pub_runs
     assert '/sim:${{ github.ref_name }}' in pub_runs
-    assert 'RepoDigests' in pub_runs
+
+
+def test_every_test_module_maps_to_a_valid_suite():
+    conftest_path = ROOT / 'tests' / 'conftest.py'
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('conftest_mod', conftest_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    modules = sorted((ROOT / 'tests').glob('test_*.py'))
+    assert len(modules) >= 19
+    for path in modules:
+        suites = mod._file_suite_markers(path)
+        assert suites & {'core', 'sim', 'repo'}, f'{path.name} does not map to any suite'
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():

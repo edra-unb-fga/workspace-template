@@ -346,3 +346,21 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     for action in app.generate_launch_description().entities:
         action.execute(context)
     assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
+
+
+@pytest.mark.parametrize('name,vehicle,expected_target,expected_distractor_count', [
+    ('aruco_inspection', 'gz_x500_mono_cam_down', 7, 1),
+    ('aruco_front_inspection', 'gz_x500_mono_cam', 7, 1),
+])
+def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(name, vehicle, expected_target, expected_distractor_count):
+    data = scenario.load_scenario(name, camera_resolution='360p')
+    assert data['schema'] == 2
+    assert data['vehicle'] == vehicle
+    assert data['world'] == 'marker'
+    assert data['camera']['kind'] == 'mono'
+    assert data['graphics']['camera_resolution'] == '360p'
+    assert data['evaluation']['ground_truth'] is True
+    assert data['perception']['kind'] == 'aruco'
+    assert data['perception']['target_id'] == expected_target
+    assert data['marker']['id'] == expected_target
+    assert len(data['distractors']) == expected_distractor_count

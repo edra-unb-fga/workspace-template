@@ -37,25 +37,21 @@ The image build is the same for Intel, AMD, and NVIDIA hosts. Gazebo and RViz ch
 
 ## Incremental source development
 
-After a clean `tools/demo build`, build the mounted application workspace:
+After a clean `tools/demo build`, build the mounted overlays separately (`install-core` for `core`, `install-sim` for `sim`):
 
 ```bash
 tools/demo dev-build
-# Subsequent changes: restrict the rebuild to the affected package and prerequisites.
-# tools/demo dev-build --packages-up-to px4_flight_adapter
+# Or rebuild only one service/subset:
+# tools/demo dev-build --core --packages-up-to px4_flight_adapter
+# tools/demo dev-build --sim
 tools/demo up x500_down --dev
 # For graphical inspection: tools/demo gui x500_down --dev
-tools/demo test
+tools/demo test --dev
 tools/demo verify
 tools/demo down
 ```
 
-The development overlay mounts this checkout at `/workspace`; `build`, `install`, and
-`log` are persistent, ignored directories owned by your host UID. No host ROS installation
-is used. Source edits are visible to the container; a colcon rebuild is needed for compiled
-code and installed resources, and running application processes must be restarted to load
-changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image
-verification as the final gate: a successful overlay build is not release evidence.
+The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
 
 Python edits are linked in a qualified `--symlink-install` build; restart processes to
 load them. Rebuild after changing entrypoints, dependencies or resource installation.

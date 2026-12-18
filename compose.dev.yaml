@@ -5,6 +5,7 @@ services:
     entrypoint: ["bash", "/workspace/docker/entrypoint-sim.sh"]
     environment:
       REFERENCE_ROOT: /workspace
+      REFERENCE_OVERLAY: /workspace/install-sim
       HOME: /tmp/reference-home
     volumes:
       - .:/workspace
@@ -15,6 +16,7 @@ services:
     entrypoint: ["bash", "/workspace/docker/entrypoint-core.sh"]
     environment:
       REFERENCE_ROOT: /workspace
+      REFERENCE_OVERLAY: /workspace/install-core
       HOME: /tmp/reference-home
     volumes:
       - .:/workspace

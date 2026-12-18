@@ -21,28 +21,57 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase GHCR repository
+        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Build amd64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           target: core
+          platforms: linux/amd64
           tags: reference-core:local
           load: true
           provenance: false
           cache-from: type=gha,scope=core-amd64
-          cache-to: type=gha,scope=core-amd64,mode=min
       - name: Build amd64 sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           target: sim
+          platforms: linux/amd64
           tags: reference-sim:local
           load: true
           provenance: false
           cache-from: type=gha,scope=sim-amd64
-          cache-to: type=gha,scope=sim-amd64,mode=min
+      - name: Record tested amd64 image IDs and verify core isolation
+        run: |
+          core_id="$(docker image inspect reference-core:local --format '{{.Id}}')"
+          sim_id="$(docker image inspect reference-sim:local --format '{{.Id}}')"
+          echo "TESTED_CORE_ID=$core_id" >> "$GITHUB_ENV"
+          echo "TESTED_SIM_ID=$sim_id" >> "$GITHUB_ENV"
+          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
+            set -euo pipefail
+            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
+              if [[ -e "$forbidden_path" ]]; then
+                echo "forbidden simulator path present in core: $forbidden_path" >&2
+                exit 1
+              fi
+            done
+            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
+              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
+                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
+                exit 1
+              fi
+            done
+            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
+              if dpkg-query -s "$forbidden_pkg" 2>/dev/null | grep -q "^Status: install ok installed$"; then
+                echo "forbidden simulator package installed in core: $forbidden_pkg" >&2
+                exit 1
+              fi
+            done
+          '
       - name: Test amd64 core and sim stack
         run: |
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
@@ -71,7 +100,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           cache-from: type=gha,scope=core-amd64
-          outputs: type=registry,name=ghcr.io/${{ github.repository }}/core,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
       - name: Push tested amd64 sim digest
         id: push-sim
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -82,7 +111,20 @@ jobs:
           platforms: linux/amd64
           provenance: false
           cache-from: type=gha,scope=sim-amd64
-          outputs: type=registry,name=ghcr.io/${{ github.repository }}/sim,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/sim,push-by-digest=true,name-canonical=true,push=true
+      - name: Verify pushed amd64 config digests match tested images
+        run: |
+          python3 - \
+            "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_ID" \
+            "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_ID" <<'PY'
+          import json, subprocess, sys
+          for ref, expected_cfg in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], text=True)
+              manifest = json.loads(raw)
+              cfg = (manifest.get('config') or {}).get('digest')
+              if cfg != expected_cfg:
+                  raise SystemExit(f'Refusing release of {ref}: published config digest {cfg} != tested {expected_cfg}')
+          PY
 
   test-arm64:
     runs-on: ubuntu-24.04-arm
@@ -100,17 +142,43 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase GHCR repository
+        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Build arm64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           target: core
+          platforms: linux/arm64
           tags: reference-core:local
           load: true
           provenance: false
           cache-from: type=gha,scope=core-arm64
-          cache-to: type=gha,scope=core-arm64,mode=min
+      - name: Record tested arm64 image ID and verify core isolation
+        run: |
+          echo "TESTED_CORE_ID=$(docker image inspect reference-core:local --format '{{.Id}}')" >> "$GITHUB_ENV"
+          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
+            set -euo pipefail
+            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
+              if [[ -e "$forbidden_path" ]]; then
+                echo "forbidden simulator path present in core: $forbidden_path" >&2
+                exit 1
+              fi
+            done
+            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
+              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
+                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
+                exit 1
+              fi
+            done
+            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
+              if dpkg-query -s "$forbidden_pkg" 2>/dev/null | grep -q "^Status: install ok installed$"; then
+                echo "forbidden simulator package installed in core: $forbidden_pkg" >&2
+                exit 1
+              fi
+            done
+          '
       - name: Test arm64 core image
         run: |
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
@@ -125,7 +193,17 @@ jobs:
           platforms: linux/arm64
           provenance: false
           cache-from: type=gha,scope=core-arm64
-          outputs: type=registry,name=ghcr.io/${{ github.repository }}/core,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
+      - name: Verify pushed arm64 config digest matches tested image
+        run: |
+          python3 - "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_ID" <<'PY'
+          import json, subprocess, sys
+          raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', sys.argv[1]], text=True)
+          manifest = json.loads(raw)
+          cfg = (manifest.get('config') or {}).get('digest')
+          if cfg != sys.argv[2]:
+              raise SystemExit(f'Refusing release of {sys.argv[1]}: published config digest {cfg} != tested {sys.argv[2]}')
+          PY
 
   publish:
     needs: [test-amd64, test-arm64]
@@ -140,20 +218,48 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Create multi-arch core manifest and tag sim image
+      - name: Compute lowercase GHCR repository
+        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - name: Create multi-arch core manifest, tag sim image, and verify registry manifests
         run: |
           mkdir -p artifacts
-          docker buildx imagetools create -t "ghcr.io/${{ github.repository }}/core:${{ github.ref_name }}" \
-            "ghcr.io/${{ github.repository }}/core@${{ needs.test-amd64.outputs.core_amd64_digest }}" \
-            "ghcr.io/${{ github.repository }}/core@${{ needs.test-arm64.outputs.core_arm64_digest }}"
-          docker buildx imagetools create -t "ghcr.io/${{ github.repository }}/sim:${{ github.ref_name }}" \
-            "ghcr.io/${{ github.repository }}/sim@${{ needs.test-amd64.outputs.sim_amd64_digest }}"
-          docker pull "ghcr.io/${{ github.repository }}/core:${{ github.ref_name }}"
-          docker pull "ghcr.io/${{ github.repository }}/sim:${{ github.ref_name }}"
-          {
-            docker inspect --format='{{index .RepoDigests 0}}' "ghcr.io/${{ github.repository }}/core:${{ github.ref_name }}"
-            docker inspect --format='{{index .RepoDigests 0}}' "ghcr.io/${{ github.repository }}/sim:${{ github.ref_name }}"
-          } | tee artifacts/image-digests.txt
+          docker buildx imagetools create -t "${{ env.GHCR_REPO }}/core:${{ github.ref_name }}" \
+            "${{ env.GHCR_REPO }}/core@${{ needs.test-amd64.outputs.core_amd64_digest }}" \
+            "${{ env.GHCR_REPO }}/core@${{ needs.test-arm64.outputs.core_arm64_digest }}"
+          docker buildx imagetools create --prefer-index=false -t "${{ env.GHCR_REPO }}/sim:${{ github.ref_name }}" \
+            "${{ env.GHCR_REPO }}/sim@${{ needs.test-amd64.outputs.sim_amd64_digest }}"
+          python3 - \
+            "${{ env.GHCR_REPO }}/core:${{ github.ref_name }}" \
+            "${{ env.GHCR_REPO }}/sim:${{ github.ref_name }}" \
+            "${{ needs.test-amd64.outputs.core_amd64_digest }}" \
+            "${{ needs.test-arm64.outputs.core_arm64_digest }}" \
+            "${{ needs.test-amd64.outputs.sim_amd64_digest }}" <<'PY' > artifacts/image-digests.txt
+          import hashlib, json, subprocess, sys
+          core_ref, sim_ref, core_amd64, core_arm64, sim_amd64 = sys.argv[1:]
+          core_raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', core_ref])
+          core_index_digest = 'sha256:' + hashlib.sha256(core_raw).hexdigest()
+          core_doc = json.loads(core_raw)
+          platforms = {
+              (m['platform']['os'], m['platform']['architecture']): m['digest']
+              for m in core_doc.get('manifests', [])
+              if m.get('platform')
+          }
+          if platforms.get(('linux', 'amd64')) != core_amd64:
+              raise SystemExit(f"core index missing linux/amd64={core_amd64}: {platforms}")
+          if platforms.get(('linux', 'arm64')) != core_arm64:
+              raise SystemExit(f"core index missing linux/arm64={core_arm64}: {platforms}")
+          sim_raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', sim_ref])
+          sim_digest = 'sha256:' + hashlib.sha256(sim_raw).hexdigest()
+          sim_doc = json.loads(sim_raw)
+          if 'manifests' in sim_doc or sim_digest != sim_amd64:
+              raise SystemExit(f"sim tag must resolve directly to amd64 manifest {sim_amd64}, got {sim_digest}")
+          core_repo = core_ref.rsplit(':', 1)[0]
+          sim_repo = sim_ref.rsplit(':', 1)[0]
+          print(f'core_index={core_repo}@{core_index_digest}')
+          print(f'core_amd64={core_repo}@{core_amd64}')
+          print(f'core_arm64={core_repo}@{core_arm64}')
+          print(f'sim_amd64={sim_repo}@{sim_amd64}')
+          PY
           cat artifacts/image-digests.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

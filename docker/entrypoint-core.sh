@@ -5,8 +5,9 @@ source /opt/reference/vendor-install/setup.bash
 source /opt/reference/install/setup.bash
 root="${REFERENCE_ROOT:-/opt/reference}"
 if [[ "$root" != /opt/reference ]]; then
-  test -r "$root/install/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
-  source "$root/install/setup.bash"
+  overlay="${REFERENCE_OVERLAY:-$root/install-core}"
+  test -r "$overlay/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
+  source "$overlay/setup.bash"
 fi
 set -u
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"

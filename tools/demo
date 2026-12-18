@@ -7,9 +7,24 @@ if (($#)); then shift; fi
 compose=(docker compose -f compose.yaml)
 root=/opt/reference
 mkdir -p .runtime artifacts
-# Restore the exact images and overlays used at startup for exec, logs, and cleanup.
+
+_checkout_realpath() {
+  python3 -c 'import os; print(os.path.realpath("."))'
+}
+
+_checkout_project_name() {
+  python3 -c 'import hashlib, os; print("edra-ref-" + hashlib.sha256(os.path.realpath(".").encode()).hexdigest()[:12])'
+}
+
+# Restore the exact project name, images, and overlays used at startup for exec, logs, and cleanup.
 if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build ]]; then
   if [[ "$action" != up && "$action" != gui ]]; then
+    if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]]; then
+      saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
+      if [[ -n "$saved_project" ]]; then
+        export COMPOSE_PROJECT_NAME="$saved_project"
+      fi
+    fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("core_image","reference-core:local"))')}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("sim_image","reference-sim:local"))')}"
   fi
@@ -20,10 +35,75 @@ if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build ]]
     if [[ "$overlay" == compose.dev.yaml ]]; then root=/workspace; fi
   done
 fi
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(_checkout_project_name)}"
+
+_check_foreign_edra_instances() {
+  local checkout_real
+  checkout_real="$(_checkout_realpath)"
+  local cids=()
+  local cid
+  for cid in $(docker ps -q --filter "label=reference.stack=edra-reference") \
+             $(docker ps -q --filter "label=com.docker.compose.service=reference" --filter "label=reference.trial_id"); do
+    [[ -n "$cid" ]] && cids+=("$cid")
+  done
+  if ((${#cids[@]} == 0)); then
+    return 0
+  fi
+  mapfile -t uniq_cids < <(printf '%s\n' "${cids[@]}" | sort -u)
+  local meta
+  for cid in "${uniq_cids[@]}"; do
+    meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null || true)"
+    if [[ -z "$meta" ]]; then
+      if [[ -n "$(docker ps -q --filter "id=$cid")" ]]; then
+        echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
+        exit 2
+      fi
+      continue
+    fi
+    local proj="${meta%%|*}"
+    local wdir="${meta#*|}"
+    local wdir_real=''
+    if [[ -n "$wdir" ]]; then
+      wdir_real="$(python3 - "$wdir" <<'PY'
+import os, sys
+print(os.path.realpath(sys.argv[1]))
+PY
+)"
+    fi
+    if [[ "$proj" != "$COMPOSE_PROJECT_NAME" || ( -n "$wdir_real" && "$wdir_real" != "$checkout_real" ) ]]; then
+      echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
+      exit 2
+    fi
+  done
+}
+
+_verify_checkout_restart_ownership() {
+  local checkout_real
+  checkout_real="$(_checkout_realpath)"
+  local running_ids
+  running_ids="$("${compose[@]}" ps -q sim core)"
+  local cid
+  for cid in $running_ids; do
+    local wdir
+    wdir="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null || true)"
+    if [[ -n "$wdir" ]]; then
+      local wdir_real
+      wdir_real="$(python3 - "$wdir" <<'PY'
+import os, sys
+print(os.path.realpath(sys.argv[1]))
+PY
+)"
+      if [[ "$wdir_real" != "$checkout_real" ]]; then
+        echo 'Another checkout owns the running compose project; refusing restart.' >&2
+        exit 2
+      fi
+    fi
+  done
+}
 
 _run_in_service() {
   local service="$1"; shift
-  if [[ -n "$("${compose[@]}" ps -q "$service")" ]]; then
+  if [[ -z "${DEMO_FORCE_RUN:-}" && -n "$("${compose[@]}" ps -q "$service")" ]]; then
     "${compose[@]}" exec -T "$service" bash /opt/reference/tools/inside.sh "$@"
   else
     "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh "$@"
@@ -119,11 +199,13 @@ PY
     then
       exit 2
     fi
-    if [[ "$root" == /workspace && ! -r install/setup.bash ]]; then
+    if [[ "$root" == /workspace && ( ! -r install-core/setup.bash || ! -r install-sim/setup.bash ) ]]; then
       echo 'Run tools/demo dev-build before starting --dev' >&2
       exit 2
     fi
+    _check_foreign_edra_instances
     if ((restart)); then
+      _verify_checkout_restart_ownership
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
@@ -138,21 +220,16 @@ PY
     elif [[ -n "$("${compose[@]}" ps -q sim core)" ]]; then
       echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
     fi
-    for svc in sim core reference; do
-      if [[ -n "$(docker ps -q --filter "label=com.docker.compose.service=$svc")" ]]; then
-        echo 'Another reference simulator is running. Stop it from its checkout before startup; the baseline uses shared PX4/Gazebo ports.' >&2
-        exit 2
-      fi
-    done
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     trap - EXIT
-    python3 - "$REFERENCE_CORE_IMAGE" "$REFERENCE_SIM_IMAGE" "${overlays[@]}" <<'PY'
+    python3 - "$COMPOSE_PROJECT_NAME" "$REFERENCE_CORE_IMAGE" "$REFERENCE_SIM_IMAGE" "${overlays[@]}" <<'PY'
 import json, sys
 from pathlib import Path
 Path('.runtime/launch.json').write_text(json.dumps({
-    'core_image': sys.argv[1],
-    'sim_image': sys.argv[2],
-    'overlays': sys.argv[3:],
+    'project_name': sys.argv[1],
+    'core_image': sys.argv[2],
+    'sim_image': sys.argv[3],
+    'overlays': sys.argv[4:],
 }))
 PY
     "${compose[@]}" up -d --no-build sim core
@@ -175,8 +252,49 @@ PY
     ;;
   dev-build)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
-    mkdir -p build install log
-    "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --symlink-install --event-handlers console_direct+ "$@"' bash "$@"
+    export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
+    want_core=0; want_sim=0; colcon_args=(); has_pkg_filter=0
+    for arg in "$@"; do
+      case "$arg" in
+        --core) want_core=1;;
+        --sim) want_sim=1;;
+        --packages-select|--packages-up-to|--packages-skip|--packages-select=*|--packages-up-to=*|--packages-skip=*)
+          has_pkg_filter=1
+          colcon_args+=("$arg");;
+        *) colcon_args+=("$arg");;
+      esac
+    done
+    if ((want_core == 0 && want_sim == 0)); then
+      if ((has_pkg_filter)); then
+        target_hint="$(python3 - "${colcon_args[@]}" <<'PY'
+import sys
+sim_pkgs = {'reference_sim', 'reference_bringup'}
+print('sim' if any(arg in sim_pkgs for arg in sys.argv[1:]) else 'core')
+PY
+)"
+        if [[ "$target_hint" == sim ]]; then want_sim=1; else want_core=1; fi
+      else
+        want_core=1; want_sim=1
+      fi
+    fi
+    core_pkgs=(flight_interfaces mission_executor downstream_example px4_flight_adapter reference_missions camera_tools aruco_perception)
+    sim_pkgs=(reference_sim reference_bringup)
+    if ((want_core)); then
+      mkdir -p build-core install-core log-core
+      core_colcon=("${colcon_args[@]}")
+      if ((!has_pkg_filter)); then core_colcon+=(--packages-select "${core_pkgs[@]}"); fi
+      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh \
+        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --build-base build-core --install-base install-core --log-base log-core --symlink-install --event-handlers console_direct+ "$@"' \
+        bash "${core_colcon[@]}"
+    fi
+    if ((want_sim)); then
+      mkdir -p build-sim install-sim log-sim
+      sim_colcon=("${colcon_args[@]}")
+      if ((!has_pkg_filter)); then sim_colcon+=(--packages-select "${sim_pkgs[@]}"); fi
+      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh \
+        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --build-base build-sim --install-base install-sim --log-base log-sim --symlink-install --event-handlers console_direct+ "$@"' \
+        bash "${sim_colcon[@]}"
+    fi
     ;;
   mission) "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@";;
   aruco|evaluate-aruco)
@@ -192,34 +310,95 @@ PY
   test)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    run_all=0; target=''; pytest_args=(); prev_m=0
-    if (($# == 0)); then run_all=1; fi
+    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; dev_active=0
+    for f in "${compose[@]}"; do
+      if [[ "$f" == compose.dev.yaml ]]; then dev_active=1; fi
+    done
     for arg in "$@"; do
       if ((prev_m)); then
-        target="$arg"
+        if ((has_m)); then
+          echo 'Specify -m only once' >&2
+          exit 2
+        fi
+        has_m=1
+        mark_expr="$arg"
         pytest_args+=("$arg")
         prev_m=0
         continue
       fi
       case "$arg" in
         --all) run_all=1;;
+        --dev) dev_flag=1;;
         -m) prev_m=1; pytest_args+=("$arg");;
-        -msim) target=sim; pytest_args+=("$arg");;
-        -mrepo) target=repo; pytest_args+=("$arg");;
-        -mcore) target=core; pytest_args+=("$arg");;
+        -m*)
+          if ((has_m)); then
+            echo 'Specify -m only once' >&2
+            exit 2
+          fi
+          has_m=1; mark_expr="${arg#-m}"; pytest_args+=("$arg");;
         *) pytest_args+=("$arg");;
       esac
     done
-    if ((run_all)); then
-      _run_in_service core python3 -m pytest -q -m core "$root/tests" "${pytest_args[@]}"
-      _run_in_service sim python3 -m pytest -q -m sim "$root/tests" "${pytest_args[@]}"
-      "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests "${pytest_args[@]}"
-    elif [[ "$target" == sim ]]; then
-      _run_in_service sim python3 -m pytest -q "$root/tests" "${pytest_args[@]}"
-    elif [[ "$target" == repo ]]; then
-      "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh python3 -m pytest -q /workspace/tests "${pytest_args[@]}"
+    if ((prev_m)); then
+      echo 'tools/demo test: -m requires a marker expression' >&2
+      exit 2
+    fi
+    if ((dev_flag)); then
+      root=/workspace
+      if ((!dev_active)); then
+        compose+=(-f compose.dev.yaml)
+        DEMO_FORCE_RUN=1
+      fi
+    fi
+    if ((run_all && has_m)); then
+      echo 'Cannot combine --all with -m; omit --all to filter one suite or drop -m to filter across all suites.' >&2
+      exit 2
+    fi
+    if ((!has_m)); then
+      matched=0
+      for suite_pair in "core:$root/tests" "sim:$root/tests" "repo:/workspace/tests"; do
+        suite="${suite_pair%%:*}"
+        test_path="${suite_pair#*:}"
+        rc=0
+        if [[ "$suite" == repo ]]; then
+          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "$test_path" "${pytest_args[@]}" || rc=$?
+        else
+          _run_in_service "$suite" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m "$suite" "$test_path" "${pytest_args[@]}" || rc=$?
+        fi
+        if ((rc == 0)); then
+          matched=$((matched + 1))
+        elif ((rc != 5)); then
+          exit "$rc"
+        fi
+      done
+      if ((matched == 0)); then
+        exit 5
+      fi
     else
-      _run_in_service core python3 -m pytest -q "$root/tests" "${pytest_args[@]}"
+      target="$(python3 - "$mark_expr" <<'PY'
+import re, sys
+expr = sys.argv[1]
+tokens = set(re.findall(r'\b(core|sim|repo)\b', expr))
+if len(tokens) != 1:
+    print('ambiguous')
+else:
+    suite = next(iter(tokens))
+    print('ambiguous' if re.search(rf'\bnot\s+{suite}\b', expr) else suite)
+PY
+)"
+      case "$target" in
+        sim)
+          _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "$root/tests" "${pytest_args[@]}";;
+        repo)
+          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache /workspace/tests "${pytest_args[@]}";;
+        core)
+          _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "$root/tests" "${pytest_args[@]}";;
+        *)
+          echo "Unsupported marker expression '$mark_expr'; scope -m to core, sim, or repo (or omit -m)." >&2
+          exit 2;;
+      esac
     fi
     ;;
   verify)
@@ -237,12 +416,26 @@ PY
     esac
     "${compose[@]}" exec "$svc" bash /opt/reference/tools/inside.sh bash
     ;;
-  logs) "${compose[@]}" logs -f "$@";;
+  logs)
+    follow=1; log_args=()
+    for arg in "$@"; do
+      if [[ "$arg" == --no-follow ]]; then
+        follow=0
+      else
+        log_args+=("$arg")
+      fi
+    done
+    if ((follow)); then
+      "${compose[@]}" logs -f "${log_args[@]}"
+    else
+      "${compose[@]}" logs "${log_args[@]}"
+    fi
+    ;;
   down) "${compose[@]}" down "$@";;
   *) cat <<'HELP'
 Usage (from repository root):
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
-  tools/demo dev-build [colcon options]      Incremental source-mounted build in core
+  tools/demo dev-build [--core|--sim] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
                   [--dev] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
@@ -250,7 +443,7 @@ Usage (from repository root):
   tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
-  tools/demo test [--all|-m core|-m sim|-m repo] [pytest args]
+  tools/demo test [--all|-m core|-m sim|-m repo] [--dev] [pytest args]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.

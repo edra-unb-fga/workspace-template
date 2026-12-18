@@ -25,9 +25,13 @@ The generated `.runtime/scenario.json` is validated before the containers start.
 This copyable command uses `/dev/dri` for Intel or modern AMD rendering, which was available and tested on the EDRA Intel desktop. Check the host and alternatives in [graphics setup](graphics.md) first. An authenticated X11 session needs a nonempty `DISPLAY` and an `xauth` entry.
 
 ```bash
-docker network inspect reference-sim-bus >/dev/null 2>&1 || \
+if docker network inspect reference-sim-bus >/dev/null 2>&1; then
+  net_ok=$(docker network inspect --format '{{.Driver}}|{{.Internal}}|{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}' reference-sim-bus)
+  test "$net_ok" = 'bridge|true|isolated' || { echo "Existing reference-sim-bus is not an isolated N2 bridge ($net_ok)" >&2; exit 2; }
+else
   docker network create --driver bridge --internal \
     -o com.docker.network.bridge.gateway_mode_ipv4=isolated reference-sim-bus
+fi
 
 touch .runtime/xauth
 chmod 600 .runtime/xauth
@@ -44,8 +48,25 @@ docker run -d --name reference-sim --init --ipc=private --network reference-sim-
   -v "$PWD/.runtime/xauth:/run/reference/xauth:ro" \
   reference-sim:local
 
-# Wait until sim reports healthy (/tmp/reference-sim-ready), then start core:
-until docker exec reference-sim test -f /tmp/reference-sim-ready; do sleep 2; done
+# Wait up to 180s for sim to become healthy (/tmp/reference-sim-ready), failing early if it exits:
+ready=0
+for _ in $(seq 1 90); do
+  if docker exec reference-sim test -f /tmp/reference-sim-ready 2>/dev/null; then
+    ready=1
+    break
+  fi
+  if [[ "$(docker inspect --format '{{.State.Running}}' reference-sim 2>/dev/null)" != true ]]; then
+    echo 'reference-sim exited during startup:' >&2
+    docker logs --tail 60 reference-sim >&2 || true
+    exit 1
+  fi
+  sleep 2
+done
+if (( ! ready )); then
+  echo 'Timed out waiting for reference-sim readiness:' >&2
+  docker logs --tail 60 reference-sim >&2 || true
+  exit 1
+fi
 
 docker run -d --name reference-core --init --ipc=private --network reference-sim-bus \
   -e ROS_DOMAIN_ID=0 -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET \

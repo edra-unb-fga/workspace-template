@@ -6,8 +6,9 @@ if [[ -r /opt/reference/install/setup.bash ]]; then
 fi
 root="${REFERENCE_ROOT:-/opt/reference}"
 if [[ "$root" != /opt/reference ]]; then
-  test -r "$root/install/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
-  source "$root/install/setup.bash"
+  overlay="${REFERENCE_OVERLAY:-$root/install-sim}"
+  test -r "$overlay/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
+  source "$overlay/setup.bash"
 fi
 set -u
 rm -rf /tmp/reference-sim-ready /tmp/reference-bridge.yaml /tmp/reference-px4 /tmp/reference-assets
@@ -67,14 +68,39 @@ else
   unset HEADLESS GZ_SIM_HEADLESS_RENDERING
 fi
 pids=()
+cleanup_done=0
 stop_all() {
+  if (( cleanup_done )); then return; fi
+  cleanup_done=1
   rm -f /tmp/reference-sim-ready /tmp/reference-bridge.yaml
   for pid in "${pids[@]}"; do
-    kill "$pid" 2>/dev/null || true
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
   done
-  wait || true
+  local deadline=$((SECONDS + 8))
+  while (( SECONDS < deadline )); do
+    local alive=0
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    if (( ! alive )); then break; fi
+    sleep 0.2
+  done
+  for pid in "${pids[@]}"; do
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
 }
-trap stop_all EXIT INT TERM
+on_signal() {
+  stop_all
+  exit 143
+}
+trap stop_all EXIT
+trap on_signal INT TERM
 mkdir -p "${HOME:-/tmp/reference-home}"
 gz_args=(--render-engine ogre2 -r -s)
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then gz_args+=(--headless-rendering); fi
@@ -126,6 +152,46 @@ if [[ "${settings[6]}" == True ]]; then
 fi
 if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "${settings[7]}" == True ]]; then
   ros2 launch reference_bringup inspect.launch.py & pids+=("$!")
+fi
+required_topics=('/clock')
+if [[ "${settings[2]}" != none ]]; then
+  required_topics+=('/camera/image_raw' '/camera/camera_info')
+  if [[ "${settings[2]}" == depth ]]; then
+    required_topics+=('/camera/depth/image_raw' '/camera/depth/camera_info')
+  fi
+fi
+if [[ "${settings[6]}" == True ]]; then
+  required_topics+=('/evaluation/vehicle_pose')
+fi
+bridge_ready=0
+missing_topics=("${required_topics[@]}")
+bridge_deadline=$((SECONDS + 90))
+while (( SECONDS < bridge_deadline )); do
+  for pid in "${pids[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "startup component $pid stopped before bridge readiness" >&2
+      exit 1
+    fi
+  done
+  if [[ "${settings[2]}" == none || -s /tmp/reference-bridge.yaml ]]; then
+    if active_topics=$(timeout 10 ros2 topic list --no-daemon --spin-time 0.5 2>/dev/null); then
+      missing_topics=()
+      for topic in "${required_topics[@]}"; do
+        if ! grep -Fxq "$topic" <<<"$active_topics"; then
+          missing_topics+=("$topic")
+        fi
+      done
+      if (( ${#missing_topics[@]} == 0 )); then
+        bridge_ready=1
+        break
+      fi
+    fi
+  fi
+  sleep 1
+done
+if (( ! bridge_ready )); then
+  echo "Simulator bridges did not become ready (missing: ${missing_topics[*]:-/tmp/reference-bridge.yaml or ros2 topic list})" >&2
+  exit 1
 fi
 touch /tmp/reference-sim-ready
 while true; do

@@ -201,14 +201,14 @@ Exposing the Intel render device was the main improvement on this host. The [gra
 
 ### Quick running-session inspection
 
-With a Compose session running, `tools/demo measure` saves `artifacts/docker-stats.txt` and `artifacts/gazebo-stats.txt`. For a longer RTF observation inside `tools/demo shell`:
+With a Compose session running, `tools/demo measure` saves `artifacts/docker-stats.txt` and `artifacts/gazebo-stats.txt`. For a longer RTF observation inside `tools/demo shell sim` (`sim` owns Gazebo):
 
 ```bash
 timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
 # If you selected --world aruco, replace marker with aruco.
 ```
 
-In a host terminal, run `docker stats --no-stream` for the `sim` and `core` containers identified by `docker compose ps -q sim core`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
+In a host terminal, inspect the running containers (`docker ps -q --filter label=reference.stack=edra-reference`) or run `docker stats --no-stream` alongside `tools/demo measure`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
 
 ## Monolith Schema-2 Headless Baseline (PR 24a)
 

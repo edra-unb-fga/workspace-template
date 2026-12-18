@@ -6,6 +6,7 @@ services:
       target: sim
     image: ${REFERENCE_SIM_IMAGE:-reference-sim:local}
     labels:
+      reference.stack: edra-reference
       reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
     ipc: private
@@ -24,7 +25,7 @@ services:
       test: ["CMD", "test", "-f", "/tmp/reference-sim-ready"]
       interval: 2s
       timeout: 2s
-      retries: 60
+      retries: 90
       start_period: 5s
 
   core:
@@ -34,6 +35,7 @@ services:
       target: core
     image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
     labels:
+      reference.stack: edra-reference
       reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
     ipc: private

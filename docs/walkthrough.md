@@ -58,10 +58,13 @@ tools/demo down
 
 ## 4. Inspect ROS and record a bounded run
 
-With a container running, `tools/demo shell` opens a ROS-configured shell. Inside it:
+With the split containers running, `tools/demo shell` opens a ROS-configured shell inside `core` (use `tools/demo shell sim` for Gazebo commands inside `sim`):
 
 ```bash
+# In tools/demo shell sim:
 gz topic -l
+
+# In tools/demo shell (core):
 ros2 node list
 ros2 action list -t
 ros2 topic echo --once /clock
@@ -83,7 +86,7 @@ SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Ins
 
 ## 5. Repeat, change, and develop
 
-After confirmed landing, `tools/demo mission` runs another execution in the same simulation. Each captures a fresh estimated local origin. To change the scenario, use `tools/demo gui x500_front --restart` (or `up` for headless). Restart first cancels a running tree, saves container logs, and resets PX4/Gazebo. It does not continue an old flight context. Another checkout cannot start a competing reference simulator on the baseline's shared ports.
+After confirmed landing, `tools/demo mission` runs another execution in the same simulation. Each captures a fresh estimated local origin. To change the scenario, use `tools/demo gui x500_front --restart` (or `up` for headless). Restart first cancels a running tree, saves container logs, and resets PX4/Gazebo. It does not continue an old flight context. Another checkout cannot start a competing reference simulator.
 
 Use [incremental container development](building.md#incremental-source-development) for Python/C++/resource edits and [mission composition](mission-framework.md) for selectable trees and the downstream plugin example. Run a clean image build and the applicable [verification gates](verification.md) before treating an overlay result as qualified. For calibrated fiducial observations or optional CPU detection, follow [camera/perception](camera.md). For repeatable load measurements, follow [performance](performance.md).
 

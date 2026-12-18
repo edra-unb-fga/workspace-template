@@ -60,6 +60,7 @@ def _load_benchmark(tmp_path, monkeypatch):
     runtime_dir = tmp_path / '.runtime'
     runtime_dir.mkdir(parents=True, exist_ok=True)
     (runtime_dir / 'launch.json').write_text(json.dumps({
+        'project_name': benchmark._checkout_project_name(),
         'core_image': 'reference-core:local',
         'sim_image': 'reference-sim:local',
         'overlays': [],
@@ -68,11 +69,14 @@ def _load_benchmark(tmp_path, monkeypatch):
 
 
 def _mock_processes(monkeypatch, calls, sample_rc=0, sim_sample_rc=0):
+    state = {'mission_launched': False}
+
     def popen(cmd, stdout, **kwargs):
         calls.append(cmd)
         trial = Path(stdout.name).parent
         core_ready = trial / 'sampler-ready.json'
         sim_ready = trial / 'sim-sampler-ready.json'
+        window = trial / 'measuring-window.json'
         proc = Mock()
         proc.returncode = None
         is_sim_sampler = len(cmd) > 6 and cmd[6].endswith('/benchmark_sim_sample.py')
@@ -88,6 +92,7 @@ def _mock_processes(monkeypatch, calls, sample_rc=0, sim_sample_rc=0):
         else:
             assert cmd[6].endswith('/run_mission.py')
             assert sim_ready.is_file() and core_ready.is_file(), 'mission launched before both samplers ready'
+            state['mission_launched'] = True
             stdout.write('mission status=5: canceled, landed and disarmed confirmed\n')
             stdout.flush()
 
@@ -96,6 +101,18 @@ def _mock_processes(monkeypatch, calls, sample_rc=0, sim_sample_rc=0):
                 sim_ready.write_text('{"ready_wall_epoch_s": 1, "world": "benchmark_yard", "gazebo_topic": "/cam"}')
             if is_core_sampler and not core_ready.exists():
                 core_ready.write_text('{"ground_z_m": 0.5, "ready_wall_epoch_s": 1}')
+            if state['mission_launched']:
+                if sample_rc != 0:
+                    if is_core_sampler and proc.returncode is None:
+                        proc.returncode = sample_rc
+                elif sim_sample_rc != 0:
+                    if is_sim_sampler and proc.returncode is None:
+                        proc.returncode = sim_sample_rc
+                else:
+                    if not window.exists():
+                        window.write_text('{"state": "done"}')
+                    if proc.returncode is None:
+                        proc.returncode = 0
             return proc.returncode
 
         def wait(timeout):
@@ -114,6 +131,15 @@ def _mock_processes(monkeypatch, calls, sample_rc=0, sim_sample_rc=0):
     monkeypatch.setattr(subprocess, 'Popen', popen)
 
 
+def _owned_labels(benchmark, trial_id, svc):
+    return {
+        'reference.trial_id': trial_id,
+        'reference.stack': benchmark.STACK_LABEL,
+        'com.docker.compose.project': benchmark._checkout_project_name(),
+        'com.docker.compose.service': svc,
+    }
+
+
 def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_startup_fail'
@@ -126,6 +152,7 @@ def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(subprocess, 'run', fake_run)
+    monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: '')
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
     try:
         benchmark.main()
@@ -146,8 +173,8 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
-    # Subcase A: compose ps returns empty container ID for core after sim starts.
-    ps_iter = iter(['cid-sim\n', '\n'])
+    # Subcase A: compose ps returns empty container ID for core and docker ps finds no owned container.
+    ps_iter = iter(['cid-sim\n', '\n', ''])
     monkeypatch.setattr(subprocess, 'run', fake_run)
     monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: next(ps_iter))
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
@@ -161,10 +188,11 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' in capsys.readouterr().err
 
-    # Subcase B: .runtime/launch.json missing after demo('up') succeeds.
+    # Subcase B: .runtime/launch.json missing after demo('up') succeeds, and no owned containers found.
     monkeypatch.setattr(sys, 'argv', [*sys.argv[:-1], str(out_dir.with_name('missing_launch'))])
     calls.clear()
     (runtime_dir / 'launch.json').unlink()
+    monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: '')
     try:
         benchmark.main()
     except FileNotFoundError:
@@ -174,6 +202,46 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
     assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' in capsys.readouterr().err
+
+
+def test_benchmark_cleans_verified_partial_startup_and_refuses_foreign(tmp_path, monkeypatch, capsys):
+    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+    out_dir = tmp_path / 'artifacts' / 'test_benchmark_partial_startup'
+    calls = []
+    trial_ids = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if len(cmd) >= 2 and Path(cmd[0]).name == 'demo' and cmd[1] == 'up':
+            trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
+            raise subprocess.CalledProcessError(1, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def fake_check_output(cmd, **_kw):
+        if cmd[:2] == ['docker', 'ps']:
+            return 'cid-sim\ncid-foreign-core\n'
+        if cmd[:2] == ['docker', 'inspect']:
+            if cmd[2] == 'cid-sim':
+                return json.dumps([{'Image': 'sha256:sim', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], 'sim')}}])
+            return json.dumps([{'Image': 'sha256:other', 'Config': {'Labels': {
+                'reference.trial_id': trial_ids[-1],
+                'reference.stack': benchmark.STACK_LABEL,
+                'com.docker.compose.project': 'other-project',
+                'com.docker.compose.service': 'core',
+            }}}])
+        return ''
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
+    monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
+    with pytest.raises(subprocess.CalledProcessError):
+        benchmark.main()
+
+    assert ['docker', 'logs', 'cid-sim'] in calls
+    assert ['docker', 'stop', '-t', '10', 'cid-sim'] in calls
+    assert ['docker', 'rm', '-f', 'cid-sim'] in calls
+    assert not any('cid-foreign-core' in c for c in calls)
+    assert 'partial startup: cleaned verified trial container(s)' in capsys.readouterr().err
 
 
 def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, monkeypatch, capsys):
@@ -190,8 +258,9 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
 
     def fake_check_output(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            img = 'sha256:sim' if cmd[2] == 'cid-sim' else 'sha256:core'
-            return json.dumps([{'Image': img, 'Config': {'Labels': {'reference.trial_id': captured_trial_ids[-1]}}}])
+            svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
+            img = f'sha256:{svc}'
+            return json.dumps([{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, captured_trial_ids[-1], svc)}}])
         svc = cmd[-1]
         return f'cid-{svc}\n'
 
@@ -237,7 +306,8 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
     def fake_check_output_a(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
+            svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}])
         return next(ps_core) if cmd[-1] == 'core' else next(ps_sim)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
@@ -267,14 +337,15 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
 
     def fake_check_output_b(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
+            svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
+            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}])
         return next(ps_core_b) if cmd[-1] == 'core' else next(ps_sim_b)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
     _mock_processes(monkeypatch, calls)
     monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
-        'complete_ticks': 100, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 100}})
+        'complete_ticks': 100, 'fallback_ticks': 0, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 100}})
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
     try:
         benchmark.main()
@@ -301,6 +372,8 @@ def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_pa
         return subprocess.CompletedProcess(cmd, 0)
 
     def fake_check_output(cmd, **_kw):
+        if cmd[:2] == ['docker', 'ps']:
+            return ''
         if cmd[:2] == ['docker', 'inspect']:
             return json.dumps([{'Image': 'sha256:other', 'Config': {'Labels': {'reference.trial_id': ''}}}])
         return f'cid-foreign-{cmd[-1]}\n'
@@ -386,15 +459,16 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
             (trial/'sim-sample.json').write_text(json.dumps({
                 'world': 'benchmark_yard',
                 'gazebo_topic': '/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/camera/image',
-                'rtf': {'count': 10, 'p10': .9, 'median': 1, 'p95': 1, 'max': 1},
-                'gazebo_wall_hz': {'count': 10, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
+                'rtf': {'count': 60, 'p10': .9, 'median': 1, 'p95': 1, 'max': 1},
+                'gazebo_wall_hz': {'count': 60, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
             }))
         return subprocess.CompletedProcess(cmd, 0)
 
     def check_output(cmd, **kwargs):
         if cmd[:2] == ['docker', 'inspect']:
-            img = 'sha256:sim-img' if cmd[2] == 'cid-sim' else 'sha256:core-img'
-            return json.dumps([{'Image': img, 'Config': {'Labels': labels}}])
+            svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
+            img = f'sha256:{svc}-img'
+            return json.dumps([{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, labels['reference.trial_id'], svc)}}])
         return f'cid-{cmd[-1]}\n'
 
     monkeypatch.setattr(subprocess, 'run', run)
@@ -442,7 +516,8 @@ def test_contemporaneous_sums_exclude_incomplete_ticks_and_counter_resets(tmp_pa
         (6, {'core': stat(150, 30), 'sim': stat(110, 40)}),
     ]
     result = benchmark.compute_contemporaneous_series(ticks)
-    assert result == {'cpu_percent': [60, 60, 60], 'memory_mib': [60, 60, 70]}
+    # Missing sim at t=5 must not advance core baseline independently; both integrate [4, 6].
+    assert result == {'cpu_percent': [60, 60, 85], 'memory_mib': [60, 60, 70]}
 
     sampler = benchmark.ResourceSampler({'core': 'cid-a', 'sim': 'cid-b'}, tmp_path / 'unused')
     sampler.ticks = ticks
@@ -454,6 +529,32 @@ def test_contemporaneous_sums_exclude_incomplete_ticks_and_counter_resets(tmp_pa
     assert summary['per_service']['sim']['memory_mib']['max'] == 50
 
 
+def test_contemporaneous_missing_service_never_mismatches_intervals(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+
+    def stat(cpu, memory=10):
+        return {'cpu_ns': cpu * 10_000_000, 'memory_bytes': memory * 1024**2}
+
+    ticks = [
+        (1, {'core': stat(0), 'sim': stat(0)}),
+        (2, {'core': stat(100), 'sim': stat(0)}),
+        (3, {'core': stat(100)}),
+        (4, {'core': stat(200), 'sim': stat(200)}),
+    ]
+    result = benchmark.compute_contemporaneous_series(ticks)
+    assert result == {'cpu_percent': [100, 150], 'memory_mib': [20, 20]}
+
+    ticks_uniform = [
+        (1, {'core': stat(0), 'sim': stat(0)}),
+        (2, {'core': stat(100), 'sim': stat(0)}),
+        (3, {'core': stat(200)}),
+        (4, {'core': stat(300), 'sim': stat(200)}),
+    ]
+    assert benchmark.compute_contemporaneous_series(ticks_uniform) == {
+        'cpu_percent': [100, 200], 'memory_mib': [20, 20],
+    }
+
+
 def test_docker_stats_cli_fallback(tmp_path, monkeypatch):
     benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
     monkeypatch.setattr(benchmark, 'read_container_stat_unix', Mock(side_effect=OSError))
@@ -463,6 +564,20 @@ def test_docker_stats_cli_fallback(tmp_path, monkeypatch):
     assert cli.call_args.args[0] == ['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', 'cid']
     assert benchmark.compute_contemporaneous_series([(1, {'reference': stats})]) == {
         'cpu_percent': [136.4], 'memory_mib': [1536]}
+
+    # Two-service CLI fallback issues a single multi-container docker stats call.
+    cli_multi = Mock(return_value=(
+        '{"ID":"cid-sim","CPUPerc":"80.0%","MemUsage":"512MiB / 32GiB"}\n'
+        '{"ID":"cid-core","CPUPerc":"40.0%","MemUsage":"256MiB / 32GiB"}\n'
+    ))
+    monkeypatch.setattr(subprocess, 'check_output', cli_multi)
+    multi = benchmark.read_services_stats({'sim': 'cid-sim', 'core': 'cid-core'})
+    assert cli_multi.call_args.args[0] == [
+        'docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', 'cid-sim', 'cid-core',
+    ]
+    assert benchmark.compute_contemporaneous_series([(1, multi)]) == {
+        'cpu_percent': [120.0], 'memory_mib': [768.0],
+    }
 
 
 def test_sim_stamp_interpolation_clamping_and_extrapolation():
@@ -655,6 +770,32 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
             30,
         )
 
+    # A single fallback sample over 30s does not drop the Unix coverage floor from 24 down to 4.
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 4, 'fallback_ticks': 1, 'docker_stats_fallback_samples': 2,
+             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 4}},
+            30,
+        )
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 22, 'fallback_ticks': 1, 'docker_stats_fallback_samples': 2,
+         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 22}},
+        30,
+    ) == 22
+
+    # Two-service 100%-CLI run requires 8 complete ticks (not 4).
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 8, 'fallback_ticks': 8, 'docker_stats_fallback_samples': 16,
+         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 8}},
+        30,
+    ) == 8
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 4, 'fallback_ticks': 4, 'docker_stats_fallback_samples': 8,
+             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 4}},
+            30,
+        )
+
 
 def test_benchmark_sim_sample_waits_for_bridge_and_tracks_window(tmp_path):
     sim_sample = _load_sim_sample()
@@ -699,4 +840,42 @@ def test_benchmark_sim_sample_waits_for_bridge_and_tracks_window(tmp_path):
         sim_sample.collect_sim_metrics(
             SimpleNamespace(ready_file=None, window_file=window_file, timeout=5.0),
             'benchmark_yard', '/world/yard/camera/image', measuring_event, [], [30.0],
+        )
+
+    # Stream readiness gating refuses to proceed when a reader has no samples or exits early.
+    dead_stream = sim_sample.GazeboStream(Mock(poll=lambda: 1))
+    live_stream = sim_sample.GazeboStream(Mock(poll=lambda: None))
+    live_stream.seen_event.set()
+    with pytest.raises(RuntimeError, match='exited unexpectedly'):
+        sim_sample.collect_sim_metrics(
+            SimpleNamespace(ready_file=None, window_file=window_file, timeout=0.5),
+            'benchmark_yard', '/world/yard/camera/image', measuring_event, dead_stream, live_stream,
+        )
+    unseen_stream = sim_sample.GazeboStream(Mock(poll=lambda: None))
+    with pytest.raises(RuntimeError, match='timed out waiting for initial'):
+        sim_sample.collect_sim_metrics(
+            SimpleNamespace(ready_file=None, window_file=window_file, timeout=0.1),
+            'benchmark_yard', '/world/yard/camera/image', measuring_event, unseen_stream, live_stream,
+        )
+
+
+def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_path, monkeypatch):
+    benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
+    (tmp_path / 'sim-sample.log').write_text('gz topic crashed')
+    window = tmp_path / 'measuring-window.json'
+    window.write_text(json.dumps({'state': 'measuring'}))
+    sim_dead = Mock(poll=lambda: 1)
+    core_running = Mock(poll=lambda: None)
+    with pytest.raises(RuntimeError, match='gz topic crashed'):
+        benchmark.wait_for_samplers_complete(core_running, sim_dead, 5.0, window, tmp_path)
+
+    sim_premature_zero = Mock(poll=lambda: 0)
+    with pytest.raises(RuntimeError, match='before measurement window completed'):
+        benchmark.wait_for_samplers_complete(core_running, sim_premature_zero, 5.0, window, tmp_path)
+
+    with pytest.raises(RuntimeError, match='need at least 15'):
+        benchmark.merge_sim_report(
+            {'camera': {}},
+            {'rtf': {'count': 1}, 'gazebo_wall_hz': {'count': 1}, 'gazebo_topic': '/cam'},
+            seconds=30,
         )
