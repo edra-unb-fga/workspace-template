@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,14 @@ def _load_sample():
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
     return sample
+
+
+def _load_sim_sample():
+    path = Path(__file__).resolve().parents[1] / 'tools/benchmark_sim_sample.py'
+    spec = importlib.util.spec_from_file_location('benchmark_sim_sample', path)
+    sim_sample = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sim_sample)
+    return sim_sample
 
 
 def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
@@ -50,35 +59,52 @@ def _load_benchmark(tmp_path, monkeypatch):
     (tmp_path / 'artifacts').mkdir(parents=True, exist_ok=True)
     runtime_dir = tmp_path / '.runtime'
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    (runtime_dir / 'launch.json').write_text(json.dumps({'image': 'reference-starter:local', 'overlays': []}))
+    (runtime_dir / 'launch.json').write_text(json.dumps({
+        'core_image': 'reference-core:local',
+        'sim_image': 'reference-sim:local',
+        'overlays': [],
+    }))
     return benchmark, runtime_dir, sys
 
 
-def _mock_processes(monkeypatch, calls, sample_rc=0):
+def _mock_processes(monkeypatch, calls, sample_rc=0, sim_sample_rc=0):
     def popen(cmd, stdout, **kwargs):
         calls.append(cmd)
         trial = Path(stdout.name).parent
-        ready = trial / 'sampler-ready.json'
+        core_ready = trial / 'sampler-ready.json'
+        sim_ready = trial / 'sim-sampler-ready.json'
         proc = Mock()
         proc.returncode = None
-        is_sampler = '--ready-file' in cmd
-        if is_sampler:
-            assert cmd[6].endswith('/benchmark_sample.py')
+        is_sim_sampler = len(cmd) > 6 and cmd[6].endswith('/benchmark_sim_sample.py')
+        is_core_sampler = len(cmd) > 6 and cmd[6].endswith('/benchmark_sample.py')
+        if is_sim_sampler:
+            assert cmd[cmd.index('--ready-file') + 1].endswith('/trial-1/sim-sampler-ready.json')
+            assert cmd[cmd.index('--window-file') + 1].endswith('/trial-1/measuring-window.json')
+            assert cmd[cmd.index('--output') + 1].endswith('/trial-1/sim-sample.json')
+        elif is_core_sampler:
             assert cmd[cmd.index('--ready-file') + 1].endswith('/trial-1/sampler-ready.json')
             assert cmd[cmd.index('--window-file') + 1].endswith('/trial-1/measuring-window.json')
+            assert cmd[cmd.index('--output') + 1].endswith('/trial-1/sample.json')
         else:
             assert cmd[6].endswith('/run_mission.py')
-            assert ready.is_file(), 'mission launched before readiness'
+            assert sim_ready.is_file() and core_ready.is_file(), 'mission launched before both samplers ready'
             stdout.write('mission status=5: canceled, landed and disarmed confirmed\n')
             stdout.flush()
 
         def poll():
-            if is_sampler and not ready.exists():
-                ready.write_text('{"ground_z_m": 0.5, "ready_wall_epoch_s": 1}')
+            if is_sim_sampler and not sim_ready.exists():
+                sim_ready.write_text('{"ready_wall_epoch_s": 1, "world": "benchmark_yard", "gazebo_topic": "/cam"}')
+            if is_core_sampler and not core_ready.exists():
+                core_ready.write_text('{"ground_z_m": 0.5, "ready_wall_epoch_s": 1}')
             return proc.returncode
 
         def wait(timeout):
-            proc.returncode = sample_rc if is_sampler else 1
+            if is_sim_sampler:
+                proc.returncode = sim_sample_rc
+            elif is_core_sampler:
+                proc.returncode = sample_rc
+            else:
+                proc.returncode = 1
             return proc.returncode
 
         proc.poll.side_effect = poll
@@ -120,14 +146,15 @@ def test_benchmark_refuses_teardown_when_container_identity_missing(tmp_path, mo
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
-    # Subcase A: compose ps returns empty container ID after demo('up') succeeds.
+    # Subcase A: compose ps returns empty container ID for core after sim starts.
+    ps_iter = iter(['cid-sim\n', '\n'])
     monkeypatch.setattr(subprocess, 'run', fake_run)
-    monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: '\n')
+    monkeypatch.setattr(subprocess, 'check_output', lambda _cmd, **_kw: next(ps_iter))
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_dir)])
     try:
         benchmark.main()
     except RuntimeError as exc:
-        assert 'did not start a reference container' in str(exc)
+        assert 'did not start both core and sim containers' in str(exc)
     else:
         raise AssertionError('expected RuntimeError for missing container ID')
     assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
@@ -163,8 +190,10 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
 
     def fake_check_output(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': captured_trial_ids[-1]}}}])
-        return 'cid-owned\n'
+            img = 'sha256:sim' if cmd[2] == 'cid-sim' else 'sha256:core'
+            return json.dumps([{'Image': img, 'Config': {'Labels': {'reference.trial_id': captured_trial_ids[-1]}}}])
+        svc = cmd[-1]
+        return f'cid-{svc}\n'
 
     monkeypatch.setattr(subprocess, 'run', fake_run_owned)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
@@ -178,10 +207,13 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
         raise AssertionError('expected CalledProcessError from sample failure')
 
     assert len(captured_trial_ids) == 1 and len(captured_trial_ids[0]) == 32
-    assert ['docker', 'exec', 'cid-owned', 'bash', '/opt/reference/tools/inside.sh', 'python3', '/opt/reference/tools/run_mission.py', '--cancel'] in calls
-    assert ['docker', 'logs', 'cid-owned'] in calls
-    assert ['docker', 'stop', '-t', '10', 'cid-owned'] in calls
-    assert ['docker', 'rm', '-f', 'cid-owned'] in calls
+    assert ['docker', 'exec', 'cid-core', 'bash', '/opt/reference/tools/inside.sh', 'python3', '/opt/reference/tools/run_mission.py', '--cancel'] in calls
+    assert ['docker', 'logs', 'cid-core'] in calls
+    assert ['docker', 'logs', 'cid-sim'] in calls
+    assert ['docker', 'stop', '-t', '10', 'cid-core'] in calls
+    assert ['docker', 'stop', '-t', '10', 'cid-sim'] in calls
+    assert ['docker', 'rm', '-f', 'cid-core'] in calls
+    assert ['docker', 'rm', '-f', 'cid-sim'] in calls
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' not in capsys.readouterr().err
 
@@ -189,7 +221,7 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
 def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(tmp_path, monkeypatch, capsys):
     benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
 
-    # Case A: Replacement container started DURING the finally cancel wait.
+    # Case A: Both containers replaced DURING the finally cancel wait.
     out_a = tmp_path / 'artifacts' / 'test_benchmark_replace_cleanup'
     calls = []
     trial_ids = []
@@ -200,13 +232,13 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
             trial_ids.append((kwargs.get('env') or {}).get('REFERENCE_TRIAL_ID', ''))
         return subprocess.CompletedProcess(cmd, 0)
 
-    # 1st ps -q -> initial capture; 2nd ps -q -> pre-cancel check; 3rd ps -a -q -> replacement detected!
-    ps_ids = iter(['cid-owned\n', 'cid-owned\n', 'cid-foreign\n'])
+    ps_core = iter(['cid-core\n', 'cid-core\n', 'cid-foreign-core\n'])
+    ps_sim = iter(['cid-sim\n', 'cid-foreign-sim\n'])
 
     def fake_check_output_a(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
             return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
-        return next(ps_ids)
+        return next(ps_core) if cmd[-1] == 'core' else next(ps_sim)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_a)
@@ -224,7 +256,8 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     out_b = tmp_path / 'artifacts' / 'test_benchmark_replace_normal'
     calls.clear()
     trial_ids.clear()
-    ps_ids_b = iter(['cid-owned\n', 'cid-foreign\n', 'cid-foreign\n', 'cid-foreign\n'])
+    ps_core_b = iter(['cid-core\n', 'cid-foreign-core\n', 'cid-foreign-core\n', 'cid-foreign-core\n'])
+    ps_sim_b = iter(['cid-sim\n', 'cid-sim\n', 'cid-sim\n'])
 
     def fake_run_b(cmd, **kwargs):
         calls.append(cmd)
@@ -235,7 +268,7 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     def fake_check_output_b(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
             return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': {'reference.trial_id': trial_ids[-1]}}}])
-        return next(ps_ids_b)
+        return next(ps_core_b) if cmd[-1] == 'core' else next(ps_sim_b)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
@@ -246,11 +279,13 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     try:
         benchmark.main()
     except RuntimeError as exc:
-        assert 'reference container changed outside benchmark' in str(exc)
+        assert 'core or sim container changed outside benchmark' in str(exc)
     else:
         raise AssertionError('expected RuntimeError when container replaced before normal cancel')
     assert not any('--cancel' in c for c in calls)
-    assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
+    # Only cid-sim was still owned; foreign core must not be logged/stopped/removed.
+    assert ['docker', 'stop', '-t', '10', 'cid-sim'] in calls
+    assert not any(c[-1] == 'cid-foreign-core' for c in calls)
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' in capsys.readouterr().err
 
@@ -268,7 +303,7 @@ def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_pa
     def fake_check_output(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
             return json.dumps([{'Image': 'sha256:other', 'Config': {'Labels': {'reference.trial_id': ''}}}])
-        return 'cid-foreign-b\n'
+        return f'cid-foreign-{cmd[-1]}\n'
 
     monkeypatch.setattr(subprocess, 'run', fake_run)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output)
@@ -277,7 +312,7 @@ def test_benchmark_rejects_foreign_container_replaced_before_first_lookup(tmp_pa
     try:
         benchmark.main()
     except RuntimeError as exc:
-        assert 'reference container changed outside benchmark' in str(exc)
+        assert 'core or sim container changed outside benchmark' in str(exc)
     else:
         raise AssertionError('expected RuntimeError when foreign container present at first lookup')
     assert not popen_calls
@@ -307,7 +342,7 @@ def test_incomplete_samples_are_rejected():
         sample.validate_samples([1], [], [100], [1, 2], 1)
     for images, elapsed in [([], 1), ([1], 1), ([3, 3], 1), ([3, 2], 1), ([1, 2], 0)]:
         with pytest.raises(RuntimeError):
-            sample.validate_samples([1], [30], [100], images, elapsed)
+            sample.validate_core_samples([100], images, elapsed)
 
 
 def test_cancel_requires_last_status_and_confirmation_in_same_message(tmp_path, monkeypatch):
@@ -340,20 +375,27 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        if cmd[1] == 'up':
+        if len(cmd) >= 2 and cmd[1] == 'up':
             labels['reference.trial_id'] = kwargs['env']['REFERENCE_TRIAL_ID']
         if '--cancel' in cmd:
             (trial/'sample.json').write_text(json.dumps({
-                'schema': 2, 'rtf': {'p10': .9, 'median': 1}, 'cpu_percent': {'median': 7},
-                'memory_mib': {'max': 8}, 'camera': {'wall_hz': 30, 'fresh_wall_hz': 29,
-                                                     'latency_wall_s': {'p95': .012}},
+                'schema': 2, 'cpu_percent': {'median': 7},
+                'memory_mib': {'max': 8},
+                'camera': {'wall_hz': 30, 'fresh_wall_hz': 29, 'latency_wall_s': {'p95': .012}},
                 'timing': {'first_armed_epoch_s': time.time() + 1, 'hover_ready_epoch_s': time.time() + 9}}))
+            (trial/'sim-sample.json').write_text(json.dumps({
+                'world': 'benchmark_yard',
+                'gazebo_topic': '/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/camera/image',
+                'rtf': {'count': 10, 'p10': .9, 'median': 1, 'p95': 1, 'max': 1},
+                'gazebo_wall_hz': {'count': 10, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
+            }))
         return subprocess.CompletedProcess(cmd, 0)
 
     def check_output(cmd, **kwargs):
         if cmd[:2] == ['docker', 'inspect']:
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': labels}}])
-        return 'cid-owned\n'
+            img = 'sha256:sim-img' if cmd[2] == 'cid-sim' else 'sha256:core-img'
+            return json.dumps([{'Image': img, 'Config': {'Labels': labels}}])
+        return f'cid-{cmd[-1]}\n'
 
     monkeypatch.setattr(subprocess, 'run', run)
     monkeypatch.setattr(subprocess, 'check_output', check_output)
@@ -361,16 +403,25 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
     _mock_processes(monkeypatch, calls)
     monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
         'complete_ticks': 100, 'docker_stats_fallback_samples': 0,
-        'cpu_percent': {'median': 60, 'count': 100}, 'memory_mib': {'max': 70}})
+        'cpu_percent': {'median': 60, 'count': 100}, 'memory_mib': {'max': 70},
+        'per_service': {
+            'core': {'container_id': 'cid-core', 'cpu_percent': {'median': 15}, 'memory_mib': {'max': 25}},
+            'sim': {'container_id': 'cid-sim', 'cpu_percent': {'median': 45}, 'memory_mib': {'max': 45}},
+        }})
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(output)])
     benchmark.main()
     assert [cmd[6].split('/')[-1] for cmd in calls if cmd[:2] == ['docker', 'exec']] == [
-        'benchmark_sample.py', 'run_mission.py', 'run_mission.py']
+        'benchmark_sim_sample.py', 'benchmark_sample.py', 'run_mission.py', 'run_mission.py']
     report = json.loads((trial/'sample.json').read_text())
     assert report['safe_landing'] and report['cancellation']['goal_status'] == 5
     assert report['startup']['mission_launch_to_hover_ready_wall_s'] >= 9
     assert report['sample_container_resources'] == {'cpu_percent': {'median': 7}, 'memory_mib': {'max': 8}}
     assert report['cpu_percent']['median'] == 60 and report['memory_mib']['max'] == 70
+    assert report['rtf']['p10'] == .9 and report['rtf']['median'] == 1
+    assert report['camera']['gazebo_wall_hz']['median'] == 30.0
+    assert report['image_ids'] == {'core': 'sha256:core-img', 'sim': 'sha256:sim-img'}
+    assert report['resource_accounting']['per_service']['core']['cpu_percent']['median'] == 15
+    assert report['resource_accounting']['per_service']['sim']['cpu_percent']['median'] == 45
     assert json.loads((output/'summary.json').read_text()) == {'schema': 2, 'trials': [report]}
     assert '| 29.0 | 12.0 |' in (output/'summary.md').read_text()
 
@@ -547,7 +598,7 @@ def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, mon
             assert not args.window_file.exists()
 
     def run():
-        return sample.collect(args, node, spin, lambda: now, {}, '/image', [1], [30])
+        return sample.collect(args, node, spin, lambda: now, {})
 
     if lost_hover:
         with pytest.raises(RuntimeError, match='hover lost'):
@@ -602,4 +653,50 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
         benchmark.validate_resource_coverage(
             {'complete_ticks': 0, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 0}},
             30,
+        )
+
+
+def test_benchmark_sim_sample_waits_for_bridge_and_tracks_window(tmp_path):
+    sim_sample = _load_sim_sample()
+    bridge_file = tmp_path / 'bridge.yaml'
+    bridge_file.write_text(
+        '- ros_topic_name: /camera/camera_info\n  gz_topic_name: /cam/info\n'
+        '- ros_topic_name: /camera/image_raw\n  gz_topic_name: /world/yard/camera/image\n'
+    )
+    assert sim_sample.wait_for_camera_source_topic(bridge_file, timeout_s=1.0) == '/world/yard/camera/image'
+
+    ready_file = tmp_path / 'sim-ready.json'
+    window_file = tmp_path / 'measuring-window.json'
+    args = SimpleNamespace(ready_file=ready_file, window_file=window_file, timeout=5.0)
+    measuring_event = threading.Event()
+    factors = [0.99, 1.00]
+    source_rates = [29.8, 30.0]
+
+    states = iter([None, 'measuring', 'done'])
+
+    def fake_read(_path):
+        state = next(states, 'done')
+        if state == 'measuring':
+            assert ready_file.is_file()
+        return state
+
+    sim_sample_orig_read = sim_sample.read_window_state
+    sim_sample.read_window_state = fake_read
+    try:
+        report = sim_sample.collect_sim_metrics(
+            args, 'benchmark_yard', '/world/yard/camera/image', measuring_event, factors, source_rates
+        )
+    finally:
+        sim_sample.read_window_state = sim_sample_orig_read
+
+    assert not measuring_event.is_set()
+    assert report['world'] == 'benchmark_yard'
+    assert report['rtf']['median'] == 0.995
+    assert report['gazebo_wall_hz']['median'] == 29.9
+
+    window_file.write_text(json.dumps({'state': 'done'}))
+    with pytest.raises(RuntimeError, match='missing Gazebo RTF'):
+        sim_sample.collect_sim_metrics(
+            SimpleNamespace(ready_file=None, window_file=window_file, timeout=5.0),
+            'benchmark_yard', '/world/yard/camera/image', measuring_event, [], [30.0],
         )

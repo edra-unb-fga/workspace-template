@@ -1,5 +1,5 @@
 services:
-  reference:
+  sim:
     devices:
       - /dev/dri:/dev/dri
     group_add:

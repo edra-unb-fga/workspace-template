@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One bounded headless scenario test: world, mission, and actual sensor frames."""
+import argparse
 import json
 import os
 import re
@@ -11,63 +12,87 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario import verify_mission_timeout_s
 
-data = json.loads(Path('/run/reference/scenario.json').read_text())
-topics = ''
-deadline = time.monotonic() + 180
-model = data['vehicle'].removeprefix('gz_')
-model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
-while time.monotonic() < deadline:
-    try:
-        topics = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10).stdout
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        pass
-    if (f"/world/{data['world']}/" in topics and
-            any(model_path.search(topic) and '/sensor/imu_sensor/imu' in topic
-                for topic in topics.splitlines())):
-        break
-    time.sleep(2)
-else:
-    raise SystemExit(f"project world {data['world']} or stock vehicle {model} is not ready")
-print(f"world {data['world']} and vehicle {model} ready", flush=True)
-camera = data['camera']
-probe = None
-if camera['kind'] == 'none':
-    if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic
-           for topic in topics.splitlines()):
-        raise SystemExit('base x500 unexpectedly exposes a camera image')
-required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
-required_topics = {'/clock'}
-if camera['kind'] != 'none':
-    required_topics.update((camera['image_topic'], camera['info_topic']))
-    if camera['kind'] == 'depth':
-        required_topics.add(camera['depth_topic'])
-        required_topics.add(camera['depth_info_topic'])
-while time.monotonic() < deadline:
-    try:
-        actions = set(subprocess.run(['ros2', 'action', 'list'], capture_output=True, text=True,
-                                     check=True, timeout=10).stdout.splitlines())
-        ros_topics = set(subprocess.run(['ros2', 'topic', 'list'], capture_output=True, text=True,
-                                        check=True, timeout=10).stdout.splitlines())
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        actions, ros_topics = set(), set()
-    if required_actions <= actions and required_topics <= ros_topics:
-        break
-    time.sleep(2)
-else:
-    raise SystemExit('flight actions or expected camera bridge topics unavailable')
-print('flight actions and expected camera topics ready', flush=True)
-if camera['kind'] != 'none':
-    args = ['ros2', 'run', 'camera_tools', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
-    if camera['kind'] == 'depth':
-        args.append('--depth')
-    probe = subprocess.Popen(args)
-mission = subprocess.run(
-    [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')],
-    timeout=verify_mission_timeout_s(data['mission']['parameters']),
-    check=False,
-)
-if probe is not None:
-    camera_code = probe.wait(timeout=40)
-else:
-    camera_code = 0
-raise SystemExit(0 if mission.returncode == 0 and camera_code == 0 else 1)
+
+def verify_sim(data, deadline):
+    topics = ''
+    model = data['vehicle'].removeprefix('gz_')
+    model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
+    while time.monotonic() < deadline:
+        try:
+            topics = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass
+        if (f"/world/{data['world']}/" in topics and
+                any(model_path.search(topic) and '/sensor/imu_sensor/imu' in topic
+                    for topic in topics.splitlines())):
+            break
+        time.sleep(2)
+    else:
+        raise SystemExit(f"project world {data['world']} or stock vehicle {model} is not ready")
+    print(f"world {data['world']} and vehicle {model} ready", flush=True)
+    if data['camera']['kind'] == 'none':
+        if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic
+               for topic in topics.splitlines()):
+            raise SystemExit('base x500 unexpectedly exposes a camera image')
+
+
+def verify_core(data, deadline):
+    camera = data['camera']
+    probe = None
+    required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
+    required_topics = {'/clock'}
+    if camera['kind'] != 'none':
+        required_topics.update((camera['image_topic'], camera['info_topic']))
+        if camera['kind'] == 'depth':
+            required_topics.add(camera['depth_topic'])
+            required_topics.add(camera['depth_info_topic'])
+    while time.monotonic() < deadline:
+        try:
+            actions = set(subprocess.run(['ros2', 'action', 'list'], capture_output=True, text=True,
+                                         check=True, timeout=10).stdout.splitlines())
+            ros_topics = set(subprocess.run(['ros2', 'topic', 'list'], capture_output=True, text=True,
+                                            check=True, timeout=10).stdout.splitlines())
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            actions, ros_topics = set(), set()
+        if required_actions <= actions and required_topics <= ros_topics:
+            break
+        time.sleep(2)
+    else:
+        raise SystemExit('flight actions or expected camera bridge topics unavailable')
+    print('flight actions and expected camera topics ready', flush=True)
+    if camera['kind'] != 'none':
+        args = ['ros2', 'run', 'camera_tools', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
+        if camera['kind'] == 'depth':
+            args.append('--depth')
+        probe = subprocess.Popen(args)
+    mission = subprocess.run(
+        [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')],
+        timeout=verify_mission_timeout_s(data['mission']['parameters']),
+        check=False,
+    )
+    if probe is not None:
+        camera_code = probe.wait(timeout=40)
+    else:
+        camera_code = 0
+    if mission.returncode != 0 or camera_code != 0:
+        raise SystemExit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--sim-only', action='store_true', help='verify only Gazebo world, vehicle IMU, and no-camera invariant')
+    mode.add_argument('--core-only', action='store_true', help='verify only ROS flight actions, camera topics, probe, and mission')
+    args = parser.parse_args()
+
+    data = json.loads(Path('/run/reference/scenario.json').read_text())
+    deadline = time.monotonic() + 180
+    if not args.core_only:
+        verify_sim(data, deadline)
+    if not args.sim_only:
+        verify_core(data, deadline)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

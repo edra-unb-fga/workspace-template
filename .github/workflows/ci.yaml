@@ -11,19 +11,44 @@ jobs:
   desktop-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      core_image_id: ${{ steps.core-id.outputs.image_id }}
+      sim_image_id: ${{ steps.sim-id.outputs.image_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build pinned PX4 desktop image
+      - name: Build pinned core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
-          tags: reference-starter:ci
-          load: false
-          cache-from: type=gha,scope=desktop
-          cache-to: type=gha,scope=desktop,mode=max
+          target: core
+          tags: reference-core:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=core-amd64
+          cache-to: type=gha,scope=core-amd64,mode=min
+      - name: Record core image digest and reclaim disk
+        id: core-id
+        run: |
+          echo "image_id=$(docker image inspect reference-core:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+          docker rmi reference-core:ci
+      - name: Build pinned sim image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: sim
+          tags: reference-sim:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=sim-amd64
+          cache-to: type=gha,scope=sim-amd64,mode=min
+      - name: Record sim image digest
+        id: sim-id
+        run: |
+          echo "image_id=$(docker image inspect reference-sim:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
   desktop-core:
     needs: [desktop-build]
     runs-on: ubuntu-24.04
@@ -32,24 +57,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Load cached PX4 desktop image
+      - name: Load cached core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
-          tags: reference-starter:ci
+          target: core
+          tags: reference-core:ci
           load: true
-          cache-from: type=gha,scope=desktop
+          provenance: false
+          cache-from: type=gha,scope=core-amd64
+      - name: Load cached sim image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: sim
+          tags: reference-sim:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=sim-amd64
+      - name: Verify built image digests and core isolation
+        run: |
+          mkdir -p .runtime artifacts
+          core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
+          sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
+          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
+          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
+          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          docker run --rm --entrypoint bash reference-core:ci -c '
+            set -euo pipefail
+            test ! -e /opt/px4
+            test ! -e /opt/reference/src/reference_sim
+            test ! -e /opt/reference/src/reference_bringup
+            ! command -v gz
+            ! command -v rviz2
+            ! command -v MicroXRCEAgent
+          '
       - name: Unit tests
         run: |
-          docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
-          docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
-          docker run --rm --tmpfs /opt/px4:ro --tmpfs /opt/reference/src/reference_sim:ro --tmpfs /opt/reference/src/reference_bringup:ro --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
+          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
       - name: Default flight and camera
         run: |
-          docker tag reference-starter:ci reference-starter:local
-          mkdir -p .runtime artifacts
-          docker image inspect reference-starter:ci --format '{{.Id}}' > artifacts/image-id.txt
+          docker tag reference-core:ci reference-core:local
+          docker tag reference-sim:ci reference-sim:local
           tools/demo up x500_down
           tools/demo verify
           bash tools/measure.sh
@@ -72,19 +126,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Load cached PX4 desktop image
+      - name: Load cached core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
-          tags: reference-starter:ci
+          target: core
+          tags: reference-core:ci
           load: true
-          cache-from: type=gha,scope=desktop
+          provenance: false
+          cache-from: type=gha,scope=core-amd64
+      - name: Load cached sim image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: sim
+          tags: reference-sim:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=sim-amd64
       - name: Downstream example and route mission
         run: |
-          docker tag reference-starter:ci reference-starter:local
           mkdir -p .runtime artifacts
-          docker image inspect reference-starter:ci --format '{{.Id}}' > artifacts/image-id.txt
+          core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
+          sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
+          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
+          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
+          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          docker tag reference-core:ci reference-core:local
+          docker tag reference-sim:ci reference-sim:local
           for scenario in downstream_example mission_route; do
             tools/demo up "$scenario"
             tools/demo verify > "artifacts/$scenario.log" 2>&1
@@ -110,19 +181,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Load cached PX4 desktop image
+      - name: Load cached core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
-          tags: reference-starter:ci
+          target: core
+          tags: reference-core:ci
           load: true
-          cache-from: type=gha,scope=desktop
+          provenance: false
+          cache-from: type=gha,scope=core-amd64
+      - name: Load cached sim image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: sim
+          tags: reference-sim:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=sim-amd64
       - name: Multi-flight and calibrated fiducial observations
         run: |
-          docker tag reference-starter:ci reference-starter:local
           mkdir -p .runtime artifacts
-          docker image inspect reference-starter:ci --format '{{.Id}}' > artifacts/image-id.txt
+          core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
+          sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
+          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
+          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
+          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          docker tag reference-core:ci reference-core:local
+          docker tag reference-sim:ci reference-sim:local
           tools/demo up mission_multi_flight
           tools/demo verify > artifacts/mission_multi_flight.log 2>&1
           docker compose logs --no-color > artifacts/mission_multi_flight-container.log || true
@@ -154,11 +242,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - name: Build and load ARM64 core image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: docker/Dockerfile.arm64
-          tags: reference-companion:ci
-          load: false
-          cache-from: type=gha,scope=arm64
-          cache-to: type=gha,scope=arm64,mode=max
+          file: docker/Dockerfile
+          target: core
+          tags: reference-core:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=core-arm64
+          cache-to: type=gha,scope=core-arm64,mode=min
+      - name: Verify ARM64 core isolation and unit tests
+        run: |
+          mkdir -p artifacts
+          docker image inspect reference-core:ci --format '{{.Id}}' | tee artifacts/arm64-image-id.txt
+          cat artifacts/arm64-image-id.txt >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm --entrypoint bash reference-core:ci -c '
+            set -euo pipefail
+            test ! -e /opt/px4
+            test ! -e /opt/reference/src/reference_sim
+            test ! -e /opt/reference/src/reference_bringup
+            ! command -v gz
+            ! command -v rviz2
+            ! command -v MicroXRCEAgent
+          '
+          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
+          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: arm64-core-logs
+          path: artifacts/

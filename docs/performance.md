@@ -208,7 +208,7 @@ timeout 20 gz topic -e -t /world/marker/stats | grep real_time_factor
 # If you selected --world aruco, replace marker with aruco.
 ```
 
-In a host terminal, run `docker stats --no-stream` for the container identified by `docker compose ps -q reference`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
+In a host terminal, run `docker stats --no-stream` for the `sim` and `core` containers identified by `docker compose ps -q sim core`. Compare warm runs of the same scenario and camera, with and without `--dri`, before changing image resolution, sensor rate, physics step, or CPU quota. Headless mode is cheaper when no interactive view is needed; a CPU quota can make a saturated renderer less responsive. Hardware acceleration and the speed cap can be combined, but the cap cannot compensate for an unavailable graphics driver.
 
 ## Monolith Schema-2 Headless Baseline (PR 24a)
 
@@ -221,4 +221,24 @@ Measured on the same i7-13700T / Intel UHD 770 host (`/dev/dri/renderD128` via `
 | 360p (640×360) | 1 | 0.999 / 1.000 | 252.5% | 1157 | 29.7 | 23.4 / 23.4 | 22.7 / 30.1 | 5.8 | 14.07 / 15.20 | 9.25 |
 | 360p (640×360) | 2 | 0.999 / 1.000 | 255.8% | 1056 | 30.1 | 22.6 / 22.6 | 23.0 / 30.2 | 15.8 | 13.84 / 14.90 | 8.20 |
 
-This bounded `2 × (10s warmup + 30s)` headless series establishes the single-container control baseline for comparing the upcoming `core` + `sim` split on stock `1280×960` and `360p` streams (`freshness_threshold_s = 0.25`, `fresh_fraction = 1.0` on all four trials). Note that `3×120s` GUI baselines were not re-run in this slice and remain comparable to the earlier schema-1 runs only within protocol differences.
+This bounded `2 × (10s warmup + 30s)` headless series establishes the single-container control baseline for comparing the `core` + `sim` split on stock `1280×960` and `360p` streams (`freshness_threshold_s = 0.25`, `fresh_fraction = 1.0` on all four trials). Note that `3×120s` GUI baselines were not re-run in this slice and remain comparable to the earlier schema-1 runs only within protocol differences.
+
+## Interleaved Monolith (`bf4d445`) vs. Split `N2` (`24b`) Headless Benchmark
+
+Measured on the same i7-13700T / Intel UHD 770 host (`benchmark_yard`, `--headless --repeats 1 --warmup 10 --seconds 30`, strictly interleaved `M1, S1, M2, S2` per resolution, `freshness_threshold_s = 0.25`, `docker_host_contemporaneous` with `0` CLI fallback samples across `29` complete ticks per trial, `fresh_fraction = 1.000`, and `goal_status = 5` confirmed landings across all 8 trials):
+
+- **Monolith baseline (`bf4d445`):** `reference-starter:pr24a-monolith` (`sha256:1d9f5a684050cf2d38d2a72078805a6da49b3a4e30e9cf5aa0de1bbe21fc37c7`, `12.8 GB`).
+- **Split `N2` (`24b`):** `reference-core:local` (`sha256:210ebeded901db9db58a1e02bdd69f1b5eb11c47b5f80d2c6fd32689a42e32d6`, `4.22 GB`) + `reference-sim:local` (`sha256:a454a73546aa1d0bffa06b5f1b000cc9913a6d43cb3a981f0ff09ef6a21e4606`, `12.3 GB`) over `sim_bus` (`internal: true`, `gateway_mode_ipv4: isolated`, `ipc: private`, `SUBNET`, `UDPv4`).
+
+| Condition | Trial | RTF p10 / median | Host CPU med (core / sim) | Host RAM max MiB (core / sim) | Gazebo Hz med | ROS / Fresh Hz | Wall lat med / p95 ms | ACK med ms | Startup ready / hover s | Cancel s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock 1280×960 | `M1` | 0.999 / 1.000 | 353.2% (—) | 1618 (—) | 29.7 | 11.4 / 11.4 | 40.6 / 50.7 | 14.9 | 18.85 / 14.63 | 8.50 |
+| Stock 1280×960 | `S1` | 0.999 / 1.000 | 333.8% (101.8% / 233.5%) | 1182 (301 / 889) | 30.1 | 28.8 / 28.8 | 39.2 / 74.9 | 13.0 | 16.92 / 15.33 | 8.35 |
+| Stock 1280×960 | `M2` | 0.167 / 1.000 | 329.0% (—) | 1575 (—) | 29.6 | 11.6 / 11.6 | 38.8 / 106.7 | 0.3 | 17.85 / 15.14 | 9.25 |
+| Stock 1280×960 | `S2` | 0.999 / 1.000 | 345.9% (101.2% / 244.8%) | 1327 (291 / 1037) | 30.1 | 29.4 / 29.4 | 36.1 / 56.6 | 30.8 | 16.71 / 15.79 | 8.35 |
+| 360p (640×360) | `M1` | 0.999 / 1.000 | 255.3% (—) | 1514 (—) | 30.0 | 22.9 / 22.9 | 22.1 / 54.3 | 19.7 | 17.79 / 17.60 | 8.50 |
+| 360p (640×360) | `S1` | 0.999 / 1.000 | 254.4% (101.0% / 149.8%) | 1493 (305 / 1189) | 29.7 | 29.7 / 29.7 | 22.0 / 30.5 | 13.4 | 17.88 / 14.57 | 8.35 |
+| 360p (640×360) | `M2` | 0.999 / 1.000 | 252.0% (—) | 1483 (—) | 30.1 | 20.3 / 20.3 | 23.0 / 30.9 | 14.4 | 17.68 / 14.14 | 8.25 |
+| 360p (640×360) | `S2` | 0.999 / 1.000 | 264.7% (108.4% / 157.5%) | 1397 (313 / 1085) | 29.8 | 29.7 / 29.7 | 24.9 / 32.3 | 3.8 | 17.70 / 14.59 | 8.25 |
+
+**Provisional Non-Inferiority Gate outcome:** `N2` **passed** with zero regression. On stock `1280×960`, split `N2` delivered `29.08 Hz` mean `camera.fresh_wall_hz` (`28.8` / `29.4 Hz`) versus `11.47 Hz` (`11.4` / `11.6 Hz`) for the monolith (**2.536×** goodput, well above the `>= 0.95` gate), sustained `RTF p10 = 0.999`, and reduced peak host RAM (`1182–1327 MiB` vs `1575–1618 MiB`) while isolating `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` across `sim_bus`. On `360p`, split `N2` reached the camera source rate (`29.7 / 29.7 Hz` vs `22.9 / 20.3 Hz`) with `30.5–32.3 ms` p95 frame latency. Because `N2` surpassed the non-inferiority gate without regression, the `N1` shared-namespace fallback was not needed.

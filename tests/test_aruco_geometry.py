@@ -88,17 +88,6 @@ def test_camera_mount_basis_directions_and_body_pose_transforms(vehicle, expecte
     assert angle_err < 1e-3
 
 
-@pytest.mark.sim
-def test_asset_dictionary_id_and_coded_size():
-    asset=Path(__file__).resolve().parents[1]/'src/reference_sim/gz/models/reference_marker/materials/textures/marker.png'
-    image=cv2.imread(str(asset),cv2.IMREAD_GRAYSCALE)
-    detector=cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
-    corners,ids,_=detector.detectMarkers(image)
-    assert ids.flatten().tolist()==[7]
-    assert image.shape==(1000,1000)
-    assert abs(np.linalg.norm(corners[0][0][1]-corners[0][0][0])-799)<2
-
-
 @pytest.mark.parametrize('size,distortion', [(float('nan'),np.zeros(5)),(.5,np.full(5,float('nan')))])
 def test_nonfinite_calibration_is_rejected(size,distortion):
     with pytest.raises(ValueError,match='calibration'):

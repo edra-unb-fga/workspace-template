@@ -1,17 +1,27 @@
 # Architecture
 
-One Docker container hosts Gazebo Jetty, PX4 v1.18.0 SITL built from its pinned release commit, Micro XRCE-DDS Agent 2.4.x (isolated in `/opt/microxrce-install`), and ROS 2 Lyrical on Ubuntu 26.04. PX4's built-in client connects to the local Agent on UDP 8888. The container runs the simulator and adapter on startup; the mission is a separate explicit command. `ros_gz_bridge` maps the selected stock camera's actual Gazebo topics to fixed ROS topics.
+Two Docker Compose services run on the same host over an isolated internal Docker bridge network (`N2` / `sim_bus` with `ipc: private`, `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`):
+
+- **`sim` (`reference-sim:local`, `amd64`, [`docker/entrypoint-sim.sh`](../docker/entrypoint-sim.sh)):** Hosts Gazebo Jetty, PX4 v1.18.0 SITL built from its pinned release commit, Micro XRCE-DDS Agent 2.4.x (isolated in `/opt/microxrce-install` with bundled FastDDS 2.14.8), `ros_gz_bridge` (`/clock`, selected camera streams, and optional evaluation ground-truth pose), `reference_sim`, `reference_bringup`, and RViz2 when GUI mode is active. PX4's built-in client connects to the local Agent on UDP 8888 inside `sim`, while the Agent speaks DDS across `sim_bus` (`PX4_PARAM_UXRCE_DDS_DOM_ID=$ROS_DOMAIN_ID`).
+- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `camera_tools`, `aruco_perception`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
 
 Gazebo `/clock` is bridged to ROS, the flight adapter and mission use `use_sim_time`, and PX4 XRCE-DDS time synchronization is disabled. Gazebo is then the common simulation clock even when the host runs far below real time, as described in the [PX4 ROS 2 time guide](https://docs.px4.io/main/en/ros2/user_guide). Wall-clock deadlines still bound action ownership if the simulation stalls.
 
 ```mermaid
 flowchart LR
-  B[BehaviorTree.CPP mission] -->|Takeoff / GoTo / Land actions| A[Python flight adapter]
-  A -->|Offboard heartbeat, position setpoints, arm / land| P[PX4 SITL]
-  P <--> G[Gazebo Jetty]
-  P <--> X[XRCE-DDS Agent]
-  G -->|image and camera info| R[ros_gz_bridge]
-  R --> C[ROS camera consumer / RViz]
+  subgraph core["core container (reference-core:local)"]
+    B[BehaviorTree.CPP mission] -->|Takeoff / GoTo / Land actions| A[Python flight adapter]
+    C[camera_tools / aruco_perception]
+  end
+  subgraph sim["sim sidecar (reference-sim:local)"]
+    X[XRCE-DDS Agent] <--> P[PX4 SITL]
+    P <--> G[Gazebo Jetty]
+    G -->|clock, image, camera info| R[ros_gz_bridge]
+    R --> V[RViz2 GUI]
+  end
+  A <-->|N2 UDPv4 DDS over sim_bus| X
+  R -->|N2 UDPv4 DDS over sim_bus| A
+  R -->|N2 UDPv4 DDS over sim_bus| C
 ```
 
 The ROS action contract keeps mission policy out of the PX4 message layer. BT nodes wait for action results without blocking the ROS executor, and cancellation asks the adapter to land. The adapter sends position targets and proof of life at 10 Hz, with a short bounded handoff between completed actions. If the mission process stalls or disappears, the adapter eventually stops the heartbeat; PX4's Offboard-loss response takes over. The startup sets `COM_OF_LOSS_T=1` second and `COM_OBL_RC_ACT=4` (Land) through PX4's supported `PX4_PARAM_*` environment override. This is a simulation setting, not a hardware flight policy.
@@ -36,4 +46,4 @@ The Python adapter can be replaced by a tested C++ implementation behind the sam
 PX4's [ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface)
 is a further path requiring a separate compatibility experiment.
 
-The first demo optimizes for one computer and one container. The next deployment experiment splits simulator/PX4/Agent from ROS application on the same machine, keeping scenarios and action/topic contracts. See [roadmap](roadmap.md).
+This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).

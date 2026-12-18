@@ -1,5 +1,5 @@
 services:
-  reference:
+  sim:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: graphics,display,utility

@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""Collect flight, camera and cgroup v2 evidence during a bounded hover."""
+"""Collect flight, camera and cgroup v2 evidence inside the core container during a bounded hover."""
 import argparse
 from bisect import bisect_left
 from collections import defaultdict, deque
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack
 import json
 import math
 from pathlib import Path
-import re
-import subprocess
-import threading
 import time
 
 
@@ -141,10 +138,11 @@ class Sample:
             if advancing and valid and latency <= self.freshness_threshold_s:
                 self.fresh_frames += 1
 
-    def camera_report(self, elapsed, source_topic, source_rates, span):
-        return {
+    def camera_report(self, elapsed, source_topic=None, source_rates=None, span=None):
+        if span is None:
+            span = self.images[-1] - self.images[0]
+        report = {
             'frames': len(self.images), 'wall_hz': len(self.images) / elapsed,
-            'gazebo_wall_hz': distribution(source_rates), 'gazebo_topic': source_topic,
             'simulation_hz': (len(self.images) - 1) / span,
             'age_sim_s': distribution(self.ages), 'dimensions': sorted(self.dimensions),
             'freshness_threshold_s': self.freshness_threshold_s,
@@ -156,6 +154,10 @@ class Sample:
             'inter_frame_wall_s': distribution(b-a for a, b in zip(self.arrivals, self.arrivals[1:])),
             'inter_frame_sim_s': distribution(b-a for a, b in zip(self.images, self.images[1:])),
         }
+        if source_rates is not None:
+            report['gazebo_wall_hz'] = distribution(source_rates)
+            report['gazebo_topic'] = source_topic
+        return report
 
 
 def subscribe(node, sample):
@@ -187,51 +189,27 @@ def write_signal(path, data):
         tmp.replace(path)
 
 
-@contextmanager
-def gazebo_reader(sample, option, topic, field):
-    values = []
-    pattern = re.compile(field + r':\s*([\d.eE+-]+)')
-    proc = subprocess.Popen(['gz', 'topic', option, '-t', topic], stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True)
-
-    def read():
-        for line in proc.stdout:
-            match = pattern.search(line)
-            if match and sample.measuring:
-                value = float(match[1])
-                if math.isfinite(value):
-                    values.append(value)
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    try:
-        yield values
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        reader.join(timeout=2)
+def validate_core_samples(cpu, images, elapsed):
+    if not cpu or len(images) < 2 or images[-1] <= images[0] or elapsed <= 0:
+        raise RuntimeError('missing actual resource or advancing camera samples')
+    return images[-1] - images[0]
 
 
 def validate_samples(factors, source_rates, cpu, images, elapsed):
     if not source_rates:
         raise RuntimeError('missing Gazebo camera source rate samples')
-    if not factors or not cpu or len(images) < 2 or images[-1] <= images[0] or elapsed <= 0:
+    if not factors:
         raise RuntimeError('missing actual RTF, resource or advancing camera samples')
-    return images[-1] - images[0]
+    return validate_core_samples(cpu, images, elapsed)
 
 
-def collect(args, sample, spin, sim_now, scenario, source_topic, factors, source_rates):
+def collect(args, sample, spin, sim_now, scenario):
     deadline = time.monotonic() + 150
     while not sample.ready_to_fly():
         if time.monotonic() >= deadline:
             raise RuntimeError('benchmark flight state never became ready')
         spin()
-    ready = {'ready_wall_epoch_s': time.time(), 'ground_z_m': float(sample.ground_z),
-             'gazebo_topic': source_topic}
+    ready = {'ready_wall_epoch_s': time.time(), 'ground_z_m': float(sample.ground_z)}
     write_signal(args.ready_file, ready)
     deadline = time.monotonic() + 150
     stable_since = None
@@ -283,14 +261,14 @@ def collect(args, sample, spin, sim_now, scenario, source_topic, factors, source
         window.update(state='done', ended_epoch_s=time.time())
         write_signal(args.window_file, window)
 
-    span = validate_samples(factors, source_rates, cpu, sample.images, elapsed)
+    span = validate_core_samples(cpu, sample.images, elapsed)
     pairs = sample.commands.pairs
     return {
         'schema': 2, 'scenario': scenario, 'warmup_s': args.warmup,
         'elapsed_wall_s': elapsed, 'elapsed_sim_s': sim_elapsed,
-        'clock_rtf': sim_elapsed / elapsed, 'rtf': distribution(factors),
+        'clock_rtf': sim_elapsed / elapsed,
         'cpu_percent': distribution(cpu), 'memory_mib': distribution(memory),
-        'camera': sample.camera_report(elapsed, source_topic, source_rates, span),
+        'camera': sample.camera_report(elapsed, span=span),
         'command_ack': {'pairs': pairs, 'latency_wall_s': distribution(p['latency_wall_s'] for p in pairs)},
         'timing': {**ready, 'first_armed_epoch_s': sample.first_armed_epoch_s,
                    'hover_ready_epoch_s': hover_ready, 'measurement_window': window},
@@ -313,17 +291,8 @@ def main():
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.parameter import Parameter
-    import yaml
 
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
-    bridge_file = Path('/tmp/reference-bridge.yaml')
-    bridge_deadline = time.monotonic() + 120
-    while not bridge_file.is_file():
-        if time.monotonic() >= bridge_deadline:
-            raise RuntimeError('camera bridge mapping never became ready')
-        time.sleep(.2)
-    bridge = yaml.safe_load(bridge_file.read_text())
-    source_topic = next(item['gz_topic_name'] for item in bridge if item['ros_topic_name'] == '/camera/image_raw')
     sample = Sample(args.freshness_threshold_s)
     with ExitStack() as stack:
         rclpy.init()
@@ -334,11 +303,9 @@ def main():
         executor.add_node(node)
         stack.callback(executor.shutdown)
         subscribe(node, sample)
-        factors = stack.enter_context(gazebo_reader(sample, '-e', f"/world/{scenario['world']}/stats", 'real_time_factor'))
-        rates = stack.enter_context(gazebo_reader(sample, '-f', source_topic, 'average rate'))
         report = collect(args, sample, lambda: executor.spin_once(timeout_sec=.1),
-                         lambda: node.get_clock().now().nanoseconds / 1e9, scenario, source_topic, factors, rates)
-        args.output.write_text(json.dumps(report, indent=2, allow_nan=False))
+                         lambda: node.get_clock().now().nanoseconds / 1e9, scenario)
+        write_signal(args.output, report)
         print(json.dumps(report), flush=True)
 
 

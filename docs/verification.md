@@ -1,5 +1,34 @@
 # Verification and evidence
 
+Latest local status (2026-12-18, PR 24b `core` + `sim` sidecar split on `N2` networking): clean split images `reference-core:local` (`sha256:210ebeded901db9db58a1e02bdd69f1b5eb11c47b5f80d2c6fd32689a42e32d6`, `900 MB` content / `4.22 GB` disk) and `reference-sim:local` (`sha256:a454a73546aa1d0bffa06b5f1b000cc9913a6d43cb3a981f0ff09ef6a21e4606`, `3.76 GB` content / `12.3 GB` disk) verified container isolation (zero `/opt/px4`, `/opt/microxrce-install`, `gz`, `rviz2`, `MicroXRCEAgent`, `reference_sim`, `reference_bringup`, `ros-lyrical-rviz2`, or `ros-lyrical-ros-gz-bridge` in `core`; identical `numpy==2.3.5`, `cv2==4.10.0`, `ros-lyrical-behaviortree-cpp=4.11.1`, `PyYAML==6.0.3`, `pytest==9.0.2`, `setuptools==79.0.1`), layer cache preservation across core edits (`sim-base`/`sim-px4`/`sim-agent` 100% cached), **13/13 C++ executor gtests** (`test_mission_executor` inside `reference-core:local`), **163/163 pytest tests** (`94 passed` `-m core` inside `core`, `41 passed` `-m sim` inside `sim`, `28 passed` `-m repo` inside `core` against read-only checkout), the full 4-vehicle matrix (`x500`, `x500_front` `29.7 fps`, `x500_down` `29.5 fps`, `x500_depth` `29.3 fps`), `x500` failsafe (`nav_state=18` AUTO_LAND, `landed=True`, `armed=False`, `adapter_released=True`), `mission_multi_flight` (`29.6 fps`, `status=4`), calibrated `aruco_inspection --camera-resolution 360p` (`414` aligned observations, `pos p95=0.0387 m`, `ori p95=9.48 deg`, `errors=[]`, `status=4`), independent `core` restart on `N2` (`sim` `StartedAt` unchanged, `verify` `29.6 fps`, `status=4`), and the interleaved monolith-vs-split `benchmark_yard` comparison ([performance](performance.md#interleaved-monolith-bf4d445-vs-split-n2-24b-headless-benchmark)).
+
+## Core + Sim Split Qualification (2026-12-18, PR 24b)
+
+- **Built image digests:**
+  - `reference-core:local`: `sha256:210ebeded901db9db58a1e02bdd69f1b5eb11c47b5f80d2c6fd32689a42e32d6` (`900,322,164` bytes content / `4.22 GB` disk)
+  - `reference-sim:local`: `sha256:a454a73546aa1d0bffa06b5f1b000cc9913a6d43cb3a981f0ff09ef6a21e4606` (`3,761,442,442` bytes content / `12.3 GB` disk)
+- **Offline unit & contract suites (`tools/demo test` + C++ gtest):**
+  - `test_mission_executor` inside `reference-core:local`: **13/13 passed** (`2741 ms`).
+  - `pytest -q -m core /opt/reference/tests` inside `reference-core:local`: **94 passed** (`6.93s`).
+  - `pytest -q -m sim /opt/reference/tests` inside `reference-sim:local`: **41 passed** (`6.77s`).
+  - `pytest -q -m repo /workspace/tests` inside `reference-core:local` (`/workspace:ro`): **28 passed** (`1.96s`).
+- **Live headless matrix, failsafe, ArUco & independent `core` restart on `N2`:**
+
+| Check / Scenario | Camera / Evaluation / Stats | Flight & Completion |
+|---|---|---|
+| `x500_down` (`verify` + `measure`) | `image=881 info=895 depth=0 depth_info=0 fps=29.5 errors=[]`; `sim cpu=190.26% mem=810.1MiB`, `core cpu=70.98% mem=218.9MiB`, `RTF=1.0002` | `status=4: landed and disarmed confirmed` |
+| `x500` (`verify`) | No camera expected or observed | `status=4: landed and disarmed confirmed` |
+| `x500_front` (`verify`) | `image=886 info=894 depth=0 depth_info=0 fps=29.7 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500_depth` (`verify`) | `image=873 info=895 depth=893 depth_info=895 fps=29.3 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500` (`failsafe`) | Heartbeat pause on `core` PID | `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True` |
+| `mission_multi_flight` (`verify`) | `image=884 info=896 depth=0 depth_info=0 fps=29.6 errors=[]` | `status=4: landed and disarmed confirmed` |
+| `aruco_inspection --camera-resolution 360p` (`evaluate-aruco --seconds 60` + `mission`) | `414` aligned poses, `pos p95=0.0387 m` (`mean=0.0241 m`), `ori p95=9.48 deg` (`mean=3.95 deg`), `received_frames=1748`, `empty_frames=1334`, `coverage=0.2368`, `unmatched=0`, `errors=[]` | `status=4: landed and disarmed confirmed` |
+| `x500_down` after `docker compose restart core` | `sim` `StartedAt` unchanged (`17:40:12.33Z`), `core` restarted (`17:40:24.06Z` -> `17:40:24.68Z`); `image=883 info=895 fps=29.6 errors=[]` | `status=4: landed and disarmed confirmed` |
+
+- **Remaining unverified paths:** hosted GitHub Actions CI run for the split `desktop-build`/`desktop-*`/`arm64` jobs (`ubuntu-24.04` + `ubuntu-24.04-arm`), GUI/DRI/RViz visual inspection on the split containers (local run was headless; `downstream_example` and `mission_route` live checks remain delegated to CI `desktop-missions`), physical Raspberry Pi / ARM64 hardware deployment, AMD and NVIDIA GPU host paths, and 2-class landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+
+## Historical single-container qualification (2026-12-17, Issue #48 migration)
+
 Latest local status (2026-12-17, Issue #48 post-v3 test-restoration rebuild): clean image `reference-starter:local` (`sha256:830d73b29ef04cfdbf964d31728878b548ba5fa72d41d5cddf563ef9c5bd5afc`, Ubuntu 26.04 / ROS 2 Lyrical / Gazebo Jetty `1.0.0-2~resolute` / PX4 `v1.18.0` / `px4_msgs` `v1.18.0` `df266a08` / isolated Micro-XRCE-DDS-Agent `2.4.x` with full-SHA superbuild pins / distro OpenCV `4.10.0` / `ros-lyrical-cv-bridge` / `ros-lyrical-behaviortree-cpp=4.11.1`) passed **12/12 C++ executor gtests**, **101/101 pytest tests** with duplicate-free `test_adapter_ros.py` recovery coverage (zero `rcl` timer callback teardown errors), and `x500_down` (`verify`: `status=4`, `image=231 info=871 depth=0 depth_info=0 fps=8.3 errors=[]`). Preceding builds `sha256:2731a785e0cbe392d4aaf6bf17f72c44f2e8e09a84028acb243d59e407464b36` (`194f0d7`, identical `src/` runtime: `x500 failsafe`: `nav_state=18; landed=True, armed=False, adapter_released=True`, `x500_down verify`: `status=4`, `image=221 info=890 depth=0 depth_info=0 fps=7.4 errors=[]`), `sha256:221c5cfd7d9a5de4a6ab3651ae068d8bcadb6534c7036564476421010b45be9b` (`b9ff03c`, `x500_down` `measure`: `RTF=1.0007`, `cpu=310.04%`, `mem=978.1MiB`), and `sha256:45054f8c10b923f9881d511b76f226377df321295a1de193e634514b620c224c` (`82758bd`, identical Gazebo/RViz rendering and mission packages) additionally passed the full four-vehicle matrix (`x500`, `x500_down`, `x500_front`, `x500_depth`), `downstream_example`, `mission_route`, `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p` (`269` aligned poses), live X11/DRI GUI verification (`Gazebo Jetty 10.7.0`, Intel `Mesa 26.2.4` DRI, `RViz2 15.3.1` at `31 fps`), and the transient `--rm` `cp314` `ai-edge-litert==2.5.0` `Interpreter.invoke()` + `ncnn==1.0.20261020` `Net.extract()` real inference smoke test. Documentation updates (`README.md`, `docs/`) are excluded from the Docker context via `.dockerignore`, preserving `sha256:830d73b29ef04cfdbf964d31728878b548ba5fa72d41d5cddf563ef9c5bd5afc`. Hosted PR #52 CI ([Run 50179050312](https://github.com/edra-unb-fga/workspace-template/actions/runs/50179050312) on `0db6f64`) passed all 5 jobs including native `ubuntu-24.04-arm` (`aarch64`) C++ executor tests and real `ai-edge-litert` / `ncnn` / `cv_bridge` inference smoke; [Run 50189792674](https://github.com/edra-unb-fga/workspace-template/actions/runs/50189792674) on `9cd6ae1` passed 4/5 jobs while `desktop-core` surfaced a slow-RTF (`~0.29`) `vehicle_land_detected` 1 Hz sim-time cutoff race fixed by `LANDED_MAX_AGE_S = 8.0`; hosted checks do not qualify GPU GUI or hardware operation.
 
 PR checks build the desktop image, run scenario/bridge/frame/lifecycle unit and C++ executor tests, run default headless flight/camera plus mission/ArUco checks, and build the ROS companion image on a native ARM64 runner. The manual matrix (`workflow_dispatch`, single-build sequential job) repeats the flight on all four vehicles and runs the Offboard-loss test. The separate Offboard-loss test takes off, pauses the adapter process, and checks that PX4 leaves Offboard, lands, and disarms under `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4`.
@@ -104,18 +133,9 @@ frame IDs and advancing timestamps; topic names alone do not qualify a camera.
 
 ## Selecting tests
 
-Run `tools/demo test` for the full desktop suite. Use `tools/demo test -m core`
-for application, ROS and checkout contract tests, or `tools/demo test -m sim`
-for simulator assets, Gazebo environment, bridges and benchmarks. New tests default
-to core. Mark simulator tests with `pytest.mark.sim` and keep simulator-only
-imports and asset access inside test functions so core collection stays portable.
+Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
-The desktop CI job repeats core with an empty read-only mount over `/opt/px4`.
-It still uses a built ROS workspace, checkout resources and the C++ test binary.
-This gate does not certify the ARM64 image. The full suite queries fixture poses in
-two isolated, paused Gazebo servers. The repeated Land plugin test deliberately
-delays a cancelled result past its wait deadline, so a timeout log for `/mock/land`
-is expected before the next goal succeeds.
+`tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The native ARM64 CI job also builds and loads `--target core` and runs `test_mission_executor` plus `pytest -m core`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The repeated Land plugin test deliberately delays a cancelled result past its wait deadline, so a timeout log for `/mock/land` is expected before the next goal succeeds.
 
 ## Runtime and graphical checks
 

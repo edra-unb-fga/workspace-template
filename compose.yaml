@@ -1,16 +1,58 @@
 services:
-  reference:
+  sim:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: ${REFERENCE_IMAGE:-reference-starter:local}
+      target: sim
+    image: ${REFERENCE_SIM_IMAGE:-reference-sim:local}
     labels:
       reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
-    ipc: host
+    ipc: private
+    networks:
+      - sim_bus
     volumes:
       - ./.runtime:/run/reference:ro
       - ./artifacts:/artifacts
     environment:
       REFERENCE_HEADLESS: '1'
       ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'
+      PX4_PARAM_UXRCE_DDS_DOM_ID: '${ROS_DOMAIN_ID:-0}'
+      ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/reference-sim-ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 5s
+
+  core:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: core
+    image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
+    labels:
+      reference.trial_id: ${REFERENCE_TRIAL_ID:-}
+    init: true
+    ipc: private
+    networks:
+      - sim_bus
+    depends_on:
+      sim:
+        condition: service_healthy
+    volumes:
+      - ./.runtime:/run/reference:ro
+      - ./artifacts:/artifacts
+    environment:
+      ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'
+      ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+
+networks:
+  sim_bus:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

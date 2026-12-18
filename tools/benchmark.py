@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run fresh Compose trials, preserving raw evidence and cancelling into safe landing."""
+"""Run fresh Compose trials across core + sim containers, preserving raw evidence and cancelling safely."""
 import argparse
 import datetime
 import http.client
@@ -21,14 +21,16 @@ if str(ROOT / 'tools') not in sys.path:
     sys.path.insert(0, str(ROOT / 'tools'))
 from benchmark_sample import distribution
 
+SERVICES = ('sim', 'core')
 
-def _current_reference_container(compose, env, include_stopped=False):
+
+def _current_service_container(compose, env, service, include_stopped=False):
     if not compose:
         return ''
     cmd = [*compose, 'ps']
     if include_stopped:
         cmd.append('-a')
-    cmd.extend(['-q', 'reference'])
+    cmd.extend(['-q', service])
     try:
         output = subprocess.check_output(cmd, cwd=ROOT, env=env, text=True)
     except subprocess.SubprocessError:
@@ -37,11 +39,23 @@ def _current_reference_container(compose, env, include_stopped=False):
     return lines[0] if len(lines) == 1 else ''
 
 
-def _owns_container(compose, env, container, include_stopped=False):
+def _owns_service_container(compose, env, service, container, include_stopped=False):
     return bool(
         compose
         and container
-        and _current_reference_container(compose, env, include_stopped=include_stopped) == container
+        and _current_service_container(compose, env, service, include_stopped=include_stopped) == container
+    )
+
+
+def _owns_containers(compose, env, containers, include_stopped=False):
+    return bool(
+        compose
+        and containers
+        and all(
+            service in containers
+            and _owns_service_container(compose, env, service, containers[service], include_stopped=include_stopped)
+            for service in SERVICES
+        )
     )
 
 
@@ -71,12 +85,12 @@ def verify_cancellation(rc, log_text, elapsed):
             'message': message, 'cancel_to_landed_wall_s': elapsed}
 
 
-def wait_for_ready_file(path, sample_proc, timeout=150):
+def wait_for_ready_file(path, sample_proc, timeout=150, log_name='sample.log'):
     deadline = time.monotonic() + timeout
     while True:
         rc = sample_proc.poll()
         if rc is not None:
-            tail = (path.parent / 'sample.log').read_text(errors='replace')[-2000:]
+            tail = (path.parent / log_name).read_text(errors='replace')[-2000:]
             raise RuntimeError(f'benchmark sampler exited before readiness (exit {rc}): {tail}')
         if path.is_file():
             return
@@ -251,6 +265,16 @@ def validate_resource_coverage(resource_summary, seconds):
     return min_complete
 
 
+def merge_sim_report(report, sim_report):
+    rtf = sim_report.get('rtf') or {}
+    hz = sim_report.get('gazebo_wall_hz') or {}
+    if rtf.get('count', 0) < 1 or hz.get('count', 0) < 1:
+        raise RuntimeError('missing Gazebo RTF or camera source rate samples in sim-sample.json')
+    report['rtf'] = rtf
+    report['camera']['gazebo_wall_hz'] = hz
+    report['camera']['gazebo_topic'] = sim_report.get('gazebo_topic')
+
+
 def enrich_report(report, resources, cancellation, ready_elapsed, launch_epoch, launch_elapsed):
     report['schema'] = 2
     report['sample_container_resources'] = {key: report[key] for key in ('cpu_percent', 'memory_mib')}
@@ -294,10 +318,11 @@ def main():
             trial.mkdir()
         except FileExistsError:
             parser.error(f'trial already exists, choose a fresh output directory: {trial}')
+        sim_sample_proc = None
         sample_proc = None
         mission = None
         started_by_trial = False
-        container = ''
+        containers = {}
         compose = None
         env = None
         script_root = '/opt/reference'
@@ -312,35 +337,60 @@ def main():
                 compose = ['docker', 'compose', '-f', 'compose.yaml']
                 for overlay in launch_data['overlays']:
                     compose += ['-f', overlay]
-                env = os.environ | {'REFERENCE_IMAGE': launch_data['image'], 'REFERENCE_TRIAL_ID': trial_id,
-                                    'REFERENCE_UID': str(os.getuid()), 'REFERENCE_GID': str(os.getgid())}
+                core_image = launch_data.get('core_image', 'reference-core:local')
+                sim_image = launch_data.get('sim_image', 'reference-sim:local')
+                env = os.environ | {
+                    'REFERENCE_CORE_IMAGE': core_image,
+                    'REFERENCE_SIM_IMAGE': sim_image,
+                    'REFERENCE_TRIAL_ID': trial_id,
+                    'REFERENCE_UID': str(os.getuid()),
+                    'REFERENCE_GID': str(os.getgid()),
+                }
                 script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
-                candidate = _current_reference_container(compose, env)
-                if not candidate:
-                    raise RuntimeError('benchmark did not start a reference container')
-                identity = json.loads(subprocess.check_output(['docker', 'inspect', candidate], text=True))[0]
-                labels = identity.get('Config', {}).get('Labels') or {}
-                if labels.get('reference.trial_id') != trial_id:
-                    raise RuntimeError('reference container changed outside benchmark before ownership check')
-                container = candidate
+                candidates = {svc: _current_service_container(compose, env, svc) for svc in SERVICES}
+                if not all(candidates.values()):
+                    raise RuntimeError('benchmark did not start both core and sim containers')
+                identities = {}
+                for svc, candidate in candidates.items():
+                    identity = json.loads(subprocess.check_output(['docker', 'inspect', candidate], text=True))[0]
+                    labels = identity.get('Config', {}).get('Labels') or {}
+                    if labels.get('reference.trial_id') != trial_id:
+                        raise RuntimeError('core or sim container changed outside benchmark before ownership check')
+                    identities[svc] = identity
+                containers = candidates
                 output = Path('/artifacts') / relative / trial.name
+                sim_sample_cmd = _container_exec(
+                    containers['sim'], 'python3', f'{script_root}/tools/benchmark_sim_sample.py',
+                    '--ready-file', f'{output}/sim-sampler-ready.json',
+                    '--window-file', f'{output}/measuring-window.json',
+                    '--output', f'{output}/sim-sample.json',
+                )
                 sample_cmd = _container_exec(
-                    container, 'python3', f'{script_root}/tools/benchmark_sample.py',
+                    containers['core'], 'python3', f'{script_root}/tools/benchmark_sample.py',
                     '--warmup', str(args.warmup), '--seconds', str(args.seconds),
                     '--ready-file', f'{output}/sampler-ready.json',
                     '--window-file', f'{output}/measuring-window.json',
-                    '--output', f'{output}/sample.json')
-                with (trial/'sample.log').open('w') as sample_log:
-                    sample_proc = subprocess.Popen(sample_cmd, cwd=ROOT, env=env, stdout=sample_log,
-                                                   stderr=subprocess.STDOUT)
-                wait_for_ready_file(trial/'sampler-ready.json', sample_proc)
+                    '--output', f'{output}/sample.json',
+                )
+                with (trial/'sim-sample.log').open('w') as sim_sample_log, (trial/'sample.log').open('w') as sample_log:
+                    sim_sample_proc = subprocess.Popen(
+                        sim_sample_cmd, cwd=ROOT, env=env, stdout=sim_sample_log, stderr=subprocess.STDOUT
+                    )
+                    sample_proc = subprocess.Popen(
+                        sample_cmd, cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT
+                    )
+                wait_for_ready_file(trial/'sim-sampler-ready.json', sim_sample_proc, log_name='sim-sample.log')
+                wait_for_ready_file(trial/'sampler-ready.json', sample_proc, log_name='sample.log')
                 ready_elapsed = time.monotonic() - trial_start_wall
                 mission_launch_epoch_s = time.time()
                 mission_launch_wall = time.monotonic()
                 mission = subprocess.Popen(
-                    _container_exec(container, 'python3', f'{script_root}/tools/run_mission.py'),
+                    _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py'),
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-                resources = ResourceSampler({'reference': container}, trial/'measuring-window.json')
+                resources = ResourceSampler(
+                    {'core': containers['core'], 'sim': containers['sim']},
+                    trial/'measuring-window.json',
+                )
                 resources.start()
                 try:
                     sample_rc = sample_proc.wait(timeout=args.warmup + args.seconds + 180)
@@ -348,20 +398,31 @@ def main():
                     resources.stop()
                 if sample_rc != 0:
                     raise subprocess.CalledProcessError(sample_rc, sample_cmd)
-                if not _owns_container(compose, env, container):
-                    raise RuntimeError('reference container changed outside benchmark')
+                sim_sample_rc = sim_sample_proc.wait(timeout=30)
+                if sim_sample_rc != 0:
+                    raise subprocess.CalledProcessError(sim_sample_rc, sim_sample_cmd)
+                if not _owns_containers(compose, env, containers):
+                    raise RuntimeError('core or sim container changed outside benchmark')
                 resource_summary = resources.summary()
                 validate_resource_coverage(resource_summary, args.seconds)
                 cancel_sent_wall = time.monotonic()
-                subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
-                               cwd=ROOT, check=True, timeout=15)
+                subprocess.run(
+                    _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
+                    cwd=ROOT, check=True, timeout=15,
+                )
                 rc = mission.wait(timeout=80)
                 cancel_to_landed_wall_s = time.monotonic() - cancel_sent_wall
                 cancellation = verify_cancellation(rc, (trial/'mission.log').read_text(), cancel_to_landed_wall_s)
                 report = json.loads((trial/'sample.json').read_text())
+                sim_report = json.loads((trial/'sim-sample.json').read_text())
+                merge_sim_report(report, sim_report)
                 enrich_report(report, resource_summary, cancellation, ready_elapsed, mission_launch_epoch_s,
                               mission_launch_wall - trial_start_wall)
-                report['image_id'] = identity['Image']
+                report['image_ids'] = {
+                    'core': identities['core']['Image'],
+                    'sim': identities['sim']['Image'],
+                }
+                report['image_id'] = identities['core']['Image']
                 report['source'] = {'commit': subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
                                     'dirty': bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())}
                 report['launch'] = launch_data
@@ -379,42 +440,48 @@ def main():
                 reports.append(report)
                 print(f"trial {index+1}: RTF p10={report['rtf']['p10']:.3f}, median={report['rtf']['median']:.3f}; CPU median={report['cpu_percent']['median']:.1f}%; RAM max={report['memory_mib']['max']:.0f} MiB; camera={report['camera']['wall_hz']:.1f} wall Hz", flush=True)
             finally:
-                if sample_proc and sample_proc.poll() is None:
-                    sample_proc.terminate()
-                    try:
-                        sample_proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        sample_proc.kill()
-                        sample_proc.wait()
+                for proc in (sample_proc, sim_sample_proc):
+                    if proc and proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait()
                 if started_by_trial:
-                    if not container:
+                    if not containers:
                         if mission and mission.poll() is None:
                             mission.terminate()
-                        print('benchmark could not verify owned reference container identity; refusing teardown', file=sys.stderr, flush=True)
+                        print('benchmark could not verify owned core/sim container identities; refusing teardown', file=sys.stderr, flush=True)
                     else:
                         # Attempt recovery on any failed sampling path before shutdown.
                         if mission and mission.poll() is None:
-                            if _owns_container(compose, env, container):
+                            if _owns_service_container(compose, env, 'core', containers['core']):
                                 try:
-                                    subprocess.run(_container_exec(container, 'python3', f'{script_root}/tools/run_mission.py', '--cancel'), cwd=ROOT, check=True, timeout=15)
+                                    subprocess.run(
+                                        _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
+                                        cwd=ROOT, check=True, timeout=15,
+                                    )
                                     mission.wait(timeout=80)
                                 except (subprocess.SubprocessError, RuntimeError):
                                     mission.terminate()
                             else:
                                 mission.terminate()
-                        if _owns_container(compose, env, container, include_stopped=True):
-                            with (trial/'container.log').open('w') as container_log:
-                                subprocess.run(
-                                    ['docker', 'logs', container],
-                                    cwd=ROOT,
-                                    env=env,
-                                    stdout=container_log,
-                                    stderr=subprocess.STDOUT,
-                                )
-                            subprocess.run(['docker', 'stop', '-t', '10', container], cwd=ROOT, env=env)
-                            subprocess.run(['docker', 'rm', '-f', container], cwd=ROOT, env=env)
-                        else:
-                            print('reference container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
+                        for svc in ('core', 'sim'):
+                            cid = containers[svc]
+                            if _owns_service_container(compose, env, svc, cid, include_stopped=True):
+                                with (trial/f'{svc}.log').open('w') as container_log:
+                                    subprocess.run(
+                                        ['docker', 'logs', cid],
+                                        cwd=ROOT,
+                                        env=env,
+                                        stdout=container_log,
+                                        stderr=subprocess.STDOUT,
+                                    )
+                                subprocess.run(['docker', 'stop', '-t', '10', cid], cwd=ROOT, env=env)
+                                subprocess.run(['docker', 'rm', '-f', cid], cwd=ROOT, env=env)
+                            else:
+                                print(f'{svc} container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
     write_summary(directory, reports)
 
 

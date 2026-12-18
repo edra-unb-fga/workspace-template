@@ -2,7 +2,6 @@
 """Evaluation-only truth comparison; flight/perception never subscribe to truth."""
 import argparse
 import json
-import subprocess
 import time
 from collections import deque
 from pathlib import Path
@@ -67,9 +66,6 @@ def main():
         raise SystemExit('scenario must enable evaluation.ground_truth')
     marker=data['marker'];world_marker=np.asarray(data['spawn_pose_enu'][:3])+marker['offset_enu_m']
     yaw=marker['yaw_rad'];world_marker_rotation=rotation([0,0,np.sin(yaw/2),np.cos(yaw/2)])
-    bridge_log=open('/artifacts/aruco-truth-bridge.log','w')
-    bridge=subprocess.Popen(['ros2','run','ros_gz_bridge','parameter_bridge',
-        '/evaluation/vehicle_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose'],stdout=bridge_log,stderr=bridge_log)
     rclpy.init();node=rclpy.create_node('aruco_evaluator')
     truth=deque(maxlen=3000);pending=deque(maxlen=1000)
     positions=[];angles=[];unmatched=0;frames=0;empty=0;detected=0;errors=[]
@@ -125,7 +121,7 @@ def main():
         print(json.dumps(report,indent=2),flush=True)
         return 0 if len(positions)>=20 and not errors and report['position_error_m']['p95']<.15 and report['orientation_error_deg']['p95']<15 else 1
     finally:
-        node.destroy_node();rclpy.shutdown();bridge.terminate();bridge.wait(timeout=5);bridge_log.close()
+        node.destroy_node();rclpy.shutdown()
 
 
 if __name__=='__main__':

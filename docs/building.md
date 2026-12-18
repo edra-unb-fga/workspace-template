@@ -1,27 +1,20 @@
 # Build and develop locally
 
-The desktop image is built from the pinned ROS base, PX4 source, PX4 Gazebo assets, `px4_msgs`, and XRCE Agent in [`docker/Dockerfile`](../docker/Dockerfile). It does not require a prebuilt EDRA image from GHCR or host ROS/PX4 packages. Build from the repository root:
+The split `core` (`reference-core:local`) and `sim` (`reference-sim:local`) images are built from a single multi-stage [`docker/Dockerfile`](../docker/Dockerfile) using the pinned ROS base, PX4 source, PX4 Gazebo assets, `px4_msgs`, and XRCE Agent. It does not require a prebuilt EDRA image from GHCR or host ROS/PX4 packages. Build from the repository root:
 
 ```bash
-tools/demo build
-# With Buildx installed, show BuildKit progress: docker compose --progress plain build reference
-# Without Compose: docker build -f docker/Dockerfile -t reference-starter:local .
+tools/demo build          # builds --target core (reference-core:local), then --target sim (reference-sim:local)
+tools/demo build --core   # rebuilds only core
+tools/demo build --sim    # rebuilds only sim
+# With Buildx installed, show BuildKit progress: docker compose --progress plain build core sim
+# Without Compose:
+#   docker build --target core -f docker/Dockerfile -t reference-core:local .
+#   docker build --target sim  -f docker/Dockerfile -t reference-sim:local .
 ```
 
-The first build is large. Native source builds (PX4 SITL and Micro XRCE-DDS Agent)
-cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without
-OOM-thrashing high-core laptops. Docker's [layer cache](https://docs.docker.com/build/cache/)
-preserves the costly pinned PX4, Agent, `px4_msgs`, and BT layers before the application
-layers. Application builds are split into separate `pip`/BT-check, C++ (`flight_interfaces`,
-`mission_executor`, `downstream_example`), Python/resource/sim/bringup, and final repository
-context layers, so Python, tool, or scenario edits reuse the cached `px4_msgs`, `pip`, and C++
-layers. Documentation and Compose files are excluded from the image context, so editing those
-alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires
-adding its `COPY` and `--packages-select` entries to `docker/Dockerfile` (and
-`docker/Dockerfile.arm64` when companion-eligible), which `tests/test_ci_docker.py` verifies.
-For faster source iteration use the mounted workspace below. The test host lacks Buildx;
-Compose warns and successfully uses the classic builder. Other hosts can use BuildKit's
-`--progress plain`. See [Compose build options](https://docs.docker.com/reference/cli/docker/compose/build/).
+The first `sim` build is large. Native source builds (`sim-px4` and `sim-agent`) cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without OOM-thrashing high-core laptops. Because `core` stages and `sim` PX4/Agent stages are cleanly separated, editing application ROS packages (`src/px4_flight_adapter`, `src/mission_executor`, etc.), `tools/`, or `scenarios/` never rebuilds PX4 SITL or Micro XRCE-DDS Agent in `sim` (`sim-base`/`sim-px4`/`sim-agent` remain 100% cached). Inside `core`, builds are further split into `px4_msgs`, `BehaviorTree.ROS2`/deps, `pip`/BT-check, C++ (`flight_interfaces`, `mission_executor`, `downstream_example`), Python/resource (`px4_flight_adapter`, `reference_missions`, `camera_tools`, `aruco_perception`), and selective runtime copies. Documentation and Compose files are excluded from the image context (except `docs/dependencies.md`), so editing those alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires adding its `COPY` and `--packages-select` entries to either the `core` or `sim` stage of `docker/Dockerfile` (checked by `tests/test_ci_docker.py`).
+
+In GitHub Actions CI, `desktop-build` uses single-writer `mode=min` GHA caches scoped per target/architecture (`core-amd64`, `sim-amd64`, `core-arm64`), while parallel consumer jobs (`desktop-core`, `desktop-missions`, `desktop-aruco`) restore caches read-only (`cache-from` only) and verify loaded image digests match `desktop-build`. The `arm64` job builds and loads `--target core` natively on `ubuntu-24.04-arm` and runs `test_mission_executor` plus `pytest -m core`.
 
 For the current development loop:
 
@@ -31,17 +24,12 @@ tools/demo build
 tools/demo up x500_down --dri
 # Try a different scenario by replacing x500_down with x500_front, x500_depth, or x500.
 # Try a different supported world by adding --world aruco.
-tools/demo test
+tools/demo test            # runs -m core in core, -m sim in sim, and -m repo against checkout
 tools/demo verify
 tools/demo down
 ```
 
-Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless
-overridden; see [graphics](graphics.md). For clean-image execution, source edits require
-an image rebuild and restart. For development, use the source overlay below. Avoid editing
-generated `.runtime/scenario.json`; select a versioned scenario and restart instead.
-`docker compose build --no-cache reference` deliberately recompiles the entire baseline
-and is usually unnecessary. Retain the [dependency pins](dependencies.md) and image identity.
+Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless overridden; see [graphics](graphics.md). For clean-image execution, source edits require rebuilding the affected target (`--core` or `--sim`) and restarting. For development, use the source overlay below. Avoid editing generated `.runtime/scenario.json`; select a versioned scenario and restart instead. `docker compose build --no-cache core sim` deliberately recompiles everything and is usually unnecessary. Retain the [dependency pins](dependencies.md) and image digests.
 
 ## Graphics hardware
 
