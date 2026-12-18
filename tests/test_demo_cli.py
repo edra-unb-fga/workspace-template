@@ -682,6 +682,7 @@ def test_exec_commands_refuse_foreign_ownership_and_inspect_failure(tmp_path, mo
     tools = tmp_path / 'tools'
     tools.mkdir()
     shutil.copy2(ROOT / 'tools/demo', tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
     docker = tools / 'docker'
     docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> calls
@@ -697,19 +698,24 @@ esac
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
     (tmp_path / '.runtime').mkdir()
-    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}}))
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}, 'world': 'marker'}))
     env = os.environ | {'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
 
     for cmd in (
-        ['mission', '--cancel'],
-        ['verify'],
-        ['failsafe'],
-        ['aruco'],
-        ['camera-trace'],
-        ['shell', 'core'],
+        [tools / 'demo', 'mission', '--cancel'],
+        [tools / 'demo', 'verify'],
+        [tools / 'demo', 'failsafe'],
+        [tools / 'demo', 'aruco'],
+        [tools / 'demo', 'camera-trace'],
+        [tools / 'demo', 'shell', 'core'],
+        [tools / 'demo', 'measure'],
+        ['bash', tools / 'measure.sh'],
+        [tools / 'demo', 'logs', '--no-follow'],
     ):
         (tmp_path / 'calls').unlink(missing_ok=True)
-        res = subprocess.run([tools / 'demo', *cmd], capture_output=True, text=True, env=env)
+        res = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env)
         assert res.returncode == 2, f'expected exit 2 for {cmd}, got {res.returncode}: {res.stderr}'
         recorded = (tmp_path / 'calls').read_text()
         assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
+        assert ' stats ' not in recorded, f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
+        assert ' logs ' not in recorded, f'{cmd} dispatched logs despite foreign ownership: {recorded}'

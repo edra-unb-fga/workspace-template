@@ -506,12 +506,13 @@ def merge_sim_report(report, sim_report, seconds=None):
                 raise RuntimeError(f'invalid {label} temporal coverage in sim-sample.json: {entry}')
             if span_s < 0 or max_gap_s < 0 or last_gap_s < 0:
                 raise RuntimeError(f'invalid negative {label} temporal coverage in sim-sample.json: {entry}')
-            if last_gap_s > max_gap_s + 1e-4 or span_s > elapsed_s + 1e-4 or max_gap_s > elapsed_s + 1e-4:
+            eps = 1e-4
+            if last_gap_s > max_gap_s + eps or span_s > elapsed_s + eps or max_gap_s > elapsed_s + eps:
                 raise RuntimeError(
                     f'inconsistent {label} temporal coverage in sim-sample.json: {entry} (elapsed_s={elapsed_s})'
                 )
             entry_elapsed = entry.get('elapsed_s')
-            if not _is_finite_number(entry_elapsed) or abs(entry_elapsed - elapsed_s) > 1e-4:
+            if not _is_finite_number(entry_elapsed) or abs(entry_elapsed - elapsed_s) > eps:
                 raise RuntimeError(
                     f'inconsistent {label} coverage elapsed_s={entry_elapsed!r} != {elapsed_s!r} in sim-sample.json'
                 )
@@ -522,12 +523,12 @@ def merge_sim_report(report, sim_report, seconds=None):
                 )
             start_gap = elapsed_s - span_s - last_gap_s
             if (
-                span_s + last_gap_s > elapsed_s + 1e-4
-                or start_gap > max_gap_s + 1e-4
-                or (entry_count == 1 and span_s > 1e-4)
+                span_s + last_gap_s > elapsed_s + 2 * eps
+                or start_gap > max_gap_s + 2.5 * eps
+                or (entry_count == 1 and span_s > eps)
                 or (entry_count >= 2 and (
-                    max_gap_s * (entry_count + 1) < elapsed_s - 1e-4
-                    or max_gap_s * (entry_count - 1) < span_s - 1e-4
+                    (max_gap_s + 0.5 * eps) * (entry_count + 1) < elapsed_s - eps
+                    or (max_gap_s + 0.5 * eps) * (entry_count - 1) < span_s - eps
                 ))
             ):
                 raise RuntimeError(

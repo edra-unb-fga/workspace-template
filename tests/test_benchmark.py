@@ -1018,3 +1018,38 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
                 },
                 seconds=5,
             )
+
+    # Positive sampler-to-merge round-trips for Astra v6 rounding & float-boundary sequences.
+    for ts in (
+        [0.3 + i * 0.40004 for i in range(12)],
+        [0.5001, 1.5, 2.5, 3.5, 4.5],
+        [0.5001000000000001, 1.5, 2.5, 3.5, 4.5],
+    ):
+        cov = sim_sample.validate_stream_coverage('example', ts, 5.0, 0.0, 5.0)
+        dst = {'camera': {}}
+        benchmark.merge_sim_report(
+            dst,
+            {
+                'rtf': {'count': len(ts)},
+                'gazebo_wall_hz': {'count': len(ts)},
+                'gazebo_topic': '/cam',
+                'coverage': {'elapsed_s': 5.0, 'rtf': dict(cov), 'gazebo_wall_hz': dict(cov)},
+            },
+            seconds=5.0,
+        )
+        assert dst['camera']['gazebo_coverage']['rtf']['count'] == len(ts)
+
+    # Externally 4-decimal rounded coverage entry still round-trips cleanly.
+    rounded_entry = {'count': 12, 'elapsed_s': 5.0, 'span_s': 4.4004, 'max_gap_s': 0.4, 'last_gap_s': 0.2996}
+    dst_rounded = {'camera': {}}
+    benchmark.merge_sim_report(
+        dst_rounded,
+        {
+            'rtf': {'count': 12},
+            'gazebo_wall_hz': {'count': 12},
+            'gazebo_topic': '/cam',
+            'coverage': {'elapsed_s': 5.0, 'rtf': dict(rounded_entry), 'gazebo_wall_hz': dict(rounded_entry)},
+        },
+        seconds=5.0,
+    )
+    assert dst_rounded['camera']['gazebo_coverage']['rtf']['span_s'] == 4.4004

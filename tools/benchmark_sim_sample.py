@@ -201,10 +201,10 @@ def validate_stream_coverage(label, timestamps, seconds, window_started, window_
                 )
     return {
         'count': len(ordered),
-        'span_s': round(span_s, 4),
-        'max_gap_s': round(max_gap_s, 4),
-        'last_gap_s': round(last_gap_s, 4),
-        'elapsed_s': round(elapsed_s, 4) if elapsed_s is not None else None,
+        'span_s': span_s,
+        'max_gap_s': max_gap_s,
+        'last_gap_s': last_gap_s,
+        'elapsed_s': elapsed_s,
     }
 
 
@@ -252,7 +252,7 @@ def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stre
     rtf_coverage = validate_stream_coverage('Gazebo RTF', factor_ts, seconds, window_started, window_ended)
     rate_coverage = validate_stream_coverage('Gazebo camera source rate', rate_ts, seconds, window_started, window_ended)
     elapsed_s = (
-        round(max(0.0, window_ended - window_started), 4)
+        window_ended - window_started
         if window_started is not None and window_ended is not None
         else None
     )

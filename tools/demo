@@ -861,11 +861,15 @@ PY
         log_args+=("$arg")
       fi
     done
+    _verify_project_ownership logs
     if ((follow)); then
       "${compose[@]}" logs -f "${log_args[@]}"
     else
       "${compose[@]}" logs "${log_args[@]}"
     fi
+    ;;
+  _verify-ownership)
+    _verify_project_ownership "${1:-operation}"
     ;;
   restart-core)
     _verify_project_ownership restart-core
