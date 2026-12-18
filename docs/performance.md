@@ -223,22 +223,25 @@ Measured on the same i7-13700T / Intel UHD 770 host (`/dev/dri/renderD128` via `
 
 This bounded `2 × (10s warmup + 30s)` headless series establishes the single-container control baseline for comparing the `core` + `sim` split on stock `1280×960` and `360p` streams (`freshness_threshold_s = 0.25`, `fresh_fraction = 1.0` on all four trials). Note that `3×120s` GUI baselines were not re-run in this slice and remain comparable to the earlier schema-1 runs only within protocol differences.
 
-## Interleaved Monolith (`bf4d445`) vs. Split `N2` (`24b`) Headless Benchmark
+## Interleaved Monolith (`bf4d445`) vs. Split `N2` (`ec63762`) Headless Benchmark
 
-Measured on the same i7-13700T / Intel UHD 770 host (`benchmark_yard`, `--headless --repeats 1 --warmup 10 --seconds 30`, strictly interleaved `M1, S1, M2, S2` per resolution, `freshness_threshold_s = 0.25`, `docker_host_contemporaneous` with `0` CLI fallback samples across `29` complete ticks per trial, `fresh_fraction = 1.000`, and `goal_status = 5` confirmed landings across all 8 trials):
+Measured on the same i7-13700T / Intel UHD 770 host (`benchmark_yard`, `--headless --repeats 1 --warmup 10 --seconds 30`, strictly interleaved `M1, S1, M2, S2` per resolution, `source.dirty: false` on all 8 trials, `freshness_threshold_s = 0.25`, `docker_host_contemporaneous` with `0` CLI fallback samples across `29` complete ticks per trial, `fresh_fraction = 1.000`, `rtf.count = 293–294`, `gazebo_wall_hz.count = 75–76`, and `goal_status = 5` confirmed landings across all 8 trials). Raw trial JSONs are stored in session scratch (`benchmark-24b-clean/`).
 
-- **Monolith baseline (`bf4d445`):** `reference-starter:pr24a-monolith` (`sha256:1d9f5a684050cf2d38d2a72078805a6da49b3a4e30e9cf5aa0de1bbe21fc37c7`, `12.8 GB`).
-- **Split `N2` (`24b`):** `reference-core:local` (`sha256:210ebeded901db9db58a1e02bdd69f1b5eb11c47b5f80d2c6fd32689a42e32d6`, `4.22 GB`) + `reference-sim:local` (`sha256:a454a73546aa1d0bffa06b5f1b000cc9913a6d43cb3a981f0ff09ef6a21e4606`, `12.3 GB`) over `sim_bus` (`internal: true`, `gateway_mode_ipv4: isolated`, `ipc: private`, `SUBNET`, `UDPv4`).
+- **Baseline substitution (`bf4d445` vs. `d93c035`):** Issue #24 originally cited `d93c035`; this comparison substitutes `bf4d445` (PR `24a` `main` HEAD) because `d93c035` lacked the schema-2 Docker Unix-socket host resource accounting and fresh-frame metrics required for an apples-to-apples comparison.
+- **Monolith baseline (`bf4d445`, `dirty: false`):** `reference-starter:pr24a-monolith` (`sha256:1d9f5a684050cf2d38d2a72078805a6da49b3a4e30e9cf5aa0de1bbe21fc37c7`, `12.8 GB`).
+- **Split `N2` (`ec63762`, `dirty: false`):** `reference-core:local` (`sha256:d651974cfc0799882d300fedbca9e9ca136b758339a5bd70d47aa98fd209095e`, `4.22 GB`) + `reference-sim:local` (`sha256:fc6b7fad1196b27bf33669d4b441c5510b4d01be62898eeb9c2eb4e0f4202b47`, `12.3 GB`) over `sim_bus` (`internal: true`, `gateway_mode_ipv4: isolated`, `ipc: private`, `SUBNET`, `UDPv4`).
 
-| Condition | Trial | RTF p10 / median | Host CPU med (core / sim) | Host RAM max MiB (core / sim) | Gazebo Hz med | ROS / Fresh Hz | Wall lat med / p95 ms | ACK med ms | Startup ready / hover s | Cancel s |
+| Condition | Trial | RTF p10 / median | Host CPU med (core / sim) | Host RAM max MiB (core / sim) | Gazebo Hz med | ROS / Fresh Hz | Wall lat med / p95 ms | ACK med ms (n=2) | Startup ready / hover s | Cancel s |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stock 1280×960 | `M1` | 0.999 / 1.000 | 353.2% (—) | 1618 (—) | 29.7 | 11.4 / 11.4 | 40.6 / 50.7 | 14.9 | 18.85 / 14.63 | 8.50 |
-| Stock 1280×960 | `S1` | 0.999 / 1.000 | 333.8% (101.8% / 233.5%) | 1182 (301 / 889) | 30.1 | 28.8 / 28.8 | 39.2 / 74.9 | 13.0 | 16.92 / 15.33 | 8.35 |
-| Stock 1280×960 | `M2` | 0.167 / 1.000 | 329.0% (—) | 1575 (—) | 29.6 | 11.6 / 11.6 | 38.8 / 106.7 | 0.3 | 17.85 / 15.14 | 9.25 |
-| Stock 1280×960 | `S2` | 0.999 / 1.000 | 345.9% (101.2% / 244.8%) | 1327 (291 / 1037) | 30.1 | 29.4 / 29.4 | 36.1 / 56.6 | 30.8 | 16.71 / 15.79 | 8.35 |
-| 360p (640×360) | `M1` | 0.999 / 1.000 | 255.3% (—) | 1514 (—) | 30.0 | 22.9 / 22.9 | 22.1 / 54.3 | 19.7 | 17.79 / 17.60 | 8.50 |
-| 360p (640×360) | `S1` | 0.999 / 1.000 | 254.4% (101.0% / 149.8%) | 1493 (305 / 1189) | 29.7 | 29.7 / 29.7 | 22.0 / 30.5 | 13.4 | 17.88 / 14.57 | 8.35 |
-| 360p (640×360) | `M2` | 0.999 / 1.000 | 252.0% (—) | 1483 (—) | 30.1 | 20.3 / 20.3 | 23.0 / 30.9 | 14.4 | 17.68 / 14.14 | 8.25 |
-| 360p (640×360) | `S2` | 0.999 / 1.000 | 264.7% (108.4% / 157.5%) | 1397 (313 / 1085) | 29.8 | 29.7 / 29.7 | 24.9 / 32.3 | 3.8 | 17.70 / 14.59 | 8.25 |
+| Stock 1280×960 | `M1` | 0.999 / 1.000 | 357.9% (—) | 1606 (—) | 30.2 | 12.7 / 12.70 | 41.0 / 51.8 | 13.6 | 19.98 / 14.44 | 8.29 |
+| Stock 1280×960 | `S1` | 0.999 / 1.000 | 354.9% (114.4% / 241.0%) | 1278 (310 / 970) | 30.0 | 29.2 / 29.23 | 40.1 / 52.7 | 16.0 | 21.00 / 14.73 | 8.40 |
+| Stock 1280×960 | `M2` | 0.999 / 1.000 | 348.7% (—) | 1342 (—) | 30.2 | 11.3 / 11.27 | 39.6 / 49.8 | 3.2 | 14.50 / 14.79 | 8.65 |
+| Stock 1280×960 | `S2` | 0.999 / 1.000 | 342.8% (105.1% / 239.5%) | 1231 (296 / 935) | 30.1 | 29.4 / 29.39 | 43.0 / 54.7 | 14.1 | 22.32 / 14.96 | 8.40 |
+| 360p (640×360) | `M1` | 0.999 / 1.000 | 262.0% (—) | 1317 (—) | 30.1 | 22.5 / 22.50 | 25.2 / 28.6 | 2.5 | 14.03 / 14.97 | 8.75 |
+| 360p (640×360) | `S1` | 0.999 / 1.000 | 272.6% (111.2% / 162.3%) | 1142 (288 / 856) | 30.0 | 29.9 / 29.86 | 26.8 / 31.6 | 4.5 | 22.30 / 14.15 | 8.35 |
+| 360p (640×360) | `M2` | 0.999 / 1.000 | 260.5% (—) | 1323 (—) | 30.1 | 20.6 / 20.57 | 26.0 / 30.1 | 17.6 | 14.18 / 15.54 | 8.95 |
+| 360p (640×360) | `S2` | 0.999 / 1.000 | 265.2% (110.3% / 158.2%) | 1132 (288 / 845) | 29.8 | 29.8 / 29.76 | 26.3 / 30.6 | 12.1 | 17.96 / 14.31 | 8.15 |
 
-**Provisional Non-Inferiority Gate outcome:** `N2` **passed** with zero regression. On stock `1280×960`, split `N2` delivered `29.08 Hz` mean `camera.fresh_wall_hz` (`28.8` / `29.4 Hz`) versus `11.47 Hz` (`11.4` / `11.6 Hz`) for the monolith (**2.536×** goodput, well above the `>= 0.95` gate), sustained `RTF p10 = 0.999`, and reduced peak host RAM (`1182–1327 MiB` vs `1575–1618 MiB`) while isolating `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` across `sim_bus`. On `360p`, split `N2` reached the camera source rate (`29.7 / 29.7 Hz` vs `22.9 / 20.3 Hz`) with `30.5–32.3 ms` p95 frame latency. Because `N2` surpassed the non-inferiority gate without regression, the `N1` shared-namespace fallback was not needed.
+**Observed camera goodput non-inferiority gate:** `N2` **passed**. On stock `1280×960`, split `N2` delivered `29.31 Hz` mean `camera.fresh_wall_hz` (`29.23` / `29.39 Hz`) versus `11.98 Hz` (`12.70` / `11.27 Hz`) for the monolith (**2.446×** goodput; threshold `>= 0.95`). On `360p`, split `N2` delivered `29.81 Hz` (`29.86` / `29.76 Hz`) versus `21.53 Hz` (`22.50` / `20.57 Hz`, **1.385×**). Because `N2` passed the goodput gate, the `N1` shared-namespace fallback was not needed.
+
+**Limits and trade-offs (do not read as blanket "zero regression"):** Only 2 repeats per resolution and 2 command ACK pairs per trial were collected. Per-trial p95 frame latency was slightly higher on split `N2` (`52.7–54.7 ms` vs. `49.8–51.8 ms` on stock; `30.6–31.6 ms` vs. `28.6–30.1 ms` on `360p`), startup-to-ready was longer on split (`17.96–22.32 s` vs. `14.03–19.98 s`, reflecting bridge-gated `sim` healthchecks before `core` starts), median command ACK varied across the 2-pair samples (`14.1–16.0 ms` vs. `3.2–13.6 ms` on stock; `4.5–12.1 ms` vs. `2.5–17.6 ms` on `360p`), and `360p` CPU median was slightly higher (`265.2–272.6%` vs. `260.5–262.0%`). Because moving `gz topic` sampling and `ros_gz_bridge` into `sim` changed alongside `ipc: private` and `UDPv4`, these trials do not isolate a single causal factor behind the camera goodput improvement.
