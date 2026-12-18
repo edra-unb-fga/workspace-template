@@ -717,5 +717,5 @@ esac
         assert res.returncode == 2, f'expected exit 2 for {cmd}, got {res.returncode}: {res.stderr}'
         recorded = (tmp_path / 'calls').read_text()
         assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
-        assert ' stats ' not in recorded, f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
+        assert not any(line.startswith('stats ') for line in recorded.splitlines()), f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
         assert ' logs ' not in recorded, f'{cmd} dispatched logs despite foreign ownership: {recorded}'
