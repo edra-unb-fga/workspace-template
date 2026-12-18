@@ -461,6 +461,11 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
                 'gazebo_topic': '/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/camera/image',
                 'rtf': {'count': 60, 'p10': .9, 'median': 1, 'p95': 1, 'max': 1},
                 'gazebo_wall_hz': {'count': 60, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
+                'coverage': {
+                    'elapsed_s': 120.0,
+                    'rtf': {'count': 60, 'span_s': 118.0, 'max_gap_s': 2.0, 'last_gap_s': 1.0, 'elapsed_s': 120.0},
+                    'gazebo_wall_hz': {'count': 60, 'span_s': 118.0, 'max_gap_s': 2.0, 'last_gap_s': 1.0, 'elapsed_s': 120.0},
+                },
             }))
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -783,6 +788,18 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
         30,
     ) == 22
 
+    # Mixed Unix -> CLI -> Unix must clear Unix baselines after a valid CLI tick (no double-counting).
+    mixed_ticks = [
+        (1, {'core': {'cpu_ns': 0, 'memory_bytes': 10 * 1024**2}}),
+        (2, {'core': {'cpu_ns': 200 * 10_000_000, 'memory_bytes': 10 * 1024**2}}),
+        (3, {'core': {'cpu_percent': 50.0, 'memory_bytes': 12 * 1024**2}}),
+        (4, {'core': {'cpu_ns': 400 * 10_000_000, 'memory_bytes': 10 * 1024**2}}),
+        (5, {'core': {'cpu_ns': 400 * 10_000_000, 'memory_bytes': 10 * 1024**2}}),
+    ]
+    mixed = benchmark.compute_contemporaneous_series(mixed_ticks, include_per_service=True)
+    assert mixed['cpu_percent'] == [200.0, 50.0, 0.0]
+    assert mixed['unix_segments'] == 2
+
     # Two-service 100%-CLI run requires 8 complete ticks (not 4).
     assert benchmark.validate_resource_coverage(
         {'complete_ticks': 8, 'fallback_ticks': 8, 'docker_stats_fallback_samples': 16,
@@ -793,6 +810,21 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
         benchmark.validate_resource_coverage(
             {'complete_ticks': 4, 'fallback_ticks': 4, 'docker_stats_fallback_samples': 8,
              'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 4}},
+            30,
+        )
+
+    # Rebaselining after a CLI fallback reduces expected Unix rate ticks by one per extra segment.
+    assert benchmark.validate_resource_coverage(
+        {'complete_ticks': 21, 'fallback_ticks': 1, 'unix_segments': 2,
+         'docker_stats_fallback_samples': 2,
+         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 21}},
+        30,
+    ) == 21
+    with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 20, 'fallback_ticks': 1, 'unix_segments': 2,
+             'docker_stats_fallback_samples': 2,
+             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 20}},
             30,
         )
 
@@ -877,5 +909,40 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
         benchmark.merge_sim_report(
             {'camera': {}},
             {'rtf': {'count': 1}, 'gazebo_wall_hz': {'count': 1}, 'gazebo_topic': '/cam'},
+            seconds=30,
+        )
+
+    # Stalled reader (20 samples in first 6s, then silent for 24s of a 30s window) is rejected.
+    sim_sample = _load_sim_sample()
+    stalled_factors = sim_sample.GazeboStream(Mock(poll=lambda: None))
+    stalled_rates = sim_sample.GazeboStream(Mock(poll=lambda: None))
+    stalled_factors.seen_event.set()
+    stalled_rates.seen_event.set()
+    for i in range(20):
+        t = 0.3 * (i + 1)
+        stalled_factors.record(1.0, t)
+        stalled_rates.record(30.0, t)
+    with pytest.raises(RuntimeError, match='stalled'):
+        sim_sample.validate_stream_coverage('Gazebo RTF', stalled_factors.timestamps, 30.0, 0.0, 30.0)
+
+    with pytest.raises(RuntimeError, match='missing Gazebo temporal coverage'):
+        benchmark.merge_sim_report(
+            {'camera': {}},
+            {'rtf': {'count': 20}, 'gazebo_wall_hz': {'count': 20}, 'gazebo_topic': '/cam'},
+            seconds=30,
+        )
+    with pytest.raises(RuntimeError, match='stalled'):
+        benchmark.merge_sim_report(
+            {'camera': {}},
+            {
+                'rtf': {'count': 20},
+                'gazebo_wall_hz': {'count': 20},
+                'gazebo_topic': '/cam',
+                'coverage': {
+                    'elapsed_s': 30.0,
+                    'rtf': {'count': 20, 'span_s': 5.7, 'max_gap_s': 24.0, 'last_gap_s': 24.0, 'elapsed_s': 30.0},
+                    'gazebo_wall_hz': {'count': 20, 'span_s': 5.7, 'max_gap_s': 24.0, 'last_gap_s': 24.0, 'elapsed_s': 30.0},
+                },
+            },
             seconds=30,
         )

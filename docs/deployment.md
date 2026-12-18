@@ -9,7 +9,7 @@ The supported simulation runtime runs two Docker containers (`sim` and `core`) o
 - **`sim_bus` (`N2` transport contract):** `driver: bridge`, `internal: true`, and `driver_opts.com.docker.network.bridge.gateway_mode_ipv4: isolated` (no external internet or host-gateway egress from the simulation bus).
 - **Isolated IPC:** Both `sim` and `core` run with `ipc: private` (no shared `/dev/shm` between containers or host).
 - **Deterministic DDS discovery:** Both `sim` and `core` set `ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}`, `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`. `sim` also forwards `PX4_PARAM_UXRCE_DDS_DOM_ID=${ROS_DOMAIN_ID:-0}` to PX4 SITL.
-- **Health and lifecycle:** `sim` exposes a container healthcheck on `/tmp/reference-sim-ready` and cleans stale `/tmp/reference-*` scratch on startup; `core` depends on `sim` (`condition: service_healthy`) and can be restarted independently (`docker compose restart core`) without restarting Gazebo or PX4.
+- **Health and lifecycle:** `sim` exposes a container healthcheck on `/tmp/reference-sim-ready` and cleans stale `/tmp/reference-*` scratch on startup; `core` depends on `sim` (`condition: service_healthy`) and can be restarted independently (`tools/demo restart-core`) without restarting Gazebo or PX4.
 - **Graphics and evaluation boundaries:** Graphics overlays (`compose.gui.yaml`, `compose.dri.yaml`, `compose.nvidia.yaml`, `compose.software.yaml`) attach only to `sim`. `sim` owns all `ros_gz_bridge` instances (`/clock`, camera streams, and `/evaluation/vehicle_pose` when `evaluation.ground_truth` is true); `core` never imports `ros_gz_bridge` or invokes `gz`.
 
 ## Desktop clock and domain

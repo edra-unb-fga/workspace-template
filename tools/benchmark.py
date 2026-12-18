@@ -288,6 +288,8 @@ def compute_contemporaneous_series(ticks, include_per_service=False, expected_se
     cpu, memory = [], []
     per_service = {name: {'cpu_percent': [], 'memory_mib': []} for name in services}
     previous = {}
+    in_unix_segment = False
+    unix_segments = 0
     for wall, stats in ticks:
         if not services or not all(stats.get(name) for name in services):
             continue
@@ -309,6 +311,10 @@ def compute_contemporaneous_series(ticks, include_per_service=False, expected_se
                 for name in services:
                     per_service[name]['cpu_percent'].append(tick_cpu[name])
                     per_service[name]['memory_mib'].append(tick_mem[name])
+                # Invalidate Unix cumulative baselines so the next Unix tick cannot
+                # double-count CPU time across the already-reported CLI interval.
+                previous.clear()
+                in_unix_segment = False
             continue
         if any(is_cli):
             continue
@@ -342,6 +348,9 @@ def compute_contemporaneous_series(ticks, include_per_service=False, expected_se
             tick_mem[name] = stat['memory_bytes'] / 1024**2
         for name in services:
             previous[name] = (stats[name]['cpu_ns'], wall)
+        if not in_unix_segment:
+            unix_segments += 1
+            in_unix_segment = True
         if all_rates_valid and len(tick_cpu) == len(services):
             cpu.append(sum(tick_cpu.values()))
             memory.append(sum(tick_mem.values()))
@@ -351,6 +360,7 @@ def compute_contemporaneous_series(ticks, include_per_service=False, expected_se
     result = {'cpu_percent': cpu, 'memory_mib': memory}
     if include_per_service:
         result['per_service'] = per_service
+        result['unix_segments'] = unix_segments
     return result
 
 
@@ -409,6 +419,7 @@ class ResourceSampler(threading.Thread):
             'services': self.services, 'ticks': len(self.ticks),
             'complete_ticks': len(series['cpu_percent']),
             'fallback_ticks': fallback_ticks,
+            'unix_segments': series['unix_segments'],
             'errors': self.errors,
             'docker_stats_fallback_samples': sum('cpu_percent' in stat for _, stats in self.ticks
                                                  for stat in stats.values()),
@@ -441,8 +452,9 @@ def validate_resource_coverage(resource_summary, seconds):
     elif fb_ticks >= complete:
         min_complete = all_cli_floor
     else:
+        segments = max(1, int(resource_summary.get('unix_segments', 1) or 1))
         rem = max(0.0, seconds - 2.5 * fb_ticks)
-        expected_unix = max(0, math.floor(rem) - 1) if rem >= 2.0 else 0
+        expected_unix = max(0, math.floor(rem) - segments) if rem >= segments + 1 else 0
         min_complete = max(all_cli_floor, math.ceil(0.6 * fb_ticks + 0.8 * expected_unix))
     if complete < min_complete:
         raise RuntimeError(
@@ -450,6 +462,10 @@ def validate_resource_coverage(resource_summary, seconds):
             f'need at least {min_complete} over {seconds}s: {resource_summary}'
         )
     return min_complete
+
+
+def _is_finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def merge_sim_report(report, sim_report, seconds=None):
@@ -461,6 +477,33 @@ def merge_sim_report(report, sim_report, seconds=None):
             f'missing Gazebo RTF ({rtf.get("count", 0)}) or camera source rate '
             f'({hz.get("count", 0)}) samples in sim-sample.json (need at least {min_samples})'
         )
+    if seconds is not None and seconds >= 2:
+        coverage = sim_report.get('coverage')
+        if not isinstance(coverage, dict):
+            raise RuntimeError(f'missing Gazebo temporal coverage in sim-sample.json for {seconds}s window')
+        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
+        elapsed_s = coverage.get('elapsed_s')
+        target_span = min(elapsed_s if _is_finite_number(elapsed_s) else seconds, seconds)
+        min_span = 0.7 * target_span
+        for key, label in (('rtf', 'Gazebo RTF'), ('gazebo_wall_hz', 'Gazebo camera source rate')):
+            entry = coverage.get(key)
+            if not isinstance(entry, dict):
+                raise RuntimeError(f'missing {label} temporal coverage in sim-sample.json')
+            span_s = entry.get('span_s')
+            max_gap_s = entry.get('max_gap_s')
+            last_gap_s = entry.get('last_gap_s')
+            if not (_is_finite_number(span_s) and _is_finite_number(max_gap_s) and _is_finite_number(last_gap_s)):
+                raise RuntimeError(f'invalid {label} temporal coverage in sim-sample.json: {entry}')
+            if max_gap_s > max_allowed_gap or last_gap_s > max_allowed_gap:
+                raise RuntimeError(
+                    f'{label} stream stalled in sim-sample.json: max_gap={max_gap_s:.2f}s '
+                    f'last_gap={last_gap_s:.2f}s (limit {max_allowed_gap:.2f}s)'
+                )
+            if span_s < min_span:
+                raise RuntimeError(
+                    f'{label} stream span {span_s:.2f}s below {min_span:.2f}s in sim-sample.json'
+                )
+        report['camera']['gazebo_coverage'] = coverage
     report['rtf'] = rtf
     report['camera']['gazebo_wall_hz'] = hz
     report['camera']['gazebo_topic'] = sim_report.get('gazebo_topic')

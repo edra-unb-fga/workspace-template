@@ -52,9 +52,23 @@ _check_foreign_edra_instances() {
   mapfile -t uniq_cids < <(printf '%s\n' "${cids[@]}" | sort -u)
   local meta
   for cid in "${uniq_cids[@]}"; do
-    meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null || true)"
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null)"; then
+      if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
+        echo 'Failed to verify running reference simulator ownership.' >&2
+        exit 2
+      fi
+      if [[ -n "$running_check" ]]; then
+        echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
+        exit 2
+      fi
+      continue
+    fi
     if [[ -z "$meta" ]]; then
-      if [[ -n "$(docker ps -q --filter "id=$cid")" ]]; then
+      if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
+        echo 'Failed to verify running reference simulator ownership.' >&2
+        exit 2
+      fi
+      if [[ -n "$running_check" ]]; then
         echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
         exit 2
       fi
@@ -70,33 +84,44 @@ print(os.path.realpath(sys.argv[1]))
 PY
 )"
     fi
-    if [[ "$proj" != "$COMPOSE_PROJECT_NAME" || ( -n "$wdir_real" && "$wdir_real" != "$checkout_real" ) ]]; then
+    if [[ "$proj" != "$COMPOSE_PROJECT_NAME" || -z "$wdir_real" || "$wdir_real" != "$checkout_real" ]]; then
       echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
       exit 2
     fi
   done
 }
 
-_verify_checkout_restart_ownership() {
+_verify_project_ownership() {
+  local action_label="${1:-operation}"
   local checkout_real
   checkout_real="$(_checkout_realpath)"
-  local running_ids
-  running_ids="$("${compose[@]}" ps -q sim core)"
+  local container_ids
+  if ! container_ids="$("${compose[@]}" ps -a -q sim core)"; then
+    echo "Failed to list compose project containers; refusing ${action_label}." >&2
+    exit 2
+  fi
   local cid
-  for cid in $running_ids; do
-    local wdir
-    wdir="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null || true)"
-    if [[ -n "$wdir" ]]; then
-      local wdir_real
-      wdir_real="$(python3 - "$wdir" <<'PY'
+  for cid in $container_ids; do
+    local meta
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "reference.stack"}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")"; then
+      echo "Failed to inspect container ${cid}; refusing ${action_label}." >&2
+      exit 2
+    fi
+    local stack proj svc wdir
+    IFS='|' read -r stack proj svc wdir <<< "$meta"
+    if [[ "$stack" != edra-reference || "$proj" != "$COMPOSE_PROJECT_NAME" || ( "$svc" != sim && "$svc" != core ) || -z "$wdir" ]]; then
+      echo "Another checkout owns the compose project; refusing ${action_label}." >&2
+      exit 2
+    fi
+    local wdir_real
+    wdir_real="$(python3 - "$wdir" <<'PY'
 import os, sys
 print(os.path.realpath(sys.argv[1]))
 PY
 )"
-      if [[ "$wdir_real" != "$checkout_real" ]]; then
-        echo 'Another checkout owns the running compose project; refusing restart.' >&2
-        exit 2
-      fi
+    if [[ "$wdir_real" != "$checkout_real" ]]; then
+      echo "Another checkout owns the compose project; refusing ${action_label}." >&2
+      exit 2
     fi
   done
 }
@@ -205,7 +230,7 @@ PY
     fi
     _check_foreign_edra_instances
     if ((restart)); then
-      _verify_checkout_restart_ownership
+      _verify_project_ownership restart
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
@@ -253,30 +278,113 @@ PY
   dev-build)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    want_core=0; want_sim=0; colcon_args=(); has_pkg_filter=0
+    want_core=0; want_sim=0; colcon_args=()
     for arg in "$@"; do
       case "$arg" in
         --core) want_core=1;;
         --sim) want_sim=1;;
-        --packages-select|--packages-up-to|--packages-skip|--packages-select=*|--packages-up-to=*|--packages-skip=*)
-          has_pkg_filter=1
-          colcon_args+=("$arg");;
         *) colcon_args+=("$arg");;
       esac
     done
-    if ((want_core == 0 && want_sim == 0)); then
-      if ((has_pkg_filter)); then
-        target_hint="$(python3 - "${colcon_args[@]}" <<'PY'
+    inferred_target="$(python3 - "$want_core" "$want_sim" "${colcon_args[@]}" <<'PY'
 import sys
+
+want_core = sys.argv[1] == '1'
+want_sim = sys.argv[2] == '1'
+args = sys.argv[3:]
+core_pkgs = {
+    'flight_interfaces', 'mission_executor', 'downstream_example',
+    'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception',
+}
 sim_pkgs = {'reference_sim', 'reference_bringup'}
-print('sim' if any(arg in sim_pkgs for arg in sys.argv[1:]) else 'core')
+all_pkgs = core_pkgs | sim_pkgs
+filter_flags = (
+    '--packages-select', '--packages-up-to', '--packages-skip',
+    '--packages-above', '--packages-skip-up-to',
+)
+
+referenced = []
+has_filter = False
+i = 0
+while i < len(args):
+    arg = args[i]
+    matched_flag = None
+    inline_value = None
+    for flag in filter_flags:
+        if arg == flag:
+            matched_flag = flag
+            break
+        if arg.startswith(flag + '='):
+            matched_flag = flag
+            inline_value = arg.split('=', 1)[1]
+            break
+    if matched_flag is not None:
+        has_filter = True
+        if inline_value is not None:
+            pkgs = inline_value.split()
+            if not pkgs:
+                print(f'tools/demo dev-build: {matched_flag} requires at least one package name', file=sys.stderr)
+                raise SystemExit(2)
+        else:
+            pkgs = []
+            j = i + 1
+            while j < len(args) and not args[j].startswith('-'):
+                pkgs.append(args[j])
+                j += 1
+            if not pkgs:
+                print(f'tools/demo dev-build: {matched_flag} requires at least one package name', file=sys.stderr)
+                raise SystemExit(2)
+            i = j - 1
+        for pkg in pkgs:
+            if pkg not in all_pkgs:
+                print(f'tools/demo dev-build: unknown package {pkg!r} in {matched_flag}', file=sys.stderr)
+                raise SystemExit(2)
+            referenced.append((matched_flag, pkg))
+    i += 1
+
+ref_core = sorted({pkg for _, pkg in referenced if pkg in core_pkgs})
+ref_sim = sorted({pkg for _, pkg in referenced if pkg in sim_pkgs})
+
+if not has_filter:
+    if want_core and want_sim:
+        print('both:0')
+    elif want_core:
+        print('core:0')
+    elif want_sim:
+        print('sim:0')
+    else:
+        print('both:0')
+elif want_core and want_sim:
+    print('tools/demo dev-build: select either --core or --sim when using package filters', file=sys.stderr)
+    raise SystemExit(2)
+elif want_core:
+    if ref_sim:
+        print(f"tools/demo dev-build: simulator package(s) {', '.join(ref_sim)} cannot be used with --core", file=sys.stderr)
+        raise SystemExit(2)
+    print('core:1')
+elif want_sim:
+    if ref_core:
+        print(f"tools/demo dev-build: core package(s) {', '.join(ref_core)} cannot be used with --sim", file=sys.stderr)
+        raise SystemExit(2)
+    print('sim:1')
+else:
+    if ref_core and ref_sim:
+        print(
+            f"tools/demo dev-build: cross-service package selection ({', '.join(ref_core + ref_sim)}) is not supported; invoke --core and --sim separately",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    print('sim:1' if ref_sim else 'core:1')
 PY
 )"
-        if [[ "$target_hint" == sim ]]; then want_sim=1; else want_core=1; fi
-      else
-        want_core=1; want_sim=1
-      fi
-    fi
+    target_mode="${inferred_target%%:*}"
+    has_pkg_filter="${inferred_target#*:}"
+    case "$target_mode" in
+      core) want_core=1; want_sim=0;;
+      sim) want_core=0; want_sim=1;;
+      both) want_core=1; want_sim=1;;
+      *) echo 'tools/demo dev-build: failed to determine build target' >&2; exit 2;;
+    esac
     core_pkgs=(flight_interfaces mission_executor downstream_example px4_flight_adapter reference_missions camera_tools aruco_perception)
     sim_pkgs=(reference_sim reference_bringup)
     if ((want_core)); then
@@ -284,7 +392,7 @@ PY
       core_colcon=("${colcon_args[@]}")
       if ((!has_pkg_filter)); then core_colcon+=(--packages-select "${core_pkgs[@]}"); fi
       "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh \
-        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --build-base build-core --install-base install-core --log-base log-core --symlink-install --event-handlers console_direct+ "$@"' \
+        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon --log-base log-core build --base-paths src/flight_interfaces src/mission_executor src/downstream_example src/px4_flight_adapter src/reference_missions src/camera_tools src/aruco_perception --build-base build-core --install-base install-core --symlink-install --event-handlers console_direct+ "$@"' \
         bash "${core_colcon[@]}"
     fi
     if ((want_sim)); then
@@ -292,7 +400,7 @@ PY
       sim_colcon=("${colcon_args[@]}")
       if ((!has_pkg_filter)); then sim_colcon+=(--packages-select "${sim_pkgs[@]}"); fi
       "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh \
-        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --build-base build-sim --install-base install-sim --log-base log-sim --symlink-install --event-handlers console_direct+ "$@"' \
+        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup --build-base build-sim --install-base install-sim --symlink-install --event-handlers console_direct+ "$@"' \
         bash "${sim_colcon[@]}"
     fi
     ;;
@@ -355,6 +463,18 @@ PY
       exit 2
     fi
     if ((!has_m)); then
+      has_filter=0; prev_k=0; prev_skip=0
+      for arg in "${pytest_args[@]}"; do
+        if ((prev_k)); then has_filter=1; prev_k=0; continue; fi
+        if ((prev_skip)); then prev_skip=0; continue; fi
+        case "$arg" in
+          -k) prev_k=1; has_filter=1;;
+          -k*|--lf|--last-failed|--ff|--failed-first|--deselect|--deselect=*) has_filter=1;;
+          -o|-c|-p|-W|-r|--tb|--maxfail|--ignore|--ignore-glob|--rootdir|--basetemp|--junitxml|--log-level|--override-ini|--confcutdir|--color|--durations|--durations-min|--verbosity) prev_skip=1;;
+          -*) ;;
+          *) has_filter=1;;
+        esac
+      done
       matched=0
       for suite_pair in "core:$root/tests" "sim:$root/tests" "repo:/workspace/tests"; do
         suite="${suite_pair%%:*}"
@@ -368,7 +488,9 @@ PY
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc != 5)); then
+        elif ((rc == 5 && has_filter)); then
+          continue
+        else
           exit "$rc"
         fi
       done
@@ -377,14 +499,40 @@ PY
       fi
     else
       target="$(python3 - "$mark_expr" <<'PY'
-import re, sys
-expr = sys.argv[1]
-tokens = set(re.findall(r'\b(core|sim|repo)\b', expr))
-if len(tokens) != 1:
+import ast, sys
+
+expr = sys.argv[1].strip()
+if not expr:
+    print('ambiguous')
+    raise SystemExit(0)
+try:
+    tree = ast.parse(expr, mode='eval')
+except SyntaxError:
+    print('ambiguous')
+    raise SystemExit(0)
+
+def _eval(node, env):
+    if isinstance(node, ast.Expression):
+        return _eval(node.body, env)
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            return all(_eval(v, env) for v in node.values)
+        if isinstance(node.op, ast.Or):
+            return any(_eval(v, env) for v in node.values)
+        raise ValueError('unsupported boolean operator')
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return not _eval(node.operand, env)
+    if isinstance(node, ast.Name):
+        return env.get(node.id, False)
+    raise ValueError('unsupported marker syntax')
+
+suites = ('core', 'sim', 'repo')
+try:
+    matched = [s for s in suites if _eval(tree, {k: (k == s) for k in suites})]
+except ValueError:
     print('ambiguous')
 else:
-    suite = next(iter(tokens))
-    print('ambiguous' if re.search(rf'\bnot\s+{suite}\b', expr) else suite)
+    print(matched[0] if len(matched) == 1 else 'ambiguous')
 PY
 )"
       case "$target" in
@@ -431,7 +579,18 @@ PY
       "${compose[@]}" logs "${log_args[@]}"
     fi
     ;;
-  down) "${compose[@]}" down "$@";;
+  restart-core)
+    _verify_project_ownership restart-core
+    if [[ -z "$("${compose[@]}" ps -a -q core)" ]]; then
+      echo 'No core container exists for this checkout; start the scenario with tools/demo up first.' >&2
+      exit 2
+    fi
+    "${compose[@]}" restart --no-deps core
+    ;;
+  down)
+    _verify_project_ownership down
+    "${compose[@]}" down "$@"
+    ;;
   *) cat <<'HELP'
 Usage (from repository root):
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
@@ -440,6 +599,7 @@ Usage (from repository root):
                   [--dev] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
+  tools/demo restart-core                    Restart core without restarting sim
   tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json

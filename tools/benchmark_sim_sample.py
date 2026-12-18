@@ -46,7 +46,18 @@ class GazeboStream:
     def __init__(self, proc):
         self.proc = proc
         self.values = []
+        self.timestamps = []
         self.seen_event = threading.Event()
+        self._lock = threading.Lock()
+
+    def record(self, value, timestamp):
+        with self._lock:
+            self.values.append(value)
+            self.timestamps.append(timestamp)
+
+    def snapshot(self):
+        with self._lock:
+            return list(self.values), list(self.timestamps)
 
 
 @contextmanager
@@ -68,7 +79,7 @@ def gazebo_reader(measuring_event, option, topic, field):
                 if math.isfinite(value):
                     stream.seen_event.set()
                     if measuring_event.is_set():
-                        stream.values.append(value)
+                        stream.record(value, time.monotonic())
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -106,6 +117,55 @@ def _wait_for_streams_ready(factors_stream, rates_stream, timeout_s):
         time.sleep(.05)
 
 
+def _extract_stream_samples(stream):
+    if hasattr(stream, 'snapshot'):
+        return stream.snapshot()
+    return list(getattr(stream, 'values', stream)), list(getattr(stream, 'timestamps', []))
+
+
+def validate_stream_coverage(label, timestamps, seconds, window_started, window_ended):
+    elapsed_s = (
+        max(0.0, window_ended - window_started)
+        if window_started is not None and window_ended is not None
+        else None
+    )
+    if not timestamps:
+        if seconds is not None and seconds >= 2.0:
+            raise RuntimeError(f'missing {label} timestamps for temporal coverage over {seconds}s')
+        return {'count': 0, 'span_s': 0.0, 'max_gap_s': None, 'last_gap_s': None, 'elapsed_s': elapsed_s}
+    ordered = sorted(timestamps)
+    start = min(window_started, ordered[0]) if window_started is not None else ordered[0]
+    end = max(window_ended, ordered[-1]) if window_ended is not None else ordered[-1]
+    points = [start, *ordered, end]
+    gaps = [b - a for a, b in zip(points, points[1:])]
+    max_gap_s = max(gaps) if gaps else 0.0
+    last_gap_s = end - ordered[-1]
+    span_s = ordered[-1] - ordered[0]
+    if seconds is not None and seconds >= 2.0:
+        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
+        target_span = min(elapsed_s if elapsed_s is not None else seconds, seconds)
+        min_span = 0.7 * target_span
+        if max_gap_s > max_allowed_gap:
+            raise RuntimeError(
+                f'{label} stream stalled: max gap {max_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s over {seconds}s'
+            )
+        if last_gap_s > max_allowed_gap:
+            raise RuntimeError(
+                f'{label} stream stalled before window end: trailing gap {last_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s'
+            )
+        if span_s < min_span:
+            raise RuntimeError(
+                f'{label} stream covered only {span_s:.2f}s (need at least {min_span:.2f}s over {seconds}s)'
+            )
+    return {
+        'count': len(ordered),
+        'span_s': round(span_s, 4),
+        'max_gap_s': round(max_gap_s, 4),
+        'last_gap_s': round(last_gap_s, 4),
+        'elapsed_s': round(elapsed_s, 4) if elapsed_s is not None else None,
+    }
+
+
 def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stream, rates_stream):
     _wait_for_streams_ready(factors_stream, rates_stream, min(60.0, args.timeout))
     if args.ready_file:
@@ -114,34 +174,53 @@ def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stre
             {'ready_wall_epoch_s': time.time(), 'world': world, 'gazebo_topic': source_topic},
         )
     deadline = time.monotonic() + args.timeout
+    window_started = None
+    window_ended = None
     try:
         while time.monotonic() < deadline:
             _check_stream_alive(factors_stream, 'Gazebo RTF')
             _check_stream_alive(rates_stream, 'Gazebo camera source rate')
             state = read_window_state(args.window_file)
             if state == 'measuring':
-                measuring_event.set()
+                if not measuring_event.is_set():
+                    window_started = time.monotonic()
+                    measuring_event.set()
             elif state == 'done':
+                window_ended = time.monotonic()
                 break
             time.sleep(.05)
         else:
             raise RuntimeError('timed out waiting for benchmark measurement window completion')
     finally:
+        if window_started is not None and window_ended is None:
+            window_ended = time.monotonic()
         measuring_event.clear()
 
-    factors = getattr(factors_stream, 'values', factors_stream)
-    source_rates = getattr(rates_stream, 'values', rates_stream)
+    factors, factor_ts = _extract_stream_samples(factors_stream)
+    source_rates, rate_ts = _extract_stream_samples(rates_stream)
     seconds = getattr(args, 'seconds', None)
     min_samples = max(1, math.ceil(0.5 * math.floor(seconds))) if seconds is not None and seconds >= 2 else 1
     if len(factors) < min_samples:
         raise RuntimeError(f'missing Gazebo RTF samples (got {len(factors)}, need {min_samples})')
     if len(source_rates) < min_samples:
         raise RuntimeError(f'missing Gazebo camera source rate samples (got {len(source_rates)}, need {min_samples})')
+    rtf_coverage = validate_stream_coverage('Gazebo RTF', factor_ts, seconds, window_started, window_ended)
+    rate_coverage = validate_stream_coverage('Gazebo camera source rate', rate_ts, seconds, window_started, window_ended)
+    elapsed_s = (
+        round(max(0.0, window_ended - window_started), 4)
+        if window_started is not None and window_ended is not None
+        else None
+    )
     return {
         'world': world,
         'gazebo_topic': source_topic,
         'rtf': distribution(factors),
         'gazebo_wall_hz': distribution(source_rates),
+        'coverage': {
+            'elapsed_s': elapsed_s,
+            'rtf': rtf_coverage,
+            'gazebo_wall_hz': rate_coverage,
+        },
     }
 
 

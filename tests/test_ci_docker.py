@@ -415,7 +415,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert '! command -v' not in arm_runs
     assert '/opt/reference/tools/inside.sh bash -c' in arm_runs
     assert '/opt/microxrce-install' in arm_runs
-    assert 'dpkg-query -s' in arm_runs
+    assert 'dpkg-query -s' not in arm_runs
+    assert 'db:Status-Status' in arm_runs
+    assert 'no packages found matching' in arm_runs
+    assert 'failed to query package status' in arm_runs
     assert '/opt/reference/build/mission_executor/test_mission_executor' in arm_runs
     assert 'pytest -q -m core /opt/reference/tests' in arm_runs
     assert 'arm64-image-id.txt' in arm_runs
@@ -470,7 +473,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert '! command -v' not in core_runs
     assert '/opt/reference/tools/inside.sh bash -c' in core_runs
     assert '/opt/microxrce-install' in core_runs
-    assert 'dpkg-query -s' in core_runs
+    assert 'dpkg-query -s' not in core_runs
+    assert 'db:Status-Status' in core_runs
+    assert 'no packages found matching' in core_runs
+    assert 'failed to query package status' in core_runs
     assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
     assert 'pytest -q -m core /opt/reference/tests' in core_runs
     assert 'pytest -q -m sim /opt/reference/tests' in core_runs
@@ -513,6 +519,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     for r in (amd64_runs, arm64_runs):
         assert "tr '[:upper:]' '[:lower:]'" in r
         assert 'TESTED_CORE_ID=' in r
+        assert 'dpkg-query -s' not in r
+        assert 'db:Status-Status' in r
+        assert 'no packages found matching' in r
+        assert 'failed to query package status' in r
         assert "'imagetools', 'inspect', '--raw'" in r
         assert "cfg != expected_cfg" in r or "cfg != sys.argv[2]" in r
     assert 'TESTED_SIM_ID=' in amd64_runs
@@ -526,18 +536,69 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert '/sim:${{ github.ref_name }}' in pub_runs
 
 
-def test_every_test_module_maps_to_a_valid_suite():
-    conftest_path = ROOT / 'tests' / 'conftest.py'
+def test_every_test_module_maps_to_a_valid_suite(tmp_path):
+    import ast
     import importlib.util
+    import subprocess
+    import sys
+
+    conftest_path = ROOT / 'tests' / 'conftest.py'
     spec = importlib.util.spec_from_file_location('conftest_mod', conftest_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    modules = sorted((ROOT / 'tests').glob('test_*.py'))
-    assert len(modules) >= 19
-    for path in modules:
-        suites = mod._file_suite_markers(path)
-        assert suites & {'core', 'sim', 'repo'}, f'{path.name} does not map to any suite'
+    # Independent AST enumeration of all test_* functions/methods across tests/test_*.py.
+    ast_tests: set[str] = set()
+    for path in sorted((ROOT / 'tests').glob('test_*.py')):
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
+                ast_tests.add(f'{rel}::{node.name}')
+            elif isinstance(node, ast.ClassDef) and node.name.startswith('Test'):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith('test_'):
+                        ast_tests.add(f'{rel}::{node.name}::{item.name}')
+    assert ast_tests
+
+    # Verify pytest -m core / sim / repo collections are pairwise disjoint and cover every test.
+    suite_nodeids: dict[str, set[str]] = {}
+    for suite in ('core', 'sim', 'repo'):
+        out = subprocess.check_output(
+            [
+                sys.executable, '-m', 'pytest', '--collect-only', '-q',
+                '-o', 'cache_dir=/tmp/pytest-cache', '-m', suite, str(ROOT / 'tests'),
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        suite_nodeids[suite] = {
+            line.strip()
+            for line in out.splitlines()
+            if line.strip().startswith('tests/') and '::' in line
+        }
+        assert suite_nodeids[suite], f'suite {suite} collected zero tests'
+
+    assert suite_nodeids['core'].isdisjoint(suite_nodeids['sim'])
+    assert suite_nodeids['core'].isdisjoint(suite_nodeids['repo'])
+    assert suite_nodeids['sim'].isdisjoint(suite_nodeids['repo'])
+    union_base = {nid.split('[', 1)[0] for ids in suite_nodeids.values() for nid in ids}
+    assert union_base == ast_tests
+
+    # Verify annotated pytestmark, list pytestmark, and parenthesized marker expressions.
+    ann = tmp_path / 'test_ann.py'
+    ann.write_text('pytestmark: object = pytest.mark.sim\n', encoding='utf-8')
+    assert mod._file_suite_markers(ann) == {'sim'}
+
+    lst = tmp_path / 'test_lst.py'
+    lst.write_text('pytestmark = [pytest.mark.repo]\n', encoding='utf-8')
+    assert mod._file_suite_markers(lst) == {'repo'}
+
+    assert mod._satisfiable_suites('not (sim)') == {'core', 'repo'}
+    assert mod._satisfiable_suites('not(core)') == {'sim', 'repo'}
+    assert mod._satisfiable_suites('core and not sim') == {'core'}
+    assert mod._satisfiable_suites('core') == {'core'}
+    assert mod._satisfiable_suites('slow') == set()
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():

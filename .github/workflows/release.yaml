@@ -66,8 +66,18 @@ jobs:
               fi
             done
             for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              if dpkg-query -s "$forbidden_pkg" 2>/dev/null | grep -q "^Status: install ok installed$"; then
-                echo "forbidden simulator package installed in core: $forbidden_pkg" >&2
+              pkg_out=""
+              pkg_rc=0
+              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
+              if ((pkg_rc == 0)); then
+                if [[ "$pkg_out" != "not-installed" ]]; then
+                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
+                  exit 1
+                fi
+              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
+                continue
+              else
+                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
                 exit 1
               fi
             done
@@ -173,8 +183,18 @@ jobs:
               fi
             done
             for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              if dpkg-query -s "$forbidden_pkg" 2>/dev/null | grep -q "^Status: install ok installed$"; then
-                echo "forbidden simulator package installed in core: $forbidden_pkg" >&2
+              pkg_out=""
+              pkg_rc=0
+              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
+              if ((pkg_rc == 0)); then
+                if [[ "$pkg_out" != "not-installed" ]]; then
+                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
+                  exit 1
+                fi
+              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
+                continue
+              else
+                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
                 exit 1
               fi
             done
