@@ -123,17 +123,40 @@ def _extract_stream_samples(stream):
     return list(getattr(stream, 'values', stream)), list(getattr(stream, 'timestamps', []))
 
 
+def _is_finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def validate_stream_coverage(label, timestamps, seconds, window_started, window_ended):
     elapsed_s = (
-        max(0.0, window_ended - window_started)
+        window_ended - window_started
         if window_started is not None and window_ended is not None
         else None
     )
+    if seconds is not None and seconds >= 2.0:
+        if not (_is_finite_number(window_started) and _is_finite_number(window_ended) and _is_finite_number(elapsed_s)):
+            raise RuntimeError(f'missing or nonfinite {label} measurement window bounds over {seconds}s')
+        tol = min(1.0, 0.1 * seconds)
+        min_elapsed = max(0.0, seconds - tol)
+        max_elapsed = seconds + max(5.0, 0.25 * seconds)
+        if elapsed_s <= 0 or elapsed_s < min_elapsed or elapsed_s > max_elapsed:
+            raise RuntimeError(
+                f'{label} measurement window elapsed {elapsed_s:.2f}s outside '
+                f'[{min_elapsed:.2f}s, {max_elapsed:.2f}s] for requested {seconds}s'
+            )
     if not timestamps:
         if seconds is not None and seconds >= 2.0:
             raise RuntimeError(f'missing {label} timestamps for temporal coverage over {seconds}s')
         return {'count': 0, 'span_s': 0.0, 'max_gap_s': None, 'last_gap_s': None, 'elapsed_s': elapsed_s}
+    if any(not _is_finite_number(t) for t in timestamps):
+        raise RuntimeError(f'nonfinite or nonnumeric {label} timestamp(s)')
     ordered = sorted(timestamps)
+    if seconds is not None and seconds >= 2.0:
+        if ordered[0] < window_started - 1.0 or ordered[-1] > window_ended + 1.0:
+            raise RuntimeError(
+                f'{label} timestamps [{ordered[0]:.2f}, {ordered[-1]:.2f}] outside '
+                f'measurement window [{window_started:.2f}, {window_ended:.2f}]'
+            )
     start = min(window_started, ordered[0]) if window_started is not None else ordered[0]
     end = max(window_ended, ordered[-1]) if window_ended is not None else ordered[-1]
     points = [start, *ordered, end]
@@ -143,8 +166,14 @@ def validate_stream_coverage(label, timestamps, seconds, window_started, window_
     span_s = ordered[-1] - ordered[0]
     if seconds is not None and seconds >= 2.0:
         max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
-        target_span = min(elapsed_s if elapsed_s is not None else seconds, seconds)
-        min_span = 0.7 * target_span
+        min_span = 0.7 * seconds
+        if max_gap_s < 0 or last_gap_s < 0 or span_s < 0:
+            raise RuntimeError(f'invalid negative {label} temporal coverage metric')
+        if last_gap_s > max_gap_s + 1e-6 or span_s > elapsed_s + 1.0:
+            raise RuntimeError(
+                f'inconsistent {label} temporal coverage: span={span_s:.2f}s '
+                f'max_gap={max_gap_s:.2f}s last_gap={last_gap_s:.2f}s elapsed={elapsed_s:.2f}s'
+            )
         if max_gap_s > max_allowed_gap:
             raise RuntimeError(
                 f'{label} stream stalled: max gap {max_gap_s:.2f}s exceeds {max_allowed_gap:.2f}s over {seconds}s'

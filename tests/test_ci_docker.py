@@ -507,6 +507,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     matrix_runs = '\n'.join(step.get('run', '') for step in matrix['jobs']['matrix']['steps'])
     assert 'tools/demo up "$scenario"' in matrix_runs
     assert 'tools/demo failsafe' in matrix_runs
+    assert '--remove-orphans' not in matrix_runs
 
     release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
     assert set(release['jobs'].keys()) == {'test-amd64', 'test-arm64', 'publish'}

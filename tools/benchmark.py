@@ -481,11 +481,21 @@ def merge_sim_report(report, sim_report, seconds=None):
         coverage = sim_report.get('coverage')
         if not isinstance(coverage, dict):
             raise RuntimeError(f'missing Gazebo temporal coverage in sim-sample.json for {seconds}s window')
-        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
         elapsed_s = coverage.get('elapsed_s')
-        target_span = min(elapsed_s if _is_finite_number(elapsed_s) else seconds, seconds)
-        min_span = 0.7 * target_span
-        for key, label in (('rtf', 'Gazebo RTF'), ('gazebo_wall_hz', 'Gazebo camera source rate')):
+        tol = min(1.0, 0.1 * seconds)
+        min_elapsed = max(0.0, seconds - tol)
+        max_elapsed = seconds + max(5.0, 0.25 * seconds)
+        if not _is_finite_number(elapsed_s) or elapsed_s <= 0 or elapsed_s < min_elapsed or elapsed_s > max_elapsed:
+            raise RuntimeError(
+                f'invalid Gazebo measurement window elapsed_s={elapsed_s!r} '
+                f'(expected [{min_elapsed:.2f}s, {max_elapsed:.2f}s] for {seconds}s)'
+            )
+        max_allowed_gap = max(3.0, min(5.0, 0.25 * seconds))
+        min_span = 0.7 * seconds
+        for key, label, expected_count in (
+            ('rtf', 'Gazebo RTF', rtf.get('count')),
+            ('gazebo_wall_hz', 'Gazebo camera source rate', hz.get('count')),
+        ):
             entry = coverage.get(key)
             if not isinstance(entry, dict):
                 raise RuntimeError(f'missing {label} temporal coverage in sim-sample.json')
@@ -494,6 +504,24 @@ def merge_sim_report(report, sim_report, seconds=None):
             last_gap_s = entry.get('last_gap_s')
             if not (_is_finite_number(span_s) and _is_finite_number(max_gap_s) and _is_finite_number(last_gap_s)):
                 raise RuntimeError(f'invalid {label} temporal coverage in sim-sample.json: {entry}')
+            if span_s < 0 or max_gap_s < 0 or last_gap_s < 0:
+                raise RuntimeError(f'invalid negative {label} temporal coverage in sim-sample.json: {entry}')
+            if last_gap_s > max_gap_s + 1e-6 or span_s > elapsed_s + 1.0 or max_gap_s > elapsed_s + 1.0:
+                raise RuntimeError(
+                    f'inconsistent {label} temporal coverage in sim-sample.json: {entry} (elapsed_s={elapsed_s})'
+                )
+            if 'elapsed_s' in entry:
+                entry_elapsed = entry.get('elapsed_s')
+                if not _is_finite_number(entry_elapsed) or abs(entry_elapsed - elapsed_s) > 1e-3:
+                    raise RuntimeError(
+                        f'inconsistent {label} coverage elapsed_s={entry_elapsed!r} != {elapsed_s!r} in sim-sample.json'
+                    )
+            if 'count' in entry:
+                entry_count = entry.get('count')
+                if not isinstance(entry_count, int) or isinstance(entry_count, bool) or entry_count != expected_count:
+                    raise RuntimeError(
+                        f'inconsistent {label} coverage count={entry_count!r} != {expected_count!r} in sim-sample.json'
+                    )
             if max_gap_s > max_allowed_gap or last_gap_s > max_allowed_gap:
                 raise RuntimeError(
                     f'{label} stream stalled in sim-sample.json: max_gap={max_gap_s:.2f}s '

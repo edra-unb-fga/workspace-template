@@ -40,10 +40,18 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(_checkout_project_name)}"
 _check_foreign_edra_instances() {
   local checkout_real
   checkout_real="$(_checkout_realpath)"
+  local stack_cids legacy_cids
+  if ! stack_cids="$(docker ps -q --filter "label=reference.stack=edra-reference")"; then
+    echo 'Failed to list running reference simulator containers.' >&2
+    exit 2
+  fi
+  if ! legacy_cids="$(docker ps -q --filter "label=com.docker.compose.service=reference" --filter "label=reference.trial_id")"; then
+    echo 'Failed to list running legacy reference simulator containers.' >&2
+    exit 2
+  fi
   local cids=()
   local cid
-  for cid in $(docker ps -q --filter "label=reference.stack=edra-reference") \
-             $(docker ps -q --filter "label=com.docker.compose.service=reference" --filter "label=reference.trial_id"); do
+  for cid in $stack_cids $legacy_cids; do
     [[ -n "$cid" ]] && cids+=("$cid")
   done
   if ((${#cids[@]} == 0)); then
@@ -95,13 +103,25 @@ _verify_project_ownership() {
   local action_label="${1:-operation}"
   local checkout_real
   checkout_real="$(_checkout_realpath)"
-  local container_ids
-  if ! container_ids="$("${compose[@]}" ps -a -q sim core)"; then
+  local compose_ids project_ids
+  if ! compose_ids="$("${compose[@]}" ps -a -q sim core)"; then
     echo "Failed to list compose project containers; refusing ${action_label}." >&2
     exit 2
   fi
+  if ! project_ids="$(docker ps -a -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}")"; then
+    echo "Failed to list containers for project ${COMPOSE_PROJECT_NAME}; refusing ${action_label}." >&2
+    exit 2
+  fi
+  local all_ids=()
   local cid
-  for cid in $container_ids; do
+  for cid in $compose_ids $project_ids; do
+    [[ -n "$cid" ]] && all_ids+=("$cid")
+  done
+  if ((${#all_ids[@]} == 0)); then
+    return 0
+  fi
+  mapfile -t uniq_ids < <(printf '%s\n' "${all_ids[@]}" | sort -u)
+  for cid in "${uniq_ids[@]}"; do
     local meta
     if ! meta="$(docker inspect --format '{{index .Config.Labels "reference.stack"}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid")"; then
       echo "Failed to inspect container ${cid}; refusing ${action_label}." >&2
@@ -238,12 +258,25 @@ PY
         restart_root=/workspace
       fi
       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
-      if [[ -n "$("${compose[@]}" ps -q core)" ]]; then
+      local_running_core=''
+      if ! local_running_core="$("${compose[@]}" ps -q core)"; then
+        echo 'Failed to list running core container; refusing restart.' >&2
+        exit 2
+      fi
+      if [[ -n "$local_running_core" ]]; then
         timeout 10 "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$restart_root/tools/run_mission.py" --cancel || true
       fi
       "${compose[@]}" down --timeout 10
-    elif [[ -n "$("${compose[@]}" ps -q sim core)" ]]; then
-      echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
+    else
+      _verify_project_ownership startup
+      local_running_ids=''
+      if ! local_running_ids="$("${compose[@]}" ps -q sim core)"; then
+        echo 'Failed to list running compose project containers; refusing startup.' >&2
+        exit 2
+      fi
+      if [[ -n "$local_running_ids" ]]; then
+        echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
+      fi
     fi
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     trap - EXIT
@@ -462,33 +495,245 @@ PY
       echo 'Cannot combine --all with -m; omit --all to filter one suite or drop -m to filter across all suites.' >&2
       exit 2
     fi
+    _pytest_prepare() {
+      local suite="$1" suite_root="$2" explicit_m="$3"
+      shift 3
+      python3 - "$suite" "$suite_root" "$explicit_m" "$@" <<'PY'
+import ast, os, sys
+from pathlib import Path
+
+suite, suite_root, explicit_m = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
+args = sys.argv[4:]
+suite_markers = {'core', 'sim', 'repo'}
+
+def _marker_names(expr):
+    names = set()
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        for elt in expr.elts:
+            names.update(_marker_names(elt))
+        return names
+    node = expr.func if isinstance(expr, ast.Call) else expr
+    if isinstance(node, ast.Attribute):
+        names.add(node.attr)
+    elif isinstance(node, ast.Name):
+        names.add(node.id)
+    return names
+
+def _file_suites(path):
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    module_marks = set()
+    item_marks = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == 'pytestmark' for t in stmt.targets):
+                module_marks.update(_marker_names(stmt.value))
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id == 'pytestmark' and stmt.value is not None:
+                module_marks.update(_marker_names(stmt.value))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                item_marks.update(_marker_names(dec))
+    module_suites = module_marks & suite_markers
+    if module_suites:
+        return module_suites
+    suites = item_marks & suite_markers
+    suites.add('core')
+    return suites
+
+short_value_opts = {'-o', '-c', '-p', '-W', '-r', '-n', '-k'}
+long_value_opts = {
+    '--capture', '--import-mode', '--junit-xml', '--junitxml',
+    '--junit-prefix', '--junitprefix', '--tb', '--show-capture',
+    '--maxfail', '--durations', '--durations-min', '--verbosity',
+    '--color', '--code-highlight', '--pastebin', '--override-ini',
+    '--rootdir', '--basetemp', '--confcutdir', '--log-level',
+    '--log-format', '--log-date-format', '--log-cli-level',
+    '--log-cli-format', '--log-cli-date-format', '--log-file',
+    '--log-file-mode', '--log-file-level', '--log-file-format',
+    '--log-file-date-format', '--log-auto-indent', '--assert',
+    '--lfnf', '--last-failed-no-failures', '--pdbcls', '--doctest-glob',
+    '--doctest-report', '--doctest-encoding', '--pythonwarnings',
+    '--numprocesses', '--dist', '--timeout', '--timeout-method',
+    '--cov', '--cov-report', '--cov-config', '--cov-fail-under',
+    '--html', '--reruns', '--reruns-delay',
+    '--deselect', '--ignore', '--ignore-glob',
+}
+filter_exact_opts = {'--lf', '--last-failed', '--ff', '--failed-first', '--nf', '--new-first'}
+filter_value_opts = {'-k', '--deselect', '--ignore', '--ignore-glob'}
+bare_tests_dirs = {'tests', 'tests/', '/workspace/tests', '/workspace/tests/', '/opt/reference/tests', '/opt/reference/tests/'}
+
+cwd_real = os.path.realpath('.')
+has_filter = False
+has_positional = False
+positional_entries = []
+non_positional_args = []
+after_double_dash = False
+
+def _is_selector(tok):
+    if '::' in tok or tok.endswith('.py'):
+        return True
+    if tok in ('tests', 'tests/') or tok.startswith(('tests/', './tests', '/workspace/', '/opt/reference/', '/', './', '../')):
+        return True
+    return Path(tok).exists()
+
+def _rewrite_selector(tok):
+    if '::' in tok:
+        path_part, rest = tok.split('::', 1)
+        suffix = '::' + rest
+    else:
+        path_part, suffix = tok, ''
+    norm = path_part
+    while norm.startswith('./'):
+        norm = norm[2:]
+    host_file = None
+    if norm == 'tests' or norm.startswith('tests/'):
+        rewritten = f'{suite_root}/{norm}'
+        candidate = Path(cwd_real) / norm
+        if candidate.is_file():
+            host_file = candidate
+    elif norm.startswith(('/opt/reference/', '/workspace/')):
+        rewritten = norm
+        rel = norm.split('/', 3)[3] if norm.startswith('/opt/reference/') and len(norm.split('/', 3)) == 4 else (
+            norm.split('/', 2)[2] if norm.startswith('/workspace/') and len(norm.split('/', 2)) == 3 else ''
+        )
+        if rel:
+            candidate = Path(cwd_real) / rel
+            if candidate.is_file():
+                host_file = candidate
+    elif os.path.isabs(path_part):
+        real_p = os.path.realpath(path_part)
+        if real_p == cwd_real or real_p.startswith(cwd_real + os.sep):
+            rel = os.path.relpath(real_p, cwd_real)
+            rewritten = f'{suite_root}/{rel}'
+            if Path(real_p).is_file():
+                host_file = Path(real_p)
+        else:
+            rewritten = path_part
+    elif Path(path_part).exists():
+        rewritten = f'{suite_root}/{norm}'
+        candidate = Path(cwd_real) / norm
+        if candidate.is_file():
+            host_file = candidate
+    else:
+        rewritten = path_part
+    return rewritten + suffix, host_file, (suffix != '' or norm.rstrip('/') not in bare_tests_dirs)
+
+i = 0
+while i < len(args):
+    tok = args[i]
+    if after_double_dash:
+        has_positional = True
+        rw, host_file, is_narrowing = _rewrite_selector(tok)
+        if is_narrowing:
+            has_filter = True
+        positional_entries.append((rw, host_file))
+        i += 1
+        continue
+    if tok == '--':
+        after_double_dash = True
+        i += 1
+        continue
+    if tok in filter_exact_opts:
+        has_filter = True
+        non_positional_args.append(tok)
+        i += 1
+        continue
+    if tok.startswith('-k') and len(tok) > 2:
+        has_filter = True
+        non_positional_args.append(tok)
+        i += 1
+        continue
+    if tok in short_value_opts:
+        if tok in filter_value_opts:
+            has_filter = True
+        non_positional_args.append(tok)
+        if i + 1 < len(args):
+            non_positional_args.append(args[i + 1])
+            i += 2
+        else:
+            i += 1
+        continue
+    if any(tok.startswith(opt) and len(tok) > 2 for opt in short_value_opts):
+        non_positional_args.append(tok)
+        i += 1
+        continue
+    if tok in long_value_opts:
+        if tok in filter_value_opts:
+            has_filter = True
+        non_positional_args.append(tok)
+        if i + 1 < len(args):
+            non_positional_args.append(args[i + 1])
+            i += 2
+        else:
+            i += 1
+        continue
+    matched_eq = next((opt for opt in long_value_opts if tok.startswith(opt + '=')), None)
+    if matched_eq is not None:
+        if matched_eq in filter_value_opts:
+            has_filter = True
+        non_positional_args.append(tok)
+        i += 1
+        continue
+    if tok.startswith('-'):
+        non_positional_args.append(tok)
+        i += 1
+        continue
+    if _is_selector(tok):
+        has_positional = True
+        rw, host_file, is_narrowing = _rewrite_selector(tok)
+        if is_narrowing:
+            has_filter = True
+        positional_entries.append((rw, host_file))
+        i += 1
+        continue
+    non_positional_args.append(tok)
+    i += 1
+
+if not has_positional:
+    final_args = [f'{suite_root}/tests', *non_positional_args]
+    emit = 'run'
+else:
+    if not explicit_m and all(hf is not None and hf.suffix == '.py' for _, hf in positional_entries):
+        selected = [rw for rw, hf in positional_entries if suite in _file_suites(hf)]
+        if not selected:
+            emit = 'skip'
+            final_args = []
+        else:
+            emit = 'run'
+            final_args = [*selected, *non_positional_args]
+    else:
+        emit = 'run'
+        final_args = [rw for rw, _ in positional_entries] + non_positional_args
+
+out = [emit, '1' if has_filter else '0', *final_args]
+sys.stdout.buffer.write(b'\0'.join(item.encode('utf-8') for item in out) + b'\0')
+PY
+    }
     if ((!has_m)); then
-      has_filter=0; prev_k=0; prev_skip=0
-      for arg in "${pytest_args[@]}"; do
-        if ((prev_k)); then has_filter=1; prev_k=0; continue; fi
-        if ((prev_skip)); then prev_skip=0; continue; fi
-        case "$arg" in
-          -k) prev_k=1; has_filter=1;;
-          -k*|--lf|--last-failed|--ff|--failed-first|--deselect|--deselect=*) has_filter=1;;
-          -o|-c|-p|-W|-r|--tb|--maxfail|--ignore|--ignore-glob|--rootdir|--basetemp|--junitxml|--log-level|--override-ini|--confcutdir|--color|--durations|--durations-min|--verbosity) prev_skip=1;;
-          -*) ;;
-          *) has_filter=1;;
-        esac
-      done
       matched=0
-      for suite_pair in "core:$root/tests" "sim:$root/tests" "repo:/workspace/tests"; do
+      any_filter=0
+      for suite_pair in "core:$root" "sim:$root" "repo:/workspace"; do
         suite="${suite_pair%%:*}"
-        test_path="${suite_pair#*:}"
+        suite_root="${suite_pair#*:}"
+        mapfile -d '' -t _prep < <(_pytest_prepare "$suite" "$suite_root" 0 ${pytest_args[@]+"${pytest_args[@]}"})
+        emit_mode="${_prep[0]}"
+        suite_has_filter="${_prep[1]}"
+        suite_pytest_args=("${_prep[@]:2}")
+        if [[ "$suite_has_filter" == 1 ]]; then any_filter=1; fi
+        if [[ "$emit_mode" == skip ]]; then
+          continue
+        fi
         rc=0
         if [[ "$suite" == repo ]]; then
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
-            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "$test_path" "${pytest_args[@]}" || rc=$?
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "${suite_pytest_args[@]}" || rc=$?
         else
-          _run_in_service "$suite" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m "$suite" "$test_path" "${pytest_args[@]}" || rc=$?
+          _run_in_service "$suite" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m "$suite" "${suite_pytest_args[@]}" || rc=$?
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc == 5 && has_filter)); then
+        elif ((rc == 5 && any_filter)); then
           continue
         else
           exit "$rc"
@@ -537,12 +782,15 @@ PY
 )"
       case "$target" in
         sim)
-          _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "$root/tests" "${pytest_args[@]}";;
+          mapfile -d '' -t _prep < <(_pytest_prepare sim "$root" 1 ${pytest_args[@]+"${pytest_args[@]}"})
+          _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         repo)
+          mapfile -d '' -t _prep < <(_pytest_prepare repo /workspace 1 ${pytest_args[@]+"${pytest_args[@]}"})
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
-            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache /workspace/tests "${pytest_args[@]}";;
+            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         core)
-          _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "$root/tests" "${pytest_args[@]}";;
+          mapfile -d '' -t _prep < <(_pytest_prepare core "$root" 1 ${pytest_args[@]+"${pytest_args[@]}"})
+          _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         *)
           echo "Unsupported marker expression '$mark_expr'; scope -m to core, sim, or repo (or omit -m)." >&2
           exit 2;;
@@ -581,13 +829,24 @@ PY
     ;;
   restart-core)
     _verify_project_ownership restart-core
-    if [[ -z "$("${compose[@]}" ps -a -q core)" ]]; then
+    core_ids=''
+    if ! core_ids="$("${compose[@]}" ps -a -q core)"; then
+      echo 'Failed to list core container; refusing restart-core.' >&2
+      exit 2
+    fi
+    if [[ -z "$core_ids" ]]; then
       echo 'No core container exists for this checkout; start the scenario with tools/demo up first.' >&2
       exit 2
     fi
     "${compose[@]}" restart --no-deps core
     ;;
   down)
+    for arg in "$@"; do
+      if [[ "$arg" == --remove-orphans ]]; then
+        echo 'tools/demo down: --remove-orphans is not supported; manage external containers outside this checkout.' >&2
+        exit 2
+      fi
+    done
     _verify_project_ownership down
     "${compose[@]}" down "$@"
     ;;

@@ -9,7 +9,9 @@ FALLBACK_ROOT = Path(__file__).resolve().parents[1]
 
 def _gtest_binary() -> Path:
     candidates = [
+        ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
         ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
+        FALLBACK_ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
         FALLBACK_ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
     ]
     for candidate in candidates:

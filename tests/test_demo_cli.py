@@ -234,6 +234,109 @@ esac
     assert ' down' not in down_calls
 
 
+@pytest.mark.parametrize('fail_mode', ['stack', 'legacy', 'both'])
+def test_foreign_edra_enumeration_fails_closed(tmp_path, monkeypatch, fail_mode):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" ps "*reference.stack=edra-reference*)
+    if [[ "$FAIL_MODE" == stack || "$FAIL_MODE" == both ]]; then exit 1; fi
+    exit 0
+    ;;
+  *" ps "*com.docker.compose.service=reference*)
+    if [[ "$FAIL_MODE" == legacy || "$FAIL_MODE" == both ]]; then exit 1; fi
+    exit 0
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    env = os.environ | {'PREFLIGHT': VALID, 'FAIL_MODE': fail_mode}
+    res = subprocess.run([tools / 'demo', 'up', '--restart', '--software'], capture_output=True, text=True, env=env)
+    assert res.returncode == 2
+    calls = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls
+    assert ' down' not in calls
+    assert ' up ' not in calls
+
+
+def test_ordinary_startup_and_orphan_cleanup_verify_ownership(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "${STUB_PS_ALL:-}";;
+  *" compose "*" ps -q sim core"*)
+    if [[ "${STUB_PS_RUNNING_RC:-0}" != "0" ]]; then exit "$STUB_PS_RUNNING_RC"; fi
+    echo "${STUB_PS_RUNNING:-}"
+    ;;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "${STUB_PROJECT_PS:-}";;
+  *" inspect "*)
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    base_env = os.environ | {'PREFLIGHT': VALID, 'COMPOSE_PROJECT_NAME': 'proj'}
+
+    # 1. Ordinary startup (no --restart) is blocked by a stopped foreign core container.
+    res_stopped = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True, text=True,
+        env=base_env | {
+            'STUB_PS_ALL': 'stopped-foreign-cid',
+            'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|/other/checkout',
+        },
+    )
+    assert res_stopped.returncode == 2
+    assert ' up ' not in (tmp_path / 'calls').read_text()
+
+    # 2. Ordinary startup fails closed if compose ps -q sim core exits non-zero.
+    (tmp_path / 'calls').unlink()
+    res_ps_fail = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True, text=True,
+        env=base_env | {'STUB_PS_RUNNING_RC': '1'},
+    )
+    assert res_ps_fail.returncode == 2
+    assert ' up ' not in (tmp_path / 'calls').read_text()
+
+    # 3. Unrelated orphan sharing COMPOSE_PROJECT_NAME blocks down, down --remove-orphans, and up.
+    orphan_env = base_env | {
+        'STUB_PROJECT_PS': 'orphan-cid',
+        'STUB_DOCKER_INSPECT': 'other-stack|proj|db|/other/app',
+    }
+    for cmd in (['down'], ['down', '--remove-orphans'], ['up', '--software']):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res_orphan = subprocess.run([tools / 'demo', *cmd], capture_output=True, text=True, env=orphan_env)
+        assert res_orphan.returncode == 2, f'expected exit 2 for {cmd}, got {res_orphan.returncode}: {res_orphan.stderr}'
+        recorded = (tmp_path / 'calls').read_text() if (tmp_path / 'calls').exists() else ''
+        assert ' down' not in recorded
+        assert ' up ' not in recorded
+
+    # 4. --remove-orphans is rejected even when no containers exist.
+    (tmp_path / 'calls').unlink(missing_ok=True)
+    res_ro = subprocess.run([tools / 'demo', 'down', '--remove-orphans'], capture_output=True, text=True, env=base_env)
+    assert res_ro.returncode == 2
+    assert not (tmp_path / 'calls').exists()
+
+
 def test_restart_core_restores_launch_metadata_and_verifies_ownership(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -417,6 +520,44 @@ exit 0
             capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
         )
         assert res_filt.returncode == 0, f'filtered {filter_args} failed: {res_filt.stderr}'
+
+    # 2d. Non-filter value-taking pytest options must NOT mask a missing suite (exit 5).
+    for non_filter in (['--capture', 'sys'], ['--import-mode', 'importlib'], ['--junit-xml', 'result.xml']):
+        (tmp_path / 'calls').unlink()
+        res_nf = subprocess.run(
+            [tools / 'demo', 'test', *non_filter],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_nf.returncode == 5, f'non-filter {non_filter} masked missing suite (rc={res_nf.returncode})'
+        nf_calls = (tmp_path / 'calls').read_text()
+        assert '/opt/reference/tests' in nf_calls
+
+    # 2e. Positional node ID rewrites to container root and omits bare tests directory;
+    #     verify actual pytest collection returns exactly 1 test (not 35).
+    selector = 'tests/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
+    rewritten_repo = f'/workspace/{selector}'
+    for cmd_args in (['test', selector], ['test', '-m', 'repo', selector]):
+        (tmp_path / 'calls').unlink()
+        res_sel = subprocess.run(
+            [tools / 'demo', *cmd_args],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_sel.returncode == 0, res_sel.stderr
+        repo_lines = [line for line in (tmp_path / 'calls').read_text().splitlines() if '/workspace:ro' in line]
+        assert len(repo_lines) == 1
+        tokens = repo_lines[0].split()
+        assert rewritten_repo in tokens
+        assert '/workspace/tests' not in tokens
+
+    # Real pytest collection check on the exact node ID args emitted by tools/demo.
+    import sys
+    real_args = [tok.replace('/workspace/', f'{ROOT}/') for tok in tokens[tokens.index(rewritten_repo):]]
+    collect_out = subprocess.check_output(
+        [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-o', 'cache_dir=/tmp/pytest-cache', *real_args],
+        cwd=ROOT, text=True,
+    )
+    collected = [line.strip() for line in collect_out.splitlines() if line.strip().startswith('tests/') and '::' in line]
+    assert collected == [selector]
 
     # 3. Conflicting or ambiguous marker expressions are rejected.
     res_conflict = subprocess.run([tools / 'demo', 'test', '--all', '-m', 'sim'], capture_output=True, text=True)
