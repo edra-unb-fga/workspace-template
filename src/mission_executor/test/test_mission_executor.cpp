@@ -145,7 +145,8 @@ struct ExecutorHarness {
       const std::vector<rclcpp::Parameter>& executor_params,
       const std::string& tree_xml,
       FinishHandler handler,
-      std::shared_ptr<CapturedBoard> capture = nullptr) {
+      std::shared_ptr<CapturedBoard> capture = nullptr,
+      bool publish_initial_ready = true) {
     rclcpp::NodeOptions exec_opts;
     exec_opts.parameter_overrides(executor_params);
     executor_node = std::make_shared<rclcpp::Node>("mission_executor", exec_opts);
@@ -184,7 +185,7 @@ struct ExecutorHarness {
     ros_exec->add_node(harness_node);
     spin_thread = std::thread([this] { ros_exec->spin(); });
 
-    waitForReady();
+    waitForReady(publish_initial_ready);
   }
 
   ~ExecutorHarness() {
@@ -210,7 +211,7 @@ struct ExecutorHarness {
     state_pub->publish(msg);
   }
 
-  void waitForReady() {
+  void waitForReady(bool publish_initial_ready = true) {
     ASSERT_TRUE(action_client->wait_for_action_server(5s));
     ASSERT_TRUE(get_trees_client->wait_for_service(5s));
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -227,8 +228,10 @@ struct ExecutorHarness {
       std::this_thread::sleep_for(20ms);
     }
     ASSERT_TRUE(loaded);
-    publishCurrentState();
-    std::this_thread::sleep_for(50ms);
+    if (publish_initial_ready) {
+      publishCurrentState();
+      std::this_thread::sleep_for(50ms);
+    }
   }
 
   std::shared_ptr<rclcpp_action::ClientGoalHandle<ExecuteTree>> sendGoal(const std::string& tree) {
@@ -513,6 +516,94 @@ TEST(MissionExecutorLifecycleTest, RejectsReservedExecutionIdAndMismatchedParame
   });
   auto mismatch_node = std::make_shared<rclcpp::Node>("mismatch_param_node", mismatch_opts);
   EXPECT_THROW({ MissionExecutor exec(mismatch_node); }, std::invalid_argument);
+
+  rclcpp::NodeOptions bad_ready_wait_opts;
+  bad_ready_wait_opts.parameter_overrides({
+      rclcpp::Parameter("ready_wait_s", -1.0),
+  });
+  auto bad_ready_wait_node = std::make_shared<rclcpp::Node>("bad_ready_wait_node", bad_ready_wait_opts);
+  EXPECT_THROW({ MissionExecutor exec(bad_ready_wait_node); }, std::invalid_argument);
+}
+
+TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterGoalRequest) {
+  const std::string xml = R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
+    </root>)";
+  auto params = baseParams("TestMission");
+  params.emplace_back("ready_wait_s", 2.0);
+  ExecutorHarness h(
+      params, xml,
+      [](int, const auto& req, auto& res, FlightState& st, std::mutex& mu) {
+        res->accepted = true;
+        res->safe = true;
+        res->status = FinishExecution::Response::STATUS_RELEASED;
+        res->message = "landed and disarmed; execution released";
+        std::lock_guard<std::mutex> lock(mu);
+        st.last_released_execution_id = req->execution_id;
+        st.execution_id.clear();
+      },
+      nullptr, false);
+
+  ScopedThread delayed_ready(std::thread([&h] {
+    std::this_thread::sleep_for(150ms);
+    h.publishCurrentState();
+  }));
+
+  auto handle = h.sendGoal("TestMission");
+  delayed_ready.t.join();
+  ASSERT_NE(handle, nullptr);
+  auto res_fut = h.action_client->async_get_result(handle);
+  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(res_fut.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_EQ(h.finish_calls.load(), 1);
+}
+
+TEST(MissionExecutorLifecycleTest, RejectsGoalImmediatelyWhenFlightStateIsBlocked) {
+  const std::string xml = R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
+    </root>)";
+  auto params = baseParams("TestMission");
+  params.emplace_back("ready_wait_s", 3.0);
+  ExecutorHarness h(
+      params, xml,
+      [](int, const auto&, auto&, FlightState&, std::mutex&) {},
+      nullptr, false);
+
+  {
+    std::lock_guard<std::mutex> lock(h.state_mu);
+    h.mock_state.ready = false;
+    h.mock_state.fault = true;
+  }
+  h.publishCurrentState();
+  std::this_thread::sleep_for(80ms);
+
+  const auto start = std::chrono::steady_clock::now();
+  auto handle = h.sendGoal("TestMission");
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_EQ(handle, nullptr);
+  EXPECT_LT(elapsed, 500ms);
+}
+
+TEST(MissionExecutorLifecycleTest, RejectsGoalWhenReadyStateNeverArrives) {
+  const std::string xml = R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
+    </root>)";
+  auto params = baseParams("TestMission");
+  params.emplace_back("ready_wait_s", 0.25);
+  ExecutorHarness h(
+      params, xml,
+      [](int, const auto&, auto&, FlightState&, std::mutex&) {},
+      nullptr, false);
+
+  const auto start = std::chrono::steady_clock::now();
+  auto handle = h.sendGoal("TestMission");
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_EQ(handle, nullptr);
+  EXPECT_GE(elapsed, 200ms);
+  EXPECT_LT(elapsed, 1500ms);
 }
 
 TEST(MissionExecutorLifecycleTest, RecoveringExitsEarlyOnAdapterFault) {

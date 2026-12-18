@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -80,18 +81,27 @@ public:
     deadline_s_ = node->declare_parameter<double>("mission_timeout_s", 300.0);
     recovery_s_ = node->declare_parameter<double>("recovery_timeout_s", 65.0);
     finish_rpc_timeout_s_ = node->declare_parameter<double>("finish_rpc_timeout_s", 3.0);
+    ready_wait_s_ = node->declare_parameter<double>("ready_wait_s", 2.5);
+    if (!std::isfinite(ready_wait_s_) || ready_wait_s_ < 0.0 || ready_wait_s_ > 30.0) {
+      throw std::invalid_argument("ready_wait_s must be finite and within [0, 30]");
+    }
 
     loadTypedParameters<double>(node, "mission_double_keys", "mission_double_values", double_values_);
     loadTypedParameters<std::string>(node, "mission_string_keys", "mission_string_values", string_values_);
     loadTypedParameters<bool>(node, "mission_bool_keys", "mission_bool_values", bool_values_);
 
+    state_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions state_sub_opts;
+    state_sub_opts.callback_group = state_group_;
     sub_ = node->create_subscription<FlightState>(
-        "/flight/state", 10, [this](FlightState::SharedPtr msg) {
+        "/flight/state", 10,
+        [this](FlightState::SharedPtr msg) {
           std::lock_guard<std::mutex> lock(mutex_);
           state_ = *msg;
           state_at_ = std::chrono::steady_clock::now();
           cv_.notify_all();
-        });
+        },
+        state_sub_opts);
     pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
         "/mission/state", rclcpp::QoS(1).transient_local());
     // Advertise before execution so pre-existing observers discover the endpoint
@@ -117,13 +127,45 @@ public:
 
 protected:
   bool onGoalReceived(const std::string& name, const std::string& payload) override {
-    using namespace std::chrono_literals;
     if (name != mission_ || !payload.empty()) {
+      RCLCPP_WARN(
+          node()->get_logger(),
+          "Rejecting goal name=%s expected=%s payload_empty=%d",
+          name.c_str(),
+          mission_.c_str(),
+          payload.empty() ? 1 : 0);
       return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (shutting_down_.load() || busy_ || !state_.ready ||
-        std::chrono::steady_clock::now() - state_at_ > 3s) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    auto now = std::chrono::steady_clock::now();
+    if (rclcpp::ok() && !shutting_down_.load() && !busy_ &&
+        !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
+      const auto deadline =
+          now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(ready_wait_s_));
+      cv_.wait_until(lock, deadline, [this] {
+        const auto t = std::chrono::steady_clock::now();
+        return !rclcpp::ok() || shutting_down_.load() || busy_ ||
+               isFlightReadyLocked(t) || isFlightBlockedLocked(t);
+      });
+      now = std::chrono::steady_clock::now();
+    }
+    if (!rclcpp::ok() || shutting_down_.load() || busy_ || !isFlightReadyLocked(now)) {
+      const long long state_age_ms =
+          state_at_ == std::chrono::steady_clock::time_point{}
+              ? -1
+              : std::chrono::duration_cast<std::chrono::milliseconds>(now - state_at_).count();
+      RCLCPP_WARN(
+          node()->get_logger(),
+          "Rejecting goal name=%s shutting_down=%d busy=%d ready=%d active=%d recovering=%d fault=%d state_age_ms=%lld",
+          name.c_str(),
+          shutting_down_.load() ? 1 : 0,
+          busy_.load() ? 1 : 0,
+          state_.ready ? 1 : 0,
+          state_.active ? 1 : 0,
+          state_.recovering ? 1 : 0,
+          state_.fault ? 1 : 0,
+          state_age_ms);
       return false;
     }
     // A steady clock measures deadlines, but its epoch can repeat after reboot.
@@ -289,6 +331,18 @@ private:
     return {FinishCallResult::Kind::kTimedOut, std::nullopt};
   }
 
+  bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const {
+    return state_at_ != std::chrono::steady_clock::time_point{} &&
+           state_.ready && !state_.active && !state_.recovering && !state_.fault &&
+           (now - state_at_) <= std::chrono::seconds(3);
+  }
+
+  bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const {
+    return state_at_ != std::chrono::steady_clock::time_point{} &&
+           (now - state_at_) <= std::chrono::seconds(3) &&
+           (state_.active || state_.recovering || state_.fault);
+  }
+
   bool isFreshReleasedLocked(const std::chrono::steady_clock::time_point& now) const {
     using namespace std::chrono_literals;
     return (now - state_at_) < 3s && state_.safe && state_.landed && !state_.armed &&
@@ -406,7 +460,7 @@ private:
   std::atomic<bool> busy_{false};
   std::atomic<bool> shutting_down_{false};
   std::string id_, mission_;
-  double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0};
+  double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{2.5};
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;
@@ -424,6 +478,7 @@ private:
   uint8_t initial_finish_status_{FinishSrv::Response::STATUS_REJECTED};
   std::string final_detail_;
   std::unique_ptr<TransitionLogger> logger_;
+  rclcpp::CallbackGroup::SharedPtr state_group_;
   rclcpp::Subscription<FlightState>::SharedPtr sub_;
   rclcpp::Publisher<flight_interfaces::msg::MissionState>::SharedPtr pub_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr transitions_;
