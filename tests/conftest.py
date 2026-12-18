@@ -13,7 +13,7 @@ def pytest_sessionstart(session):
 def pytest_ignore_collect(collection_path, config):
     # Marker deselection normally runs after importing every test module. For the
     # host-only run, collect only files that declare the repo marker directly.
-    if config.getoption('markexpr').strip() == 'repo' and collection_path.match('test_*.py'):
+    if (config.getoption('markexpr', default='') or '').strip() == 'repo' and collection_path.match('test_*.py'):
         if 'mark.repo' not in collection_path.read_text():
             return True
     return None

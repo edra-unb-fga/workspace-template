@@ -386,9 +386,19 @@ def test_contemporaneous_sums_exclude_incomplete_ticks_and_counter_resets(tmp_pa
         (3, {'core': stat(60, 100), 'sim': stat(80, 100)}),
         (4, {'core': stat(0, 100), 'sim': stat(90, 100)}),
         (5, {'core': stat(100, 100)}),
+        (6, {'core': stat(150, 30), 'sim': stat(110, 40)}),
     ]
     result = benchmark.compute_contemporaneous_series(ticks)
-    assert result == {'cpu_percent': [60, 60], 'memory_mib': [60, 60]}
+    assert result == {'cpu_percent': [60, 60, 60], 'memory_mib': [60, 60, 70]}
+
+    sampler = benchmark.ResourceSampler({'core': 'cid-a', 'sim': 'cid-b'}, tmp_path / 'unused')
+    sampler.ticks = ticks
+    summary = sampler.summary()
+    assert summary['source'] == 'docker_host_contemporaneous'
+    assert summary['per_service']['core']['cpu_percent']['median'] == 40
+    assert summary['per_service']['sim']['cpu_percent']['median'] == 20
+    assert summary['per_service']['core']['memory_mib']['max'] == 40
+    assert summary['per_service']['sim']['memory_mib']['max'] == 50
 
 
 def test_docker_stats_cli_fallback(tmp_path, monkeypatch):

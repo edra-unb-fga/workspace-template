@@ -85,13 +85,18 @@ def wait_for_ready_file(path, sample_proc, timeout=150):
         time.sleep(.1)
 
 
-def read_container_stat_unix(container_id, sock_path='/var/run/docker.sock'):
+def _default_docker_sock():
+    host = os.environ.get('DOCKER_HOST', '')
+    return host.removeprefix('unix://') if host.startswith('unix://') else '/var/run/docker.sock'
+
+
+def read_container_stat_unix(container_id, sock_path=None):
     """One snapshot of cumulative cgroup CPU nanoseconds and memory bytes."""
     conn = http.client.HTTPConnection('localhost', timeout=3)
     try:
         conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.sock.settimeout(3)
-        conn.sock.connect(sock_path)
+        conn.sock.connect(sock_path or _default_docker_sock())
         conn.request('GET', f'/containers/{container_id}/stats?stream=false&one-shot=true')
         with conn.getresponse() as response:
             if response.status != 200:
@@ -120,35 +125,45 @@ def read_container_stat(container_id):
                 'memory_bytes': float(match[1]) * 1024 ** powers[match[2].upper()]}
 
 
-def compute_contemporaneous_series(ticks):
+def compute_contemporaneous_series(ticks, include_per_service=False):
     """Ticks are (monotonic seconds, {service: Docker stats}). Only sum complete ticks."""
-    services = {name for _, stats in ticks for name in stats}
+    services = sorted({name for _, stats in ticks for name in stats})
     cpu, memory = [], []
+    per_service = {name: {'cpu_percent': [], 'memory_mib': []} for name in services}
     previous = {}
-    previous_wall = None
     for wall, stats in ticks:
-        current_cpu = []
-        current_mem = []
+        tick_cpu = {}
+        tick_mem = {}
         for name in services:
             stat = stats.get(name)
             if not stat:
-                break
+                continue
             if 'cpu_percent' in stat:
                 percent = stat['cpu_percent']
             else:
-                prev_ns = previous.get(name, {}).get('cpu_ns')
-                if prev_ns is None or wall <= previous_wall or stat['cpu_ns'] < prev_ns:
-                    break
-                percent = (stat['cpu_ns'] - prev_ns) / 1e9 / (wall - previous_wall) * 100
+                prev = previous.get(name)
+                if prev is not None and wall > prev[1] and stat['cpu_ns'] >= prev[0]:
+                    percent = (stat['cpu_ns'] - prev[0]) / 1e9 / (wall - prev[1]) * 100
+                else:
+                    percent = None
+                if prev is None or wall > prev[1]:
+                    previous[name] = (stat['cpu_ns'], wall)
+                if percent is None:
+                    continue
             if not math.isfinite(percent) or percent < 0 or stat['memory_bytes'] < 0:
-                break
-            current_cpu.append(percent)
-            current_mem.append(stat['memory_bytes'] / 1024**2)
-        if current_cpu and len(current_cpu) == len(services):
-            cpu.append(sum(current_cpu))
-            memory.append(sum(current_mem))
-        previous, previous_wall = stats, wall
-    return {'cpu_percent': cpu, 'memory_mib': memory}
+                continue
+            tick_cpu[name] = percent
+            tick_mem[name] = stat['memory_bytes'] / 1024**2
+        if tick_cpu and len(tick_cpu) == len(services):
+            cpu.append(sum(tick_cpu.values()))
+            memory.append(sum(tick_mem.values()))
+            for name in services:
+                per_service[name]['cpu_percent'].append(tick_cpu[name])
+                per_service[name]['memory_mib'].append(tick_mem[name])
+    result = {'cpu_percent': cpu, 'memory_mib': memory}
+    if include_per_service:
+        result['per_service'] = per_service
+    return result
 
 
 class ResourceSampler(threading.Thread):
@@ -196,12 +211,22 @@ class ResourceSampler(threading.Thread):
         self.join()
 
     def summary(self):
-        series = compute_contemporaneous_series(self.ticks)
+        series = compute_contemporaneous_series(self.ticks, include_per_service=True)
         return {
+            'source': 'docker_host_contemporaneous',
             'services': self.services, 'ticks': len(self.ticks), 'errors': self.errors,
             'docker_stats_fallback_samples': sum('cpu_percent' in stat for _, stats in self.ticks
                                                  for stat in stats.values()),
-            **{key: distribution(values) for key, values in series.items()},
+            'cpu_percent': distribution(series['cpu_percent']),
+            'memory_mib': distribution(series['memory_mib']),
+            'per_service': {
+                name: {
+                    'container_id': cid,
+                    'cpu_percent': distribution(series['per_service'].get(name, {}).get('cpu_percent', [])),
+                    'memory_mib': distribution(series['per_service'].get(name, {}).get('memory_mib', [])),
+                }
+                for name, cid in self.services.items()
+            },
         }
 
 
@@ -213,11 +238,12 @@ def enrich_report(report, resources, cancellation, ready_elapsed, launch_epoch, 
     report['memory_mib'] = resources['memory_mib']
     report['cancellation'] = cancellation
     timing = report['timing']
+    first_armed = timing.get('first_armed_epoch_s')
     report['startup'] = {
         'container_up_to_sampler_ready_wall_s': ready_elapsed,
         'container_up_to_mission_launch_wall_s': launch_elapsed,
         'mission_launch_epoch_s': launch_epoch,
-        'mission_launch_to_armed_wall_s': timing['first_armed_epoch_s'] - launch_epoch,
+        'mission_launch_to_armed_wall_s': first_armed - launch_epoch if first_armed is not None else None,
         'mission_launch_to_hover_ready_wall_s': timing['hover_ready_epoch_s'] - launch_epoch,
     }
 

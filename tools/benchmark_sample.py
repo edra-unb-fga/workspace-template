@@ -149,6 +149,7 @@ class Sample:
             'age_sim_s': distribution(self.ages), 'dimensions': sorted(self.dimensions),
             'freshness_threshold_s': self.freshness_threshold_s,
             'fresh_frames': self.fresh_frames, 'fresh_wall_hz': self.fresh_frames / elapsed,
+            'fresh_fraction': self.fresh_frames / len(self.images) if self.images else 0.0,
             'duplicate_stamps': self.duplicate_stamps, 'out_of_order_stamps': self.out_of_order_stamps,
             'invalid_payload_frames': self.invalid_payload_frames,
             'latency_wall_s': distribution(self.wall_latencies),
@@ -310,6 +311,7 @@ def main():
         parser.error('use finite nonnegative warmup and finite positive seconds and freshness threshold')
 
     import rclpy
+    from rclpy.executors import SingleThreadedExecutor
     from rclpy.parameter import Parameter
     import yaml
 
@@ -328,10 +330,13 @@ def main():
         stack.callback(rclpy.shutdown)
         node = rclpy.create_node('benchmark_sample', parameter_overrides=[Parameter('use_sim_time', value=True)])
         stack.callback(node.destroy_node)
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        stack.callback(executor.shutdown)
         subscribe(node, sample)
         factors = stack.enter_context(gazebo_reader(sample, '-e', f"/world/{scenario['world']}/stats", 'real_time_factor'))
         rates = stack.enter_context(gazebo_reader(sample, '-f', source_topic, 'average rate'))
-        report = collect(args, sample, lambda: rclpy.spin_once(node, timeout_sec=.1),
+        report = collect(args, sample, lambda: executor.spin_once(timeout_sec=.1),
                          lambda: node.get_clock().now().nanoseconds / 1e9, scenario, source_topic, factors, rates)
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False))
         print(json.dumps(report), flush=True)
