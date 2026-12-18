@@ -322,10 +322,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert len(matches) == 1
         return matches[0]
 
-    # Temporary #48 native ARM64 inference smoke check requires loading companion image into daemon.
+    # arm64 builds without loading image into daemon, keeping GHA max cache.
     arm_build = _build_step(jobs['arm64'])['with']
     assert arm_build['file'] == 'docker/Dockerfile.arm64'
-    assert arm_build['load'] is True
+    assert arm_build['load'] is False
     assert arm_build['cache-from'] == 'type=gha,scope=arm64'
     assert arm_build['cache-to'] == 'type=gha,scope=arm64,mode=max'
 
