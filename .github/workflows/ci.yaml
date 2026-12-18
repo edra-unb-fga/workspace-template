@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
-      core_image_id: ${{ steps.core-id.outputs.image_id }}
-      sim_image_id: ${{ steps.sim-id.outputs.image_id }}
+      core_fingerprint: ${{ steps.core-id.outputs.fingerprint }}
+      sim_fingerprint: ${{ steps.sim-id.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
@@ -33,6 +33,7 @@ jobs:
         id: core-id
         run: |
           echo "image_id=$(docker image inspect reference-core:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$(python3 tools/image_fingerprint.py local reference-core:ci)" >> "$GITHUB_OUTPUT"
           docker rmi reference-core:ci
       - name: Build pinned sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -49,6 +50,7 @@ jobs:
         id: sim-id
         run: |
           echo "image_id=$(docker image inspect reference-sim:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$(python3 tools/image_fingerprint.py local reference-sim:ci)" >> "$GITHUB_OUTPUT"
   desktop-core:
     needs: [desktop-build]
     runs-on: ubuntu-24.04
@@ -82,9 +84,11 @@ jobs:
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
-          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
-          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
+            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh bash -c '
             set -euo pipefail
             for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
@@ -173,9 +177,11 @@ jobs:
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
-          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
-          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
+            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
           for scenario in downstream_example mission_route; do
@@ -228,9 +234,11 @@ jobs:
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          test "$core_id" = "${{ needs.desktop-build.outputs.core_image_id }}"
-          test "$sim_id" = "${{ needs.desktop-build.outputs.sim_image_id }}"
-          printf 'core=%s\nsim=%s\n' "$core_id" "$sim_id" > artifacts/image-id.txt
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
+            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
           tools/demo up mission_multi_flight

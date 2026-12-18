@@ -398,7 +398,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert db_sim['load'] is True and db_sim['provenance'] is False
     assert db_sim['cache-from'] == 'type=gha,scope=sim-amd64'
     assert db_sim['cache-to'] == 'type=gha,scope=sim-amd64,mode=min'
-    assert set(jobs['desktop-build']['outputs'].keys()) == {'core_image_id', 'sim_image_id'}
+    assert set(jobs['desktop-build']['outputs'].keys()) == {'core_fingerprint', 'sim_fingerprint'}
+    db_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-build']['steps'])
+    assert 'tools/image_fingerprint.py local reference-core:ci' in db_runs
+    assert 'tools/image_fingerprint.py local reference-sim:ci' in db_runs
 
     # arm64 is the sole cache writer for core-arm64 and executes C++ + -m core tests.
     arm_steps = _build_steps(jobs['arm64'])
@@ -452,8 +455,8 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
 
         joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
         assert 'artifacts/image-id.txt' in joined_runs
-        assert 'needs.desktop-build.outputs.core_image_id' in joined_runs
-        assert 'needs.desktop-build.outputs.sim_image_id' in joined_runs
+        assert 'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"' in joined_runs
+        assert 'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"' in joined_runs
         core_tag_idx = joined_runs.index('docker tag reference-core:ci reference-core:local')
         sim_tag_idx = joined_runs.index('docker tag reference-sim:ci reference-sim:local')
         demo_idx = joined_runs.index('tools/demo')
@@ -517,16 +520,26 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             assert 'platforms' in bstep['with']
     amd64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-amd64']['steps'])
     arm64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-arm64']['steps'])
-    for r in (amd64_runs, arm64_runs):
-        assert "tr '[:upper:]' '[:lower:]'" in r
-        assert 'TESTED_CORE_ID=' in r
-        assert 'dpkg-query -s' not in r
-        assert 'db:Status-Status' in r
-        assert 'no packages found matching' in r
-        assert 'failed to query package status' in r
-        assert "'imagetools', 'inspect', '--raw'" in r
-        assert "cfg != expected_cfg" in r or "cfg != sys.argv[2]" in r
-    assert 'TESTED_SIM_ID=' in amd64_runs
+    for rel_job_name, runs in (('test-amd64', amd64_runs), ('test-arm64', arm64_runs)):
+        assert "tr '[:upper:]' '[:lower:]'" in runs
+        assert 'TESTED_CORE_FP=' in runs
+        assert 'tools/image_fingerprint.py local reference-core:local' in runs
+        assert 'dpkg-query -s' not in runs
+        assert 'db:Status-Status' in runs
+        assert 'no packages found matching' in runs
+        assert 'failed to query package status' in runs
+        assert 'tools/image_fingerprint.py verify-registry' in runs
+        verify_steps = [
+            step
+            for step in release['jobs'][rel_job_name]['steps']
+            if 'tools/image_fingerprint.py verify-registry' in step.get('run', '')
+        ]
+        assert len(verify_steps) == 1
+        assert verify_steps[0].get('env', {}).get('REGISTRY_USERNAME') == '${{ github.actor }}'
+        assert verify_steps[0].get('env', {}).get('REGISTRY_PASSWORD') == '${{ secrets.GITHUB_TOKEN }}'
+        assert 'GITHUB_TOKEN' not in verify_steps[0]['run']
+    assert 'TESTED_SIM_FP=' in amd64_runs
+    assert 'tools/image_fingerprint.py local reference-sim:local' in amd64_runs
 
     pub_runs = '\n'.join(step.get('run', '') for step in release['jobs']['publish']['steps'])
     assert "tr '[:upper:]' '[:lower:]'" in pub_runs

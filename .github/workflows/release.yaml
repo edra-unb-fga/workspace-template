@@ -45,12 +45,10 @@ jobs:
           load: true
           provenance: false
           cache-from: type=gha,scope=sim-amd64
-      - name: Record tested amd64 image IDs and verify core isolation
+      - name: Record tested amd64 image fingerprints and verify core isolation
         run: |
-          core_id="$(docker image inspect reference-core:local --format '{{.Id}}')"
-          sim_id="$(docker image inspect reference-sim:local --format '{{.Id}}')"
-          echo "TESTED_CORE_ID=$core_id" >> "$GITHUB_ENV"
-          echo "TESTED_SIM_ID=$sim_id" >> "$GITHUB_ENV"
+          echo "TESTED_CORE_FP=$(python3 tools/image_fingerprint.py local reference-core:local)" >> "$GITHUB_ENV"
+          echo "TESTED_SIM_FP=$(python3 tools/image_fingerprint.py local reference-sim:local)" >> "$GITHUB_ENV"
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
             set -euo pipefail
             for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
@@ -122,19 +120,13 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=sim-amd64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/sim,push-by-digest=true,name-canonical=true,push=true
-      - name: Verify pushed amd64 config digests match tested images
+      - name: Verify pushed amd64 image fingerprints match tested images
+        env:
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - \
-            "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_ID" \
-            "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_ID" <<'PY'
-          import json, subprocess, sys
-          for ref, expected_cfg in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
-              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], text=True)
-              manifest = json.loads(raw)
-              cfg = (manifest.get('config') or {}).get('digest')
-              if cfg != expected_cfg:
-                  raise SystemExit(f'Refusing release of {ref}: published config digest {cfg} != tested {expected_cfg}')
-          PY
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_FP"
 
   test-arm64:
     runs-on: ubuntu-24.04-arm
@@ -165,9 +157,9 @@ jobs:
           load: true
           provenance: false
           cache-from: type=gha,scope=core-arm64
-      - name: Record tested arm64 image ID and verify core isolation
+      - name: Record tested arm64 image fingerprint and verify core isolation
         run: |
-          echo "TESTED_CORE_ID=$(docker image inspect reference-core:local --format '{{.Id}}')" >> "$GITHUB_ENV"
+          echo "TESTED_CORE_FP=$(python3 tools/image_fingerprint.py local reference-core:local)" >> "$GITHUB_ENV"
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
             set -euo pipefail
             for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
@@ -214,16 +206,12 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=core-arm64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
-      - name: Verify pushed arm64 config digest matches tested image
+      - name: Verify pushed arm64 image fingerprint matches tested image
+        env:
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_ID" <<'PY'
-          import json, subprocess, sys
-          raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', sys.argv[1]], text=True)
-          manifest = json.loads(raw)
-          cfg = (manifest.get('config') or {}).get('digest')
-          if cfg != sys.argv[2]:
-              raise SystemExit(f'Refusing release of {sys.argv[1]}: published config digest {cfg} != tested {sys.argv[2]}')
-          PY
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP"
 
   publish:
     needs: [test-amd64, test-arm64]

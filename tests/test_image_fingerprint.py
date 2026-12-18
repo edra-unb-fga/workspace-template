@@ -1,0 +1,227 @@
+import copy
+import email.message
+import hashlib
+import importlib.util
+import io
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.repo
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE_PATH = ROOT / 'tools' / 'image_fingerprint.py'
+SPEC = importlib.util.spec_from_file_location('image_fingerprint', MODULE_PATH)
+fp = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(fp)
+
+LAYER_A = 'sha256:' + 'a' * 64
+LAYER_B = 'sha256:' + 'b' * 64
+LAYER_C = 'sha256:' + 'c' * 64
+
+
+def _docker_doc():
+    return {
+        'Id': 'sha256:' + '1' * 64,
+        'Created': '2026-12-18T21:07:53Z',
+        'Architecture': 'amd64',
+        'Os': 'linux',
+        'RootFS': {'Type': 'layers', 'Layers': [LAYER_A, LAYER_B]},
+        'Config': {
+            'Env': ['PATH=/usr/bin', 'ROS_DISTRO=lyrical'],
+            'Entrypoint': ['/opt/reference/docker/entrypoint-core.sh'],
+            'Cmd': [],
+            'WorkingDir': '/opt/reference',
+            'User': '',
+            'Labels': {'org.opencontainers.image.created': '2026-12-18T21:07:53Z'},
+            'Shell': ['/bin/bash', '-o', 'pipefail', '-c'],
+        },
+    }
+
+
+def _oci_doc():
+    return {
+        'created': '2026-12-18T21:47:45Z',
+        'architecture': 'amd64',
+        'os': 'linux',
+        'rootfs': {'type': 'layers', 'diff_ids': [LAYER_A, LAYER_B]},
+        'config': {
+            'Env': ['PATH=/usr/bin', 'ROS_DISTRO=lyrical'],
+            'Entrypoint': ['/opt/reference/docker/entrypoint-core.sh'],
+            'WorkingDir': '/opt/reference',
+            'Labels': {'org.opencontainers.image.created': '2026-12-18T21:47:45Z'},
+        },
+        'history': [{'created': '2026-12-18T21:47:45Z', 'created_by': 'WORKDIR /opt/reference'}],
+    }
+
+
+class _FakeResponse:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeOpener:
+    def __init__(self, handler):
+        self._handler = handler
+        self.requests: list[urllib.request.Request] = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        return self._handler(req)
+
+
+def _http_401(url: str, challenge: str) -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    headers['WWW-Authenticate'] = challenge
+    return urllib.error.HTTPError(url, 401, 'Unauthorized', headers, io.BytesIO(b''))
+
+
+def test_docker_inspect_and_oci_config_match_ignoring_volatile_metadata():
+    docker_doc = _docker_doc()
+    oci_doc = _oci_doc()
+    h_docker = fp.fingerprint_from_docker_inspect(docker_doc)
+    h_oci = fp.fingerprint_from_oci_config(oci_doc)
+    assert fp.SHA256_RE.match(h_docker)
+    assert h_docker == h_oci
+
+    oci_none = copy.deepcopy(oci_doc)
+    oci_none['config']['Cmd'] = None
+    assert fp.fingerprint_from_oci_config(oci_none) == h_docker
+
+
+@pytest.mark.parametrize(
+    'mutate',
+    [
+        lambda d: d['rootfs']['diff_ids'].append(LAYER_C),
+        lambda d: d['rootfs'].__setitem__('diff_ids', [LAYER_B, LAYER_A]),
+        lambda d: d['config']['Env'].append('EXTRA=1'),
+        lambda d: d['config'].__setitem__('Entrypoint', ['/bin/sh']),
+        lambda d: d['config'].__setitem__('Cmd', ['--flag']),
+        lambda d: d['config'].__setitem__('WorkingDir', '/tmp'),
+        lambda d: d['config'].__setitem__('User', '1000:1000'),
+        lambda d: d.__setitem__('architecture', 'arm64'),
+        lambda d: d.__setitem__('os', 'windows'),
+    ],
+)
+def test_fingerprint_changes_on_execution_relevant_mutation(mutate):
+    base = _oci_doc()
+    baseline_hash = fp.fingerprint_from_oci_config(base)
+    mutated = copy.deepcopy(base)
+    mutate(mutated)
+    assert fp.fingerprint_from_oci_config(mutated) != baseline_hash
+
+
+def test_fingerprint_rejects_malformed_inputs():
+    bad_empty = _oci_doc()
+    bad_empty['rootfs']['diff_ids'] = []
+    with pytest.raises(ValueError):
+        fp.fingerprint_from_oci_config(bad_empty)
+
+    bad_layer = _oci_doc()
+    bad_layer['rootfs']['diff_ids'] = ['not-a-digest']
+    with pytest.raises(ValueError):
+        fp.fingerprint_from_oci_config(bad_layer)
+
+    bad_type = _oci_doc()
+    bad_type['rootfs']['type'] = 'overlay'
+    with pytest.raises(ValueError):
+        fp.fingerprint_from_oci_config(bad_type)
+
+    bad_arch = _oci_doc()
+    bad_arch['architecture'] = ''
+    with pytest.raises(ValueError):
+        fp.fingerprint_from_oci_config(bad_arch)
+
+    with pytest.raises(ValueError):
+        fp.main(['verify-local', 'reference-core:ci', 'bad-expected'])
+
+
+def test_redirect_handler_strips_auth_cross_origin_and_blocks_downgrade():
+    handler = fp._StripAuthOnCrossOriginRedirect()
+    req = urllib.request.Request(
+        'https://ghcr.io/v2/org/repo/blobs/' + LAYER_A,
+        headers={'Authorization': 'Bearer secret', 'Accept': '*/*'},
+    )
+    req.add_unredirected_header('Authorization', 'Bearer secret')
+
+    same_origin = handler.redirect_request(
+        req, None, 302, 'Found', {}, 'https://ghcr.io/v2/other/path'
+    )
+    assert same_origin.get_header('Authorization') == 'Bearer secret'
+
+    cross_origin = handler.redirect_request(
+        req, None, 302, 'Found', {}, 'https://pkg-containers.githubusercontent.com/blob?sig=1'
+    )
+    assert all(k.lower() != 'authorization' for k in cross_origin.headers)
+    assert all(k.lower() != 'authorization' for k in cross_origin.unredirected_hdrs)
+
+    with pytest.raises(RuntimeError, match='insecure redirect'):
+        handler.redirect_request(req, None, 302, 'Found', {}, 'http://ghcr.io/insecure')
+
+
+def test_registry_fingerprint_bearer_auth_and_fail_closed_checks(monkeypatch):
+    oci_doc = _oci_doc()
+    cfg_bytes = json.dumps(oci_doc).encode('utf-8')
+    cfg_digest = 'sha256:' + hashlib.sha256(cfg_bytes).hexdigest()
+    expected_fp = fp.fingerprint_from_oci_config(oci_doc)
+
+    manifest_bytes = json.dumps({'schemaVersion': 2, 'config': {'digest': cfg_digest}}).encode('utf-8')
+    manifest_digest = 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest()
+    ref = f'ghcr.io/edra-unb-fga/workspace-template/core@{manifest_digest}'
+
+    monkeypatch.setattr(fp.subprocess, 'check_output', lambda cmd: manifest_bytes)
+
+    def _handler(req):
+        if req.full_url.startswith('https://ghcr.io/v2/'):
+            if req.get_header('Authorization') == 'Bearer tok-123':
+                return _FakeResponse(cfg_bytes)
+            raise _http_401(
+                req.full_url,
+                'Bearer realm="https://ghcr.io/token?existing=1",service="ghcr.io",scope="repository:edra-unb-fga/workspace-template/core:pull"',
+            )
+        if req.full_url.startswith('https://ghcr.io/token?'):
+            assert 'existing=1' in req.full_url
+            assert 'service=ghcr.io' in req.full_url
+            assert 'scope=repository%3Aedra-unb-fga%2Fworkspace-template%2Fcore%3Apull' in req.full_url
+            assert req.get_header('Authorization', '').startswith('Basic ')
+            return _FakeResponse(json.dumps({'token': 'tok-123'}).encode('utf-8'))
+        raise AssertionError(f'Unexpected URL: {req.full_url}')
+
+    opener = _FakeOpener(_handler)
+    actual_fp = fp.registry_fingerprint(ref, username='bot', password='pw', opener=opener)
+    assert actual_fp == expected_fp
+    assert len(opener.requests) == 3
+
+    # Manifest bytes mismatch fails closed.
+    bad_manifest_ref = f'ghcr.io/edra-unb-fga/workspace-template/core@sha256:{"0" * 64}'
+    with pytest.raises(RuntimeError, match='Manifest digest mismatch'):
+        fp.registry_fingerprint(bad_manifest_ref, opener=opener)
+
+    # Manifest list / index fails closed.
+    index_bytes = json.dumps({'schemaVersion': 2, 'manifests': []}).encode('utf-8')
+    index_digest = 'sha256:' + hashlib.sha256(index_bytes).hexdigest()
+    monkeypatch.setattr(fp.subprocess, 'check_output', lambda cmd: index_bytes)
+    with pytest.raises(ValueError, match='manifest list/index'):
+        fp.registry_fingerprint(f'ghcr.io/org/repo@{index_digest}', opener=opener)
+
+    # Restore single manifest, then test corrupted config blob digest.
+    monkeypatch.setattr(fp.subprocess, 'check_output', lambda cmd: manifest_bytes)
+    bad_blob_opener = _FakeOpener(lambda req: _FakeResponse(b'corrupted'))
+    with pytest.raises(RuntimeError, match='Blob digest mismatch'):
+        fp.registry_fingerprint(ref, opener=bad_blob_opener)
+
+    # Non-HTTPS bearer realm fails closed.
+    with pytest.raises(RuntimeError, match='HTTPS URL'):
+        fp.parse_bearer_challenge('Bearer realm="http://ghcr.io/token",service="ghcr.io"')

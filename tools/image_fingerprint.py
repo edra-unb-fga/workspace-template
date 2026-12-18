@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Compute and verify timestamp-free canonical container image fingerprints.
+
+BuildKit stamps wall-clock creation timestamps into OCI image config JSON on
+each export, so ``docker image inspect --format '{{.Id}}'`` and the OCI config
+blob digest differ across identical rebuilds or GHA cache reloads. This helper
+hashes only execution-relevant fields (architecture, OS, ordered RootFS layer
+diff IDs, Env, Entrypoint, Cmd, WorkingDir, and User), ignoring creation
+timestamps, history, labels, and other volatile metadata.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+SHA256_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
+BEARER_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))')
+ACCEPT_CONFIG_HEADER = (
+    'application/vnd.oci.image.config.v1+json, '
+    'application/vnd.docker.container.image.v1+json, '
+    'application/octet-stream'
+)
+
+
+def _require_non_empty_str(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f'{field} must be a non-empty string, got {value!r}')
+    return value
+
+
+def _normalize_str_list(value: Any, field: str, *, empty_as_none: bool) -> list[str] | None:
+    if value is None:
+        return None if empty_as_none else []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f'{field} must be a list of strings, got {value!r}')
+    if empty_as_none and not value:
+        return None
+    return list(value)
+
+
+def _canonical_hash(
+    *,
+    architecture: Any,
+    os_name: Any,
+    diff_ids: Any,
+    env: Any,
+    entrypoint: Any,
+    cmd: Any,
+    working_dir: Any,
+    user: Any,
+) -> str:
+    arch = _require_non_empty_str(architecture, 'architecture')
+    os_val = _require_non_empty_str(os_name, 'os')
+    if not isinstance(diff_ids, list) or not diff_ids:
+        raise ValueError(f'rootfs diff_ids must be a non-empty list, got {diff_ids!r}')
+    for idx, layer_id in enumerate(diff_ids):
+        if not isinstance(layer_id, str) or not SHA256_RE.match(layer_id):
+            raise ValueError(f'rootfs diff_ids[{idx}] is not a valid sha256 digest: {layer_id!r}')
+    norm_env = _normalize_str_list(env, 'Env', empty_as_none=False)
+    norm_entrypoint = _normalize_str_list(entrypoint, 'Entrypoint', empty_as_none=True)
+    norm_cmd = _normalize_str_list(cmd, 'Cmd', empty_as_none=True)
+    if working_dir is None:
+        norm_working_dir = ''
+    elif isinstance(working_dir, str):
+        norm_working_dir = working_dir
+    else:
+        raise ValueError(f'WorkingDir must be a string, got {working_dir!r}')
+    if user is None:
+        norm_user = ''
+    elif isinstance(user, str):
+        norm_user = user
+    else:
+        raise ValueError(f'User must be a string, got {user!r}')
+
+    payload = {
+        'architecture': arch,
+        'os': os_val,
+        'diff_ids': list(diff_ids),
+        'env': norm_env,
+        'entrypoint': norm_entrypoint,
+        'cmd': norm_cmd,
+        'working_dir': norm_working_dir,
+        'user': norm_user,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return 'sha256:' + hashlib.sha256(encoded).hexdigest()
+
+
+def fingerprint_from_docker_inspect(doc: dict[str, Any]) -> str:
+    if not isinstance(doc, dict):
+        raise ValueError('docker inspect entry must be a JSON object')
+    rootfs = doc.get('RootFS') or {}
+    if not isinstance(rootfs, dict) or rootfs.get('Type') != 'layers':
+        raise ValueError(f"Expected RootFS.Type == 'layers', got {rootfs!r}")
+    cfg = doc.get('Config') or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f'Expected Config to be an object, got {cfg!r}')
+    return _canonical_hash(
+        architecture=doc.get('Architecture'),
+        os_name=doc.get('Os'),
+        diff_ids=rootfs.get('Layers'),
+        env=cfg.get('Env'),
+        entrypoint=cfg.get('Entrypoint'),
+        cmd=cfg.get('Cmd'),
+        working_dir=cfg.get('WorkingDir'),
+        user=cfg.get('User'),
+    )
+
+
+def fingerprint_from_oci_config(doc: dict[str, Any]) -> str:
+    if not isinstance(doc, dict):
+        raise ValueError('OCI image config must be a JSON object')
+    rootfs = doc.get('rootfs') or {}
+    if not isinstance(rootfs, dict) or rootfs.get('type') != 'layers':
+        raise ValueError(f"Expected rootfs.type == 'layers', got {rootfs!r}")
+    cfg = doc.get('config') or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f'Expected config to be an object, got {cfg!r}')
+    return _canonical_hash(
+        architecture=doc.get('architecture'),
+        os_name=doc.get('os'),
+        diff_ids=rootfs.get('diff_ids'),
+        env=cfg.get('Env'),
+        entrypoint=cfg.get('Entrypoint'),
+        cmd=cfg.get('Cmd'),
+        working_dir=cfg.get('WorkingDir'),
+        user=cfg.get('User'),
+    )
+
+
+def local_fingerprint(image_ref: str) -> str:
+    raw = subprocess.check_output(['docker', 'image', 'inspect', image_ref], text=True)
+    docs = json.loads(raw)
+    if not isinstance(docs, list) or len(docs) != 1:
+        raise ValueError(f'Expected exactly one docker inspect entry for {image_ref}, got {len(docs) if isinstance(docs, list) else type(docs).__name__}')
+    return fingerprint_from_docker_inspect(docs[0])
+
+
+class _StripAuthOnCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(resolved)
+        if old.scheme.lower() == 'https' and new.scheme.lower() != 'https':
+            raise RuntimeError(f'Refusing insecure redirect to {resolved}')
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and (old.scheme.lower(), old.netloc.lower()) != (new.scheme.lower(), new.netloc.lower()):
+            for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_dict.keys()):
+                    if key.lower() == 'authorization':
+                        del hdr_dict[key]
+        return new_req
+
+
+def parse_bearer_challenge(header: str) -> dict[str, str]:
+    stripped = (header or '').strip()
+    if len(stripped) < 7 or stripped[:7].lower() != 'bearer ':
+        raise RuntimeError(f'Unsupported WWW-Authenticate challenge: {header!r}')
+    params: dict[str, str] = {}
+    for match in BEARER_PARAM_RE.finditer(stripped[7:]):
+        key = match.group(1).lower()
+        value = match.group(2) if match.group(2) is not None else match.group(3)
+        params[key] = value
+    realm = params.get('realm', '')
+    parsed = urllib.parse.urlsplit(realm)
+    if parsed.scheme.lower() != 'https' or not parsed.netloc:
+        raise RuntimeError(f'Bearer challenge realm must be an HTTPS URL, got {realm!r}')
+    return params
+
+
+def _build_token_url(params: dict[str, str]) -> str:
+    parsed = urllib.parse.urlsplit(params['realm'])
+    query_items = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+    for key in ('service', 'scope'):
+        if key in params:
+            query_items[key] = params[key]
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(query_items), parsed.fragment)
+    )
+
+
+def fetch_registry_blob(
+    registry: str,
+    repository: str,
+    digest: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+    timeout: float = 30.0,
+) -> bytes:
+    if not SHA256_RE.match(digest):
+        raise ValueError(f'Invalid blob digest: {digest!r}')
+    blob_url = f'https://{registry}/v2/{repository}/blobs/{digest}'
+    active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
+
+    req = urllib.request.Request(blob_url, headers={'Accept': ACCEPT_CONFIG_HEADER})
+    try:
+        with active_opener.open(req, timeout=timeout) as resp:
+            blob_bytes = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+        challenge_header = exc.headers.get('WWW-Authenticate', '') if exc.headers is not None else ''
+        exc.close()
+        params = parse_bearer_challenge(challenge_header)
+        token_url = _build_token_url(params)
+        token_headers: dict[str, str] = {}
+        if username and password:
+            creds = base64.b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
+            token_headers['Authorization'] = f'Basic {creds}'
+        token_req = urllib.request.Request(token_url, headers=token_headers)
+        with active_opener.open(token_req, timeout=timeout) as token_resp:
+            token_doc = json.loads(token_resp.read().decode('utf-8'))
+        token = token_doc.get('token') or token_doc.get('access_token')
+        if not isinstance(token, str) or not token:
+            raise RuntimeError(f'Registry token response from {token_url} did not contain a token')
+        auth_req = urllib.request.Request(
+            blob_url,
+            headers={'Accept': ACCEPT_CONFIG_HEADER, 'Authorization': f'Bearer {token}'},
+        )
+        with active_opener.open(auth_req, timeout=timeout) as resp:
+            blob_bytes = resp.read()
+
+    actual_digest = 'sha256:' + hashlib.sha256(blob_bytes).hexdigest()
+    if actual_digest != digest:
+        raise RuntimeError(f'Blob digest mismatch for {blob_url}: got {actual_digest}, expected {digest}')
+    return blob_bytes
+
+
+def registry_fingerprint(
+    ref: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+) -> str:
+    if '@' not in ref:
+        raise ValueError(f'Registry reference must be pinned by digest (<registry>/<repo>@sha256:...): {ref!r}')
+    repo_part, manifest_digest = ref.split('@', 1)
+    if not SHA256_RE.match(manifest_digest):
+        raise ValueError(f'Invalid manifest digest in {ref!r}')
+    if '/' not in repo_part:
+        raise ValueError(f'Registry reference missing repository path: {ref!r}')
+    registry, repository = repo_part.split('/', 1)
+    if not registry or not repository or ('.' not in registry and ':' not in registry):
+        raise ValueError(f'Registry reference missing valid registry host: {ref!r}')
+
+    raw_manifest = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref])
+    actual_manifest_digest = 'sha256:' + hashlib.sha256(raw_manifest).hexdigest()
+    if actual_manifest_digest != manifest_digest:
+        raise RuntimeError(
+            f'Manifest digest mismatch for {ref}: got {actual_manifest_digest}, expected {manifest_digest}'
+        )
+    manifest = json.loads(raw_manifest.decode('utf-8'))
+    if not isinstance(manifest, dict):
+        raise ValueError(f'Expected JSON object manifest for {ref}')
+    if 'manifests' in manifest:
+        raise ValueError(f'Expected single-platform image manifest for {ref}, got manifest list/index')
+    cfg_digest = (manifest.get('config') or {}).get('digest')
+    if not isinstance(cfg_digest, str) or not SHA256_RE.match(cfg_digest):
+        raise ValueError(f'Invalid or missing config.digest in manifest for {ref}: {cfg_digest!r}')
+
+    blob = fetch_registry_blob(
+        registry,
+        repository,
+        cfg_digest,
+        username=username,
+        password=password,
+        opener=opener,
+    )
+    oci_doc = json.loads(blob.decode('utf-8'))
+    return fingerprint_from_oci_config(oci_doc)
+
+
+def _require_expected_fingerprint(expected: str) -> str:
+    if not SHA256_RE.match(expected):
+        raise ValueError(f'Expected fingerprint must be a sha256 digest, got {expected!r}')
+    return expected
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == 'local':
+        print(local_fingerprint(args[1]))
+        return 0
+    if len(args) == 3 and args[0] == 'verify-local':
+        expected = _require_expected_fingerprint(args[2])
+        actual = local_fingerprint(args[1])
+        if actual != expected:
+            raise SystemExit(
+                f'Image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}'
+            )
+        return 0
+    if len(args) == 3 and args[0] == 'verify-registry':
+        expected = _require_expected_fingerprint(args[2])
+        actual = registry_fingerprint(
+            args[1],
+            username=os.environ.get('REGISTRY_USERNAME') or None,
+            password=os.environ.get('REGISTRY_PASSWORD') or None,
+        )
+        if actual != expected:
+            raise SystemExit(
+                f'Registry image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}'
+            )
+        return 0
+    print(
+        'Usage:\n'
+        '  image_fingerprint.py local <image-ref>\n'
+        '  image_fingerprint.py verify-local <image-ref> <expected-sha256>\n'
+        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> <expected-sha256>',
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
