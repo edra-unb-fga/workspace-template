@@ -13,8 +13,8 @@ RUN bash /tmp/reference-build/application-dependencies.sh && \
     bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
     source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install
-COPY docker/requirements.txt docker/check-bt-version.sh /opt/reference/docker/
-RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt && \
+COPY docker/requirements.txt docker/constraints.txt docker/check-bt-version.sh /opt/reference/docker/
+RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt -c /opt/reference/docker/constraints.txt && \
     bash /opt/reference/docker/check-bt-version.sh
 COPY src/flight_interfaces /opt/reference/src/flight_interfaces
 COPY src/mission_executor /opt/reference/src/mission_executor

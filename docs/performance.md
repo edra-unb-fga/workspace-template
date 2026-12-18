@@ -34,10 +34,18 @@ Warmup plus measurement is bounded to 180 seconds by the current extended-hover 
 
 The report contains requested settings, local image ID, host CPU/kernel and PCI driver
 metadata where available, RTF p10/median, total ROS-clock advancement per wall second,
-cgroup CPU percentages (100% is one logical CPU), peak cgroup memory including file cache,
-actual Gazebo publication-rate windows, ROS subscriber wall/simulation rates, frame age
-in simulation seconds and image dimensions. GPU utilization/VRAM counters are currently
-explicitly unavailable. The collector itself adds subscribers and consumes CPU; keep it
+and actual Gazebo and ROS camera rates. Schema 2 adds startup and cancellation times,
+PX4 command acknowledgments, and fresh camera Hz. Fresh frames have a newer timestamp
+than every earlier frame in the window, a complete payload and estimated wall latency
+of at most 250 ms. The estimate uses local receipt times of adjacent simulation clock
+updates. Frames without a clock estimate do not count as fresh.
+
+The host samples Docker during the measurement window and sums CPU and memory across
+owned services at each tick before computing percentiles and peaks. CPU at 100% means
+one logical core. Docker API memory includes file cache. The Docker CLI fallback
+reports cache-adjusted memory and its use is counted in `resource_accounting`.
+The original in-container cgroup readings remain in `sample_container_resources`.
+GPU utilization and VRAM counters are unavailable. The collector itself adds subscribers and consumes CPU; keep it
 identical across comparisons. Per-trial variations matter: do not hide a poor p10 behind
 a good median or infer GPU headroom from low CPU usage alone.
 

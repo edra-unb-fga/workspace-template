@@ -43,31 +43,74 @@ case "$action" in
         *) scenario_args+=("$arg");;
       esac
     done
-    render_node=''
-    automatic_render_node=''
-    for device in /dev/dri/renderD*; do
-      if [[ -r "$device" && -w "$device" ]]; then
-        if [[ -z "$render_node" ]]; then render_node="$device"; fi
-        vendor="$(cat "/sys/class/drm/${device##*/}/device/vendor" 2>/dev/null || true)"
-        if [[ -z "$automatic_render_node" && ( "$vendor" == 0x8086 || "$vendor" == 0x1002 ) ]]; then
-          automatic_render_node="$device"
-        fi
-      fi
+    REFERENCE_DRI_DIR="${REFERENCE_DRI_DIR:-/dev/dri}"
+    REFERENCE_DRM_SYSFS_DIR="${REFERENCE_DRM_SYSFS_DIR:-/sys/class/drm}"
+    supported_render_node=''
+    nvidia_render_node=''
+    for device in "$REFERENCE_DRI_DIR"/renderD*; do
+      [[ -e "$device" ]] || continue
+      [[ -r "$device" && -w "$device" ]] || continue
+      vendor="$(cat "$REFERENCE_DRM_SYSFS_DIR/${device##*/}/device/vendor" 2>/dev/null || true)"
+      case "$vendor" in
+        0x8086|0x1002) supported_render_node="$device"; break;;
+        0x10de) nvidia_render_node="$device";;
+      esac
     done
     if [[ "$graphics" == auto ]]; then
-      render_node="$automatic_render_node"
-      if [[ -n "$render_node" ]]; then graphics=dri
-      else graphics=software; echo 'No accessible DRI render device: software rendering (see docs/graphics.md)' >&2; fi
+      if [[ -n "$supported_render_node" ]]; then
+        graphics=dri
+      else
+        graphics=software
+        if [[ -n "$nvidia_render_node" ]]; then
+          echo 'NVIDIA requires --nvidia; using software rendering (see docs/graphics.md)' >&2
+        else
+          echo 'No accessible Intel/AMD render node; using software rendering (see docs/graphics.md)' >&2
+        fi
+      fi
     fi
     if [[ "$graphics" == dri ]]; then
-      [[ -n "$render_node" ]] || { echo '--dri needs an accessible host render node; see docs/graphics.md' >&2; exit 2; }
+      if [[ -z "$supported_render_node" ]]; then
+        if [[ -n "$nvidia_render_node" ]]; then
+          echo '--dri requires an accessible Intel/AMD render node; detected NVIDIA render node — use --nvidia (see docs/graphics.md)' >&2
+        else
+          echo '--dri needs an accessible Intel/AMD host render node; see docs/graphics.md' >&2
+        fi
+        exit 2
+      fi
+      render_node="$supported_render_node"
       export REFERENCE_RENDER_GID="$(stat -c %g "$render_node")"
       overlays+=(compose.dri.yaml)
     elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
     else overlays+=(compose.software.yaml); fi
     for overlay in "${overlays[@]}"; do compose+=(-f "$overlay"); done
     # Validate into a separate file before cancelling/resetting an existing run.
-    "${compose[@]}" run --rm --no-deps --entrypoint python3 reference "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+    trap 'rm -f .runtime/scenario.json.tmp' EXIT
+    "${compose[@]}" run --rm -T --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh python3 "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+    for arg in "${scenario_args[@]}"; do
+      if [[ "$arg" == -h || "$arg" == --help ]]; then
+        cat .runtime/scenario.json.tmp
+        exit 0
+      fi
+    done
+    if ! python3 - <<'PY'
+import json
+from pathlib import Path
+
+required = ('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')
+try:
+    scenario = json.loads(Path('.runtime/scenario.json.tmp').read_text())
+except (OSError, ValueError) as exc:
+    raise SystemExit(f'Invalid scenario JSON from preflight: {exc}')
+if not isinstance(scenario, dict) or not all(key in scenario for key in required):
+    raise SystemExit('Invalid scenario JSON from preflight: expected an object with all required keys')
+PY
+    then
+      exit 2
+    fi
+    if [[ "$root" == /workspace && ! -r install/setup.bash ]]; then
+      echo 'Run tools/demo dev-build before starting --dev' >&2
+      exit 2
+    fi
     if ((restart)); then
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
@@ -88,6 +131,7 @@ case "$action" in
       exit 2
     fi
     mv .runtime/scenario.json.tmp .runtime/scenario.json
+    trap - EXIT
     python3 - "$REFERENCE_IMAGE" "${overlays[@]}" <<'PY'
 import json, sys
 from pathlib import Path
@@ -98,7 +142,7 @@ PY
   build) "${compose[@]}" build reference;;
   dev-build)
     mkdir -p build install log
-    "${compose[@]}" -f compose.dev.yaml run --rm --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --symlink-install --event-handlers console_direct+ "$@"' bash "$@"
+    "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon build --base-paths src --symlink-install --event-handlers console_direct+ "$@"' bash "$@"
     ;;
   mission) "${compose[@]}" exec -T reference bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@";;
   aruco|evaluate-aruco)

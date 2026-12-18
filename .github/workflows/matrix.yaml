@@ -24,7 +24,7 @@ jobs:
           rc=0
           for scenario in x500 x500_front x500_down x500_depth; do
             echo "=== Matrix scenario: $scenario ==="
-            if docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json \
+            if docker run --rm --entrypoint bash reference-starter:local /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py "$scenario" > .runtime/scenario.json \
                && docker compose up -d --no-build --force-recreate \
                && docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py; then
               bash tools/measure.sh || rc=1
@@ -37,7 +37,7 @@ jobs:
             docker compose down --remove-orphans || rc=1
           done
           echo "=== Failsafe test (x500) ==="
-          if docker run --rm --entrypoint python3 reference-starter:local /opt/reference/tools/scenario.py x500 > .runtime/scenario.json \
+          if docker run --rm --entrypoint bash reference-starter:local /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py x500 > .runtime/scenario.json \
              && docker compose up -d --no-build --force-recreate \
              && docker compose exec -T reference bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/failsafe.py; then
             true

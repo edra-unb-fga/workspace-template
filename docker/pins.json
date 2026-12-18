@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "base_image": "ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f",
+  "px4": {
+    "repo": "https://github.com/PX4/PX4-Autopilot.git",
+    "version": "v1.18.0",
+    "sha": "935addf1d6bec6e955b155494a52e7eb4b750eb3",
+    "xrce_protocol": "2.x"
+  },
+  "px4_msgs": {
+    "repo": "https://github.com/PX4/px4_msgs.git",
+    "version": "v1.18.0",
+    "sha": "df266a085bee25557883dd387efcaee2d837f39c"
+  },
+  "micro_xrce_dds_agent": {
+    "repo": "https://github.com/eProsima/Micro-XRCE-DDS-Agent.git",
+    "version": "2.4.x",
+    "sha": "a8653414cd039df90b6f4916be91f7443e6ab894",
+    "superbuild": {
+      "fastcdr_sha": "04073a5edf29fc27715281a2e603ed8d941e0134",
+      "fastdds_sha": "31319a188b5f7c3b08813bfc7fd75ad8b5f842ea",
+      "foonathan_memory_sha": "0f0775770fd1c506fa9c5ad566bd6ba59659db66"
+    }
+  },
+  "behaviortree_ros2": {
+    "repo": "https://github.com/BehaviorTree/BehaviorTree.ROS2.git",
+    "sha": "6c6aa078ee7bc52fec98984bed4964556abf5beb"
+  },
+  "behaviortree_cpp": {
+    "apt_package": "ros-lyrical-behaviortree-cpp",
+    "allowed_minor_regex": "^4\\.(10|11)\\."
+  },
+  "python": {
+    "requirements": {"PyYAML": "6.0.3", "pytest": "9.0.2", "setuptools": "79.0.1"},
+    "constraints": {
+      "iniconfig": "==2.3.1",
+      "packaging": "==26.4",
+      "pluggy": "==1.7.0",
+      "Pygments": "==2.21.0",
+      "numpy": ">=2.3.5,<3"
+    }
+  }
+}

@@ -10,5 +10,6 @@ log
 README.md
 AGENTS.md
 docs/
+!docs/dependencies.md
 .vscode/
 compose*.yaml

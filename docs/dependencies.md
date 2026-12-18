@@ -1,5 +1,13 @@
 # Pinned baseline
 
+[Use docker/pins.json](../docker/pins.json) as the single machine-readable pin manifest
+(schema 1). Update it together with the build inputs and this record. Repository tests
+check the pins against both Dockerfiles, the BehaviorTree scripts and the Python files.
+Both images install [docker/requirements.txt](../docker/requirements.txt) with
+[docker/constraints.txt](../docker/constraints.txt) to pin transitive dependencies
+and keep any selected NumPy wheel compatible with the distribution's NumPy 2.x ABI.
+A constraint alone does not install NumPy.
+
 | Input | Version | Immutable reference |
 | --- | --- | --- |
 | ROS base | Lyrical / Ubuntu 26.04, multiarchitecture OCI index | `ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f` |
@@ -8,7 +16,8 @@
 | Micro XRCE-DDS Agent | 2.4.x (`v2.4.3` + MTU/CVE backports) | `a8653414cd039df90b6f4916be91f7443e6ab894` |
 | Micro XRCE-DDS Agent superbuild dependencies | Fast-CDR `2.2.x` / Fast-DDS `2.14.x` / foonathan `v0.7-3` | `04073a5edf29fc27715281a2e603ed8d941e0134`, `31319a188b5f7c3b08813bfc7fd75ad8b5f842ea`, `0f0775770fd1c506fa9c5ad566bd6ba59659db66` |
 | BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
-| Project Python tools | PyYAML, pytest, setuptools | Exact versions in `docker/requirements.txt` |
+| Project Python tools | Python 3.14 | `PyYAML==6.0.3`, `pytest==9.0.2`, `setuptools==79.0.1` |
+| Python constraints | Transitive dependencies and NumPy ABI | `iniconfig==2.3.1`, `packaging==26.4`, `pluggy==1.7.0`, `Pygments==2.21.0`, `numpy>=2.3.5,<3` |
 
 The Dockerfile verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 

@@ -1,0 +1,7 @@
+# Transitive pins for docker/requirements.txt (Python 3.14 / Ubuntu 26.04)
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+# Preserve NumPy 2.x ABI across distro python3-numpy (2.3.5) and PyPI wheels.
+numpy>=2.3.5,<3

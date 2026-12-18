@@ -44,7 +44,7 @@ jobs:
         run: |
           docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
           docker run --rm --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q /opt/reference/tests
-          docker run --rm --tmpfs /opt/px4:ro --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm --tmpfs /opt/px4:ro --tmpfs /opt/reference/src/reference_sim:ro --tmpfs /opt/reference/src/reference_bringup:ro --entrypoint bash reference-starter:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
       - name: Default flight and camera
         run: |
           docker tag reference-starter:ci reference-starter:local
