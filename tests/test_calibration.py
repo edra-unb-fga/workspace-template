@@ -21,3 +21,23 @@ def test_calibration_rejects_nonfinite_focal_length_and_distortion():
     assert calibration_error(info)
     info.k = [400., 0., 320.]
     assert calibration_error(info)
+
+
+def test_color_and_depth_require_independent_encoding_stride_and_payload():
+    from camera_tools.probe import image_error
+
+    for depth, encoding, pixel_bytes in [(False, 'rgb8', 3), (False, 'bgr8', 3),
+                                          (True, '32FC1', 4), (True, '16UC1', 2)]:
+        frame = SimpleNamespace(width=3, height=2, encoding=encoding)
+        for padding in (0, 4):
+            frame.step = frame.width * pixel_bytes + padding
+            size = frame.step * frame.height
+            frame.data = bytes(size)
+            assert image_error(frame, depth=depth) is None
+            assert 'encoding' in image_error(frame, depth=not depth)
+            for invalid_size in (size - 1, size + 1):
+                frame.data = bytes(invalid_size)
+                assert 'buffer length' in image_error(frame, depth=depth)
+        frame.step = frame.width * pixel_bytes - 1
+        frame.data = bytes(frame.step * frame.height)
+        assert 'stride' in image_error(frame, depth=depth)

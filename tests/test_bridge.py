@@ -2,6 +2,8 @@ import importlib.util
 from pathlib import Path
 import pytest
 
+pytestmark = pytest.mark.sim
+
 spec = importlib.util.spec_from_file_location('bridge', Path(__file__).resolve().parents[1] / 'tools/bridge.py')
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)

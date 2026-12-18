@@ -41,6 +41,10 @@ explicitly unavailable. The collector itself adds subscribers and consumes CPU; 
 identical across comparisons. Per-trial variations matter: do not hide a poor p10 behind
 a good median or infer GPU headroom from low CPU usage alone.
 
+Automated trials measure simulation speed, resource use and camera throughput.
+They do not measure GUI input latency or displayed frame cadence. Check interaction
+and rendering in Gazebo and RViz separately before drawing conclusions about responsiveness.
+
 ## Choose settings for your workload
 
 1. Establish working hardware rendering and a useful airborne RViz image first. Software

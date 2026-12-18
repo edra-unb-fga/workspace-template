@@ -34,11 +34,16 @@ PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_DESCEND,
     VehicleStatus.NAVIGATION_STATE_TERMINATION,
 )
+
+
 def versioned_px4_topic(base_topic, msg_cls):
     version = getattr(msg_cls, 'MESSAGE_VERSION', 0)
     return f'{base_topic}_v{version}' if version else base_topic
 
 
+OFFBOARD_CONTROL_MODE_TOPIC = versioned_px4_topic('/fmu/in/offboard_control_mode', OffboardControlMode)
+TRAJECTORY_SETPOINT_TOPIC = versioned_px4_topic('/fmu/in/trajectory_setpoint', TrajectorySetpoint)
+VEHICLE_COMMAND_TOPIC = versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand)
 VEHICLE_STATUS_TOPIC = versioned_px4_topic('/fmu/out/vehicle_status', VehicleStatus)
 VEHICLE_LOCAL_POSITION_TOPIC = versioned_px4_topic('/fmu/out/vehicle_local_position', VehicleLocalPosition)
 VEHICLE_LAND_DETECTED_TOPIC = versioned_px4_topic('/fmu/out/vehicle_land_detected', VehicleLandDetected)
@@ -72,9 +77,9 @@ class FlightAdapter(Node):
         self.mode_sent_at = 0.0
         self.land_sent_at = 0.0
         self.waiters = []
-        self.mode_pub = self.create_publisher(OffboardControlMode, '/fmu/in/offboard_control_mode', 10)
-        self.setpoint_pub = self.create_publisher(TrajectorySetpoint, '/fmu/in/trajectory_setpoint', 10)
-        self.command_pub = self.create_publisher(VehicleCommand, '/fmu/in/vehicle_command', 10)
+        self.mode_pub = self.create_publisher(OffboardControlMode, OFFBOARD_CONTROL_MODE_TOPIC, 10)
+        self.setpoint_pub = self.create_publisher(TrajectorySetpoint, TRAJECTORY_SETPOINT_TOPIC, 10)
+        self.command_pub = self.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, 10)
         self.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group)
         self.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group)
         self.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group)
@@ -157,6 +162,14 @@ class FlightAdapter(Node):
     def counters(self):
         return (self.position.xy_reset_counter, self.position.z_reset_counter)
 
+    def execution_clock(self):
+        # ROS time still stamps messages. NTP corrections must not change
+        # target dwell or invalidate a non-simulated coordinate context.
+        clock = self.get_clock()
+        if clock.ros_time_is_active:
+            return clock.now().nanoseconds, True
+        return time.monotonic_ns(), False
+
     def begin_execution(self, request, response):
         with self.lock:
             now = time.monotonic()
@@ -179,9 +192,10 @@ class FlightAdapter(Node):
                 return response
             # Fresh telemetry confirming safe state explicitly re-establishes readiness.
             try:
+                clock_ns, use_sim_time = self.execution_clock()
                 self.execution = ExecutionContext.begin(request.execution_id,
                     (self.position.x, self.position.y, self.position.z), self.counters(),
-                    self.get_clock().now().nanoseconds)
+                    clock_ns, use_sim_time=use_sim_time)
             except ValueError as exc:
                 response.message = str(exc)
                 return response
@@ -453,10 +467,14 @@ class FlightAdapter(Node):
         with self.lock:
             now = time.monotonic()
             op = self.active
-            clock_ns = self.get_clock().now().nanoseconds
-            if self.execution and self.position and not self.execution_invalid and not self.execution.update_clock(clock_ns, self.counters()):
+            clock_ns, use_sim_time = self.execution_clock()
+            if (self.execution and self.position and not self.execution_invalid
+                    and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)):
                 self.execution_invalid = True
-                self.start_recovery('position or simulation-clock reset')
+                # A completed hold may still be awaiting its action callback.
+                if op is not None and op['done'] is not None and op['done'][0]:
+                    op['done'] = None
+                self.start_recovery('position reset, clock reset or clock source changed')
             if self.recovery is not None:
                 recovery = self.recovery
                 if self.safe():

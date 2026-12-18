@@ -3,6 +3,7 @@
 import os
 import signal
 import time
+import uuid
 
 import rclpy
 from rclpy.action import ActionClient
@@ -63,7 +64,7 @@ def main():
         return msg is not None and time.monotonic()-adapter_state['at'] < 1 and msg.ready
     if not spin_until(node, adapter_ready, 60):
         raise SystemExit('flight adapter did not report fresh landed/disarmed readiness')
-    execution_id = f'failsafe-{time.monotonic_ns()}'
+    execution_id = f'failsafe-{uuid.uuid4()}'
     begin = node.create_client(BeginExecution, '/flight/begin_execution')
     if not begin.wait_for_service(timeout_sec=10):
         raise SystemExit('flight execution service unavailable')
@@ -100,6 +101,7 @@ def main():
     try:
         exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 30)
         nav_on_loss = state['nav']
+        auto_land = nav_on_loss == VehicleStatus.NAVIGATION_STATE_AUTO_LAND
         landed = spin_until(node, lambda: state['landed'] and not state['armed'], 90) if exited else False
     finally:
         os.kill(pid, signal.SIGCONT)
@@ -107,7 +109,7 @@ def main():
     if not finish.wait_for_service(timeout_sec=10):
         raise SystemExit('adapter did not resume after heartbeat test')
     request = FinishExecution.Request()
-    request.execution_id, request.success, request.reason = execution_id, bool(exited and landed), 'heartbeat interruption test'
+    request.execution_id, request.success, request.reason = execution_id, bool(auto_land and landed), 'heartbeat interruption test'
     safe = False
     resume_deadline = time.monotonic() + 15
     while time.monotonic() < resume_deadline and not safe:
@@ -124,7 +126,7 @@ def main():
     print(f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}')
     node.destroy_node()
     rclpy.shutdown()
-    raise SystemExit(0 if exited and landed and safe else 1)
+    raise SystemExit(0 if auto_land and landed and safe else 1)
 
 
 if __name__ == '__main__':

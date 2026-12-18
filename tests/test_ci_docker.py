@@ -50,13 +50,6 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
         'clone px4_msgs at pinned v1.18.0 SHA',
     )
-    idx_px4_clone = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and 'px4_msgs.git' in s
-        and 'df266a085bee25557883dd387efcaee2d837f39c' in s,
-        'clone px4_msgs at pinned v1.18.0 SHA',
-    )
     idx_px4_build = _find_index(
         instructions,
         lambda s: s.startswith('RUN ')
@@ -383,6 +376,8 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     # Coverage invariants across the three parallel desktop verification jobs.
     core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
     assert 'pytest -q /opt/reference/tests' in core_runs
+    assert any('--tmpfs /opt/px4:ro' in line and 'pytest -q -m core /opt/reference/tests' in line
+               for line in core_runs.splitlines())
     assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
     assert 'x500_down' in core_runs
     assert 'verify' in core_runs

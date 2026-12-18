@@ -7,9 +7,10 @@ from pathlib import Path
 import yaml
 from launch import LaunchDescription
 from launch_ros.actions import Node
-from launch.actions import EmitEvent, OpaqueFunction, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -21,7 +22,7 @@ _QuotedStrDumper.add_representer(
 )
 
 
-def _executor_parameters(mission):
+def _executor_parameters(mission, use_sim_time=True):
     params = mission['parameters']
     double_keys, double_vals = [], []
     string_keys, string_vals = [], []
@@ -52,7 +53,7 @@ def _executor_parameters(mission):
             string_vals.append(value)
 
     executor = {
-        'use_sim_time': True,
+        'use_sim_time': use_sim_time,
         'action_name': '/mission/execute',
         'tick_frequency': 20,
         'plugins': ['mission_executor/plugins'] + mission.get('plugins', []),
@@ -93,11 +94,20 @@ def _cleanup_file(path):
 
 
 def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('use_sim_time', default_value='true', choices=['true', 'false'],
+                              description='Use an externally supplied ROS /clock'),
+        OpaqueFunction(function=_launch_nodes),
+    ])
+
+
+def _launch_nodes(context):
+    use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
     mission = scenario['mission']
-    executor_params_file = _write_executor_params_file(_executor_parameters(mission))
+    executor_params_file = _write_executor_params_file(_executor_parameters(mission, use_sim_time))
     atexit.register(_cleanup_file, executor_params_file)
-    adapter_params = {'use_sim_time': True}
+    adapter_params = {'use_sim_time': use_sim_time}
     if 'recovery_timeout_s' in mission['parameters']:
         # Give PX4 adapter a 5 s head start so its recovery fault latches cleanly
         # before MissionExecutor hits its own recovery_timeout_s watchdog.
@@ -107,8 +117,6 @@ def generate_launch_description():
         parameters=[executor_params_file],
     )
     nodes = [
-        Node(package='ros_gz_bridge', executable='parameter_bridge',
-             arguments=['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'], output='screen'),
         Node(package='px4_flight_adapter', executable='flight_adapter', output='screen',
              parameters=[adapter_params]),
         mission_runner,
@@ -116,19 +124,19 @@ def generate_launch_description():
     camera = scenario['camera']
     if camera['kind'] != 'none':
         nodes.append(Node(package='camera_tools', executable='camera_frames', output='screen',
-                          parameters=[camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': True}]))
+                          parameters=[camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}]))
     perception = scenario['perception']
     if perception['kind'] == 'aruco':
         nodes.append(Node(package='aruco_perception', executable='aruco_node', output='screen',
-                          parameters=[{'use_sim_time': True,
+                          parameters=[{'use_sim_time': use_sim_time,
                                        'optical_frame': camera['expected_frame'],
                                        'dictionary': perception.get('dictionary', 'DICT_4X4_50'),
                                        'target_id': int(perception.get('target_id', 7)),
                                        'marker_size_m': float(perception.get('marker_size_m', .5))}]))
-    return LaunchDescription([
+    return [
         RegisterEventHandler(OnProcessExit(
             on_exit=[EmitEvent(event=Shutdown(reason='ROS graph component exited'))])),
         RegisterEventHandler(OnProcessExit(
             target_action=mission_runner,
             on_exit=[OpaqueFunction(function=lambda _ctx: _cleanup_file(executor_params_file))])),
-    ] + nodes)
+    ] + nodes

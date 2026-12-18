@@ -922,3 +922,90 @@ def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
     )
     assert finish_reply.accepted and not finish_reply.safe
     assert adapter.recovery is not None
+
+
+def test_all_px4_endpoints_use_message_versions(adapter):
+    from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand
+    from px4_flight_adapter.adapter import versioned_px4_topic
+
+    def topic(base, cls):
+        version = getattr(cls, 'MESSAGE_VERSION', 0)
+        return base + (f'_v{version}' if version else '')
+
+    assert {p.topic_name for p in adapter.publishers if p.topic_name.startswith('/fmu/')} == {
+        topic('/fmu/in/offboard_control_mode', OffboardControlMode),
+        topic('/fmu/in/trajectory_setpoint', TrajectorySetpoint),
+        topic('/fmu/in/vehicle_command', VehicleCommand),
+    }
+    assert {s.topic_name for s in adapter.subscriptions if s.topic_name.startswith('/fmu/')} == {
+        topic('/fmu/out/vehicle_status', VehicleStatus),
+        topic('/fmu/out/vehicle_local_position', VehicleLocalPosition),
+        topic('/fmu/out/vehicle_land_detected', VehicleLandDetected),
+    }
+    assert versioned_px4_topic('/fmu/in/example', VehicleStatus) == '/fmu/in/example_v4'
+    assert versioned_px4_topic('/fmu/in/example', object) == '/fmu/in/example'
+
+
+def start_hold(adapter):
+    from unittest.mock import Mock
+
+    ready_ground(adapter)
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='hold'), BeginExecution.Response()).accepted
+    adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    adapter.landed.landed = False
+    adapter.publish_setpoint = Mock()
+    adapter.command = Mock()
+    adapter.active = dict(kind='goto', start=time.monotonic(), timeout=90., done=None,
+                          goal=Mock(is_cancel_requested=False), target=(3., 4., -1.),
+                          hold=None, hold_s=1., tolerance=.1)
+    adapter.control_tick()
+    assert adapter.active['hold'] is not None
+
+
+def test_system_time_steps_do_not_invalidate_or_complete_monotonic_hold(adapter, monkeypatch):
+    wall, steady = 100., 1_000_000_000
+    monkeypatch.setattr(adapter.get_clock(), 'now', lambda: rclpy.time.Time(seconds=wall))
+    monkeypatch.setattr(time, 'monotonic_ns', lambda: steady)
+    start_hold(adapter)
+    for wall in (5., 86400.):
+        steady += 250_000_000
+        adapter.control_tick()
+        assert adapter.stamp_us() == int(wall * 1e6)
+        assert adapter.active['done'] is None
+        assert not adapter.execution_invalid
+        adapter.command.assert_not_called()
+    steady += 500_000_000
+    adapter.control_tick()
+    assert adapter.active['done'] == (True, 'target held')
+
+
+@pytest.mark.parametrize('event', ['advance', 'rewind', 'change_source', 'estimator_reset', 'reset_before_result'])
+def test_simulated_hold_requires_sim_clock_and_recovers_on_reset(adapter, monkeypatch, event):
+    adapter.set_parameters([Parameter('use_sim_time', value=True)])
+    clock = adapter.get_clock()
+    clock.set_ros_time_override(rclpy.time.Time(seconds=10))
+    start_hold(adapter)
+    monkeypatch.setattr(time, 'monotonic_ns', lambda: 50_000_000_000)
+    adapter.control_tick()
+    assert adapter.active['done'] is None
+    adapter.publish_setpoint.reset_mock()
+    if event == 'advance':
+        clock.set_ros_time_override(rclpy.time.Time(seconds=11))
+        adapter.control_tick()
+        assert adapter.active['done'] == (True, 'target held')
+        return
+    if event == 'reset_before_result':
+        adapter.active['done'] = (True, 'target held')
+        adapter.position.xy_reset_counter += 1
+    elif event == 'rewind':
+        clock.set_ros_time_override(rclpy.time.Time(seconds=9))
+    elif event == 'change_source':
+        adapter.set_parameters([Parameter('use_sim_time', value=False)])
+    else:
+        adapter.position.z_reset_counter += 1
+    adapter.control_tick()
+    assert adapter.execution_invalid and adapter.recovery
+    assert adapter.active['done'] is None
+    adapter.command.assert_called_once()
+    adapter.publish_setpoint.assert_not_called()

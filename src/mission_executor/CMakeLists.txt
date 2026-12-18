@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(mission_executor)
 set(CMAKE_CXX_STANDARD 17)
 find_package(ament_cmake REQUIRED)
+find_package(Boost CONFIG REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(flight_interfaces REQUIRED)
@@ -11,6 +12,7 @@ find_package(behaviortree_cpp REQUIRED)
 add_executable(mission_runner src/mission_runner.cpp)
 target_include_directories(mission_runner PRIVATE include)
 target_link_libraries(mission_runner
+  Boost::headers
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
   ${flight_interfaces_TARGETS}
@@ -32,7 +34,10 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_mission_executor test/test_mission_executor.cpp)
   target_include_directories(test_mission_executor PRIVATE include)
+  add_dependencies(test_mission_executor flight_nodes)
+  target_compile_definitions(test_mission_executor PRIVATE FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>")
   target_link_libraries(test_mission_executor
+    Boost::headers
     rclcpp::rclcpp
     rclcpp_action::rclcpp_action
     ${flight_interfaces_TARGETS}

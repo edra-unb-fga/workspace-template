@@ -67,7 +67,10 @@ share the same SDF pose and optical transform but have different intrinsics, fie
 view and resolutions. Depth pixels are not directly aligned with RGB pixels; unproject
 using depth calibration and reproject with RGB calibration when relating them. The probe
 checks each stream against its own calibration dimensions and timestamps within 50 ms,
-finite intrinsics/distortion, advancing timestamps and actual nonempty image data.
+finite intrinsics/distortion and advancing timestamps. It checks color encodings
+(`rgb8`, `bgr8`, `rgba8`, `bgra8`) separately from depth (`32FC1`, `16UC1`).
+Rows may include padding. Each row must fit the encoded pixels and the buffer
+must contain exactly `step * height` bytes.
 
 The legacy stock-COCO YOLO example (`yolo_perception`) was removed during core
 stabilization; domain-specific 2-class blue/yellow landing-pad detection (`landing_base` /

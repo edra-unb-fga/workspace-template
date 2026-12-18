@@ -13,7 +13,11 @@ Status is published much less often than position when Gazebo runs slowly; a two
 status limit caused an unnecessary Land request on a constrained runner. Control, action
 wake-up and state timers use a steady clock, so cancellation and safety deadlines continue
 when Gazebo is paused. Message stamps, target holds and Offboard prestream use simulation
-time. See [PX4's ROS 2 time guidance](https://docs.px4.io/main/en/ros2/user_guide).
+time in SITL. Outside simulation, message stamps still use the ROS clock, while
+target holds use monotonic elapsed time so system clock corrections cannot shorten
+or extend a hold. Prestream duration comes from PX4 status timestamps in both modes.
+Switching clock sources during an execution, a backwards simulation clock or a change
+to estimator reset counters triggers recovery. See [PX4's ROS 2 time guidance](https://docs.px4.io/main/en/ros2/user_guide).
 
 An execution ID reserves the adapter. GoTo coordinates are offsets from the execution's
 fixed ENU origin, captured before the first takeoff; they are not offsets from the latest

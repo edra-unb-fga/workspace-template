@@ -102,6 +102,21 @@ Camera mappings, transforms and stock models
 are unchanged. Camera probes check their actual dimensions, calibration,
 frame IDs and advancing timestamps; topic names alone do not qualify a camera.
 
+## Selecting tests
+
+Run `tools/demo test` for the full desktop suite. Use `tools/demo test -m core`
+for application, ROS and checkout contract tests, or `tools/demo test -m sim`
+for simulator assets, Gazebo environment, bridges and benchmarks. New tests default
+to core. Mark simulator tests with `pytest.mark.sim` and keep simulator-only
+imports and asset access inside test functions so core collection stays portable.
+
+The desktop CI job repeats core with an empty read-only mount over `/opt/px4`.
+It still uses a built ROS workspace, checkout resources and the C++ test binary.
+This gate does not certify the ARM64 image. The full suite queries fixture poses in
+two isolated, paused Gazebo servers. The repeated Land plugin test deliberately
+delays a cancelled result past its wait deadline, so a timeout log for `/mock/land`
+is expected before the next goal succeeds.
+
 ## Runtime and graphical checks
 
 The latest `22cd03c` clean image passed downstream-plugin and repeated multi-flight

@@ -309,3 +309,40 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.MISSION_CANCEL_TIMEOUT_S
         + scenario.recovery_timeout_s(custom_params)
     )
+
+
+@pytest.mark.parametrize('override,expected', [(None, True), ('false', False)])
+def test_application_launch_propagates_clock_without_gazebo(monkeypatch, override, expected):
+    import json
+    import yaml
+    from launch import LaunchContext
+    from unittest.mock import Mock
+
+    spec = importlib.util.spec_from_file_location(
+        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    data = scenario.load_scenario('aruco_inspection')
+    scenario_file = Mock()
+    scenario_file.read_text.return_value = json.dumps(data)
+    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
+    params = {}
+    real_node = app.Node
+
+    def record_node(**kwargs):
+        value, = kwargs['parameters']
+        if isinstance(value, str):
+            path = Path(value)
+            value = yaml.safe_load(path.read_text())['/**']['ros__parameters']
+            path.unlink()
+        params[kwargs['executable']] = value['use_sim_time']
+        return real_node(**kwargs)
+
+    monkeypatch.setattr(app, 'Node', record_node)
+    context = LaunchContext()
+    if override is not None:
+        context.launch_configurations['use_sim_time'] = override
+    for action in app.generate_launch_description().entities:
+        action.execute(context)
+    assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)

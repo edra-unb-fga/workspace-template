@@ -6,6 +6,7 @@
   <maintainer email="edra@example.invalid">EDRA</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>boost</build_depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
   <depend>flight_interfaces</depend>

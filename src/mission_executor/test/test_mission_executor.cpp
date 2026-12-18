@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -14,6 +15,9 @@
 #include <vector>
 
 #include <behaviortree_cpp/action_node.h>
+#include <behaviortree_ros2/plugins.hpp>
+#include <boost/uuid/string_generator.hpp>
+#include <flight_interfaces/action/land.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>
 #include <btcpp_ros2_interfaces/srv/get_trees.hpp>
 #include <flight_interfaces/msg/flight_state.hpp>
@@ -485,7 +489,9 @@ TEST(MissionExecutorLifecycleTest, CustomDynamicParametersPopulateBlackboardWith
   ASSERT_EQ(res_fut.get().code, rclcpp_action::ResultCode::SUCCEEDED);
 
   EXPECT_TRUE(capture->captured);
-  EXPECT_EQ(capture->execution_id.rfind("run-", 0), 0u);
+  ASSERT_EQ(capture->execution_id.rfind("run-", 0), 0u);
+  const auto uuid = boost::uuids::string_generator()(capture->execution_id.substr(4));
+  EXPECT_EQ(uuid.version(), boost::uuids::uuid::version_random_number_based);
   EXPECT_DOUBLE_EQ(capture->custom_gain, 2.5);
   EXPECT_EQ(capture->custom_label, "pad-check");
   EXPECT_TRUE(capture->use_filter);
@@ -706,6 +712,68 @@ TEST(MissionExecutorLifecycleTest, TimedOutFinishReconcilesWhenRetrySeesRejectio
   EXPECT_EQ(h.finish_calls.load(), 2);
   EXPECT_TRUE(h.waitForState("failed", 1s));
   EXPECT_EQ(h.stateNames().back(), "failed");
+}
+
+TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult) {
+  using Land = flight_interfaces::action::Land;
+  using Handle = rclcpp_action::ServerGoalHandle<Land>;
+  auto server_node = std::make_shared<rclcpp::Node>("mock_flight");
+  std::vector<std::shared_ptr<Handle>> goals;
+  auto server = rclcpp_action::create_server<Land>(
+      server_node, "/mock/land",
+      [](const auto&, auto) { return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE; },
+      [](auto) { return rclcpp_action::CancelResponse::ACCEPT; },
+      [&](std::shared_ptr<Handle> goal) { goals.push_back(goal); });
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(server_node);
+  auto spin_until = [&](auto ready) {
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (!ready()) {
+      if (std::chrono::steady_clock::now() >= deadline) return false;
+      executor.spin_once(10ms);
+    }
+    return true;
+  };
+
+  auto client = std::make_shared<rclcpp::Node>("land_client");
+  BT::RosNodeParams params(client);
+  params.wait_for_server_timeout = 5s;
+  params.server_timeout = 500ms;
+  BT::BehaviorTreeFactory factory;
+  RegisterRosNode(factory, FLIGHT_PLUGIN, params);
+  auto tree = factory.createTreeFromText(R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestLand">
+        <Sequence>
+          <Land action_name="/mock/land" execution_id="test" timeout_s="10"/>
+        </Sequence>
+      </BehaviorTree>
+    </root>)");
+  ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(spin_until([&] { return goals.size() == 1; }));
+
+  // Acknowledge the cancel, but deliberately outlast the wrapper's result wait.
+  auto halt = std::async(std::launch::async, [&] { tree.haltTree(); });
+  ASSERT_TRUE(spin_until([&] { return goals.front()->is_canceling(); }));
+  halt.get();
+  ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(spin_until([&] { return goals.size() == 2; }));
+  ASSERT_NE(goals[0]->get_goal_id(), goals[1]->get_goal_id());
+  goals[0]->canceled(std::make_shared<Land::Result>());
+  // Service both result requests while the new goal is still pending.
+  for (int i = 0; i < 10; ++i) {
+    executor.spin_once(10ms);
+    ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
+  }
+  auto result = std::make_shared<Land::Result>();
+  result->success = true;
+  goals[1]->succeed(result);
+  BT::NodeStatus status;
+  ASSERT_TRUE(spin_until([&] {
+    status = tree.tickExactlyOnce();
+    return status != BT::NodeStatus::RUNNING;
+  }));
+  EXPECT_EQ(status, BT::NodeStatus::SUCCESS);
 }
 
 int main(int argc, char** argv) {

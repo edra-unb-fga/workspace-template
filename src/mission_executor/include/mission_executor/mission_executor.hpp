@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
 #include <behaviortree_ros2/tree_execution_server.hpp>
 #include <flight_interfaces/msg/bt_transition.hpp>
@@ -124,6 +126,8 @@ protected:
         std::chrono::steady_clock::now() - state_at_ > 3s) {
       return false;
     }
+    // A steady clock measures deadlines, but its epoch can repeat after reboot.
+    id_ = "run-" + boost::uuids::to_string(boost::uuids::random_generator()());
     busy_ = true;
     forced_abort_ = false;
     forced_abort_reason_.clear();
@@ -134,7 +138,6 @@ protected:
     initial_finish_safe_ = false;
     initial_finish_status_ = FinishSrv::Response::STATUS_REJECTED;
     final_detail_.clear();
-    id_ = "run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     started_ = std::chrono::steady_clock::now();
     publish("accepted", "checking execution ownership");
     return true;
