@@ -162,7 +162,7 @@ class _StripAuthOnCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def parse_bearer_challenge(header: str) -> dict[str, str]:
+def parse_bearer_challenge(header: str, *, registry: str) -> dict[str, str]:
     stripped = (header or '').strip()
     if len(stripped) < 7 or stripped[:7].lower() != 'bearer ':
         raise RuntimeError(f'Unsupported WWW-Authenticate challenge: {header!r}')
@@ -173,8 +173,21 @@ def parse_bearer_challenge(header: str) -> dict[str, str]:
         params[key] = value
     realm = params.get('realm', '')
     parsed = urllib.parse.urlsplit(realm)
-    if parsed.scheme.lower() != 'https' or not parsed.netloc:
-        raise RuntimeError(f'Bearer challenge realm must be an HTTPS URL, got {realm!r}')
+    if (
+        parsed.scheme.lower() != 'https'
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise RuntimeError(f'Bearer challenge realm must be an HTTPS URL without userinfo, got {realm!r}')
+    reg_host = registry.lower()
+    if reg_host == 'ghcr.io':
+        if parsed.netloc.lower() != 'ghcr.io' or parsed.path != '/token':
+            raise RuntimeError(f'Untrusted GHCR bearer challenge realm: {realm!r}')
+    elif parsed.netloc.lower() != reg_host:
+        raise RuntimeError(
+            f'Untrusted bearer challenge realm {realm!r} for registry {registry!r}'
+        )
     return params
 
 
@@ -211,9 +224,15 @@ def fetch_registry_blob(
     except urllib.error.HTTPError as exc:
         if exc.code != 401:
             raise
+        challenge_url = exc.geturl() or ''
         challenge_header = exc.headers.get('WWW-Authenticate', '') if exc.headers is not None else ''
         exc.close()
-        params = parse_bearer_challenge(challenge_header)
+        challenge_origin = urllib.parse.urlsplit(challenge_url)
+        if (challenge_origin.scheme.lower(), challenge_origin.netloc.lower()) != ('https', registry.lower()):
+            raise RuntimeError(
+                f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}'
+            )
+        params = parse_bearer_challenge(challenge_header, registry=registry)
         token_url = _build_token_url(params)
         token_headers: dict[str, str] = {}
         if username and password:

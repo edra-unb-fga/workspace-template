@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -87,7 +88,26 @@ public:
       std::shared_ptr<CapturedBoard> capture = nullptr)
       : MissionExecutor(node), tree_xml_(std::move(tree_xml)), capture_(std::move(capture)) {}
 
+  void setOnGoalEntered(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(cb_mu_);
+    on_goal_entered_ = std::move(cb);
+  }
+
+  using MissionExecutor::stateUpdateCount;
+
 protected:
+  bool onGoalReceived(const std::string& name, const std::string& payload) override {
+    std::function<void()> cb;
+    {
+      std::lock_guard<std::mutex> lock(cb_mu_);
+      cb = on_goal_entered_;
+    }
+    if (cb) {
+      cb();
+    }
+    return MissionExecutor::onGoalReceived(name, payload);
+  }
+
   void registerNodesIntoFactory(BT::BehaviorTreeFactory& factory) override {
     if (capture_) {
       auto cap = capture_;
@@ -102,6 +122,8 @@ protected:
 private:
   std::string tree_xml_;
   std::shared_ptr<CapturedBoard> capture_;
+  std::mutex cb_mu_;
+  std::function<void()> on_goal_entered_;
 };
 
 struct ScopedThread {
@@ -209,6 +231,28 @@ struct ExecutorHarness {
     }
     msg.header.stamp = harness_node->now();
     state_pub->publish(msg);
+  }
+
+  bool waitForStateSubscriber(std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (state_pub->get_subscription_count() >= 1) {
+        return true;
+      }
+      std::this_thread::sleep_for(5ms);
+    }
+    return false;
+  }
+
+  bool waitForStateUpdates(uint64_t expected, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (server->stateUpdateCount() >= expected) {
+        return true;
+      }
+      std::this_thread::sleep_for(5ms);
+    }
+    return false;
   }
 
   void waitForReady(bool publish_initial_ready = true) {
@@ -517,12 +561,31 @@ TEST(MissionExecutorLifecycleTest, RejectsReservedExecutionIdAndMismatchedParame
   auto mismatch_node = std::make_shared<rclcpp::Node>("mismatch_param_node", mismatch_opts);
   EXPECT_THROW({ MissionExecutor exec(mismatch_node); }, std::invalid_argument);
 
-  rclcpp::NodeOptions bad_ready_wait_opts;
-  bad_ready_wait_opts.parameter_overrides({
-      rclcpp::Parameter("ready_wait_s", -1.0),
-  });
-  auto bad_ready_wait_node = std::make_shared<rclcpp::Node>("bad_ready_wait_node", bad_ready_wait_opts);
-  EXPECT_THROW({ MissionExecutor exec(bad_ready_wait_node); }, std::invalid_argument);
+  for (double invalid : {
+           -1.0,
+           MissionExecutor::kMaxReadyWaitS + 0.1,
+           std::numeric_limits<double>::quiet_NaN(),
+           std::numeric_limits<double>::infinity(),
+           -std::numeric_limits<double>::infinity(),
+       }) {
+    rclcpp::NodeOptions bad_ready_wait_opts;
+    bad_ready_wait_opts.parameter_overrides({
+        rclcpp::Parameter("ready_wait_s", invalid),
+    });
+    auto bad_ready_wait_node = std::make_shared<rclcpp::Node>("bad_ready_wait_node", bad_ready_wait_opts);
+    EXPECT_THROW({ MissionExecutor exec(bad_ready_wait_node); }, std::invalid_argument);
+  }
+  for (double valid : {0.0, MissionExecutor::kMaxReadyWaitS}) {
+    rclcpp::NodeOptions ok_ready_wait_opts;
+    ok_ready_wait_opts.parameter_overrides({
+        rclcpp::Parameter("ready_wait_s", valid),
+    });
+    auto ok_ready_wait_node = std::make_shared<rclcpp::Node>("ok_ready_wait_node", ok_ready_wait_opts);
+    EXPECT_NO_THROW({
+      MissionExecutor exec(ok_ready_wait_node);
+      exec.shutdown();
+    });
+  }
 }
 
 TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterGoalRequest) {
@@ -545,8 +608,18 @@ TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterG
       },
       nullptr, false);
 
-  ScopedThread delayed_ready(std::thread([&h] {
-    std::this_thread::sleep_for(150ms);
+  ASSERT_TRUE(h.waitForStateSubscriber(3s));
+  std::promise<void> entered;
+  std::atomic<bool> signaled{false};
+  h.server->setOnGoalEntered([&] {
+    if (!signaled.exchange(true)) {
+      entered.set_value();
+    }
+  });
+  auto entered_fut = entered.get_future();
+  ScopedThread delayed_ready(std::thread([&] {
+    ASSERT_EQ(entered_fut.wait_for(3s), std::future_status::ready);
+    std::this_thread::sleep_for(20ms);
     h.publishCurrentState();
   }));
 
@@ -571,13 +644,14 @@ TEST(MissionExecutorLifecycleTest, RejectsGoalImmediatelyWhenFlightStateIsBlocke
       [](int, const auto&, auto&, FlightState&, std::mutex&) {},
       nullptr, false);
 
+  ASSERT_TRUE(h.waitForStateSubscriber(3s));
   {
     std::lock_guard<std::mutex> lock(h.state_mu);
     h.mock_state.ready = false;
     h.mock_state.fault = true;
   }
   h.publishCurrentState();
-  std::this_thread::sleep_for(80ms);
+  ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
 
   const auto start = std::chrono::steady_clock::now();
   auto handle = h.sendGoal("TestMission");
@@ -591,6 +665,19 @@ TEST(MissionExecutorLifecycleTest, RejectsGoalWhenReadyStateNeverArrives) {
     <root BTCPP_format="4">
       <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
     </root>)";
+  {
+    auto zero_params = baseParams("TestMission");
+    zero_params.emplace_back("ready_wait_s", 0.0);
+    ExecutorHarness h_zero(
+        zero_params, xml,
+        [](int, const auto&, auto&, FlightState&, std::mutex&) {},
+        nullptr, false);
+    const auto start = std::chrono::steady_clock::now();
+    auto handle = h_zero.sendGoal("TestMission");
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(handle, nullptr);
+    EXPECT_LT(elapsed, 250ms);
+  }
   auto params = baseParams("TestMission");
   params.emplace_back("ready_wait_s", 0.25);
   ExecutorHarness h(
@@ -604,6 +691,53 @@ TEST(MissionExecutorLifecycleTest, RejectsGoalWhenReadyStateNeverArrives) {
   EXPECT_EQ(handle, nullptr);
   EXPECT_GE(elapsed, 200ms);
   EXPECT_LT(elapsed, 1500ms);
+}
+
+TEST(MissionExecutorLifecycleTest, MaxReadyWaitAcceptsDelayedStateAndSupportsCancel) {
+  const std::string xml = R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestMission"><Sleep msec="5000"/></BehaviorTree>
+    </root>)";
+  auto params = baseParams("TestMission", 10.0, 4.0);
+  params.emplace_back("ready_wait_s", MissionExecutor::kMaxReadyWaitS);
+  ExecutorHarness h(
+      params, xml,
+      [](int, const auto& req, auto& res, FlightState& st, std::mutex& mu) {
+        res->accepted = true;
+        res->safe = true;
+        res->status = FinishExecution::Response::STATUS_RELEASED;
+        res->message = "landed and disarmed; execution released";
+        std::lock_guard<std::mutex> lock(mu);
+        st.last_released_execution_id = req->execution_id;
+        st.execution_id.clear();
+      },
+      nullptr, false);
+
+  ASSERT_TRUE(h.waitForStateSubscriber(3s));
+  std::promise<void> entered;
+  std::atomic<bool> signaled{false};
+  h.server->setOnGoalEntered([&] {
+    if (!signaled.exchange(true)) {
+      entered.set_value();
+    }
+  });
+  auto entered_fut = entered.get_future();
+  ScopedThread delayed_ready(std::thread([&] {
+    ASSERT_EQ(entered_fut.wait_for(3s), std::future_status::ready);
+    std::this_thread::sleep_for(20ms);
+    h.publishCurrentState();
+  }));
+
+  auto handle = h.sendGoal("TestMission");
+  delayed_ready.t.join();
+  ASSERT_NE(handle, nullptr);
+  ASSERT_TRUE(h.waitForState("running", 2s));
+  auto cancel_fut = h.action_client->async_cancel_goal(handle);
+  ASSERT_EQ(cancel_fut.wait_for(2s), std::future_status::ready);
+  auto res_fut = h.action_client->async_get_result(handle);
+  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
+  EXPECT_EQ(res_fut.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_TRUE(h.waitForState("cancelled", 1s));
 }
 
 TEST(MissionExecutorLifecycleTest, RecoveringExitsEarlyOnAdapterFault) {

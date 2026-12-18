@@ -74,6 +74,9 @@ class MissionExecutor : public BT::TreeExecutionServer {
 public:
   using FlightState = flight_interfaces::msg::FlightState;
   using FinishSrv = flight_interfaces::srv::FinishExecution;
+  // Stays below tools/scenario.py's MISSION_GOAL_ACCEPT_TIMEOUT_S (10s) so
+  // onGoalReceived never outlives client acceptance or starves serialized cancel.
+  static constexpr double kMaxReadyWaitS = 5.0;
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr& node) : TreeExecutionServer(node) {
     using namespace std::chrono_literals;
@@ -82,8 +85,8 @@ public:
     recovery_s_ = node->declare_parameter<double>("recovery_timeout_s", 65.0);
     finish_rpc_timeout_s_ = node->declare_parameter<double>("finish_rpc_timeout_s", 3.0);
     ready_wait_s_ = node->declare_parameter<double>("ready_wait_s", 2.5);
-    if (!std::isfinite(ready_wait_s_) || ready_wait_s_ < 0.0 || ready_wait_s_ > 30.0) {
-      throw std::invalid_argument("ready_wait_s must be finite and within [0, 30]");
+    if (!std::isfinite(ready_wait_s_) || ready_wait_s_ < 0.0 || ready_wait_s_ > kMaxReadyWaitS) {
+      throw std::invalid_argument("ready_wait_s must be finite and within [0, 5]");
     }
 
     loadTypedParameters<double>(node, "mission_double_keys", "mission_double_values", double_values_);
@@ -99,6 +102,7 @@ public:
           std::lock_guard<std::mutex> lock(mutex_);
           state_ = *msg;
           state_at_ = std::chrono::steady_clock::now();
+          state_updates_.fetch_add(1, std::memory_order_release);
           cv_.notify_all();
         },
         state_sub_opts);
@@ -126,6 +130,10 @@ public:
   }
 
 protected:
+  uint64_t stateUpdateCount() const {
+    return state_updates_.load(std::memory_order_acquire);
+  }
+
   bool onGoalReceived(const std::string& name, const std::string& payload) override {
     if (name != mission_ || !payload.empty()) {
       RCLCPP_WARN(
@@ -138,17 +146,22 @@ protected:
     }
     std::unique_lock<std::mutex> lock(mutex_);
     auto now = std::chrono::steady_clock::now();
+    using namespace std::chrono_literals;
     if (rclcpp::ok() && !shutting_down_.load() && !busy_ &&
         !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
       const auto deadline =
           now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                     std::chrono::duration<double>(ready_wait_s_));
-      cv_.wait_until(lock, deadline, [this] {
-        const auto t = std::chrono::steady_clock::now();
-        return !rclcpp::ok() || shutting_down_.load() || busy_ ||
-               isFlightReadyLocked(t) || isFlightBlockedLocked(t);
-      });
-      now = std::chrono::steady_clock::now();
+      while (rclcpp::ok() && !shutting_down_.load() && !busy_ &&
+             !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && now < deadline) {
+        const auto slice_end = std::min(deadline, now + 50ms);
+        cv_.wait_until(lock, slice_end, [this] {
+          const auto t = std::chrono::steady_clock::now();
+          return !rclcpp::ok() || shutting_down_.load() || busy_ ||
+                 isFlightReadyLocked(t) || isFlightBlockedLocked(t);
+        });
+        now = std::chrono::steady_clock::now();
+      }
     }
     if (!rclcpp::ok() || shutting_down_.load() || busy_ || !isFlightReadyLocked(now)) {
       const long long state_age_ms =
@@ -459,6 +472,7 @@ private:
 
   std::atomic<bool> busy_{false};
   std::atomic<bool> shutting_down_{false};
+  std::atomic<uint64_t> state_updates_{0};
   std::string id_, mission_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{2.5};
   std::vector<std::pair<std::string, double>> double_values_;

@@ -222,6 +222,36 @@ def test_registry_fingerprint_bearer_auth_and_fail_closed_checks(monkeypatch):
     with pytest.raises(RuntimeError, match='Blob digest mismatch'):
         fp.registry_fingerprint(ref, opener=bad_blob_opener)
 
-    # Non-HTTPS bearer realm fails closed.
+    # Non-HTTPS and untrusted bearer realms fail closed.
     with pytest.raises(RuntimeError, match='HTTPS URL'):
-        fp.parse_bearer_challenge('Bearer realm="http://ghcr.io/token",service="ghcr.io"')
+        fp.parse_bearer_challenge('Bearer realm="http://ghcr.io/token",service="ghcr.io"', registry='ghcr.io')
+    with pytest.raises(RuntimeError, match='Untrusted GHCR'):
+        fp.parse_bearer_challenge('Bearer realm="https://evil.example/token",service="ghcr.io"', registry='ghcr.io')
+    with pytest.raises(RuntimeError, match='Untrusted GHCR'):
+        fp.parse_bearer_challenge('Bearer realm="https://ghcr.io/other",service="ghcr.io"', registry='ghcr.io')
+    with pytest.raises(RuntimeError, match='Untrusted bearer challenge realm'):
+        fp.parse_bearer_challenge('Bearer realm="https://other.example/token"', registry='registry.internal:5000')
+    assert fp.parse_bearer_challenge(
+        'Bearer realm="https://registry.internal:5000/v2/token"',
+        registry='registry.internal:5000',
+    )['realm'] == 'https://registry.internal:5000/v2/token'
+
+    # Cross-origin 401 challenge (e.g. after CDN redirect) must never trigger a token request.
+    cross_origin_opener = _FakeOpener(
+        lambda req: (_ for _ in ()).throw(
+            _http_401(
+                'https://pkg-containers.githubusercontent.com/blob',
+                'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:org/repo:pull"',
+            )
+        )
+    )
+    with pytest.raises(RuntimeError, match='untrusted origin'):
+        fp.fetch_registry_blob(
+            'ghcr.io',
+            'org/repo',
+            cfg_digest,
+            username='bot',
+            password='pw',
+            opener=cross_origin_opener,
+        )
+    assert len(cross_origin_opener.requests) == 1
