@@ -3,6 +3,12 @@ artifacts/
 build/
 install/
 log/
+build-core/
+install-core/
+log-core/
+build-sim/
+install-sim/
+log-sim/
 __pycache__/
 .pytest_cache/
 *.pyc

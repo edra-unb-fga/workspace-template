@@ -1,4 +1,5 @@
 """Exercise a private copy of the host launcher with a recording Docker stub."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,21 @@ def launch(tmp_path, monkeypatch):
     docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> calls
 case " $* " in
+  *" compose "*" ps "*) echo "${STUB_PS:-running}";;
+  *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
+  *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
+  *" ps "*) echo "${STUB_DOCKER_PS:-}";;
+  *" inspect "*)
+    if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then
+      exit "$STUB_INSPECT_RC"
+    fi
+    if [[ -n "${STUB_INSPECT_SET:-}" ]]; then
+      printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    else
+      printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME:-}" "$(pwd -P)"
+    fi
+    ;;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
-  *" compose "*" ps "*) echo running;;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
 esac
 ''')
@@ -34,25 +48,41 @@ esac
     runtime.mkdir()
     (runtime / 'scenario.json').write_text('unchanged')
 
-    def run(*args, vendors=(), output=VALID, rc=0):
+    def run(*args, vendors=(), output=VALID, rc=0, docker_ps='', docker_ps_stack='', docker_ps_legacy='',
+            docker_inspect=None, inspect_rc=0, compose_ps='running', extra_env=None):
+        (tmp_path / 'calls').unlink(missing_ok=True)
         for index, vendor in enumerate(vendors, 128):
             name = f'renderD{index}'
             device = tmp_path / 'drm' / name / 'device'
-            device.mkdir(parents=True)
+            device.mkdir(parents=True, exist_ok=True)
             (device / 'vendor').write_text(vendor)
             (tmp_path / 'dri').mkdir(exist_ok=True)
             (tmp_path / 'dri' / name).touch()
+        env = os.environ | {
+            'PREFLIGHT': output,
+            'PREFLIGHT_RC': str(rc),
+            'STUB_PS': compose_ps,
+            'STUB_DOCKER_PS': docker_ps,
+            'STUB_DOCKER_PS_STACK': docker_ps_stack,
+            'STUB_DOCKER_PS_LEGACY': docker_ps_legacy,
+            'STUB_INSPECT_RC': str(inspect_rc),
+        }
+        if docker_inspect is not None:
+            env['STUB_INSPECT_SET'] = '1'
+            env['STUB_DOCKER_INSPECT'] = docker_inspect
+        if extra_env:
+            env.update(extra_env)
         result = subprocess.run([tools / 'demo', 'up', '--restart', *args], text=True,
-                                capture_output=True, env=os.environ | {
-                                    'PREFLIGHT': output, 'PREFLIGHT_RC': str(rc)})
+                                capture_output=True, env=env)
         assert not (runtime / 'scenario.json.tmp').exists()
         calls = tmp_path / 'calls'
-        if result.returncode or '--help' in args or '-h' in args:
+        has_foreign = bool(docker_ps or docker_ps_stack or docker_ps_legacy)
+        if (result.returncode or '--help' in args or '-h' in args) and not has_foreign:
             assert (runtime / 'scenario.json').read_text() == 'unchanged'
             assert not (runtime / 'launch.json').exists()
-            if calls.exists():
+            if calls.exists() and docker_inspect is None and inspect_rc == 0:
                 assert len(calls.read_text().splitlines()) == 1
-                assert ' run --rm -T --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh python3 ' in calls.read_text()
+                assert ' run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 ' in calls.read_text()
         return result
 
     return run
@@ -73,10 +103,17 @@ def test_explicit_dri_requires_supported_vendor(launch, vendors, tmp_path):
 def test_dri_on_supported_host(launch, tmp_path, args, vendor):
     result = launch(*args, vendors=('0x10de', vendor))
     assert result.returncode == 0, result.stderr
-    assert json.loads((tmp_path / '.runtime/launch.json').read_text())['overlays'] == ['compose.dri.yaml']
+    launch_meta = json.loads((tmp_path / '.runtime/launch.json').read_text())
+    expected_project = 'edra-ref-' + hashlib.sha256(os.path.realpath(tmp_path).encode()).hexdigest()[:12]
+    assert launch_meta['project_name'] == expected_project
+    assert launch_meta['overlays'] == ['compose.dri.yaml']
+    assert launch_meta['core_image'] == 'reference-core:local'
+    assert launch_meta['sim_image'] == 'reference-sim:local'
     assert (tmp_path / 'gid').read_text().strip() == str((tmp_path / 'dri/renderD129').stat().st_gid)
     calls = (tmp_path / 'calls').read_text()
-    assert 'run --rm -T --no-deps --entrypoint bash reference /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py' in calls
+    assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py' in calls
+    assert 'exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/run_mission.py --cancel' in calls
+    assert 'up -d --no-build sim core' in calls
     assert calls.index('scenario.py') < calls.index('--cancel') < calls.index(' down ')
 
 
@@ -105,7 +142,580 @@ def test_failed_preflight_preserves_exit_code(launch):
     assert launch(output='partial', rc=37).returncode == 37
 
 
-def test_missing_dev_build_does_not_restart(launch):
+def test_missing_dev_build_does_not_restart(launch, tmp_path):
     result = launch('--dev')
     assert result.returncode == 2
     assert 'Run tools/demo dev-build before starting --dev' in result.stderr
+
+    (tmp_path / 'install-core').mkdir()
+    (tmp_path / 'install-core/setup.bash').write_text('#!/usr/bin/env bash\n')
+    assert launch('--dev').returncode == 2
+
+    (tmp_path / 'install-sim').mkdir()
+    (tmp_path / 'install-sim/setup.bash').write_text('#!/usr/bin/env bash\n')
+    ok = launch('--dev', vendors=('0x8086',))
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(launch, tmp_path):
+    result = launch(
+        vendors=('0x10de',),
+        docker_ps_stack='foreign-sim\nforeign-core',
+        docker_inspect='edra-ref-other|/other/same/repository',
+    )
+    assert result.returncode == 2
+    assert 'Another reference simulator is running' in result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert 'label=reference.stack=edra-reference' in calls
+    assert 'label=com.docker.compose.service=reference --filter label=reference.trial_id' in calls
+    assert 'label=com.docker.compose.service=sim' not in calls
+    assert 'label=com.docker.compose.service=core' not in calls
+    assert '--cancel' not in calls
+    assert ' down ' not in calls
+
+    # Colliding COMPOSE_PROJECT_NAME from a different working directory also blocks restart before teardown.
+    (tmp_path / 'calls').unlink()
+    result_proj = launch(
+        vendors=('0x10de',),
+        docker_inspect='edra-reference|colliding|core|/other/same/repository',
+        extra_env={'COMPOSE_PROJECT_NAME': 'colliding'},
+    )
+    assert result_proj.returncode == 2
+    assert 'Another checkout owns' in result_proj.stderr
+    calls_proj = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls_proj
+    assert ' down ' not in calls_proj
+    assert ' ps -a -q sim core' in calls_proj
+
+
+@pytest.mark.parametrize('inspect_env', [
+    {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': f'edra-reference|proj|core|'},
+    {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': f'edra-reference|proj|core|/other/checkout'},
+    {'STUB_INSPECT_RC': '1'},
+])
+def test_project_ownership_blocks_restart_and_down_on_stopped_foreign_or_inspect_failure(tmp_path, monkeypatch, inspect_env):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "stopped-foreign-cid";;
+  *" compose "*" ps "*) echo "";;
+  *" inspect "*)
+    if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then
+      exit "$STUB_INSPECT_RC"
+    fi
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    base_env = os.environ | {'PREFLIGHT': VALID, 'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
+
+    res_restart = subprocess.run([tools / 'demo', 'up', '--restart', '--software'], capture_output=True, text=True, env=base_env)
+    assert res_restart.returncode == 2
+    restart_calls = (tmp_path / 'calls').read_text()
+    assert 'ps -a -q sim core' in restart_calls
+    assert '--cancel' not in restart_calls
+    assert ' down' not in restart_calls
+
+    (tmp_path / 'calls').unlink()
+    res_down = subprocess.run([tools / 'demo', 'down'], capture_output=True, text=True, env=base_env)
+    assert res_down.returncode == 2
+    down_calls = (tmp_path / 'calls').read_text()
+    assert 'ps -a -q sim core' in down_calls
+    assert ' down' not in down_calls
+
+
+@pytest.mark.parametrize('fail_mode', ['stack', 'legacy', 'both'])
+def test_foreign_edra_enumeration_fails_closed(tmp_path, monkeypatch, fail_mode):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" ps "*reference.stack=edra-reference*)
+    if [[ "$FAIL_MODE" == stack || "$FAIL_MODE" == both ]]; then exit 1; fi
+    exit 0
+    ;;
+  *" ps "*com.docker.compose.service=reference*)
+    if [[ "$FAIL_MODE" == legacy || "$FAIL_MODE" == both ]]; then exit 1; fi
+    exit 0
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    env = os.environ | {'PREFLIGHT': VALID, 'FAIL_MODE': fail_mode}
+    res = subprocess.run([tools / 'demo', 'up', '--restart', '--software'], capture_output=True, text=True, env=env)
+    assert res.returncode == 2
+    calls = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls
+    assert ' down' not in calls
+    assert ' up ' not in calls
+
+
+def test_ordinary_startup_and_orphan_cleanup_verify_ownership(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "${STUB_PS_ALL:-}";;
+  *" compose "*" ps -q sim core"*)
+    if [[ "${STUB_PS_RUNNING_RC:-0}" != "0" ]]; then exit "$STUB_PS_RUNNING_RC"; fi
+    echo "${STUB_PS_RUNNING:-}"
+    ;;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "${STUB_PROJECT_PS:-}";;
+  *" inspect "*)
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    ;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    base_env = os.environ | {'PREFLIGHT': VALID, 'COMPOSE_PROJECT_NAME': 'proj'}
+
+    # 1. Ordinary startup (no --restart) is blocked by a stopped foreign core container.
+    res_stopped = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True, text=True,
+        env=base_env | {
+            'STUB_PS_ALL': 'stopped-foreign-cid',
+            'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|/other/checkout',
+        },
+    )
+    assert res_stopped.returncode == 2
+    assert ' up ' not in (tmp_path / 'calls').read_text()
+
+    # 2. Ordinary startup fails closed if compose ps -q sim core exits non-zero.
+    (tmp_path / 'calls').unlink()
+    res_ps_fail = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True, text=True,
+        env=base_env | {'STUB_PS_RUNNING_RC': '1'},
+    )
+    assert res_ps_fail.returncode == 2
+    assert ' up ' not in (tmp_path / 'calls').read_text()
+
+    # 3. Unrelated orphan sharing COMPOSE_PROJECT_NAME blocks down, down --remove-orphans, and up.
+    orphan_env = base_env | {
+        'STUB_PROJECT_PS': 'orphan-cid',
+        'STUB_DOCKER_INSPECT': 'other-stack|proj|db|/other/app',
+    }
+    for cmd in (['down'], ['down', '--remove-orphans'], ['up', '--software']):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res_orphan = subprocess.run([tools / 'demo', *cmd], capture_output=True, text=True, env=orphan_env)
+        assert res_orphan.returncode == 2, f'expected exit 2 for {cmd}, got {res_orphan.returncode}: {res_orphan.stderr}'
+        recorded = (tmp_path / 'calls').read_text() if (tmp_path / 'calls').exists() else ''
+        assert ' down' not in recorded
+        assert ' up ' not in recorded
+
+    # 4. --remove-orphans (all spellings) is rejected even when no containers exist;
+    #    COMPOSE_REMOVE_ORPHANS env override is forced to false.
+    for ro_flag in ('--remove-orphans', '--remove-orphans=true', '--remove-orphans=1'):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res_ro = subprocess.run([tools / 'demo', 'down', ro_flag], capture_output=True, text=True, env=base_env)
+        assert res_ro.returncode == 2, f'expected exit 2 for {ro_flag}, got {res_ro.returncode}'
+        assert not (tmp_path / 'calls').exists()
+
+    env_log = tmp_path / 'compose_env'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+echo "COMPOSE_REMOVE_ORPHANS=${COMPOSE_REMOVE_ORPHANS:-UNSET}" >> compose_env
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "";;
+  *" compose "*" ps -q sim core"*) echo "";;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+''')
+    docker.chmod(0o755)
+    for cmd in (['down'], ['up', '--restart', '--software']):
+        env_log.unlink(missing_ok=True)
+        res_env = subprocess.run(
+            [tools / 'demo', *cmd], capture_output=True, text=True,
+            env=base_env | {'COMPOSE_REMOVE_ORPHANS': 'true'},
+        )
+        assert res_env.returncode == 0, res_env.stderr
+        assert set(env_log.read_text().splitlines()) == {'COMPOSE_REMOVE_ORPHANS=false'}
+
+
+def test_restart_core_restores_launch_metadata_and_verifies_ownership(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "${STUB_PS_BOTH-cid-core}";;
+  *" compose "*" ps -a -q core"*) echo "${STUB_PS_CORE-cid-core}";;
+  *" inspect "*)
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-edra-reference|${COMPOSE_PROJECT_NAME}|core|$(pwd -P)}"
+    ;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    runtime = tmp_path / '.runtime'
+    runtime.mkdir()
+    (runtime / 'launch.json').write_text(json.dumps({
+        'project_name': 'edra-ref-recorded',
+        'core_image': 'reference-core:recorded',
+        'sim_image': 'reference-sim:recorded',
+        'overlays': ['compose.software.yaml'],
+    }))
+
+    res = subprocess.run([tools / 'demo', 'restart-core'], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert calls[-1] == 'compose -f compose.yaml -f compose.software.yaml restart --no-deps core'
+
+    # Foreign ownership blocks restart-core.
+    (tmp_path / 'calls').unlink()
+    bad_owner = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True, text=True,
+        env=os.environ | {'STUB_DOCKER_INSPECT': 'edra-reference|edra-ref-recorded|core|/other/checkout'},
+    )
+    assert bad_owner.returncode == 2
+    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
+
+    # Missing core container returns exit 2.
+    (tmp_path / 'calls').unlink()
+    missing_core = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True, text=True,
+        env=os.environ | {'STUB_PS_CORE': ''},
+    )
+    assert missing_core.returncode == 2
+    assert 'No core container exists' in missing_core.stderr
+
+
+def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    for args, expected in [
+        ([], 'compose -f compose.yaml build core sim'),
+        (['--core'], 'compose -f compose.yaml build core'),
+        (['--sim'], 'compose -f compose.yaml build sim'),
+        (['--no-cache', 'core'], 'compose -f compose.yaml build --no-cache core'),
+    ]:
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res = subprocess.run([tools / 'demo', 'build', *args], capture_output=True, text=True, check=True)
+        assert res.returncode == 0
+        assert (tmp_path / 'calls').read_text().strip() == expected
+
+
+def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    res = subprocess.run([tools / 'demo', 'dev-build'], capture_output=True, text=True, check=True)
+    assert res.returncode == 0
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(calls) == 2
+    assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh' in calls[0]
+    assert 'colcon --log-base log-core build --base-paths src/flight_interfaces ' in calls[0]
+    assert 'src/reference_sim' not in calls[0]
+    assert '--install-base install-core' in calls[0] and 'px4_flight_adapter' in calls[0]
+    assert 'reference_sim' not in calls[0]
+    assert 'run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh' in calls[1]
+    assert 'colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup ' in calls[1]
+    assert 'src/px4_flight_adapter' not in calls[1]
+    assert '--install-base install-sim' in calls[1] and 'reference_sim reference_bringup' in calls[1]
+    assert 'px4_flight_adapter' not in calls[1]
+    assert (tmp_path / 'install-core').is_dir() and (tmp_path / 'install-sim').is_dir()
+
+    # --packages-skip keeps per-service base-paths so sim packages stay invisible to core.
+    (tmp_path / 'calls').unlink()
+    skip_res = subprocess.run([tools / 'demo', 'dev-build', '--core', '--packages-skip', 'camera_tools'],
+                              capture_output=True, text=True, check=True)
+    assert skip_res.returncode == 0
+    skip_calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(skip_calls) == 1
+    assert 'colcon --log-base log-core build --base-paths src/flight_interfaces ' in skip_calls[0]
+    assert 'src/reference_sim' not in skip_calls[0]
+    assert '--packages-skip camera_tools' in skip_calls[0]
+
+    # --packages-select=reference_sim infers sim only.
+    (tmp_path / 'calls').unlink()
+    sim_res = subprocess.run([tools / 'demo', 'dev-build', '--packages-select=reference_sim'],
+                             capture_output=True, text=True, check=True)
+    assert sim_res.returncode == 0
+    sim_calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(sim_calls) == 1
+    assert 'bash sim /opt/reference/tools/inside.sh' in sim_calls[0]
+    assert 'colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup ' in sim_calls[0]
+    assert '--packages-select=reference_sim' in sim_calls[0]
+
+    # Unknown and cross-service filters fail closed with exit 2.
+    for bad_args in [
+        ['--packages-select', 'does_not_exist'],
+        ['--core', '--packages-skip', 'reference_sim'],
+        ['--sim', '--packages-up-to=px4_flight_adapter'],
+        ['--packages-select', 'px4_flight_adapter', 'reference_sim'],
+        ['--core', '--sim', '--packages-select', 'camera_tools'],
+    ]:
+        bad_res = subprocess.run([tools / 'demo', 'dev-build', *bad_args], capture_output=True, text=True)
+        assert bad_res.returncode == 2, f'expected exit 2 for {bad_args}, got {bad_res.returncode}: {bad_res.stderr}'
+
+
+def test_test_routing_supports_filtered_cross_suite_dev_and_rejects_conflicts(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps "*) echo ""; exit 0;;
+  *" -m core "*) exit "${CORE_RC:-0}";;
+  *" -m sim "*) exit "${SIM_RC:-0}";;
+  *" -m repo "*) exit "${REPO_RC:-0}";;
+esac
+exit 0
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    # 1. Filtered cross-suite -k runs core, sim, and repo, succeeding when only repo matches (core/sim return exit 5).
+    res = subprocess.run(
+        [tools / 'demo', 'test', '--all', '-k', 'test_dri_on_supported_host'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+    )
+    assert res.returncode == 0, res.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert 'bash core /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m core /opt/reference/tests -k test_dri_on_supported_host' in calls
+    assert 'bash sim /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m sim /opt/reference/tests -k test_dri_on_supported_host' in calls
+    assert '/workspace:ro --entrypoint bash core /opt/reference/tools/inside.sh python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo /workspace/tests -k test_dri_on_supported_host' in calls
+
+    # 2. All three suites returning exit 5 preserves exit 5.
+    res_none = subprocess.run(
+        [tools / 'demo', 'test', '-k', 'nonexistent'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '5'},
+    )
+    assert res_none.returncode == 5
+
+    # 2b. Unfiltered test and test --all must fail if any suite returns exit 5.
+    for base_args in (['test'], ['test', '--all']):
+        res_missing = subprocess.run(
+            [tools / 'demo', *base_args],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_missing.returncode == 5, f'unfiltered {base_args} should fail on missing suite'
+
+    # 2c. Filtered --lf and positional path tolerate exit 5 on non-matching suites.
+    for filter_args in (['--lf'], ['tests/test_demo_cli.py']):
+        res_filt = subprocess.run(
+            [tools / 'demo', 'test', *filter_args],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_filt.returncode == 0, f'filtered {filter_args} failed: {res_filt.stderr}'
+
+    # 2d. Non-filter value-taking and ordering pytest options must NOT mask a missing suite (exit 5).
+    for non_filter in (
+        ['--capture', 'sys'],
+        ['--import-mode', 'importlib'],
+        ['--junit-xml', 'result.xml'],
+        ['--ff'],
+        ['--failed-first'],
+        ['--nf'],
+        ['--new-first'],
+        ['--log-disable', 'tools'],
+    ):
+        (tmp_path / 'calls').unlink()
+        res_nf = subprocess.run(
+            [tools / 'demo', 'test', *non_filter],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_nf.returncode == 5, f'non-filter {non_filter} masked missing suite (rc={res_nf.returncode})'
+        nf_calls = (tmp_path / 'calls').read_text()
+        assert '/opt/reference/tests' in nf_calls
+        if non_filter == ['--log-disable', 'tools']:
+            assert '--log-disable tools' in nf_calls
+            assert '/opt/reference/tools' not in nf_calls.replace('/opt/reference/tools/inside.sh', '')
+
+    # 2e. Equivalent bare tests directory spellings must NOT mask a missing suite.
+    for bare_sel in ('tests/', f'{tmp_path}/tests', 'tests/.'):
+        res_bare = subprocess.run(
+            [tools / 'demo', 'test', bare_sel],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_bare.returncode == 5, f'bare selector {bare_sel!r} masked missing suite (rc={res_bare.returncode})'
+
+    # 2f. --dev rewrites /opt/reference/... selector to /workspace/...;
+    #     -- preserves delimiter before -k; -m=repo works cleanly.
+    (tmp_path / 'calls').unlink()
+    res_rewrite = subprocess.run(
+        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/test_benchmark.py'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '0', 'REPO_RC': '5'},
+    )
+    assert res_rewrite.returncode == 0, res_rewrite.stderr
+    rw_calls = (tmp_path / 'calls').read_text()
+    assert '/workspace/tests/test_benchmark.py' in rw_calls
+    assert '/opt/reference/tests/test_benchmark.py' not in rw_calls
+
+    (tmp_path / 'calls').unlink()
+    res_dd = subprocess.run(
+        [tools / 'demo', 'test', '--', '-k', 'abc'],
+        capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+    )
+    assert res_dd.returncode == 0, res_dd.stderr
+    assert ' -- -k abc' in (tmp_path / 'calls').read_text()
+
+    # 2g. Positional node ID rewrites to container root and omits bare tests directory;
+    #     verify actual pytest collection returns exactly 1 test (not 39).
+    selector = 'tests/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
+    rewritten_repo = f'/workspace/{selector}'
+    for cmd_args in (['test', selector], ['test', '-m', 'repo', selector], ['test', '-m=repo', selector]):
+        (tmp_path / 'calls').unlink()
+        res_sel = subprocess.run(
+            [tools / 'demo', *cmd_args],
+            capture_output=True, text=True, env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
+        )
+        assert res_sel.returncode == 0, res_sel.stderr
+        repo_lines = [line for line in (tmp_path / 'calls').read_text().splitlines() if '/workspace:ro' in line]
+        assert len(repo_lines) == 1
+        tokens = repo_lines[0].split()
+        assert rewritten_repo in tokens
+        assert '/workspace/tests' not in tokens
+        if cmd_args[1] == '-m=repo':
+            assert '-m repo' in repo_lines[0]
+
+    # Real pytest collection check on the exact node ID args emitted by tools/demo.
+    import sys
+    real_args = [tok.replace('/workspace/', f'{ROOT}/') for tok in tokens[tokens.index(rewritten_repo):]]
+    collect_out = subprocess.check_output(
+        [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-o', 'cache_dir=/tmp/pytest-cache', *real_args],
+        cwd=ROOT, text=True,
+    )
+    collected = [line.strip() for line in collect_out.splitlines() if line.strip().startswith('tests/') and '::' in line]
+    assert collected == [selector]
+
+    # 3. Conflicting or ambiguous marker expressions are rejected.
+    res_conflict = subprocess.run([tools / 'demo', 'test', '--all', '-m', 'sim'], capture_output=True, text=True)
+    assert res_conflict.returncode == 2
+    assert 'Cannot combine --all with -m' in res_conflict.stderr
+    for bad_expr in ('not sim', 'not (sim)', 'not(core)', 'core or sim', 'slow'):
+        assert subprocess.run([tools / 'demo', 'test', '-m', bad_expr], capture_output=True, text=True).returncode == 2
+    assert subprocess.run([tools / 'demo', 'test', '-m', 'core', '-m', 'sim'], capture_output=True, text=True).returncode == 2
+
+    # 4. --dev adds compose.dev.yaml and targets /workspace/tests without forwarding --dev to pytest.
+    (tmp_path / 'calls').unlink()
+    res_dev = subprocess.run([tools / 'demo', 'test', '--dev', '-m', 'core'], capture_output=True, text=True, check=True)
+    dev_calls = (tmp_path / 'calls').read_text()
+    assert '-f compose.dev.yaml' in dev_calls
+    assert '/workspace/tests -m core' in dev_calls
+    assert '--dev' not in dev_calls
+
+
+def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+
+    subprocess.run([tools / 'demo', 'verify'], capture_output=True, text=True, check=True)
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    exec_calls = [c for c in calls if ' exec ' in c]
+    assert exec_calls == [
+        'compose -f compose.yaml exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
+        'compose -f compose.yaml exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
+    ]
+    assert calls.index('compose -f compose.yaml ps -a -q sim core') < calls.index(exec_calls[0])
+
+    (tmp_path / 'calls').unlink()
+    subprocess.run([tools / 'demo', 'shell'], capture_output=True, text=True, check=True)
+    subprocess.run([tools / 'demo', 'shell', 'sim'], capture_output=True, text=True, check=True)
+    subprocess.run([tools / 'demo', 'logs', '--no-follow', '--no-color'], capture_output=True, text=True, check=True)
+    shell_calls = (tmp_path / 'calls').read_text().splitlines()
+    action_calls = [c for c in shell_calls if ' exec ' in c or ' logs ' in c]
+    assert action_calls == [
+        'compose -f compose.yaml exec core bash /opt/reference/tools/inside.sh bash',
+        'compose -f compose.yaml exec sim bash /opt/reference/tools/inside.sh bash',
+        'compose -f compose.yaml logs --no-color',
+    ]
+    bad = subprocess.run([tools / 'demo', 'shell', 'bogus'], capture_output=True, text=True)
+    assert bad.returncode == 2
+
+
+@pytest.mark.parametrize('inspect_env', [
+    {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|/other/checkout'},
+    {'STUB_INSPECT_RC': '1'},
+])
+def test_exec_commands_refuse_foreign_ownership_and_inspect_failure(tmp_path, monkeypatch, inspect_env):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
+    docker = tools / 'docker'
+    docker.write_text('''#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "foreign-cid";;
+  *" ps -a -q --filter label=com.docker.compose.project="*) echo "foreign-cid";;
+  *" inspect "*)
+    if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then exit "$STUB_INSPECT_RC"; fi
+    printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
+    ;;
+esac
+''')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}, 'world': 'marker'}))
+    env = os.environ | {'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
+
+    for cmd in (
+        [tools / 'demo', 'mission', '--cancel'],
+        [tools / 'demo', 'verify'],
+        [tools / 'demo', 'failsafe'],
+        [tools / 'demo', 'aruco'],
+        [tools / 'demo', 'camera-trace'],
+        [tools / 'demo', 'shell', 'core'],
+        [tools / 'demo', 'measure'],
+        ['bash', tools / 'measure.sh'],
+        [tools / 'demo', 'logs', '--no-follow'],
+    ):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        res = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env)
+        assert res.returncode == 2, f'expected exit 2 for {cmd}, got {res.returncode}: {res.stderr}'
+        recorded = (tmp_path / 'calls').read_text()
+        assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
+        assert not any(line.startswith('stats ') for line in recorded.splitlines()), f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
+        assert ' logs ' not in recorded, f'{cmd} dispatched logs despite foreign ownership: {recorded}'

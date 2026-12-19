@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Resolve stock Gazebo camera topics at runtime and bridge to fixed ROS names."""
 import argparse
+import os
 import re
 import subprocess
 import time
@@ -70,10 +71,13 @@ def main():
             try:
                 mappings = select_topics(raw.stdout.splitlines(), args.vehicle, args.kind,
                                          args.rgb_sensor, args.depth_topic, args.depth_info_topic)
-                Path(args.output).write_text(yaml.safe_dump(bridge_config(mappings)))
+                output_path = Path(args.output)
+                tmp_path = output_path.with_name(f'.{output_path.name}.tmp')
+                tmp_path.write_text(yaml.safe_dump(bridge_config(mappings)))
+                tmp_path.replace(output_path)
                 print(mappings, flush=True)
-                subprocess.run(['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
-                                '-p', f'config_file:={args.output}', '-p', f'override_frame_id:={args.frame}'], check=True)
+                os.execvp('ros2', ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
+                                   '-p', f'config_file:={args.output}', '-p', f'override_frame_id:={args.frame}'])
                 return
             except ValueError:
                 pass

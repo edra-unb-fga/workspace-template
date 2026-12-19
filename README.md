@@ -1,6 +1,6 @@
 # EDRA PX4–ROS 2 reference starter
 
-This private, forkable starter demonstrates one Linux x86-64 Docker container running PX4 v1.18.0 SITL, Gazebo Jetty, Micro XRCE-DDS Agent, ROS 2 Lyrical, and an explicit BehaviorTree.CPP waypoint mission. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
+This private, forkable starter demonstrates a two-container split architecture on Linux x86-64 Docker: a **`sim` sidecar** (`reference-sim:local`, `amd64`) running PX4 v1.18.0 SITL, Gazebo Jetty, Micro XRCE-DDS Agent, `ros_gz_bridge`, and RViz2, paired over an isolated Docker bridge network (`N2`) with a swappable **`core` container** (`reference-core:local`, multi-arch `amd64`/`arm64`) running ROS 2 Lyrical, the Python flight adapter, BehaviorTree.CPP mission execution, and calibrated perception. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
 
 Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
 
@@ -43,7 +43,7 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 
 See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).
 
-The [deployment guide](docs/deployment.md) describes the limited ARM64 companion path and the future same-machine container split.
+The [deployment guide](docs/deployment.md) describes the `N2` split networking contract between `sim` and `core`, the shared multi-arch `core` image (`amd64` + `arm64`), and real-hardware boundary assumptions.
 The [dependency record](docs/dependencies.md) lists the source and base image pins.
 
 This repository is a GitHub template. Keep scenario variants in files in this repository; a separate worlds submodule is warranted only when the world assets gain independent users or releases.

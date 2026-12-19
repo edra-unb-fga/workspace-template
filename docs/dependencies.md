@@ -2,8 +2,8 @@
 
 [Use docker/pins.json](../docker/pins.json) as the single machine-readable pin manifest
 (schema 1). Update it together with the build inputs and this record. Repository tests
-check the pins against both Dockerfiles, the BehaviorTree scripts and the Python files.
-Both images install [docker/requirements.txt](../docker/requirements.txt) with
+check the pins against the multi-stage [Dockerfile](../docker/Dockerfile), the BehaviorTree scripts, and the Python files.
+Both targets (`--target core` and `--target sim`) install [docker/requirements.txt](../docker/requirements.txt) with
 [docker/constraints.txt](../docker/constraints.txt) to pin transitive dependencies
 and keep any selected NumPy wheel compatible with the distribution's NumPy 2.x ABI.
 A constraint alone does not install NumPy.
@@ -19,7 +19,7 @@ A constraint alone does not install NumPy.
 | Project Python tools | Python 3.14 | `PyYAML==6.0.3`, `pytest==9.0.2`, `setuptools==79.0.1` |
 | Python constraints | Transitive dependencies and NumPy ABI | `iniconfig==2.3.1`, `packaging==26.4`, `pluggy==1.7.0`, `Pygments==2.21.0`, `numpy>=2.3.5,<3` |
 
-The Dockerfile verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digest with a successful demonstration. Both [Dockerfile](../docker/Dockerfile) and [Dockerfile.arm64](../docker/Dockerfile.arm64) run [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records the GHCR digest after passing the full matrix and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
+The multi-stage [Dockerfile](../docker/Dockerfile) builds two isolated targets from the pinned ROS base: `--target core` (multi-architecture `amd64` + `arm64`, containing only `px4_msgs`, `BehaviorTree.ROS2`, and the 7 ROS application packages with zero `/opt/px4`, Gazebo, RViz, `MicroXRCEAgent`, `reference_sim`, or `reference_bringup`) and `--target sim` (`amd64` only, containing PX4 SITL, Micro XRCE-DDS Agent, Gazebo Jetty, `ros_gz_bridge`, `rviz2`, `reference_sim`, and `reference_bringup`). It verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digests with a successful demonstration. The `--target core` stage runs [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records both `core` and `sim` GHCR `RepoDigests` after passing the full matrix, native ARM64 `core` checks, and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
 exceptions, exposes `stopAndJoin()` to cancel/join `TreeExecutionServer`'s worker thread
@@ -65,7 +65,7 @@ PX4's `mono_cam` sensor rename from `imager` to `camera`.
 
 Ubuntu 26.04 and ROS 2 Lyrical natively ship compatible NumPy 2 ABI packages:
 `python3-opencv` (`4.10.0+dfsg-7ubuntu5`, including `cv2.aruco`), `python3-numpy`
-(`2.3.5` on ARM64; PX4's Python requirements also satisfy NumPy `2.x` ABI on desktop),
+(`1:2.3.5+ds-3ubuntu1`, yielding identical `numpy 2.3.5` across both `amd64` and `arm64` `--target core` containers, while `--target sim` installs PX4's Python requirements alongside `numpy >= 2.3.5,<3`),
 and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). The legacy Jazzy OpenCV 5
 and `cv_bridge` source rebuild scripts and patches have been removed.
 

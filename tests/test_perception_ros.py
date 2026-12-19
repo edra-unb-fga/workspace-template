@@ -238,3 +238,22 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
         assert angle_err < 0.05
     finally:
         node.destroy_node(); rclpy.shutdown()
+
+
+def test_evaluate_aruco_does_not_spawn_ros_gz_bridge():
+    import ast
+
+    evaluator = Path(__file__).resolve().parents[1] / 'tools' / 'evaluate_aruco.py'
+    text = evaluator.read_text(encoding='utf-8')
+    tree = ast.parse(text)
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    assert 'subprocess' not in imported
+    assert 'ros_gz_bridge' not in text
+    assert 'parameter_bridge' not in text
+    assert '/evaluation/vehicle_pose' in text
+    assert '/perception/aruco/body' in text

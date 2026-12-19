@@ -1,10 +1,22 @@
 services:
-  reference:
+  sim:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     working_dir: /workspace
-    entrypoint: ["bash", "/workspace/docker/entrypoint.sh"]
+    entrypoint: ["bash", "/workspace/docker/entrypoint-sim.sh"]
     environment:
       REFERENCE_ROOT: /workspace
+      REFERENCE_OVERLAY: /workspace/install-sim
+      HOME: /tmp/reference-home
+    volumes:
+      - .:/workspace
+
+  core:
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    working_dir: /workspace
+    entrypoint: ["bash", "/workspace/docker/entrypoint-core.sh"]
+    environment:
+      REFERENCE_ROOT: /workspace
+      REFERENCE_OVERLAY: /workspace/install-core
       HOME: /tmp/reference-home
     volumes:
       - .:/workspace

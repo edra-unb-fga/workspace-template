@@ -1,5 +1,5 @@
 services:
-  reference:
+  sim:
     environment:
       REFERENCE_HEADLESS: '0'
       DISPLAY: ${DISPLAY}

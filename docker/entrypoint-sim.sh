@@ -1,29 +1,35 @@
 #!/usr/bin/env bash
 set -eo pipefail
 source /opt/ros/lyrical/setup.bash
-source /opt/reference/vendor-install/setup.bash
-source /opt/reference/install/setup.bash
+if [[ -r /opt/reference/install/setup.bash ]]; then
+  source /opt/reference/install/setup.bash
+fi
 root="${REFERENCE_ROOT:-/opt/reference}"
 if [[ "$root" != /opt/reference ]]; then
-  test -r "$root/install/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
-  source "$root/install/setup.bash"
+  overlay="${REFERENCE_OVERLAY:-$root/install-sim}"
+  test -r "$overlay/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
+  source "$overlay/setup.bash"
 fi
 set -u
-_gz_bin_dir="${REFERENCE_ROOT:-/opt/reference}/tools/bin"
+rm -rf /tmp/reference-sim-ready /tmp/reference-bridge.yaml /tmp/reference-px4 /tmp/reference-assets
+_gz_bin_dir="${root}/tools/bin"
 export PATH="${_gz_bin_dir}:${PATH}"
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
 scenario_file=/run/reference/scenario.json
 test -r "$scenario_file"
 readarray -t settings < <(python3 - "$scenario_file" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1]))
-for key in ('vehicle','world'):
- print(d[key])
+import json, sys
+d = json.load(open(sys.argv[1]))
+for key in ('vehicle', 'world'):
+    print(d[key])
 print(d['camera']['kind'])
-print(d['camera'].get('gazebo_rgb_sensor',''))
-print(d['camera'].get('gazebo_depth_topic',''))
+print(d['camera'].get('gazebo_rgb_sensor', ''))
+print(d['camera'].get('gazebo_depth_topic', ''))
 print(d.get('max_rtf', 1.0))
+print(bool(d.get('evaluation', {}).get('ground_truth', False)))
+print(bool(d['graphics']['rviz']))
+print(d['camera'].get('gazebo_depth_info_topic', '/camera_info'))
 PY
 )
 export PX4_SIM_MODEL="${settings[0]}"
@@ -50,8 +56,8 @@ world_file=$(python3 "$root/tools/prepare_sim.py" "$scenario_file")
 export PX4_GZ_MODELS=/tmp/reference-assets/models
 export GZ_SIM_RESOURCE_PATH="/tmp/reference-assets/models:/tmp/reference-assets/worlds:$GZ_SIM_RESOURCE_PATH"
 export PX4_GZ_MODEL_POSE="$(python3 - "$scenario_file" <<'PYPOSE'
-import json,sys
-print(','.join(map(str,json.load(open(sys.argv[1])).get('spawn_pose_enu',[0,0,0,0,0,0]))))
+import json, sys
+print(','.join(map(str, json.load(open(sys.argv[1])).get('spawn_pose_enu', [0, 0, 0, 0, 0, 0]))))
 PYPOSE
 )"
 test -r "$world_file"
@@ -62,8 +68,39 @@ else
   unset HEADLESS GZ_SIM_HEADLESS_RENDERING
 fi
 pids=()
-stop_all() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait || true; }
-trap stop_all EXIT INT TERM
+cleanup_done=0
+stop_all() {
+  if (( cleanup_done )); then return; fi
+  cleanup_done=1
+  rm -f /tmp/reference-sim-ready /tmp/reference-bridge.yaml
+  for pid in "${pids[@]}"; do
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  local deadline=$((SECONDS + 8))
+  while (( SECONDS < deadline )); do
+    local alive=0
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    if (( ! alive )); then break; fi
+    sleep 0.2
+  done
+  for pid in "${pids[@]}"; do
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+}
+on_signal() {
+  stop_all
+  exit 143
+}
+trap stop_all EXIT
+trap on_signal INT TERM
 mkdir -p "${HOME:-/tmp/reference-home}"
 gz_args=(--render-engine ogre2 -r -s)
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then gz_args+=(--headless-rendering); fi
@@ -101,24 +138,62 @@ if [[ "${settings[5]}" != 1.0 ]]; then
   fi
   echo "Gazebo real-time-factor cap: ${settings[5]}"
 fi
-readarray -t launch_selection < <(python3 - "$scenario_file" <<'PYLAUNCH'
-import json,sys
-d=json.load(open(sys.argv[1]));print(d['launch']['package']);print(d['launch']['file'])
-PYLAUNCH
-)
-# The simulator owns both bridges. The application can also run without Gazebo.
+# The simulator sidecar owns Gazebo bridges and RViz; core owns the ROS application graph.
 ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' & pids+=("$!")
-ros2 launch "${launch_selection[0]}" "${launch_selection[1]}" & pids+=("$!")
 if [[ "${settings[2]}" != none ]]; then
   bridge_args=(--frame camera_optical_frame --vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
   if [[ "${settings[2]}" == depth ]]; then
-    bridge_args+=(--depth-topic "${settings[4]}" --depth-info-topic "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["camera"].get("gazebo_depth_info_topic","/camera_info"))')")
+    bridge_args+=(--depth-topic "${settings[4]}" --depth-info-topic "${settings[8]}")
   fi
   python3 "$root/tools/bridge.py" "${bridge_args[@]}" & pids+=("$!")
 fi
-if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "$(python3 -c 'import json;print(json.load(open("/run/reference/scenario.json"))["graphics"]["rviz"])')" == True ]]; then
+if [[ "${settings[6]}" == True ]]; then
+  ros2 run ros_gz_bridge parameter_bridge '/evaluation/vehicle_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose' & pids+=("$!")
+fi
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "${settings[7]}" == True ]]; then
   ros2 launch reference_bringup inspect.launch.py & pids+=("$!")
 fi
+required_topics=('/clock')
+if [[ "${settings[2]}" != none ]]; then
+  required_topics+=('/camera/image_raw' '/camera/camera_info')
+  if [[ "${settings[2]}" == depth ]]; then
+    required_topics+=('/camera/depth/image_raw' '/camera/depth/camera_info')
+  fi
+fi
+if [[ "${settings[6]}" == True ]]; then
+  required_topics+=('/evaluation/vehicle_pose')
+fi
+bridge_ready=0
+missing_topics=("${required_topics[@]}")
+bridge_deadline=$((SECONDS + 90))
+while (( SECONDS < bridge_deadline )); do
+  for pid in "${pids[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "startup component $pid stopped before bridge readiness" >&2
+      exit 1
+    fi
+  done
+  if [[ "${settings[2]}" == none || -s /tmp/reference-bridge.yaml ]]; then
+    if active_topics=$(timeout 10 ros2 topic list --no-daemon --spin-time 0.5 2>/dev/null); then
+      missing_topics=()
+      for topic in "${required_topics[@]}"; do
+        if ! grep -Fxq "$topic" <<<"$active_topics"; then
+          missing_topics+=("$topic")
+        fi
+      done
+      if (( ${#missing_topics[@]} == 0 )); then
+        bridge_ready=1
+        break
+      fi
+    fi
+  fi
+  sleep 1
+done
+if (( ! bridge_ready )); then
+  echo "Simulator bridges did not become ready (missing: ${missing_topics[*]:-/tmp/reference-bridge.yaml or ros2 topic list})" >&2
+  exit 1
+fi
+touch /tmp/reference-sim-ready
 while true; do
   for pid in "${pids[@]}"; do
     if ! kill -0 "$pid" 2>/dev/null; then echo "component $pid stopped" >&2; exit 1; fi

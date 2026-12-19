@@ -35,6 +35,24 @@ def _logical_instructions(path: Path) -> list[str]:
     return instructions
 
 
+def _stages(path: Path) -> list[tuple[str, list[str]]]:
+    stages: list[tuple[str, list[str]]] = []
+    current_name = None
+    current_instrs: list[str] = []
+    for instr in _logical_instructions(path):
+        match = re.match(r'^FROM\s+\S+\s+AS\s+(\S+)$', instr)
+        if match:
+            if current_name is not None:
+                stages.append((current_name, current_instrs))
+            current_name = match.group(1)
+            current_instrs = [instr]
+        else:
+            current_instrs.append(instr)
+    if current_name is not None:
+        stages.append((current_name, current_instrs))
+    return stages
+
+
 def _find_index(instructions: list[str], predicate, description: str) -> int:
     for idx, instr in enumerate(instructions):
         if predicate(instr):
@@ -42,24 +60,62 @@ def _find_index(instructions: list[str], predicate, description: str) -> int:
     raise AssertionError(f'Missing expected instruction: {description}')
 
 
-def test_dockerfile_arm64_layer_and_prebuild_ordering():
-    arm_text = (ROOT / 'docker' / 'Dockerfile.arm64').read_text(encoding='utf-8')
-    assert 'reference_sim' not in arm_text
-    assert 'reference_bringup' not in arm_text
-    assert 'vision-install' not in arm_text
-    assert 'vision-source.sh' not in arm_text
-    instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile.arm64')
-    assert not any(re.match(r'^COPY\s+\.\s', s) for s in instructions)
+def test_dockerfile_split_stages_isolation_and_package_coverage():
+    assert not (ROOT / 'docker' / 'Dockerfile.arm64').exists()
+    assert not (ROOT / 'docker' / 'entrypoint.sh').exists()
+    assert (ROOT / 'docker' / 'entrypoint-core.sh').is_file()
+    assert (ROOT / 'docker' / 'entrypoint-sim.sh').is_file()
 
+    app_deps = (ROOT / 'docker' / 'application-dependencies.sh').read_text(encoding='utf-8')
+    assert 'rviz' not in app_deps
+
+    dockerfile_path = ROOT / 'docker' / 'Dockerfile'
+    dockerfile_text = dockerfile_path.read_text(encoding='utf-8')
+    assert 'vision-install' not in dockerfile_text
+    assert 'vision-source.sh' not in dockerfile_text
+    assert not (ROOT / 'docker' / 'vision-source.sh').exists()
+    assert not (ROOT / 'docker' / 'vision-requirements.txt').exists()
+    assert not (ROOT / 'docker' / 'patches' / 'cv-bridge-opencv5.patch').exists()
+
+    stages = _stages(dockerfile_path)
+    stage_names = [name for name, _ in stages]
+    assert stage_names == ['core-base', 'core', 'sim-base', 'sim-px4', 'sim-agent', 'sim']
+    stage_map = dict(stages)
+
+    # Linear chains ensure GHA mode=min caches every layer cleanly and core precedes sim.
+    assert stage_map['core'][0] == 'FROM core-base AS core'
+    assert stage_map['sim-px4'][0] == 'FROM sim-base AS sim-px4'
+    assert stage_map['sim-agent'][0] == 'FROM sim-px4 AS sim-agent'
+    assert stage_map['sim'][0] == 'FROM sim-agent AS sim'
+
+    core_all = stage_map['core-base'] + stage_map['core']
+    core_text = '\n'.join(core_all)
+    assert not any(re.match(r'^COPY\s+\.\s', s) for s in core_all)
+    for forbidden in (
+        'reference_sim',
+        'reference_bringup',
+        '/opt/px4',
+        'gz-jetty',
+        'ros-lyrical-rviz2',
+        'ros-lyrical-ros-gz-bridge',
+        'ros-lyrical-vision-msgs-rviz-plugins',
+        'MicroXRCEAgent',
+        'prepare_sim.py',
+        'bridge.py',
+        'tools/bin',
+    ):
+        assert forbidden not in core_text, f'forbidden simulator dependency {forbidden} leaked into core'
+
+    assert 'ARG TARGETARCH' in stage_map['core-base']
     idx_px4_clone = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('RUN ')
         and 'px4_msgs.git' in s
         and _pins()['px4_msgs']['sha'] in s,
         'clone px4_msgs at pinned v1.18.0 SHA',
     )
     idx_px4_build = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('RUN ')
         and 'source /opt/ros/lyrical/setup.bash' in s
         and 'colcon build' in s
@@ -68,12 +124,12 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         'pre-build px4_msgs',
     )
     idx_app_deps = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('COPY ') and 'application-dependencies.sh' in s,
         'copy application-dependencies.sh',
     )
     idx_req_copy = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('COPY ')
         and 'docker/requirements.txt' in s
         and 'docker/constraints.txt' in s
@@ -82,168 +138,122 @@ def test_dockerfile_arm64_layer_and_prebuild_ordering():
         'copy requirements and check-bt-version.sh',
     )
     idx_req_run = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('RUN ')
         and '-r /opt/reference/docker/requirements.txt' in s
         and '-c /opt/reference/docker/constraints.txt' in s
         and '/opt/reference/docker/check-bt-version.sh' in s,
         'pip install requirements and check BT version',
     )
+    core_cpp_pkgs = ('flight_interfaces', 'mission_executor', 'downstream_example')
     idx_cpp_copy = [
         _find_index(
-            instructions,
+            core_all,
             lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
-            f'copy C++ package {pkg}',
+            f'copy core C++ package {pkg}',
         )
-        for pkg in ('flight_interfaces', 'mission_executor', 'downstream_example')
+        for pkg in core_cpp_pkgs
     ]
     idx_cpp_build = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('RUN ')
         and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
         and '--packages-select flight_interfaces mission_executor downstream_example' in s
         and '--symlink-install' in s,
-        'colcon build C++ packages',
+        'colcon build core C++ packages',
     )
-    idx_py_copy = [
-        _find_index(
-            instructions,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
-            f'copy Python/sim package {pkg}',
-        )
-        for pkg in (
-            'px4_flight_adapter',
-            'reference_missions',
-            'camera_tools',
-            'aruco_perception',
-        )
-    ]
-    idx_py_build = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/lyrical/setup.bash' in s
-        and 'source /opt/reference/install/setup.bash' in s
-        and 'source /opt/reference/vendor-install/setup.bash' in s
-        and '--packages-select px4_flight_adapter reference_missions camera_tools aruco_perception' in s
-        and '--symlink-install' in s,
-        'colcon build Python/mission packages',
-    )
-
-    assert idx_px4_clone < idx_px4_build < idx_app_deps
-    assert idx_app_deps < idx_req_copy < idx_req_run < min(idx_cpp_copy)
-    assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
-    assert max(idx_py_copy) < idx_py_build
-
-
-def test_dockerfile_desktop_layer_ordering_and_package_coverage():
-    desktop_text = (ROOT / 'docker' / 'Dockerfile').read_text(encoding='utf-8')
-    assert 'vision-install' not in desktop_text
-    assert 'vision-source.sh' not in desktop_text
-    assert not (ROOT / 'docker' / 'vision-source.sh').exists()
-    assert not (ROOT / 'docker' / 'vision-requirements.txt').exists()
-    assert not (ROOT / 'docker' / 'patches' / 'cv-bridge-opencv5.patch').exists()
-    instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
-
-    idx_px4_clone = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and 'px4_msgs.git' in s
-        and _pins()['px4_msgs']['sha'] in s,
-        'clone px4_msgs at pinned v1.18.0 SHA',
-    )
-    idx_px4_build = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/lyrical/setup.bash' in s
-        and 'colcon build' in s
-        and '--packages-select px4_msgs' in s
-        and '--symlink-install' in s,
-        'pre-build px4_msgs',
-    )
-    idx_req_copy = _find_index(
-        instructions,
-        lambda s: s.startswith('COPY ')
-        and 'docker/requirements.txt' in s
-        and 'docker/constraints.txt' in s
-        and 'docker/check-bt-version.sh' in s
-        and '/opt/reference/docker/' in s,
-        'copy requirements and check-bt-version.sh',
-    )
-    idx_req_run = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and '-r /opt/reference/docker/requirements.txt' in s
-        and '-c /opt/reference/docker/constraints.txt' in s
-        and '/opt/reference/docker/check-bt-version.sh' in s,
-        'pip install requirements and check BT version',
-    )
-    cpp_pkgs = ('flight_interfaces', 'mission_executor', 'downstream_example')
-    idx_cpp_copy = [
-        _find_index(
-            instructions,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
-            f'copy C++ package {pkg}',
-        )
-        for pkg in cpp_pkgs
-    ]
-    idx_cpp_build = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/lyrical/setup.bash' in s
-        and 'source /opt/reference/install/setup.bash' in s
-        and 'source /opt/reference/vendor-install/setup.bash' in s
-        and '--packages-select flight_interfaces mission_executor downstream_example' in s
-        and '--symlink-install' in s,
-        'colcon build C++ packages',
-    )
-    py_pkgs = (
+    core_py_pkgs = (
         'px4_flight_adapter',
         'reference_missions',
-        'reference_sim',
         'camera_tools',
         'aruco_perception',
-        'reference_bringup',
     )
     idx_py_copy = [
         _find_index(
-            instructions,
+            core_all,
             lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
-            f'copy Python/sim/bringup package {pkg}',
+            f'copy core Python/mission package {pkg}',
         )
-        for pkg in py_pkgs
+        for pkg in core_py_pkgs
     ]
     idx_py_build = _find_index(
-        instructions,
+        core_all,
         lambda s: s.startswith('RUN ')
         and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
         and '--packages-select' in s
-        and all(pkg in s for pkg in py_pkgs)
+        and all(pkg in s for pkg in core_py_pkgs)
         and '--symlink-install' in s,
-        'colcon build Python/sim/bringup packages',
+        'colcon build core Python/mission packages',
     )
-    idx_copy_all = _find_index(
-        instructions,
-        lambda s: s == 'COPY . /opt/reference/',
-        'final COPY . /opt/reference/',
+    idx_core_ep_copy = _find_index(
+        core_all,
+        lambda s: s.startswith('COPY ') and 'docker/entrypoint-core.sh' in s,
+        'copy core entrypoint',
     )
-    idx_chmod = _find_index(
-        instructions,
-        lambda s: s.startswith('RUN chmod +x ')
-        and '/opt/reference/docker/entrypoint.sh' in s
-        and '/opt/reference/tools/bin/gz' in s,
-        'chmod entrypoints after COPY .',
+    idx_core_chmod = _find_index(
+        core_all,
+        lambda s: s.startswith('RUN chmod +x ') and '/opt/reference/docker/entrypoint-core.sh' in s,
+        'chmod core entrypoint',
     )
+    assert core_all[-1] == 'ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]'
 
-    assert idx_px4_clone < idx_px4_build < idx_req_copy < idx_req_run < min(idx_cpp_copy)
+    assert idx_px4_clone < idx_px4_build < idx_app_deps
+    assert idx_app_deps < idx_req_copy < idx_req_run < min(idx_cpp_copy)
     assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
-    assert max(idx_py_copy) < idx_py_build < idx_copy_all < idx_chmod
+    assert max(idx_py_copy) < idx_py_build < idx_core_ep_copy < idx_core_chmod
+
+    # Check sim stage isolation, caching, and package coverage.
+    sim_all = stage_map['sim-base'] + stage_map['sim-px4'] + stage_map['sim-agent'] + stage_map['sim']
+    sim_final = stage_map['sim']
+    assert not any(re.match(r'^COPY\s+\.\s', s) for s in sim_all)
+    sim_text = '\n'.join(sim_all)
+    for forbidden_core_pkg in core_cpp_pkgs + core_py_pkgs:
+        assert forbidden_core_pkg not in sim_text, f'core package {forbidden_core_pkg} leaked into sim'
+
+    sim_pkgs = ('reference_sim', 'reference_bringup')
+    idx_sim_req = _find_index(
+        sim_final,
+        lambda s: s.startswith('RUN ') and '-r /opt/reference/docker/requirements.txt' in s,
+        'pip install requirements in sim',
+    )
+    idx_sim_pkg_copy = [
+        _find_index(
+            sim_final,
+            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            f'copy sim package {pkg}',
+        )
+        for pkg in sim_pkgs
+    ]
+    idx_sim_pkg_build = _find_index(
+        sim_final,
+        lambda s: s.startswith('RUN ')
+        and 'colcon build' in s
+        and '--packages-select reference_sim reference_bringup' in s
+        and '--symlink-install' in s,
+        'colcon build sim packages',
+    )
+    idx_sim_ep_copy = _find_index(
+        sim_final,
+        lambda s: s.startswith('COPY ') and 'docker/entrypoint-sim.sh' in s,
+        'copy sim entrypoint',
+    )
+    idx_sim_chmod = _find_index(
+        sim_final,
+        lambda s: s.startswith('RUN chmod +x ')
+        and '/opt/reference/docker/entrypoint-sim.sh' in s
+        and '/opt/reference/tools/bin/gz' in s,
+        'chmod sim entrypoint and gz wrapper',
+    )
+    assert idx_sim_req < min(idx_sim_pkg_copy)
+    assert max(idx_sim_pkg_copy) < idx_sim_pkg_build < idx_sim_ep_copy < idx_sim_chmod
+    assert sim_final[-1] == 'ENTRYPOINT ["/opt/reference/docker/entrypoint-sim.sh"]'
 
     # Every tracked ROS package under src/ (excluding cloned px4_msgs and COLCON_IGNORE subtrees)
-    # must be built in one of the layers.
+    # must belong cleanly to either core or sim, with zero overlap.
     src_root = ROOT / 'src'
     repo_src_pkgs: set[str] = set()
     for manifest in src_root.rglob('package.xml'):
@@ -258,7 +268,10 @@ def test_dockerfile_desktop_layer_ordering_and_package_coverage():
         pkg_name = ET.parse(manifest).getroot().findtext('name')
         assert pkg_name, f'Missing package <name> in {manifest}'
         repo_src_pkgs.add(pkg_name.strip())
-    assert set(cpp_pkgs) | set(py_pkgs) == repo_src_pkgs
+    core_set = set(core_cpp_pkgs) | set(core_py_pkgs)
+    sim_set = set(sim_pkgs)
+    assert core_set.isdisjoint(sim_set)
+    assert core_set | sim_set == repo_src_pkgs
 
 
 def _assert_bounded_jobs_snippet(text: str, label: str) -> None:
@@ -269,23 +282,24 @@ def _assert_bounded_jobs_snippet(text: str, label: str) -> None:
     for cond_cap, assign_cap in cap_matches:
         assert int(cond_cap) == int(assign_cap)
         assert 1 <= int(assign_cap) <= 4
-    # Ensure no unbounded -j flag or literal -j > 4 exists.
     for literal in re.findall(r'-j(\d+)', text):
         assert int(literal) <= 4
 
 
 def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
-    dockerfile_instructions = _logical_instructions(ROOT / 'docker' / 'Dockerfile')
-    px4_instr = dockerfile_instructions[
+    stage_map = dict(_stages(ROOT / 'docker' / 'Dockerfile'))
+    sim_px4_instrs = stage_map['sim-px4']
+    sim_agent_instrs = stage_map['sim-agent']
+    px4_instr = sim_px4_instrs[
         _find_index(
-            dockerfile_instructions,
+            sim_px4_instrs,
             lambda s: s.startswith('RUN ') and 'make px4_sitl_default -j"$jobs"' in s,
             'bounded PX4 SITL build instruction',
         )
     ]
-    agent_instr = dockerfile_instructions[
+    agent_instr = sim_agent_instrs[
         _find_index(
-            dockerfile_instructions,
+            sim_agent_instrs,
             lambda s: s.startswith('RUN ') and 'cmake --build build -j"$jobs"' in s,
             'bounded Micro-XRCE-DDS-Agent build instruction',
         )
@@ -302,13 +316,61 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')
 
 
+def test_compose_n2_split_and_overlay_contract():
+    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text(encoding='utf-8'))
+    services = compose['services']
+    assert set(services.keys()) == {'sim', 'core'}
+
+    sim = services['sim']
+    core = services['core']
+    assert sim['build']['target'] == 'sim'
+    assert core['build']['target'] == 'core'
+    assert sim['image'] == '${REFERENCE_SIM_IMAGE:-reference-sim:local}'
+    assert core['image'] == '${REFERENCE_CORE_IMAGE:-reference-core:local}'
+
+    for svc in (sim, core):
+        assert svc['init'] is True
+        assert svc['ipc'] == 'private'
+        assert svc['networks'] == ['sim_bus']
+        labels = svc['labels']
+        assert labels['reference.stack'] == 'edra-reference'
+        assert labels['reference.trial_id'] == '${REFERENCE_TRIAL_ID:-}'
+        env = svc['environment']
+        assert env['ROS_DOMAIN_ID'] == '${ROS_DOMAIN_ID:-0}'
+        assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SUBNET'
+        assert env['FASTDDS_BUILTIN_TRANSPORTS'] == 'UDPv4'
+
+    assert sim['environment']['PX4_PARAM_UXRCE_DDS_DOM_ID'] == '${ROS_DOMAIN_ID:-0}'
+    assert '/tmp/reference-sim-ready' in ' '.join(sim['healthcheck']['test'])
+    assert core['depends_on']['sim']['condition'] == 'service_healthy'
+
+    sim_bus = compose['networks']['sim_bus']
+    assert sim_bus['driver'] == 'bridge'
+    assert sim_bus['internal'] is True
+    assert sim_bus['driver_opts']['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated'
+
+    for overlay_name in ('compose.gui.yaml', 'compose.dri.yaml', 'compose.nvidia.yaml', 'compose.software.yaml'):
+        overlay = yaml.safe_load((ROOT / overlay_name).read_text(encoding='utf-8'))
+        assert set(overlay['services'].keys()) == {'sim'}, overlay_name
+
+    dev = yaml.safe_load((ROOT / 'compose.dev.yaml').read_text(encoding='utf-8'))
+    assert set(dev['services'].keys()) == {'sim', 'core'}
+    assert dev['services']['sim']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-sim.sh']
+    assert dev['services']['core']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-core.sh']
+    assert dev['services']['sim']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-sim'
+    assert dev['services']['core']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-core'
+
+    inside_sh = (ROOT / 'tools' / 'inside.sh').read_text(encoding='utf-8')
+    assert 'install-core' in inside_sh and 'install-sim' in inside_sh
+    assert '-d /opt/px4' in inside_sh
+
+
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
     assert ci['concurrency']['group'] == '${{ github.workflow }}-${{ github.ref }}'
     assert 'pull_request' in str(ci['concurrency']['cancel-in-progress'])
     jobs = ci['jobs']
 
-    assert 'desktop' not in jobs
     assert set(jobs.keys()) == {
         'desktop-build',
         'desktop-core',
@@ -317,28 +379,52 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         'arm64',
     }
 
-    def _build_step(job_dict: dict) -> dict:
-        matches = [
+    def _build_steps(job_dict: dict) -> list[dict]:
+        return [
             step
             for step in job_dict['steps']
             if str(step.get('uses', '')).startswith('docker/build-push-action@')
         ]
-        assert len(matches) == 1
-        return matches[0]
 
-    # arm64 builds without loading image into daemon, keeping GHA max cache.
-    arm_build = _build_step(jobs['arm64'])['with']
-    assert arm_build['file'] == 'docker/Dockerfile.arm64'
-    assert arm_build['load'] is False
-    assert arm_build['cache-from'] == 'type=gha,scope=arm64'
-    assert arm_build['cache-to'] == 'type=gha,scope=arm64,mode=max'
+    # desktop-build is the sole amd64 cache writer for core-amd64 and sim-amd64 (mode=min).
+    db_steps = _build_steps(jobs['desktop-build'])
+    assert len(db_steps) == 2
+    db_core, db_sim = db_steps[0]['with'], db_steps[1]['with']
+    assert db_core['target'] == 'core' and db_core['tags'] == 'reference-core:ci'
+    assert db_core['load'] is True and db_core['provenance'] is False
+    assert db_core['cache-from'] == 'type=gha,scope=core-amd64'
+    assert db_core['cache-to'] == 'type=gha,scope=core-amd64,mode=min'
+    assert db_sim['target'] == 'sim' and db_sim['tags'] == 'reference-sim:ci'
+    assert db_sim['load'] is True and db_sim['provenance'] is False
+    assert db_sim['cache-from'] == 'type=gha,scope=sim-amd64'
+    assert db_sim['cache-to'] == 'type=gha,scope=sim-amd64,mode=min'
+    assert set(jobs['desktop-build']['outputs'].keys()) == {'core_fingerprint', 'sim_fingerprint'}
+    db_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-build']['steps'])
+    assert 'tools/image_fingerprint.py local reference-core:ci' in db_runs
+    assert 'tools/image_fingerprint.py local reference-sim:ci' in db_runs
 
-    # desktop-build populates the desktop GHA cache without loading into daemon.
-    desktop_build = _build_step(jobs['desktop-build'])['with']
-    assert desktop_build['file'] == 'docker/Dockerfile'
-    assert desktop_build['load'] is False
-    assert desktop_build['cache-from'] == 'type=gha,scope=desktop'
-    assert desktop_build['cache-to'] == 'type=gha,scope=desktop,mode=max'
+    # arm64 is the sole cache writer for core-arm64 and executes C++ + -m core tests.
+    arm_steps = _build_steps(jobs['arm64'])
+    assert len(arm_steps) == 1
+    arm_build = arm_steps[0]['with']
+    assert arm_build['file'] == 'docker/Dockerfile'
+    assert arm_build['target'] == 'core'
+    assert arm_build['tags'] == 'reference-core:ci'
+    assert arm_build['load'] is True
+    assert arm_build['provenance'] is False
+    assert arm_build['cache-from'] == 'type=gha,scope=core-arm64'
+    assert arm_build['cache-to'] == 'type=gha,scope=core-arm64,mode=min'
+    arm_runs = '\n'.join(step.get('run', '') for step in jobs['arm64']['steps'])
+    assert '! command -v' not in arm_runs
+    assert '/opt/reference/tools/inside.sh bash -c' in arm_runs
+    assert '/opt/microxrce-install' in arm_runs
+    assert 'dpkg-query -s' not in arm_runs
+    assert 'db:Status-Status' in arm_runs
+    assert 'no packages found matching' in arm_runs
+    assert 'failed to query package status' in arm_runs
+    assert '/opt/reference/build/mission_executor/test_mission_executor' in arm_runs
+    assert 'pytest -q -m core /opt/reference/tests' in arm_runs
+    assert 'arm64-image-id.txt' in arm_runs
 
     expected_artifacts = {
         'desktop-core': 'desktop-core-logs',
@@ -347,54 +433,60 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     }
     for job_name, artifact_name in expected_artifacts.items():
         job = jobs[job_name]
-        needs = job['needs']
-        assert needs == ['desktop-build'] or needs == 'desktop-build'
+        assert job['needs'] == ['desktop-build'] or job['needs'] == 'desktop-build'
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
         assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
 
-        bwith = _build_step(job)['with']
-        assert bwith['context'] == desktop_build['context']
-        assert bwith['file'] == desktop_build['file']
-        assert bwith['tags'] == desktop_build['tags']
-        assert bwith['load'] is True
-        assert bwith['cache-from'] == desktop_build['cache-from']
-        assert bwith['cache-from'] == 'type=gha,scope=desktop'
-        assert 'cache-to' not in bwith
-        assert bwith.get('no-cache') is not True
+        bsteps = _build_steps(job)
+        assert len(bsteps) == 2
+        for bstep, scope, tag, target in (
+            (bsteps[0]['with'], 'type=gha,scope=core-amd64', 'reference-core:ci', 'core'),
+            (bsteps[1]['with'], 'type=gha,scope=sim-amd64', 'reference-sim:ci', 'sim'),
+        ):
+            assert bstep['file'] == 'docker/Dockerfile'
+            assert bstep['target'] == target
+            assert bstep['tags'] == tag
+            assert bstep['load'] is True
+            assert bstep['provenance'] is False
+            assert bstep['cache-from'] == scope
+            assert 'cache-to' not in bstep
+            assert bstep.get('no-cache') is not True
 
         joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
         assert 'artifacts/image-id.txt' in joined_runs
-        tag_idx = joined_runs.index('docker tag reference-starter:ci reference-starter:local')
+        assert 'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"' in joined_runs
+        assert 'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"' in joined_runs
+        core_tag_idx = joined_runs.index('docker tag reference-core:ci reference-core:local')
+        sim_tag_idx = joined_runs.index('docker tag reference-sim:ci reference-sim:local')
         demo_idx = joined_runs.index('tools/demo')
-        assert tag_idx < demo_idx
+        assert core_tag_idx < demo_idx and sim_tag_idx < demo_idx
 
-        cleanup_steps = [
-            step for step in job['steps'] if step.get('name') == 'Logs and cleanup'
-        ]
-        assert len(cleanup_steps) == 1
-        assert cleanup_steps[0].get('if') == 'always()'
-
+        cleanup_steps = [step for step in job['steps'] if step.get('name') == 'Logs and cleanup']
+        assert len(cleanup_steps) == 1 and cleanup_steps[0].get('if') == 'always()'
+        assert 'tools/demo logs --no-follow --no-color' in cleanup_steps[0]['run']
         upload_steps = [
-            step
-            for step in job['steps']
+            step for step in job['steps']
             if str(step.get('uses', '')).startswith('actions/upload-artifact@')
         ]
-        assert len(upload_steps) == 1
-        assert upload_steps[0].get('if') == 'always()'
+        assert len(upload_steps) == 1 and upload_steps[0].get('if') == 'always()'
         assert upload_steps[0]['with']['name'] == artifact_name
 
-    # Coverage invariants across the three parallel desktop verification jobs.
     core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
-    assert 'pytest -q /opt/reference/tests' in core_runs
-    masked = ('/opt/px4', '/opt/reference/src/reference_sim', '/opt/reference/src/reference_bringup')
-    assert any(all(f'--tmpfs {path}:ro' in line for path in masked)
-               and 'pytest -q -m core /opt/reference/tests' in line for line in core_runs.splitlines())
+    assert '! command -v' not in core_runs
+    assert '/opt/reference/tools/inside.sh bash -c' in core_runs
+    assert '/opt/microxrce-install' in core_runs
+    assert 'dpkg-query -s' not in core_runs
+    assert 'db:Status-Status' in core_runs
+    assert 'no packages found matching' in core_runs
+    assert 'failed to query package status' in core_runs
     assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
-    assert 'x500_down' in core_runs
-    assert 'verify' in core_runs
+    assert 'pytest -q -m core /opt/reference/tests' in core_runs
+    assert 'pytest -q -m sim /opt/reference/tests' in core_runs
+    assert 'pytest -q -m repo /workspace/tests' in core_runs
+    assert 'tools/demo up x500_down' in core_runs
+    assert 'tools/demo verify' in core_runs
     assert 'tools/measure.sh' in core_runs
-    assert 'image-id.txt' in core_runs
 
     missions_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-missions']['steps'])
     assert 'downstream_example' in missions_runs
@@ -404,13 +496,123 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
 
     aruco_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-aruco']['steps'])
     assert 'mission_multi_flight' in aruco_runs
-    assert 'tools/demo verify' in aruco_runs
+    assert 'mission_multi_flight-container.log' in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
+    assert 'aruco_inspection-container.log' in aruco_runs
     assert 'evaluate-aruco --seconds 60' in aruco_runs
     assert 'tools/demo mission' in aruco_runs
     assert 'wait "$evaluation_pid"' in aruco_runs
-    assert 'artifacts/mission_multi_flight-container.log' in aruco_runs
-    assert 'artifacts/aruco_inspection-container.log' in aruco_runs
+
+    # Matrix & release workflows read caches only (single-writer invariant) and keep tested provenance.
+    matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    for bstep in _build_steps(matrix['jobs']['matrix']):
+        assert 'cache-to' not in bstep['with']
+    matrix_runs = '\n'.join(step.get('run', '') for step in matrix['jobs']['matrix']['steps'])
+    assert 'tools/demo up "$scenario"' in matrix_runs
+    assert 'tools/demo failsafe' in matrix_runs
+    assert '--remove-orphans' not in matrix_runs
+
+    release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
+    assert set(release['jobs'].keys()) == {'test-amd64', 'test-arm64', 'publish'}
+    for rel_job in ('test-amd64', 'test-arm64'):
+        for bstep in _build_steps(release['jobs'][rel_job]):
+            assert 'cache-to' not in bstep['with']
+            assert 'platforms' in bstep['with']
+    amd64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-amd64']['steps'])
+    arm64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-arm64']['steps'])
+    for rel_job_name, runs in (('test-amd64', amd64_runs), ('test-arm64', arm64_runs)):
+        assert "tr '[:upper:]' '[:lower:]'" in runs
+        assert 'TESTED_CORE_FP=' in runs
+        assert 'tools/image_fingerprint.py local reference-core:local' in runs
+        assert 'dpkg-query -s' not in runs
+        assert 'db:Status-Status' in runs
+        assert 'no packages found matching' in runs
+        assert 'failed to query package status' in runs
+        assert 'tools/image_fingerprint.py verify-registry' in runs
+        verify_steps = [
+            step
+            for step in release['jobs'][rel_job_name]['steps']
+            if 'tools/image_fingerprint.py verify-registry' in step.get('run', '')
+        ]
+        assert len(verify_steps) == 1
+        assert verify_steps[0].get('env', {}).get('REGISTRY_USERNAME') == '${{ github.actor }}'
+        assert verify_steps[0].get('env', {}).get('REGISTRY_PASSWORD') == '${{ secrets.GITHUB_TOKEN }}'
+        assert 'GITHUB_TOKEN' not in verify_steps[0]['run']
+    assert 'TESTED_SIM_FP=' in amd64_runs
+    assert 'tools/image_fingerprint.py local reference-sim:local' in amd64_runs
+
+    pub_runs = '\n'.join(step.get('run', '') for step in release['jobs']['publish']['steps'])
+    assert "tr '[:upper:]' '[:lower:]'" in pub_runs
+    assert '--prefer-index=false' in pub_runs
+    assert 'docker pull' not in pub_runs
+    assert "'imagetools', 'inspect', '--raw'" in pub_runs
+    assert '/core:${{ github.ref_name }}' in pub_runs
+    assert '/sim:${{ github.ref_name }}' in pub_runs
+
+
+def test_every_test_module_maps_to_a_valid_suite(tmp_path):
+    import ast
+    import importlib.util
+    import subprocess
+    import sys
+
+    conftest_path = ROOT / 'tests' / 'conftest.py'
+    spec = importlib.util.spec_from_file_location('conftest_mod', conftest_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Independent AST enumeration of all test_* functions/methods across tests/test_*.py.
+    ast_tests: set[str] = set()
+    for path in sorted((ROOT / 'tests').glob('test_*.py')):
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
+                ast_tests.add(f'{rel}::{node.name}')
+            elif isinstance(node, ast.ClassDef) and node.name.startswith('Test'):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith('test_'):
+                        ast_tests.add(f'{rel}::{node.name}::{item.name}')
+    assert ast_tests
+
+    # Verify pytest -m core / sim / repo collections are pairwise disjoint and cover every test.
+    suite_nodeids: dict[str, set[str]] = {}
+    for suite in ('core', 'sim', 'repo'):
+        out = subprocess.check_output(
+            [
+                sys.executable, '-m', 'pytest', '--collect-only', '-q',
+                '-o', 'cache_dir=/tmp/pytest-cache', '-m', suite, str(ROOT / 'tests'),
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        suite_nodeids[suite] = {
+            line.strip()
+            for line in out.splitlines()
+            if line.strip().startswith('tests/') and '::' in line
+        }
+        assert suite_nodeids[suite], f'suite {suite} collected zero tests'
+
+    assert suite_nodeids['core'].isdisjoint(suite_nodeids['sim'])
+    assert suite_nodeids['core'].isdisjoint(suite_nodeids['repo'])
+    assert suite_nodeids['sim'].isdisjoint(suite_nodeids['repo'])
+    union_base = {nid.split('[', 1)[0] for ids in suite_nodeids.values() for nid in ids}
+    assert union_base == ast_tests
+
+    # Verify annotated pytestmark, list pytestmark, and parenthesized marker expressions.
+    ann = tmp_path / 'test_ann.py'
+    ann.write_text('pytestmark: object = pytest.mark.sim\n', encoding='utf-8')
+    assert mod._file_suite_markers(ann) == {'sim'}
+
+    lst = tmp_path / 'test_lst.py'
+    lst.write_text('pytestmark = [pytest.mark.repo]\n', encoding='utf-8')
+    assert mod._file_suite_markers(lst) == {'repo'}
+
+    assert mod._satisfiable_suites('not (sim)') == {'core', 'repo'}
+    assert mod._satisfiable_suites('not(core)') == {'sim', 'repo'}
+    assert mod._satisfiable_suites('core and not sim') == {'core'}
+    assert mod._satisfiable_suites('core') == {'core'}
+    assert mod._satisfiable_suites('slow') == set()
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():
@@ -435,20 +637,21 @@ def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
     assert pins['schema'] == 1
     docker = ROOT / 'docker'
     docs = (ROOT / 'docs/dependencies.md').read_text()
-    desktop = _logical_instructions(docker / 'Dockerfile')
-    arm = _logical_instructions(docker / 'Dockerfile.arm64')
+    stage_map = dict(_stages(docker / 'Dockerfile'))
     bt = pins['behaviortree_cpp']
-    for instructions, sources in [(desktop, ('px4_msgs', 'px4', 'micro_xrce_dds_agent')),
-                                  (arm, ('px4_msgs',))]:
-        assert instructions[0] == 'FROM ' + pins['base_image']
-        assert any(bt['apt_package'] in line.split() for line in instructions if 'apt-get install' in line)
-        for name in sources:
-            pin = pins[name]
-            clone, = [line for line in instructions if pin['repo'] in line.split()]
-            assert re.fullmatch('[0-9a-f]{40}', pin['sha'])
-            assert f"git checkout {pin['sha']}" in clone
-            assert 'test "$(git rev-parse HEAD)" = ' + pin['sha'] in clone
-            assert any(pin['version'] in line and pin['sha'] in line for line in docs.splitlines())
+
+    assert stage_map['core-base'][0] == f"FROM {pins['base_image']} AS core-base"
+    assert stage_map['sim-base'][0] == f"FROM {pins['base_image']} AS sim-base"
+    assert any(bt['apt_package'] in line.split() for line in stage_map['core-base'] if 'apt-get install' in line)
+
+    for stage_name, pin_name in [('core-base', 'px4_msgs'), ('sim-px4', 'px4'), ('sim-agent', 'micro_xrce_dds_agent')]:
+        pin = pins[pin_name]
+        clone, = [line for line in stage_map[stage_name] if pin['repo'] in line.split()]
+        assert re.fullmatch('[0-9a-f]{40}', pin['sha'])
+        assert f"git checkout {pin['sha']}" in clone
+        assert 'test "$(git rev-parse HEAD)" = ' + pin['sha'] in clone
+        assert any(pin['version'] in line and pin['sha'] in line for line in docs.splitlines())
+
     assert pins['base_image'] in docs
     assert f"client still speaks the {pins['px4']['xrce_protocol']}" in docs
     assert pins['px4']['version'] == pins['px4_msgs']['version']
@@ -456,19 +659,22 @@ def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
     assert set(agent['superbuild']) == {'fastcdr_sha', 'fastdds_sha', 'foonathan_memory_sha'}
     for key, sha in agent['superbuild'].items():
         tag = f"set(_{key.removesuffix('_sha')}_tag {sha})"
-        assert any(line.count(tag) == 2 for line in desktop)
+        assert any(line.count(tag) == 2 for line in stage_map['sim-agent'])
         assert sha in docs
+
     wrappers = pins['behaviortree_ros2']
     script = (docker / 'bt-source.sh').read_text()
     assert f"git clone {wrappers['repo']} " in script
     assert f"checkout {wrappers['sha']}\n" in script
     assert f"rev-parse HEAD)\" = {wrappers['sha']}\n" in script
     assert wrappers['sha'] in docs
+
     check = (docker / 'check-bt-version.sh').read_text()
     assert f" {bt['apt_package']})" in check and bt['apt_package'] in docs
     assert f" =~ {bt['allowed_minor_regex']} ]]" in check
     minors = re.findall(r'`(\d+\.\d+\.)\*`', docs)
     assert set(minors) == {f'4.{i}.' for i in range(100) if re.match(bt['allowed_minor_regex'], f'4.{i}.')}
+
     assert set(pins['python']) == {'requirements', 'constraints'}
     for filename, versions in pins['python'].items():
         expected = [name + ('==' if filename == 'requirements' else '') + version
@@ -479,11 +685,26 @@ def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
 
 
 def test_scenario_preflight_uses_sourced_environment():
-    for file, count in [('tools/demo', 1), ('.github/workflows/matrix.yaml', 2),
-                        ('.github/workflows/release.yaml', 2)]:
-        calls = [line for line in (ROOT / file).read_text().splitlines() if 'scenario.py' in line]
-        assert len(calls) == count
-        for line in calls:
-            assert '--entrypoint python3' not in line
-            assert '--entrypoint bash' in line
-            assert '/opt/reference/tools/inside.sh python3 ' in line
+    calls = [line for line in (ROOT / 'tools/demo').read_text().splitlines() if 'scenario.py' in line]
+    assert len(calls) == 1
+    assert '--entrypoint python3' not in calls[0]
+    assert '--entrypoint bash core /opt/reference/tools/inside.sh python3 ' in calls[0]
+    for workflow in (ROOT / '.github/workflows').glob('*.yaml'):
+        text = workflow.read_text()
+        assert '--entrypoint python3' not in text
+
+
+def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard():
+    doc = (ROOT / 'docs' / 'docker-only-walkthrough.md').read_text(encoding='utf-8')
+    for service_name, image_ref in (('reference-sim', 'reference-sim:local'), ('reference-core', 'reference-core:local')):
+        match = re.search(
+            rf'docker run -d --name {re.escape(service_name)}\b.*?\b{re.escape(image_ref)}',
+            doc,
+            re.DOTALL,
+        )
+        assert match, f'missing docker run block for {service_name}'
+        block = match.group(0)
+        assert '--label reference.stack=edra-reference' in block, service_name
+        assert '--init' in block, service_name
+        assert '--ipc=private' in block, service_name
+        assert '--network reference-sim-bus' in block, service_name
