@@ -619,7 +619,7 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     action_path = ROOT / '.github' / 'actions' / 'prepare-runner' / 'action.yaml'
     action = yaml.safe_load(action_path.read_text(encoding='utf-8'))
     steps = action['runs']['steps']
-    assert len(steps) == 1
+    assert len(steps) == 2
     step = steps[0]
     assert step['if'] == "runner.environment == 'github-hosted'"
     script = step['run']
@@ -630,6 +630,33 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     cond_idx = script.index('avail_bytes < threshold_bytes')
     assert cond_idx < rm_idx
     assert 'wait "$pid"' in script
+
+    bs_step = steps[1]
+    assert bs_step['if'] == "runner.environment == 'self-hosted' && startsWith(runner.name, 'blacksmith-')"
+    bs_script = bs_step['run']
+    marker_guard = re.search(
+        r'if \[\[ -z "\$\{BLACKSMITH_RUNNER_ACQUIRE_JOB_MS:-\}" \]\]; then.*?exit 0\s+fi',
+        bs_script,
+        re.DOTALL,
+    )
+    assert marker_guard is not None, 'Blacksmith marker guard must exit 0 when env var is unset'
+    sysctl_path = '/proc/sys/net/bridge/bridge-nf-call-iptables'
+    assert marker_guard.end() < bs_script.index(sysctl_path)
+
+    exists_guard = re.search(
+        r'if \[\[ -e /proc/sys/net/bridge/bridge-nf-call-iptables \]\]; then',
+        bs_script,
+    )
+    assert exists_guard is not None, 'Must guard sysctl read/write behind file-existence check'
+    read_stmt = 'current="$(cat /proc/sys/net/bridge/bridge-nf-call-iptables)"'
+    assert exists_guard.end() < bs_script.index(read_stmt)
+
+    zero_guard = re.search(
+        r'if \[\[ "\$current" != "0" \]\]; then\s+sudo sysctl -w net\.bridge\.bridge-nf-call-iptables=0\s+fi',
+        bs_script,
+    )
+    assert zero_guard is not None, 'Must only write sysctl when current value is non-zero'
+    assert bs_script.index(read_stmt) < zero_guard.start()
 
 
 def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
@@ -708,3 +735,25 @@ def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard(
         assert '--init' in block, service_name
         assert '--ipc=private' in block, service_name
         assert '--network reference-sim-bus' in block, service_name
+
+
+def test_workflows_use_fork_safe_runner_variables():
+    desktop_expr = "${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}"
+    arm64_expr = "${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}"
+
+    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    for job_name in ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
+        assert ci['jobs'][job_name]['runs-on'] == desktop_expr, job_name
+    assert ci['jobs']['arm64']['runs-on'] == arm64_expr
+
+    matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    assert matrix['jobs']['matrix']['runs-on'] == desktop_expr
+
+    release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
+    for job_name in ('test-amd64', 'publish'):
+        assert release['jobs'][job_name]['runs-on'] == desktop_expr, job_name
+    assert release['jobs']['test-arm64']['runs-on'] == arm64_expr
+
+    for workflow in sorted((ROOT / '.github' / 'workflows').glob('*.yaml')):
+        text = workflow.read_text(encoding='utf-8')
+        assert 'blacksmith-' not in text, f'{workflow.name} must not hardcode Blacksmith runner labels'

@@ -4,7 +4,7 @@ on:
     tags: ['v*']
 jobs:
   test-amd64:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 150
     permissions:
       contents: read
@@ -129,7 +129,7 @@ jobs:
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_FP"
 
   test-arm64:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -215,7 +215,7 @@ jobs:
 
   publish:
     needs: [test-amd64, test-arm64]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: read
       packages: write

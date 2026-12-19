@@ -26,3 +26,22 @@ runs:
         else
           echo "Skipping SDK cleanup (${avail_bytes} bytes >= ${threshold_bytes} bytes threshold)"
         fi
+    - name: Allow intra-bridge DDS multicast on ephemeral Blacksmith runners
+      if: runner.environment == 'self-hosted' && startsWith(runner.name, 'blacksmith-')
+      shell: bash
+      run: |
+        # Blacksmith's Firecracker 6.6 kernel compiles br_netfilter built-in with
+        # net.bridge.bridge-nf-call-iptables=1, causing Docker's FORWARD DROP policy to
+        # drop intra-bridge DDS multicast (239.255.0.1) on internal/isolated bridges.
+        # Standard Ubuntu hosts and GitHub-hosted Azure runners do not load br_netfilter.
+        if [[ -z "${BLACKSMITH_RUNNER_ACQUIRE_JOB_MS:-}" ]]; then
+          echo "Skipping bridge-nf-call-iptables adjustment: Blacksmith runner marker env not set"
+          exit 0
+        fi
+        if [[ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+          current="$(cat /proc/sys/net/bridge/bridge-nf-call-iptables)"
+          echo "Current net.bridge.bridge-nf-call-iptables=${current}"
+          if [[ "$current" != "0" ]]; then
+            sudo sysctl -w net.bridge.bridge-nf-call-iptables=0
+          fi
+        fi
