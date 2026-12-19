@@ -708,3 +708,25 @@ def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard(
         assert '--init' in block, service_name
         assert '--ipc=private' in block, service_name
         assert '--network reference-sim-bus' in block, service_name
+
+
+def test_workflows_use_fork_safe_runner_variables():
+    desktop_expr = "${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}"
+    arm64_expr = "${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}"
+
+    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    for job_name in ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
+        assert ci['jobs'][job_name]['runs-on'] == desktop_expr, job_name
+    assert ci['jobs']['arm64']['runs-on'] == arm64_expr
+
+    matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    assert matrix['jobs']['matrix']['runs-on'] == desktop_expr
+
+    release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
+    for job_name in ('test-amd64', 'publish'):
+        assert release['jobs'][job_name]['runs-on'] == desktop_expr, job_name
+    assert release['jobs']['test-arm64']['runs-on'] == arm64_expr
+
+    for workflow in sorted((ROOT / '.github' / 'workflows').glob('*.yaml')):
+        text = workflow.read_text(encoding='utf-8')
+        assert 'blacksmith-' not in text, f'{workflow.name} must not hardcode Blacksmith runner labels'

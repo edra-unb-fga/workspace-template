@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   desktop-build:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     outputs:
       core_fingerprint: ${{ steps.core-id.outputs.fingerprint }}
@@ -53,7 +53,7 @@ jobs:
           echo "fingerprint=$(python3 tools/image_fingerprint.py local reference-sim:ci)" >> "$GITHUB_OUTPUT"
   desktop-core:
     needs: [desktop-build]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +146,7 @@ jobs:
           path: artifacts/
   desktop-missions:
     needs: [desktop-build]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,7 +203,7 @@ jobs:
           path: artifacts/
   desktop-aruco:
     needs: [desktop-build]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -267,7 +267,7 @@ jobs:
           name: desktop-aruco-logs
           path: artifacts/
   arm64:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
