@@ -64,6 +64,29 @@ def test_custom_resources_and_explicit_targets(custom_scene, tmp_path):
     assert ET.parse(world).findtext('world/include/name') == 'pad'
 
 
+def test_world_cannot_shadow_stock_vehicle_dependencies(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    (share / 'gz/models/x500_base').mkdir()
+    with pytest.raises(ValueError, match='shadows stock PX4 model: .*x500_base'):
+        sim.resolve_world(data, Path('/opt/px4/Tools/simulation/gz'))
+
+
+def test_named_aruco_target_must_load_generated_marker(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    path = share / 'gz/worlds/yard.sdf'
+    path.write_text(path.read_text().replace('<name>pad</name>', '<name>reference_marker</name>'))
+    with pytest.raises(ValueError, match='invalid evaluation model URI for reference_marker'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+def test_missing_custom_target_model_rejected_before_teardown(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    data['evaluation']['targets'] = ['pad']
+    (share / 'gz/models/pad/model.sdf').unlink()
+    with pytest.raises(FileNotFoundError, match='evaluation model SDF not found for pad'):
+        sim.prepare(data, tmp_path / 'output')
+
+
 def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path):
     sim, data, _ = custom_scene
     with pytest.raises(ValueError, match='reference_marker'):

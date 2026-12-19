@@ -26,6 +26,12 @@ def resolve_world(data, upstream):
         resource_paths = [str(share / subdir) for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
     if not source.is_file():
         raise FileNotFoundError(f'world SDF not found: {source}')
+    # The world search paths precede PX4 in Gazebo. Keep stock model dependencies pinned.
+    if package not in (None, 'reference_sim'):
+        for directory in resource_paths:
+            for asset in Path(directory).iterdir():
+                if asset.is_dir() and (upstream / 'models' / asset.name).is_dir():
+                    raise ValueError(f'world package shadows stock PX4 model: {asset}')
     return source, resource_paths
 
 
@@ -37,6 +43,31 @@ def validate_rviz(config):
         raise ValueError(f'invalid RViz configuration {path}: {exc}') from exc
     if not isinstance(view, dict):
         raise ValueError(f'invalid RViz configuration {path}: expected a mapping')
+
+
+def validate_targets(world, targets, source, resource_paths, upstream):
+    includes = world.findall('include')
+    for target in targets:
+        matches = [item for item in includes if item.findtext('name') == target]
+        if len(matches) != 1:
+            raise ValueError(f'expected exactly one evaluation target {target} in {source}')
+        uri = (matches[0].findtext('uri') or '').strip()
+        if not uri or (target == 'reference_marker' and uri != 'model://reference_marker'):
+            raise ValueError(f'invalid evaluation model URI for {target} in {source}: {uri}')
+        if target == 'reference_marker' or not uri.startswith('model://'):
+            continue  # The reference marker is generated below.
+        model = uri.removeprefix('model://')
+        roots = [*map(Path, resource_paths), upstream / 'models']
+        path = next((root / model for root in roots if (root / model).exists()), None)
+        if path is None or not model:
+            raise FileNotFoundError(f'evaluation model not found for {target}: {uri}')
+        if path.is_dir():
+            config = path / 'model.config'
+            sdf = ET.parse(config).findtext('sdf') if config.is_file() else 'model.sdf'
+            path = path / (sdf or '')
+        if not path.is_file():
+            raise FileNotFoundError(f'evaluation model SDF not found for {target}: {path}')
+        ET.parse(path)
 
 
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
@@ -52,10 +83,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         targets = evaluation.get('targets')
         if not targets:
             raise ValueError('evaluation expects a target but no targets were specified')
-        included = {item.findtext('name') for item in world.findall('include')}
-        missing = set(targets) - included
-        if missing:
-            raise ValueError(f"missing evaluation targets in {source}: {', '.join(sorted(missing))}")
+        validate_targets(world, targets, source, resource_paths, upstream)
     output=Path(output);models=output/'models';worlds=output/'worlds'
     models.mkdir(parents=True,exist_ok=True);worlds.mkdir(parents=True,exist_ok=True)
     world.set('name',name)

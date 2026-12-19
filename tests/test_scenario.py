@@ -413,6 +413,41 @@ def test_custom_perception_normalizes_shorthand_and_multiple_nodes(tmp_path):
         _variant(tmp_path, base='x500', perception=node)
 
 
+def test_perception_preflight_resolves_installed_executables():
+    node = scenario.load_scenario('aruco_inspection')['perception']['nodes'][0]
+    scenario.validate_perception_executables([node])
+    for invalid in (node | {'package': 'missing_observer'}, node | {'executable': 'missing_node'}):
+        with pytest.raises(ValueError, match='perception executable unavailable'):
+            scenario.validate_perception_executables([node, invalid])
+
+
+@pytest.mark.parametrize('package,executable', [
+    ('px4_flight_adapter', 'flight_adapter'), ('mission_executor', 'mission_runner'),
+    ('camera_tools', 'camera_frames'),
+])
+def test_perception_cannot_duplicate_critical_nodes(tmp_path, package, executable):
+    with pytest.raises(ValueError, match='critical node'):
+        _variant(tmp_path, perception={'package': package, 'executable': executable})
+
+
+def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
+    node = {'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': {'max_age_s': .3}}
+    evaluation = {'ground_truth': True}
+    config = {'kind': 'custom', 'nodes': [{'package': 'observers', 'executable': 'detect'}, node]}
+    data = _variant(tmp_path, perception=config, evaluation=evaluation)
+    assert data['perception']['target_id'] == data['marker']['id']
+    assert data['perception']['nodes'][1]['parameters'] == {
+        'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': .5, 'max_age_s': .3,
+    }
+    assert data['evaluation']['targets'] == ['reference_marker']
+    with pytest.raises(ValueError, match='must include reference_marker'):
+        _variant(tmp_path, perception=config, evaluation=evaluation | {'targets': ['pad']})
+    with pytest.raises(ValueError, match='must match marker'):
+        _variant(tmp_path, perception=node | {'parameters': {'target_id': 8}}, evaluation=evaluation)
+    with pytest.raises(ValueError, match='duplicate ArUco'):
+        _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, node]})
+
+
 @pytest.mark.parametrize('bad', [
     {'kind': 'custom', 'nodes': []}, {'kind': 'custom', 'nodes': [{}]},
     {'kind': 'custom', 'nodes': 'invalid'}, {'kind': 'none', 'nodes': [{}]},
@@ -430,6 +465,7 @@ def test_invalid_perception_configuration(tmp_path, bad):
     {'use_sim_time': True}, {'optical_frame': 'overridden'}, {'limit': float('nan')},
     {'values': [float('inf')]}, {'values': []}, {'values': [True, 1]}, {'values': [1, .5]},
     {'values': ['a', 1]}, {'values': [[1]]}, {'nested': {'key': 3}}, {'value': None},
+    {'value': 2**63}, {'values': [0, -2**63 - 1]},
 ])
 def test_invalid_perception_parameters(tmp_path, parameters):
     node = {'package': 'observers', 'executable': 'detect', 'parameters': parameters}

@@ -141,6 +141,23 @@ def test_help_does_not_require_overlays_or_restart(launch, flag, options, root, 
     assert call.endswith(f'{root}/tools/scenario.py {flag}')
 
 
+def test_concurrent_startup_cannot_replace_validated_candidate(launch, tmp_path):
+    import fcntl
+
+    runtime = tmp_path / '.runtime'
+    candidate = runtime / 'scenario.json.tmp'
+    candidate.write_text('already validated')
+    fd = os.open(runtime, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run([tmp_path / 'tools/demo', 'up', '--restart'], text=True, capture_output=True)
+        assert result.returncode == 2 and 'Another startup' in result.stderr
+        assert candidate.read_text() == 'already validated'
+        assert not (tmp_path / 'calls').exists()
+    finally:
+        os.close(fd)
+
+
 def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
     (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.dev.yaml']}))
     result = launch(extra_env={'SIM_PREFLIGHT_RC': '39'})

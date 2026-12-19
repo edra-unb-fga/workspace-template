@@ -60,6 +60,16 @@ def _find_index(instructions: list[str], predicate, description: str) -> int:
     raise AssertionError(f'Missing expected instruction: {description}')
 
 
+def _copies_package(instruction, package):
+    return instruction.startswith('COPY ') and f'src/{package}' in instruction.split()[1:-1]
+
+
+def test_package_copy_requires_an_exact_source_path():
+    copy = 'COPY src/pad_detector /opt/reference/src/pad'
+    assert _copies_package(copy, 'pad_detector')
+    assert not _copies_package(copy, 'pad')
+
+
 def test_dockerfile_split_stages_isolation_and_package_coverage():
     packages = json.loads((ROOT / 'docker/packages.json').read_text())
     assert packages['schema'] == 1
@@ -156,7 +166,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     idx_cpp_copy = [
         _find_index(
             core_all,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy core C++ package {pkg}',
         )
         for pkg in core_cpp_pkgs
@@ -175,7 +185,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     idx_py_copy = [
         _find_index(
             core_all,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy core Python/mission package {pkg}',
         )
         for pkg in core_py_pkgs
@@ -213,7 +223,8 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in sim_all)
     sim_text = '\n'.join(sim_all)
     for forbidden_core_pkg in core_cpp_pkgs + core_py_pkgs:
-        assert forbidden_core_pkg not in sim_text, f'core package {forbidden_core_pkg} leaked into sim'
+        assert not re.search(rf'\b{re.escape(forbidden_core_pkg)}\b', sim_text), (
+            f'core package {forbidden_core_pkg} leaked into sim')
 
     sim_pkgs = packages['sim_packages']
     idx_sim_req = _find_index(
@@ -224,7 +235,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     idx_sim_pkg_copy = [
         _find_index(
             sim_final,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy sim package {pkg}',
         )
         for pkg in sim_pkgs
