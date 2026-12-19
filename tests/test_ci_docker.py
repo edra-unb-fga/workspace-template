@@ -619,7 +619,7 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     action_path = ROOT / '.github' / 'actions' / 'prepare-runner' / 'action.yaml'
     action = yaml.safe_load(action_path.read_text(encoding='utf-8'))
     steps = action['runs']['steps']
-    assert len(steps) == 1
+    assert len(steps) == 2
     step = steps[0]
     assert step['if'] == "runner.environment == 'github-hosted'"
     script = step['run']
@@ -630,6 +630,13 @@ def test_prepare_runner_action_has_disk_headroom_threshold():
     cond_idx = script.index('avail_bytes < threshold_bytes')
     assert cond_idx < rm_idx
     assert 'wait "$pid"' in script
+
+    bs_step = steps[1]
+    assert bs_step['if'] == "runner.environment == 'self-hosted' && startsWith(runner.name, 'blacksmith-')"
+    bs_script = bs_step['run']
+    assert 'BLACKSMITH_RUNNER_ACQUIRE_JOB_MS' in bs_script
+    assert '/proc/sys/net/bridge/bridge-nf-call-iptables' in bs_script
+    assert 'sudo sysctl -w net.bridge.bridge-nf-call-iptables=0' in bs_script
 
 
 def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
