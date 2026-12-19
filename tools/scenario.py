@@ -169,6 +169,8 @@ def resolve_perception(config, marker):
 def resolve_evaluation(config, aruco):
     if not isinstance(config, dict):
         raise ValueError('evaluation must be a mapping')
+    if set(config) - {'ground_truth', 'expect_target', 'targets'}:
+        raise ValueError('invalid evaluation fields')
     truth = config.get('ground_truth', False)
     expect = config.get('expect_target', truth and aruco)
     if not isinstance(truth, bool) or not isinstance(expect, bool):
@@ -223,6 +225,8 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     data['vehicle'] = vehicle or data.get('vehicle')
     if data['vehicle'] not in VEHICLES:
         raise ValueError('unknown vehicle')
+    if 'world_package' in data:
+        raise ValueError('specify external worlds with world: {package, name}')
     selected_world = world if world is not None else data.get('world')
     if isinstance(selected_world, dict):
         resource = package_resource(selected_world, 'world')

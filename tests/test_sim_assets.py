@@ -87,6 +87,16 @@ def test_missing_custom_target_model_rejected_before_teardown(custom_scene, tmp_
         sim.prepare(data, tmp_path / 'output')
 
 
+def test_custom_target_model_config_strips_sdf_whitespace(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    model = share / 'gz/models/pad'
+    (model / 'model.sdf').rename(model / 'custom.sdf')
+    (model / 'model.config').write_text('<model><sdf>\n  custom.sdf \n</sdf></model>\n')
+    data['evaluation'].update(expect_target=False, targets=['pad'])
+    world = sim.prepare(data, tmp_path / 'output')
+    assert ET.parse(world).findtext('world/include/name') == 'pad'
+
+
 def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path):
     sim, data, _ = custom_scene
     with pytest.raises(ValueError, match='reference_marker'):

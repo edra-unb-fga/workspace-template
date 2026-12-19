@@ -171,12 +171,6 @@ case "$action" in
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
     compose=(docker compose -f compose.yaml)
     overlays=(); scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
-    if [[ "$action" == gui ]]; then
-      overlays+=(compose.gui.yaml)
-      command -v xauth >/dev/null || { echo 'GUI needs xauth; see docs/graphics.md' >&2; exit 2; }
-      : "${DISPLAY:?GUI needs DISPLAY}"
-      xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
-    fi
     for arg in "$@"; do
       case "$arg" in
         --dev) overlays+=(compose.dev.yaml); root=/workspace;;
@@ -243,6 +237,13 @@ case "$action" in
     # A second launch must not replace the candidate between preflight and startup.
     exec {startup_lock}<.runtime
     flock -n "$startup_lock" || { echo 'Another startup is in progress in this checkout.' >&2; exit 2; }
+    if [[ "$action" == gui ]]; then
+      command -v xauth >/dev/null || { echo 'GUI needs xauth; see docs/graphics.md' >&2; exit 2; }
+      : "${DISPLAY:?GUI needs DISPLAY}"
+      xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
+      overlays+=(compose.gui.yaml)
+      compose+=(-f compose.gui.yaml)
+    fi
     # Validate into a separate file before cancelling/resetting an existing run.
     trap 'rm -f .runtime/scenario.json.tmp' EXIT
     "${scenario_command[@]}" > .runtime/scenario.json.tmp

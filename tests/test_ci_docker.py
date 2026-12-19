@@ -108,9 +108,10 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     core_all = stage_map['core-base'] + stage_map['core']
     core_text = '\n'.join(core_all)
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in core_all)
+    for forbidden_sim_pkg in packages['sim_packages']:
+        assert not re.search(rf'\b{re.escape(forbidden_sim_pkg)}\b', core_text), (
+            f'sim package {forbidden_sim_pkg} leaked into core')
     for forbidden in (
-        'reference_sim',
-        'reference_bringup',
         '/opt/px4',
         'gz-jetty',
         'ros-lyrical-rviz2',

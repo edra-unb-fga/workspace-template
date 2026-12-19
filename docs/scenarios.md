@@ -61,18 +61,22 @@ enables observation-driven flight.
 
 ## Extension seams and preflight
 
-- `world_package` selects the ROS package providing `gz/worlds/<world>.sdf` (defaulting to
-  `reference_sim` for project worlds, or `null` for stock PX4 `default`), and
-  `rviz_config: {package, name}` selects `config/<name>.rviz` (defaulting to
-  `reference_bringup/inspect`). Both are validated by the `sim` preflight
+- In YAML, `world: {package, name}` selects an external ROS package providing
+  `gz/worlds/<name>.sdf` (resolved to `world` and `world_package` in
+  `.runtime/scenario.json`; project worlds default `world_package` to `reference_sim`,
+  stock PX4 `default` sets it to `null`, and a top-level `world_package` key in YAML is
+  rejected). `rviz_config: {package, name}` selects `config/<name>.rviz` (defaulting to
+  `reference_bringup/camera`). Both are validated by the `sim` preflight
   (`tools/prepare_sim.py --check`) before restart teardown; external world packages that
   shadow stock PX4 model directories are rejected.
-- Declarative `perception.nodes` lists observer nodes as
-  `{package, executable, parameters}`. Each executable is validated via
-  `ExecutableInPackage` before teardown, duplicate critical or ArUco nodes are rejected,
-  and observers launch with independent respawn outside critical `OnProcessExit` shutdown.
-  Legacy `kind: aruco` normalizes to the same `nodes` representation.
+- Declarative perception uses `perception: {kind: custom, nodes: [{package, executable, parameters}, ...]}`
+  (or single-node shorthand `{package, executable, parameters}` omitting `kind`). Each
+  executable is validated via `ExecutableInPackage` before teardown, duplicate critical or
+  ArUco nodes are rejected, and observers launch with independent respawn outside critical
+  `OnProcessExit` shutdown. Legacy `kind: aruco` normalizes to the same `nodes`
+  representation.
 - `evaluation.targets` lists expected `<include>` target names. When
-  `ground_truth: true` and `expect_target: true`, preflight validates those entries against
-  the world SDF and local model files before teardown, and requires `reference_marker`
-  when ArUco evaluation is active.
+  `ground_truth: true` and either `expect_target: true` or `targets` is non-empty,
+  preflight validates those entries against the world SDF and local model files before
+  teardown, and requires `reference_marker` when ArUco evaluation has
+  `expect_target: true`.

@@ -765,3 +765,48 @@ esac
         assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
         assert not any(line.startswith('stats ') for line in recorded.splitlines()), f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
         assert ' logs ' not in recorded, f'{cmd} dispatched logs despite foreign ownership: {recorded}'
+
+
+def test_gui_defers_xauth_until_after_help_and_startup_lock(tmp_path, monkeypatch):
+    import fcntl
+
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    xauth = tools / 'xauth'
+    xauth.write_text('#!/usr/bin/env bash\necho "$*" >> xauth_calls\nexit 99\n')
+    xauth.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    env = {k: v for k, v in os.environ.items() if k != 'DISPLAY'}
+    runtime = tmp_path / '.runtime'
+    runtime.mkdir()
+
+    # --help succeeds without DISPLAY/xauth and does not touch .runtime/xauth.
+    help_res = subprocess.run([tools / 'demo', 'gui', '--help'], capture_output=True, text=True, env=env)
+    assert help_res.returncode == 0, help_res.stderr
+    assert not (tmp_path / 'xauth_calls').exists()
+    assert not (runtime / 'xauth').exists()
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(calls) == 1 and 'compose.gui.yaml' not in calls[0]
+
+    # A held startup lock fails before xauth mutates .runtime/xauth.
+    xauth_file = runtime / 'xauth'
+    xauth_file.write_text('sentinel\n')
+    (tmp_path / 'calls').unlink()
+    lock_fd = os.open(runtime, os.O_RDONLY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_res = subprocess.run(
+            [tools / 'demo', 'gui', 'x500_down', '--software'],
+            capture_output=True, text=True, env=env | {'DISPLAY': ':0'},
+        )
+    finally:
+        os.close(lock_fd)
+    assert locked_res.returncode == 2
+    assert 'Another startup is in progress' in locked_res.stderr
+    assert not (tmp_path / 'xauth_calls').exists()
+    assert xauth_file.read_text() == 'sentinel\n'
+    assert not (tmp_path / 'calls').exists()

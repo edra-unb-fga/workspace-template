@@ -63,8 +63,8 @@ def validate_targets(world, targets, source, resource_paths, upstream):
             raise FileNotFoundError(f'evaluation model not found for {target}: {uri}')
         if path.is_dir():
             config = path / 'model.config'
-            sdf = ET.parse(config).findtext('sdf') if config.is_file() else 'model.sdf'
-            path = path / (sdf or '')
+            sdf = (ET.parse(config).findtext('sdf') or '').strip() if config.is_file() else 'model.sdf'
+            path = path / sdf
         if not path.is_file():
             raise FileNotFoundError(f'evaluation model SDF not found for {target}: {path}')
         ET.parse(path)

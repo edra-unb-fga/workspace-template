@@ -497,10 +497,16 @@ def test_aruco_requires_matching_marker(tmp_path, mismatch):
 @pytest.mark.parametrize('evaluation', [
     {'ground_truth': 1}, {'expect_target': 'false'}, {'targets': 'marker'}, {'targets': ['']},
     {'targets': ['../marker']}, {'targets': [1]}, {'expect_target': True, 'targets': []},
+    {'expect_targets': False}, {'target': ['pad']},
 ])
 def test_invalid_evaluation(tmp_path, evaluation):
     with pytest.raises(ValueError, match='evaluation'):
         _variant(tmp_path, evaluation=evaluation)
+
+
+def test_top_level_world_package_rejected(tmp_path):
+    with pytest.raises(ValueError, match='world: \\{package, name\\}'):
+        _variant(tmp_path, world_package='training')
 
 
 @pytest.mark.parametrize('base', ['x500_down', 'x500'])
