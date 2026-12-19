@@ -253,6 +253,7 @@ PY
     then
       exit 2
     fi
+    "${compose[@]}" run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp
     if [[ "$root" == /workspace && ( ! -r install-core/setup.bash || ! -r install-sim/setup.bash ) ]]; then
       echo 'Run tools/demo dev-build before starting --dev' >&2
       exit 2
@@ -328,18 +329,21 @@ PY
         *) colcon_args+=("$arg");;
       esac
     done
-    inferred_target="$(python3 - "$want_core" "$want_sim" "${colcon_args[@]}" <<'PY'
-import sys
+    build_plan="$(python3 - "$want_core" "$want_sim" "${colcon_args[@]}" <<'PY'
+import json, sys
 
 want_core = sys.argv[1] == '1'
 want_sim = sys.argv[2] == '1'
 args = sys.argv[3:]
-core_pkgs = {
-    'flight_interfaces', 'mission_executor', 'downstream_example',
-    'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception',
-}
-sim_pkgs = {'reference_sim', 'reference_bringup'}
-all_pkgs = core_pkgs | sim_pkgs
+with open('docker/packages.json') as handle:
+    manifest = json.load(handle)
+if manifest['schema'] != 1:
+    raise SystemExit('tools/demo dev-build: unsupported package manifest schema')
+core_pkgs = manifest['core_cpp_packages'] + manifest['core_python_packages']
+sim_pkgs = manifest['sim_packages']
+all_pkgs = set(core_pkgs + sim_pkgs)
+if not core_pkgs or not sim_pkgs or not all(pkg.isidentifier() for pkg in all_pkgs):
+    raise SystemExit('tools/demo dev-build: invalid package manifest')
 filter_flags = (
     '--packages-select', '--packages-up-to', '--packages-skip',
     '--packages-above', '--packages-skip-up-to',
@@ -417,34 +421,25 @@ else:
         )
         raise SystemExit(2)
     print('sim:1' if ref_sim else 'core:1')
+print(*core_pkgs)
+print(*sim_pkgs)
 PY
 )"
-    target_mode="${inferred_target%%:*}"
-    has_pkg_filter="${inferred_target#*:}"
-    case "$target_mode" in
-      core) want_core=1; want_sim=0;;
-      sim) want_core=0; want_sim=1;;
-      both) want_core=1; want_sim=1;;
-      *) echo 'tools/demo dev-build: failed to determine build target' >&2; exit 2;;
-    esac
-    core_pkgs=(flight_interfaces mission_executor downstream_example px4_flight_adapter reference_missions camera_tools aruco_perception)
-    sim_pkgs=(reference_sim reference_bringup)
-    if ((want_core)); then
-      mkdir -p build-core install-core log-core
-      core_colcon=("${colcon_args[@]}")
-      if ((!has_pkg_filter)); then core_colcon+=(--packages-select "${core_pkgs[@]}"); fi
-      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh \
-        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon --log-base log-core build --base-paths src/flight_interfaces src/mission_executor src/downstream_example src/px4_flight_adapter src/reference_missions src/camera_tools src/aruco_perception --build-base build-core --install-base install-core --symlink-install --event-handlers console_direct+ "$@"' \
-        bash "${core_colcon[@]}"
-    fi
-    if ((want_sim)); then
-      mkdir -p build-sim install-sim log-sim
-      sim_colcon=("${colcon_args[@]}")
-      if ((!has_pkg_filter)); then sim_colcon+=(--packages-select "${sim_pkgs[@]}"); fi
-      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh \
-        bash -c 'cd /workspace; source /opt/reference/install/setup.bash; colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup --build-base build-sim --install-base install-sim --symlink-install --event-handlers console_direct+ "$@"' \
-        bash "${sim_colcon[@]}"
-    fi
+    mapfile -t plan <<< "$build_plan"
+    IFS=: read -r target_mode has_pkg_filter <<< "${plan[0]}"
+    read -ra core_pkgs <<< "${plan[1]}"
+    read -ra sim_pkgs <<< "${plan[2]}"
+    for service in core sim; do
+      if [[ "$target_mode" != both && "$target_mode" != "$service" ]]; then continue; fi
+      if [[ "$service" == core ]]; then packages=("${core_pkgs[@]}"); else packages=("${sim_pkgs[@]}"); fi
+      mkdir -p "build-$service" "install-$service" "log-$service"
+      build_args=(--log-base "log-$service" build --base-paths "${packages[@]/#/src/}"
+                  --build-base "build-$service" --install-base "install-$service"
+                  --symlink-install --event-handlers console_direct+ "${colcon_args[@]}")
+      if ((!has_pkg_filter)); then build_args+=(--packages-select "${packages[@]}"); fi
+      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh \
+        bash -c 'cd /workspace && source /opt/reference/install/setup.bash && exec colcon "$@"' bash "${build_args[@]}"
+    done
     ;;
   mission)
     _verify_project_ownership mission

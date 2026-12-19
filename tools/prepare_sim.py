@@ -1,26 +1,61 @@
 #!/usr/bin/env python3
 """Generate run-local scene/camera variants; stock physics is never modified."""
+import argparse
 import json
-import math
 import re
 import shutil
-import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import cv2
 import numpy as np
+import yaml
 from ament_index_python.packages import get_package_share_directory
 
 
+def resolve_world(data, upstream):
+    package = data.get('world_package')
+    filename = f"{data['world']}.sdf"
+    if package is None:
+        return upstream / 'worlds' / filename, []
+    share = Path(get_package_share_directory(package)) / 'gz'
+    source = share / 'worlds' / filename
+    if not source.is_file():
+        if package != 'reference_sim':
+            raise FileNotFoundError(f'world SDF not found: {source}')
+        source = upstream / 'worlds' / filename
+    return source, [str(share / subdir) for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
+
+
+def validate_rviz(config):
+    path = Path(get_package_share_directory(config['package'])) / 'config' / f"{config['name']}.rviz"
+    try:
+        yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise ValueError(f'invalid RViz configuration {path}: {exc}') from exc
+
+
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
+    source, resource_paths = resolve_world(data, upstream)
+    validate_rviz(data['rviz_config'])
+    name = data['world']
+    tree = ET.parse(source)
+    world = tree.getroot().find('world')
+    if world is None:
+        raise ValueError(f'missing world element in {source}')
+    evaluation = data.get('evaluation', {})
+    if evaluation.get('ground_truth') and (evaluation.get('expect_target') or evaluation.get('targets')):
+        targets = evaluation.get('targets')
+        if not targets:
+            raise ValueError('evaluation expects a target but no targets were specified')
+        included = {item.findtext('name') for item in world.findall('include')}
+        missing = set(targets) - included
+        if missing:
+            raise ValueError(f"missing evaluation targets in {source}: {', '.join(sorted(missing))}")
     output=Path(output);models=output/'models';worlds=output/'worlds'
     models.mkdir(parents=True,exist_ok=True);worlds.mkdir(parents=True,exist_ok=True)
-    share=Path(get_package_share_directory('reference_sim'))/'gz'
-    name=data['world'];source=share/'worlds'/f'{name}.sdf'
-    if not source.is_file():source=upstream/'worlds'/f'{name}.sdf'
-    tree=ET.parse(source);world=tree.getroot().find('world')
     world.set('name',name)
-    if name == 'benchmark_yard':
+    if data.get('world_package') == 'reference_sim' and name == 'benchmark_yard':
         target=models/'benchmark_mower'
         shutil.copytree(upstream/'models/lawnmower', target, dirs_exist_ok=True)
         mower=ET.parse(target/'model.sdf');model=mower.getroot().find('model')
@@ -62,10 +97,12 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         if element is None:element=ET.SubElement(physics,'real_time_factor')
         element.text=str(data.get('max_rtf',1.0))
     spawn=data.get('spawn_pose_enu',[0,0,0,0,0,0])
-    marker=data.get('marker',{'offset_enu_m':[0,0,.001],'yaw_rad':0.,'id':7,'dictionary':'DICT_4X4_50','size_m':.5})
     reference_include=next((item for item in world.findall('include') if item.findtext('name')=='reference_marker'),None)
+    if reference_include is not None or data.get('distractors'):
+        marker_model = Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker'
     if reference_include is not None:
-        model=models/'reference_marker';shutil.copytree(share/'models/reference_marker',model,dirs_exist_ok=True)
+        marker=data['marker']
+        model=models/'reference_marker';shutil.copytree(marker_model,model,dirs_exist_ok=True)
         dictionary=cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,marker['dictionary']))
         code=cv2.aruco.generateImageMarker(dictionary,int(marker['id']),800)
         paper=np.full((1000,1000),255,dtype=np.uint8);paper[100:900,100:900]=code
@@ -80,7 +117,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     for index, distractor in enumerate(data.get('distractors', [])):
         model_name = f'reference_distractor_{index}'
         target = models/model_name
-        shutil.copytree(share/'models/reference_marker', target, dirs_exist_ok=True)
+        shutil.copytree(marker_model, target, dirs_exist_ok=True)
         model_tree = ET.parse(target/'model.sdf')
         model_tree.getroot().find('model').set('name', model_name)
         model_tree.getroot().find('.//plane/size').text = f"{distractor['size_m']*1.25} {distractor['size_m']*1.25}"
@@ -117,7 +154,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     model_name=data['vehicle'].removeprefix('gz_')
     target=models/model_name
     shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
-    if data.get('evaluation', {}).get('ground_truth', False):
+    if evaluation.get('ground_truth'):
         model_tree=ET.parse(target/'model.sdf')
         plugin=ET.SubElement(model_tree.getroot().find('model'),'plugin',
                              filename='gz-sim-pose-publisher-system',name='gz::sim::systems::PosePublisher')
@@ -127,9 +164,27 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             ET.SubElement(plugin,key).text=value
         model_tree.write(target/'model.sdf')
     destination=worlds/f'{name}.sdf';tree.write(destination,encoding='unicode')
-    (output/'resolved.json').write_text(json.dumps({'world':str(destination),'models':str(models),'scenario':data},indent=2))
+    (output/'resolved.json').write_text(json.dumps({
+        'world': str(destination), 'models': str(models), 'resource_paths': resource_paths, 'scenario': data,
+    }, indent=2))
     return destination
 
 
-if __name__=='__main__':
-    print(prepare(json.loads(Path(sys.argv[1]).read_text())))
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='generate and validate in a temporary directory')
+    parser.add_argument('scenario_json', type=Path)
+    args = parser.parse_args(argv)
+    try:
+        data = json.loads(args.scenario_json.read_text())
+        if args.check:
+            with tempfile.TemporaryDirectory() as output:
+                prepare(data, output)
+        else:
+            print(prepare(data))
+    except (OSError, ValueError, LookupError, ET.ParseError, cv2.error) as exc:
+        parser.exit(1, f'Cannot prepare simulation: {exc}\n')
+
+
+if __name__ == '__main__':
+    main()

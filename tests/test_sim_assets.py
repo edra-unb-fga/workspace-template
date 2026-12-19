@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import cv2
@@ -20,9 +21,98 @@ def module(name):
 
 def _sim_scenario(name, camera_resolution=None):
     data = yaml.safe_load((ROOT / 'scenarios' / f'{name}.yaml').read_text())
+    # The sim image has no core mission resources. Supply the resolved fields
+    # used by these fixtures without loading the mission or camera packages.
+    data['world_package'] = 'reference_sim'
+    data['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    data['evaluation'] = module('scenario').resolve_evaluation(data['evaluation'], aruco=True)
     if camera_resolution is not None:
         data.setdefault('graphics', {})['camera_resolution'] = camera_resolution
     return data
+
+
+@pytest.fixture
+def custom_scene(tmp_path, monkeypatch):
+    sim = module('prepare_sim')
+    share = tmp_path / 'training'
+    model = share / 'gz/models/pad'
+    model.mkdir(parents=True)
+    (model / 'model.sdf').write_text('<sdf version="1.9"><model name="pad"><static>true</static></model></sdf>')
+    (share / 'gz/worlds').mkdir()
+    (share / 'gz/worlds/yard.sdf').write_text(
+        '<sdf version="1.9"><world name="yard">'
+        '<include><name>pad</name><uri>model://pad</uri></include></world></sdf>')
+    (share / 'config').mkdir()
+    (share / 'config/pad.rviz').write_text('Visualization Manager: {}\n')
+    lookup = sim.get_package_share_directory
+    monkeypatch.setattr(sim, 'get_package_share_directory',
+                        lambda pkg: str(share) if pkg == 'training' else lookup(pkg))
+    data = _sim_scenario('aruco_inspection')
+    data.update(world='yard', world_package='training', rviz_config={'package': 'training', 'name': 'pad'})
+    return sim, data, share
+
+
+def test_custom_resources_and_explicit_targets(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    data['evaluation'].update(expect_target=False, targets=['pad', 'absent'])
+    with pytest.raises(ValueError, match='absent'):
+        sim.prepare(data, tmp_path / 'output')
+    data['evaluation']['targets'] = ['pad']
+    world = sim.prepare(data, tmp_path / 'output')
+    resolved = json.loads((tmp_path / 'output/resolved.json').read_text())
+    assert resolved['resource_paths'] == [str(share / 'gz/models'), str(share / 'gz/worlds')]
+    assert ET.parse(world).findtext('world/include/name') == 'pad'
+
+
+def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path):
+    sim, data, _ = custom_scene
+    with pytest.raises(ValueError, match='reference_marker'):
+        sim.prepare(data, tmp_path / 'output')
+    data['evaluation'].update(expect_target=False, targets=[])
+    world = sim.prepare(data, tmp_path / 'output')
+    included = [item.findtext('name') for item in ET.parse(world).findall('world/include')]
+    assert included == ['pad', 'reference_distractor_0']
+
+
+def test_only_stock_packages_can_fall_back_to_px4(custom_scene, tmp_path):
+    sim, data, _ = custom_scene
+    data.update(world='default', evaluation={'ground_truth': False})
+    with pytest.raises(FileNotFoundError, match='training/gz/worlds/default.sdf'):
+        sim.prepare(data, tmp_path / 'output')
+    for package in (None, 'reference_sim'):
+        data['world_package'] = package
+        assert sim.prepare(data, tmp_path / 'output').is_file()
+
+
+def test_check_generates_in_disposable_directory_and_reports_bad_rviz(custom_scene, tmp_path, monkeypatch, capsys):
+    sim, data, share = custom_scene
+    data['evaluation']['targets'] = ['pad']
+    scenario = tmp_path / 'scenario.json.tmp'
+    scenario.write_text(json.dumps(data))
+    outputs = []
+    real_prepare = sim.prepare
+
+    def check_output(config, output):
+        assert Path(output) != Path('/tmp/reference-assets')
+        world = real_prepare(config, output)
+        assert world.is_file() and (Path(output) / 'resolved.json').is_file()
+        outputs.append(Path(output))
+        return world
+
+    monkeypatch.setattr(sim, 'prepare', check_output)
+    args = ['--check', str(scenario)]
+    sim.main(args)
+    assert len(outputs) == 1 and not outputs[0].exists()
+    assert capsys.readouterr().out == ''
+    rviz = share / 'config/pad.rviz'
+    rviz.write_text('Displays: [')
+    with pytest.raises(SystemExit) as failure:
+        sim.main(args)
+    assert failure.value.code != 0 and 'pad.rviz' in capsys.readouterr().err
+    rviz.unlink()
+    with pytest.raises(SystemExit) as failure:
+        sim.main(args)
+    assert failure.value.code != 0 and 'pad.rviz' in capsys.readouterr().err
 
 
 def test_asset_dictionary_id_and_coded_size():
@@ -95,3 +185,44 @@ def test_gazebo_fixture_world_poses(tmp_path, scenario, target, distractor):
             except subprocess.TimeoutExpired:
                 os.killpg(server.pid, signal.SIGKILL)
                 server.wait()
+
+
+def test_check_cli_keeps_live_assets_untouched(tmp_path):
+    import subprocess
+    import sys
+
+    def snapshot():
+        assets = Path('/tmp/reference-assets')
+        return {path: path.stat().st_mtime_ns for path in [assets, *assets.rglob('*')] if path.exists()}
+
+    scenario = tmp_path / 'scenario.json.tmp'
+    data = _sim_scenario('aruco_inspection')
+    scenario.write_text(json.dumps(data))
+    command = [sys.executable, ROOT / 'tools/prepare_sim.py', '--check', scenario]
+    before = snapshot()
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    data.update(world='default', world_package=None)
+    scenario.write_text(json.dumps(data))
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode != 0 and 'reference_marker' in result.stderr
+    assert snapshot() == before
+
+
+def test_inspect_launch_uses_selected_rviz_config(custom_scene, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    sim, data, share = custom_scene
+    scenario = tmp_path / 'scenario.json'
+    scenario.write_text(json.dumps(data))
+    spec = importlib.util.spec_from_file_location(
+        'inspect_launch', ROOT / 'src/reference_bringup/launch/inspect.launch.py')
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    monkeypatch.setattr(app, 'get_package_share_directory', sim.get_package_share_directory)
+    monkeypatch.setattr(app, 'Path', lambda path: scenario if path == '/run/reference/scenario.json' else Path(path))
+    monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    app.generate_launch_description()
+    app.Node.assert_called_once_with(package='rviz2', executable='rviz2',
+                                     arguments=['-d', str(share / 'config/pad.rviz')],
+                                     parameters=[{'use_sim_time': True}])

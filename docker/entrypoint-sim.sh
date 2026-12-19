@@ -53,8 +53,9 @@ export GZ_SIM_SERVER_CONFIG_PATH=/opt/px4/Tools/simulation/gz/server.config
 export GZ_SIM_SYSTEM_PLUGIN_PATH="/opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
 export PX4_GZ_MODELS=/opt/px4/Tools/simulation/gz/models
 world_file=$(python3 "$root/tools/prepare_sim.py" "$scenario_file")
+resource_paths=$(python3 -c 'import json; print(":".join(json.load(open("/tmp/reference-assets/resolved.json"))["resource_paths"]))')
 export PX4_GZ_MODELS=/tmp/reference-assets/models
-export GZ_SIM_RESOURCE_PATH="/tmp/reference-assets/models:/tmp/reference-assets/worlds:$GZ_SIM_RESOURCE_PATH"
+export GZ_SIM_RESOURCE_PATH="/tmp/reference-assets/models:/tmp/reference-assets/worlds:${resource_paths:+$resource_paths:}$GZ_SIM_RESOURCE_PATH"
 export PX4_GZ_MODEL_POSE="$(python3 - "$scenario_file" <<'PYPOSE'
 import json, sys
 print(','.join(map(str, json.load(open(sys.argv[1])).get('spawn_pose_enu', [0, 0, 0, 0, 0, 0]))))
