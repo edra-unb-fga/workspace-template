@@ -132,11 +132,13 @@ def test_auto_falls_back_on_nvidia(launch, tmp_path):
 
 
 @pytest.mark.parametrize('flag', ['-h', '--help'])
-def test_help_does_not_restart(launch, flag, tmp_path):
-    result = launch(flag, output='usage: scenario.py\n')
+@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/workspace')])
+def test_help_does_not_require_overlays_or_restart(launch, flag, options, root, tmp_path):
+    result = launch(*options, flag, output='usage: scenario.py\n')
     assert result.returncode == 0
     assert result.stdout == 'usage: scenario.py\n'
-    assert 'prepare_sim.py' not in (tmp_path / 'calls').read_text()
+    call, = (tmp_path / 'calls').read_text().splitlines()
+    assert call.endswith(f'{root}/tools/scenario.py {flag}')
 
 
 def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
@@ -159,20 +161,23 @@ def test_failed_preflight_preserves_exit_code(launch):
     assert launch(output='partial', rc=37).returncode == 37
 
 
-def test_missing_dev_build_does_not_restart(launch, tmp_path):
-    result = launch('--dev')
+@pytest.mark.parametrize('missing', ['core', 'sim'])
+def test_missing_dev_build_precedes_both_preflight_phases(launch, tmp_path, missing):
+    for service in ('core', 'sim'):
+        (tmp_path / f'install-{service}').mkdir()
+        if service != missing:
+            (tmp_path / f'install-{service}/setup.bash').touch()
+    result = launch('--dev', rc=37, extra_env={'SIM_PREFLIGHT_RC': '39'})
     assert result.returncode == 2
     assert 'Run tools/demo dev-build before starting --dev' in result.stderr
+    assert not (tmp_path / 'calls').exists()
 
-    (tmp_path / 'install-core').mkdir()
-    (tmp_path / 'install-core/setup.bash').write_text('#!/usr/bin/env bash\n')
-    assert launch('--dev').returncode == 2
-
-    (tmp_path / 'install-sim').mkdir()
-    (tmp_path / 'install-sim/setup.bash').write_text('#!/usr/bin/env bash\n')
+    (tmp_path / f'install-{missing}/setup.bash').touch()
     ok = launch('--dev', vendors=('0x8086',))
     assert ok.returncode == 0, ok.stderr
-    assert '/workspace/tools/prepare_sim.py --check' in (tmp_path / 'calls').read_text()
+    calls = (tmp_path / 'calls').read_text()
+    assert (calls.index('/workspace/tools/scenario.py') < calls.index('/workspace/tools/prepare_sim.py --check')
+            < calls.index(' ps ') < calls.index('--cancel') < calls.index(' down '))
 
 
 def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(launch, tmp_path):

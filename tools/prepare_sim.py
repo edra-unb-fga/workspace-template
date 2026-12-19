@@ -16,23 +16,27 @@ from ament_index_python.packages import get_package_share_directory
 def resolve_world(data, upstream):
     package = data.get('world_package')
     filename = f"{data['world']}.sdf"
-    if package is None:
-        return upstream / 'worlds' / filename, []
-    share = Path(get_package_share_directory(package)) / 'gz'
-    source = share / 'worlds' / filename
+    source = upstream / 'worlds' / filename
+    resource_paths = []
+    if package is not None:
+        share = Path(get_package_share_directory(package)) / 'gz'
+        packaged = share / 'worlds' / filename
+        if package != 'reference_sim' or packaged.is_file():
+            source = packaged
+        resource_paths = [str(share / subdir) for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
     if not source.is_file():
-        if package != 'reference_sim':
-            raise FileNotFoundError(f'world SDF not found: {source}')
-        source = upstream / 'worlds' / filename
-    return source, [str(share / subdir) for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
+        raise FileNotFoundError(f'world SDF not found: {source}')
+    return source, resource_paths
 
 
 def validate_rviz(config):
     path = Path(get_package_share_directory(config['package'])) / 'config' / f"{config['name']}.rviz"
     try:
-        yaml.safe_load(path.read_text())
+        view = yaml.safe_load(path.read_text())
     except yaml.YAMLError as exc:
         raise ValueError(f'invalid RViz configuration {path}: {exc}') from exc
+    if not isinstance(view, dict):
+        raise ValueError(f'invalid RViz configuration {path}: expected a mapping')
 
 
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):

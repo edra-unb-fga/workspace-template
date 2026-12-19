@@ -78,7 +78,7 @@ def test_missing_stamp_and_separate_wall_budget():
 
 
 def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states():
-    snapshot = DiagnosticSnapshot('missing', 10**9, 1., 3, 1, 2, float('inf'), (('class', 'pad'),))
+    snapshot = DiagnosticSnapshot('missing', 10**9, 1., 3, 1, 2, (('class', 'pad'),))
     with pytest.raises(FrozenInstanceError):
         snapshot.count = 4
     now = Time(sec=1)
@@ -88,9 +88,11 @@ def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states(
     assert state == 'missing' and array.status[0].level == DiagnosticStatus.OK
     assert array.header.stamp == now
     values = {kv.key: kv.value for kv in array.status[0].values}
-    assert (values['observations'], values['stale_results'], values['dropped_frames']) == ('3', '1', '2')
-    assert values['class'] == 'pad'
-    array, _ = build_diagnostic_array('aruco', 'camera', snapshot, **kwargs)
+    assert values == {
+        'frame_age_s': '0.0', 'wall_age_s': '0.0', 'observations': '3',
+        'stale_results': '1', 'dropped_frames': '2', 'class': 'pad',
+    }
+    array, _ = build_diagnostic_array('pad', 'camera', snapshot, **kwargs)
     assert array.status[0].level == DiagnosticStatus.WARN
 
 
@@ -103,7 +105,7 @@ def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states(
     ('stale_result', 10**9, 6.1, 'stale'),
 ])
 def test_diagnostics_reject_stale_or_rewound_clocks(state, sim_ns, wall, expected):
-    snapshot = DiagnosticSnapshot(state, 10**9, 1., 3, 1, 2, 0.)
+    snapshot = DiagnosticSnapshot(state, 10**9, 1., 3, 1, 2)
     array, effective = build_diagnostic_array(
         'aruco', 'camera', snapshot, now_sim_ns=sim_ns, now_wall_s=wall,
         max_age_s=.5, now_msg=Time(),

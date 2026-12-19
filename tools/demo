@@ -229,15 +229,21 @@ case "$action" in
     elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
     else overlays+=(compose.software.yaml); fi
     for overlay in "${overlays[@]}"; do compose+=(-f "$overlay"); done
-    # Validate into a separate file before cancelling/resetting an existing run.
-    trap 'rm -f .runtime/scenario.json.tmp' EXIT
-    "${compose[@]}" run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 "$root/tools/scenario.py" "${scenario_args[@]}" > .runtime/scenario.json.tmp
+    scenario_command=("${compose[@]}" run --rm -T --no-deps --entrypoint bash core
+                      /opt/reference/tools/inside.sh python3 "$root/tools/scenario.py" "${scenario_args[@]}")
     for arg in "${scenario_args[@]}"; do
       if [[ "$arg" == -h || "$arg" == --help ]]; then
-        cat .runtime/scenario.json.tmp
-        exit 0
+        exec "${scenario_command[@]}"
       fi
     done
+    # Both preflight phases can look up packages in the development overlays.
+    if [[ "$root" == /workspace && ( ! -r install-core/setup.bash || ! -r install-sim/setup.bash ) ]]; then
+      echo 'Run tools/demo dev-build before starting --dev' >&2
+      exit 2
+    fi
+    # Validate into a separate file before cancelling/resetting an existing run.
+    trap 'rm -f .runtime/scenario.json.tmp' EXIT
+    "${scenario_command[@]}" > .runtime/scenario.json.tmp
     if ! python3 - <<'PY'
 import json
 from pathlib import Path
@@ -254,10 +260,6 @@ PY
       exit 2
     fi
     "${compose[@]}" run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp
-    if [[ "$root" == /workspace && ( ! -r install-core/setup.bash || ! -r install-sim/setup.bash ) ]]; then
-      echo 'Run tools/demo dev-build before starting --dev' >&2
-      exit 2
-    fi
     _check_foreign_edra_instances
     if ((restart)); then
       _verify_project_ownership restart

@@ -31,6 +31,13 @@ def clear_markers():
     return MarkerArray(markers=[Marker(action=Marker.DELETEALL)])
 
 
+def diagnostic_fields(error, visible_ids):
+    return (
+        ('reprojection_error_px', str(error)),
+        ('visible_marker_ids', ','.join(map(str, visible_ids))),
+    )
+
+
 class ArucoNode(Node):
     def __init__(self):
         super().__init__('aruco_observer')
@@ -47,10 +54,11 @@ class ArucoNode(Node):
         self.infos = deque(maxlen=16)
         self._state_lock = threading.RLock()
         self._stopped = False
+        self._last_error = float('inf')
         self._snapshot = DiagnosticSnapshot(
             state='waiting', last_accepted_stamp_ns=0, last_received_wall_s=time.monotonic(),
-            count=0, stale_results=0, dropped_frames=0, last_error=float('inf'),
-            extra=(('visible_marker_ids', ''),),
+            count=0, stale_results=0, dropped_frames=0,
+            extra=diagnostic_fields(self._last_error, ()),
         )
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
@@ -88,7 +96,8 @@ class ArucoNode(Node):
 
     @property
     def last_error(self):
-        return self.snapshot.last_error
+        with self._state_lock:
+            return self._last_error
 
     @property
     def last_wall(self):
@@ -167,8 +176,9 @@ class ArucoNode(Node):
                 last_received_wall_s=max(received, previous.last_received_wall_s),
                 count=previous.count + (state == 'observed'),
                 stale_results=previous.stale_results + (state == 'stale_result'),
-                last_error=error, extra=(('visible_marker_ids', ','.join(map(str, visible_ids))),),
+                extra=diagnostic_fields(error, visible_ids),
             )
+            self._last_error = error
 
     def process(self, image, infos, received_wall_s=None):
         received = time.monotonic() if received_wall_s is None else received_wall_s

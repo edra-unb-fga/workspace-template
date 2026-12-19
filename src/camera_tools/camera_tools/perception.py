@@ -99,7 +99,6 @@ class DiagnosticSnapshot:
     count: int
     stale_results: int
     dropped_frames: int
-    last_error: float
     extra: tuple[tuple[str, str], ...] = ()
 
 
@@ -124,7 +123,6 @@ def build_diagnostic_array(name, hardware_id, snapshot, *, now_sim_ns, now_wall_
         ('observations', str(snapshot.count)),
         ('stale_results', str(snapshot.stale_results)),
         ('dropped_frames', str(snapshot.dropped_frames)),
-        ('reprojection_error_px', str(snapshot.last_error)),
         *snapshot.extra,
     )
     status = DiagnosticStatus(

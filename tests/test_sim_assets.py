@@ -84,6 +84,23 @@ def test_only_stock_packages_can_fall_back_to_px4(custom_scene, tmp_path):
         assert sim.prepare(data, tmp_path / 'output').is_file()
 
 
+@pytest.mark.parametrize('package', [None, 'reference_sim'])
+def test_missing_upstream_world_reports_resolved_path(tmp_path, package):
+    sim = module('prepare_sim')
+    data = {'world': 'default', 'world_package': package}
+    with pytest.raises(FileNotFoundError) as error:
+        sim.resolve_world(data, tmp_path)
+    assert str(error.value) == f'world SDF not found: {tmp_path / "worlds/default.sdf"}'
+
+
+@pytest.mark.parametrize('content', ['', 'null', 'a scalar', '[]'])
+def test_rviz_requires_a_mapping(custom_scene, content):
+    sim, data, share = custom_scene
+    (share / 'config/pad.rviz').write_text(content)
+    with pytest.raises(ValueError, match='pad.rviz: expected a mapping'):
+        sim.validate_rviz(data['rviz_config'])
+
+
 def test_check_generates_in_disposable_directory_and_reports_bad_rviz(custom_scene, tmp_path, monkeypatch, capsys):
     sim, data, share = custom_scene
     data['evaluation']['targets'] = ['pad']

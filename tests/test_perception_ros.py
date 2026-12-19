@@ -42,6 +42,10 @@ def test_diagnostics_serialize_and_stale_input_is_rejected():
         status = received[-1].status[0]
         assert status.level == DiagnosticStatus.WARN
         assert status.message == 'stale'
+        assert [(kv.key, kv.value) for kv in status.values][-2:] == [
+            ('reprojection_error_px', 'inf'), ('visible_marker_ids', ''),
+        ]
+        assert node.last_error == float('inf')
     finally:
         executor.shutdown()
         observer.destroy_node()
@@ -403,6 +407,7 @@ def test_tf_failure_clears_both_pose_arrays_and_reprojection_error(observer_fram
     node, image, info, _ = observer_frame
     node.process(image, [info])
     assert node.last_error == .25
+    assert node.snapshot.extra == (('reprojection_error_px', '0.25'), ('visible_marker_ids', '7'))
     node.tf.lookup_transform.side_effect = TransformException('lookup timed out')
     node.process(image, [info])
     assert node.tf.lookup_transform.call_args.kwargs['timeout'].nanoseconds == 100_000_000
