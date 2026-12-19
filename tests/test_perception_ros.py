@@ -1,13 +1,19 @@
 """Qualify ROS serialization and stale-image handling, not just cv2 imports."""
 import sys
+import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
+
+import numpy as np
 
 import pytest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
 from rclpy.executors import SingleThreadedExecutor
-from sensor_msgs.msg import Image
+from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import CameraInfo, Image
+from tf2_ros import TransformException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/aruco_perception'))
@@ -257,3 +263,186 @@ def test_evaluate_aruco_does_not_spawn_ros_gz_bridge():
     assert 'parameter_bridge' not in text
     assert '/evaluation/vehicle_pose' in text
     assert '/perception/aruco/body' in text
+
+
+@pytest.fixture
+def observer_frame(monkeypatch):
+    """Control the clocks and pose solver while exercising real ROS frame conversion."""
+    rclpy.init(domain_id=173)
+    node = ArucoNode()
+    try:
+        now = rclpy.time.Time(seconds=10)
+        node.get_clock = Mock(return_value=Mock(now=Mock(return_value=now)))
+        wall = Mock()
+        wall.monotonic.return_value = node.last_wall
+        monkeypatch.setattr('aruco_perception.node.time', wall)
+        image = node.bridge.cv2_to_imgmsg(np.zeros((40, 40), dtype=np.uint8), encoding='mono8')
+        image.header.frame_id = node.optical_frame
+        image.header.stamp = now.to_msg()
+        info = CameraInfo(header=image.header, width=40, height=40,
+                          k=[40., 0., 20., 0., 40., 20., 0., 0., 1.])
+        node.detector = Mock()
+        node.detector.detectMarkers.return_value = ([None], np.array([[7]]), None)
+        candidates = [(.25, np.zeros(3), np.array([0., 0., 2.]))]
+        monkeypatch.setattr('aruco_perception.node.pose_candidates', Mock(return_value=candidates))
+        transform = TransformStamped()
+        transform.transform.rotation.w = 1.
+        node.tf.lookup_transform = Mock(return_value=transform)
+        node.optical, node.body, node.markers, node.diagnostics = Mock(), Mock(), Mock(), Mock()
+        yield node, image, info, wall
+    finally:
+        if not node.latest.is_closed:
+            node.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.mark.parametrize('rejection', [
+    'unexpected_frame', 'camera_info_mismatch', 'invalid_calibration', 'unsupported_distortion', 'stale',
+])
+def test_rejected_frame_does_not_refresh_accepted_stamp(observer_frame, rejection):
+    node, image, info, wall = observer_frame
+    node.process(image, [info])
+    assert node.last_stamp == 10**10
+    image.header.stamp = rclpy.time.Time(seconds=11).to_msg()
+    node.get_clock().now.return_value = rclpy.time.Time(seconds=11)
+    infos = [info]
+    if rejection == 'unexpected_frame':
+        image.header.frame_id = 'wrong'
+    elif rejection == 'camera_info_mismatch':
+        infos = []
+    elif rejection == 'invalid_calibration':
+        info.k[0] = 0.
+    elif rejection == 'unsupported_distortion':
+        info.distortion_model = 'unknown'
+    elif rejection == 'stale':
+        node.get_clock().now.return_value = rclpy.time.Time(seconds=12)
+    wall.monotonic.return_value += .1
+    node.process(image, infos)
+    assert node.state == rejection and node.count == 1
+    assert node.last_stamp == 10**10
+    node.health()
+    status = node.diagnostics.publish.call_args.args[0].status[0]
+    assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
+    assert float(dict((v.key, v.value) for v in status.values)['frame_age_s']) >= 1.
+
+
+@pytest.mark.parametrize('clock', ['sim', 'wall'])
+def test_clock_rewind_is_stale_in_health_and_process(observer_frame, clock):
+    node, image, info, wall = observer_frame
+    node.process(image, [info])
+    assert node.state == 'observed'
+    if clock == 'sim':
+        node.get_clock().now.return_value = rclpy.time.Time(seconds=9)
+    else:
+        wall.monotonic.return_value -= .1
+    node.health()
+    status = node.diagnostics.publish.call_args.args[0].status[0]
+    assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
+    node.process(image, [info], received_wall_s=node.last_wall)
+    assert node.state == 'stale' and node.count == 1
+    node.body.publish.assert_called_once()
+
+
+@pytest.mark.parametrize('sim_elapsed', [0., .15])
+def test_wall_time_expiry_during_inference_drops_result(observer_frame, sim_elapsed):
+    node, image, info, wall = observer_frame
+
+    def slow_detection(frame):
+        wall.monotonic.return_value += .6
+        node.get_clock().now.return_value = rclpy.time.Time(seconds=10 + sim_elapsed)
+        return node.detector.detectMarkers.return_value
+
+    node.detector.detectMarkers.side_effect = slow_detection
+    node.process(image, [info])
+    assert node.state == 'stale_result' and node.stale_results == 1
+    assert node.last_stamp == 0 and node.count == 0
+    for publisher in (node.optical, node.body, node.markers):
+        publisher.publish.assert_not_called()
+    node.health()
+    assert node.diagnostics.publish.call_args.args[0].status[0].message == 'stale_result'
+
+
+def test_health_sees_only_complete_results_during_tf_lookup(observer_frame):
+    from concurrent.futures import ThreadPoolExecutor
+
+    node, image, info, _ = observer_frame
+    node.detector.detectMarkers.return_value = ([None], np.array([[8]]), None)
+    node.process(image, [info])
+    assert node.state == 'missing'
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_lookup(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=3)
+        return node.tf.lookup_transform.return_value
+
+    node.detector.detectMarkers.return_value = ([None], np.array([[7]]), None)
+    node.tf.lookup_transform.side_effect = blocked_lookup
+    image.header.stamp = rclpy.time.Time(seconds=10.25).to_msg()
+    node.get_clock().now.return_value = rclpy.time.Time(seconds=10.25)
+
+    def diagnostic():
+        node.health()
+        status = node.diagnostics.publish.call_args.args[0].status[0]
+        values = {kv.key: kv.value for kv in status.values}
+        return (status.message, values['observations'], values['visible_marker_ids'],
+                float(values['frame_age_s']), float(values['reprojection_error_px']))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        processing = executor.submit(node.process, image, [info])
+        try:
+            assert entered.wait(timeout=1)
+            assert diagnostic() == ('missing', '0', '8', .25, float('inf'))
+        finally:
+            release.set()
+        processing.result(timeout=1)
+    assert diagnostic() == ('observed', '1', '7', 0., .25)
+
+
+def test_tf_failure_clears_both_pose_arrays_and_reprojection_error(observer_frame):
+    node, image, info, _ = observer_frame
+    node.process(image, [info])
+    assert node.last_error == .25
+    node.tf.lookup_transform.side_effect = TransformException('lookup timed out')
+    node.process(image, [info])
+    assert node.tf.lookup_transform.call_args.kwargs['timeout'].nanoseconds == 100_000_000
+    assert node.state == 'tf_unavailable' and node.count == 1
+    assert node.last_error == float('inf')
+    for publisher in (node.optical, node.body):
+        assert not publisher.publish.call_args.args[0].detections
+    markers = node.markers.publish.call_args.args[0].markers
+    assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
+
+
+def test_missing_after_observation_clears_error(observer_frame):
+    node, image, info, _ = observer_frame
+    node.process(image, [info])
+    assert node.last_error == .25
+    node.detector.detectMarkers.return_value = ([], None, None)
+    node.process(image, [info])
+    assert node.state == 'missing' and node.last_error == float('inf')
+    assert node.count == 1
+
+
+def test_destroy_during_inference_prevents_publication_after_join_timeout(observer_frame):
+    node, image, info, _ = observer_frame
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_detection(frame):
+        entered.set()
+        assert release.wait(timeout=8)
+        return [], None, None
+
+    node.detector.detectMarkers.side_effect = blocked_detection
+    node.info(info)
+    node.image(image)
+    try:
+        assert entered.wait(timeout=1)
+        node.destroy_node()
+        assert node.latest.is_closed and node.worker.is_alive()
+    finally:
+        release.set()
+        node.worker.join(timeout=1)
+    assert not node.worker.is_alive()
+    for publisher in (node.optical, node.body, node.markers, node.diagnostics):
+        publisher.publish.assert_not_called()

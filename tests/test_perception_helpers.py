@@ -1,0 +1,172 @@
+"""Camera observer contracts independent of executors and live camera streams."""
+import sys
+import threading
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+from builtin_interfaces.msg import Time
+from diagnostic_msgs.msg import DiagnosticStatus
+from std_msgs.msg import Header
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src/camera_tools'))
+sys.path.insert(0, str(ROOT / 'tools'))
+from camera_tools.perception import (
+    DiagnosticSnapshot, LatestSlot, build_diagnostic_array, evaluate_freshness, stamp_ns,
+)
+from evaluate_aruco import evaluate_report_pass
+
+pytestmark = pytest.mark.core
+
+
+def test_stamp_ns_preserves_subsecond_precision():
+    assert stamp_ns(Header(stamp=Time(sec=1_700_000_000, nanosec=123))) == 1_700_000_000_000_000_123
+
+
+def test_latest_slot_counts_only_overwritten_pending_items():
+    slot = LatestSlot()
+    slot.put('old', 1.)
+    slot.put('latest', 2.)
+    assert slot.take() == ('latest', 2.)
+    assert slot.take(timeout_s=0) is None
+    slot.put('next', 3.)
+    assert slot.take() == ('next', 3.)
+    assert (slot.received_count, slot.dropped_count) == (3, 1)
+
+
+def test_close_wakes_consumer_and_stops_future_delivery():
+    slot = LatestSlot()
+    started = threading.Event()
+    results = []
+
+    def consume():
+        started.set()
+        results.append(slot.take(timeout_s=10))
+
+    worker = threading.Thread(target=consume, daemon=True)
+    worker.start()
+    assert started.wait(timeout=1)
+    slot.close()
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+    assert results == [None] and slot.is_closed
+    slot.put('too late')
+    assert slot.take() is None and slot.received_count == 0
+
+
+@pytest.mark.parametrize('sim_delta_ns, wall_delta, reason', [
+    (0, 0., 'ok'),
+    (500_000_000, .5, 'ok'),
+    (500_000_001, .1, 'sim_stale'),
+    (-1, .1, 'clock_rewind'),
+    (0, -.1, 'clock_rewind'),
+    (0, .6, 'wall_stale'),  # paused /clock
+    (150_000_000, .6, 'wall_stale'),  # 0.25 RTF
+])
+def test_both_clocks_must_be_fresh(sim_delta_ns, wall_delta, reason):
+    result = evaluate_freshness(10**9, 10**9 + sim_delta_ns, 0., wall_delta, max_age_s=.5)
+    assert result.reason == reason
+    assert result.is_fresh == (reason == 'ok')
+    assert result.sim_age_s == sim_delta_ns / 1e9
+    assert result.wall_age_s == wall_delta
+
+
+def test_missing_stamp_and_separate_wall_budget():
+    assert evaluate_freshness(0, 0, 0., 0., max_age_s=.5).reason == 'missing_stamp'
+    assert evaluate_freshness(1, 1, 0., .6, max_age_s=.5, max_wall_age_s=.7).is_fresh
+
+
+def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states():
+    snapshot = DiagnosticSnapshot('missing', 10**9, 1., 3, 1, 2, float('inf'), (('class', 'pad'),))
+    with pytest.raises(FrozenInstanceError):
+        snapshot.count = 4
+    now = Time(sec=1)
+    kwargs = dict(now_sim_ns=10**9, now_msg=now, now_wall_s=1., max_age_s=.5)
+    array, state = build_diagnostic_array('pad', 'camera', snapshot, **kwargs,
+                                          ok_states=('observed', 'missing'))
+    assert state == 'missing' and array.status[0].level == DiagnosticStatus.OK
+    assert array.header.stamp == now
+    values = {kv.key: kv.value for kv in array.status[0].values}
+    assert (values['observations'], values['stale_results'], values['dropped_frames']) == ('3', '1', '2')
+    assert values['class'] == 'pad'
+    array, _ = build_diagnostic_array('aruco', 'camera', snapshot, **kwargs)
+    assert array.status[0].level == DiagnosticStatus.WARN
+
+
+@pytest.mark.parametrize('state, sim_ns, wall, expected', [
+    ('observed', 10**9 - 1, 1., 'stale'),
+    ('observed', 10**9, .99, 'stale'),
+    ('observed', 2 * 10**9, 1., 'stale'),
+    ('observed', 10**9, 1.6, 'stale'),
+    ('stale_result', 2 * 10**9, 1., 'stale_result'),
+    ('stale_result', 10**9, 6.1, 'stale'),
+])
+def test_diagnostics_reject_stale_or_rewound_clocks(state, sim_ns, wall, expected):
+    snapshot = DiagnosticSnapshot(state, 10**9, 1., 3, 1, 2, 0.)
+    array, effective = build_diagnostic_array(
+        'aruco', 'camera', snapshot, now_sim_ns=sim_ns, now_wall_s=wall,
+        max_age_s=.5, now_msg=Time(),
+    )
+    assert effective == array.status[0].message == expected
+    assert array.status[0].level == DiagnosticStatus.WARN
+
+
+def test_report_requires_camera_frames_and_observer_coverage_even_with_perfect_poses():
+    report = dict(camera_frames=100, received_frames=25, observer_frame_ratio=.25, errors=[],
+                  position_error_m=dict(count=25, p95=0.), orientation_error_deg=dict(count=25, p95=0.))
+    assert evaluate_report_pass(report)
+    assert not evaluate_report_pass(dict(report, camera_frames=0, observer_frame_ratio=0.),
+                                    min_observer_frame_ratio=0.)
+    selective = dict(report, camera_frames=125, observer_frame_ratio=.2)
+    assert not evaluate_report_pass(selective)
+    assert evaluate_report_pass(selective, min_observer_frame_ratio=.2)
+    assert not evaluate_report_pass(dict(report, errors=['bad frame']))
+    assert not evaluate_report_pass(dict(report, position_error_m=None, orientation_error_deg=None))
+    assert not evaluate_report_pass(report, min_positions=26)
+    assert not evaluate_report_pass(report, max_pos_p95_m=0.)
+    assert not evaluate_report_pass(report, max_ori_p95_deg=0.)
+
+
+@pytest.mark.parametrize('camera, topic', [
+    ({}, '/camera/image_raw'),
+    ({'image_topic': '/test/rgb'}, '/test/rgb'),
+])
+def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera, topic):
+    import json
+    from unittest.mock import Mock
+
+    import evaluate_aruco
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Image
+    from vision_msgs.msg import Detection3DArray
+
+    scenario = dict(evaluation={'ground_truth': True}, camera=camera, spawn_pose_enu=[0, 0, 0],
+                    marker={'offset_enu_m': [0, 0, 0], 'yaw_rad': 0})
+    paths = Mock()
+    paths.return_value.read_text.return_value = json.dumps(scenario)
+    monkeypatch.setattr(evaluate_aruco, 'Path', paths)
+    monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1'])
+    monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=[0., 0., 1.])))
+    ros = Mock()
+    monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
+    callbacks = {}
+
+    def subscribe(msg_type, name, callback, qos):
+        if name == topic:
+            assert msg_type is Image and qos is qos_profile_sensor_data
+        callbacks[name] = callback
+
+    def deliver(node, timeout_sec):
+        for _ in range(3):
+            callbacks[topic](Image())
+        callbacks['/perception/aruco/body'](Detection3DArray(header=Header(frame_id='base_link')))
+
+    ros.create_node.return_value.create_subscription.side_effect = subscribe
+    ros.spin_once.side_effect = deliver
+    assert evaluate_aruco.main() == 1  # No aligned poses.
+    report = json.loads(paths.return_value.write_text.call_args.args[0])
+    assert report['camera_frames'] == 3
+    assert report['empty_frames'] == report['received_frames'] == 1
+    assert report['observer_frame_ratio'] == .3333
+    assert report['detection_coverage'] == 0.
