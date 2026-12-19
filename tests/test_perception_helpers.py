@@ -78,7 +78,7 @@ def test_missing_stamp_and_separate_wall_budget():
 
 
 def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states():
-    snapshot = DiagnosticSnapshot('missing', 10**9, 1., 3, 1, 2, (('class', 'pad'),))
+    snapshot = DiagnosticSnapshot('missing', 10**9, 1., 1., 3, 1, 2, (('class', 'pad'),))
     with pytest.raises(FrozenInstanceError):
         snapshot.count = 4
     now = Time(sec=1)
@@ -105,7 +105,7 @@ def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states(
     ('stale_result', 10**9, 6.1, 'stale'),
 ])
 def test_diagnostics_reject_stale_or_rewound_clocks(state, sim_ns, wall, expected):
-    snapshot = DiagnosticSnapshot(state, 10**9, 1., 3, 1, 2)
+    snapshot = DiagnosticSnapshot(state, 10**9, 1., 1., 3, 1, 2)
     array, effective = build_diagnostic_array(
         'aruco', 'camera', snapshot, now_sim_ns=sim_ns, now_wall_s=wall,
         max_age_s=.5, now_msg=Time(),
@@ -139,11 +139,13 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     from unittest.mock import Mock
 
     import evaluate_aruco
+    from diagnostic_msgs.msg import DiagnosticArray, KeyValue
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
     from vision_msgs.msg import Detection3DArray
 
-    scenario = dict(evaluation={'ground_truth': True}, camera=camera, spawn_pose_enu=[0, 0, 0],
+    scenario = dict(evaluation={'ground_truth': True}, perception={'kind': 'custom', 'target_id': 7},
+                    camera=camera, spawn_pose_enu=[0, 0, 0],
                     marker={'offset_enu_m': [0, 0, 0], 'yaw_rad': 0})
     paths = Mock()
     paths.return_value.read_text.return_value = json.dumps(scenario)
@@ -163,6 +165,11 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
         for _ in range(3):
             callbacks[topic](Image())
         callbacks['/perception/aruco/body'](Detection3DArray(header=Header(frame_id='base_link')))
+        callbacks['/diagnostics'](DiagnosticArray(status=[
+            DiagnosticStatus(name='aruco_observer', values=[
+                KeyValue(key='stale_results', value='2'), KeyValue(key='dropped_frames', value='0')]),
+            DiagnosticStatus(name='another_observer', values=[KeyValue(key='stale_results', value='9')]),
+        ]))
 
     ros.create_node.return_value.create_subscription.side_effect = subscribe
     ros.spin_once.side_effect = deliver
@@ -170,5 +177,41 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['camera_frames'] == 3
     assert report['empty_frames'] == report['received_frames'] == 1
-    assert report['observer_frame_ratio'] == .3333
+    assert report['observer_frame_ratio'] == 1 / 3
+    assert report['stale_results'] == 2 and report['dropped_frames'] == 0
     assert report['detection_coverage'] == 0.
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'inf', 'nan'])
+def test_evaluator_requires_bounded_duration(monkeypatch, value):
+    import evaluate_aruco
+
+    monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', value])
+    with pytest.raises(SystemExit) as error:
+        evaluate_aruco.main()
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize('tool', ['aruco_probe', 'evaluate_aruco'])
+def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, tool):
+    import importlib
+    import json
+    from unittest.mock import Mock
+
+    app = importlib.import_module(tool)
+    scenario = {'perception': {'kind': 'custom'}, 'evaluation': {'ground_truth': True},
+                'spawn_pose_enu': [0, 0, 0], 'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0}}
+    paths = Mock()
+    monkeypatch.setattr(app, 'Path', paths)
+    monkeypatch.setattr(app, 'rclpy', Mock())
+    monkeypatch.setattr(sys, 'argv', [tool, '--seconds', '1'])
+    paths.return_value.read_text.return_value = json.dumps(scenario)
+    with pytest.raises(SystemExit, match='ArUco observer'):
+        app.main()
+    app.rclpy.init.assert_not_called()
+
+    scenario['perception']['target_id'] = 7
+    paths.return_value.read_text.return_value = json.dumps(scenario)
+    monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=[0., 1.])))
+    assert app.main() == 1  # No observations in the test window.
+    app.rclpy.init.assert_called_once()

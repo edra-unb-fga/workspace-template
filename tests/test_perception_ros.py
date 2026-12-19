@@ -366,6 +366,34 @@ def test_wall_time_expiry_during_inference_drops_result(observer_frame, sim_elap
     assert node.diagnostics.publish.call_args.args[0].status[0].message == 'stale_result'
 
 
+def test_pending_images_do_not_refresh_an_accepted_pose_while_clock_paused(observer_frame):
+    node, image, info, wall = observer_frame
+    node.process(image, [info])
+    assert node.state == 'observed'
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_detection(frame):
+        entered.set()
+        assert release.wait(timeout=3)
+        return [], None, None
+
+    node.info(info)
+    node.detector.detectMarkers.side_effect = blocked_detection
+    node.image(image)
+    try:
+        assert entered.wait(timeout=1)
+        wall.monotonic.return_value += .75
+        node.image(image)
+        node.health()
+        status = node.diagnostics.publish.call_args.args[0].status[0]
+        assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
+        assert float(dict((v.key, v.value) for v in status.values)['wall_age_s']) == pytest.approx(.75)
+        markers = node.markers.publish.call_args.args[0].markers
+        assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
+    finally:
+        release.set()
+
+
 def test_health_sees_only_complete_results_during_tf_lookup(observer_frame):
     from concurrent.futures import ThreadPoolExecutor
 

@@ -55,8 +55,9 @@ class ArucoNode(Node):
         self._state_lock = threading.RLock()
         self._stopped = False
         self._last_error = float('inf')
+        started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
-            state='waiting', last_accepted_stamp_ns=0, last_received_wall_s=time.monotonic(),
+            state='waiting', last_accepted_stamp_ns=0, last_accepted_wall_s=started, last_received_wall_s=started,
             count=0, stale_results=0, dropped_frames=0,
             extra=diagnostic_fields(self._last_error, ()),
         )
@@ -172,6 +173,7 @@ class ArucoNode(Node):
             self._snapshot = replace(
                 previous, state=state,
                 last_accepted_stamp_ns=previous.last_accepted_stamp_ns if stamp is None else stamp,
+                last_accepted_wall_s=previous.last_accepted_wall_s if stamp is None else received,
                 # Another image may have arrived while we were processing this one.
                 last_received_wall_s=max(received, previous.last_received_wall_s),
                 count=previous.count + (state == 'observed'),

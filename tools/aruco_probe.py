@@ -18,9 +18,9 @@ def main():
     parser.add_argument('--output', default='/artifacts/aruco-observations.json')
     args = parser.parse_args()
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
-    if scenario['perception']['kind'] != 'aruco':
-        raise SystemExit('select a scenario with perception.kind: aruco')
-    target_id = str(scenario['perception'].get('target_id', 7))
+    if 'target_id' not in scenario['perception']:
+        raise SystemExit('scenario must select the ArUco observer')
+    target_id = str(scenario['perception']['target_id'])
     rclpy.init()
     node = rclpy.create_node('aruco_probe')
     samples = {'optical': deque(maxlen=2000), 'body': deque(maxlen=2000)}

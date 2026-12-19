@@ -95,6 +95,7 @@ def evaluate_freshness(stamp_ns, now_sim_ns, received_wall_s, now_wall_s, *,
 class DiagnosticSnapshot:
     state: str
     last_accepted_stamp_ns: int
+    last_accepted_wall_s: float
     last_received_wall_s: float
     count: int
     stale_results: int
@@ -106,11 +107,12 @@ def build_diagnostic_array(name, hardware_id, snapshot, *, now_sim_ns, now_wall_
                            max_age_s, max_wall_age_s=None, silence_timeout_s=5.0,
                            ok_states=('observed',), now_msg) -> tuple[DiagnosticArray, str]:
     freshness = evaluate_freshness(
-        snapshot.last_accepted_stamp_ns, now_sim_ns, snapshot.last_received_wall_s,
+        snapshot.last_accepted_stamp_ns, now_sim_ns, snapshot.last_accepted_wall_s,
         now_wall_s, max_age_s=max_age_s, max_wall_age_s=max_wall_age_s,
     )
     state = snapshot.state
-    if not 0 <= freshness.wall_age_s <= silence_timeout_s or freshness.sim_age_s < 0:
+    silence = now_wall_s - snapshot.last_received_wall_s
+    if not 0 <= silence <= silence_timeout_s or freshness.sim_age_s < 0:
         state = 'stale'
     elif not freshness.is_fresh and state != 'stale_result':
         # Before the first accepted frame, keep the specific rejection visible.

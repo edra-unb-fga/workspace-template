@@ -2,12 +2,14 @@
 """Evaluation-only truth comparison; flight/perception never subscribe to truth."""
 import argparse
 import json
+import math
 import time
 from collections import deque
 from pathlib import Path
 
 import numpy as np
 import rclpy
+from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
@@ -80,11 +82,16 @@ def main():
     parser.add_argument('--min-observer-frame-ratio', type=float, default=0.25,
                         help='Minimum observer messages per camera image, including empty messages')
     args=parser.parse_args()
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        parser.error('--seconds must be finite and positive')
     if not 0 <= args.min_observer_frame_ratio <= 1:
         parser.error('--min-observer-frame-ratio must be between 0 and 1')
     data=json.loads(Path('/run/reference/scenario.json').read_text())
     if not data.get('evaluation',{}).get('ground_truth'):
         raise SystemExit('scenario must enable evaluation.ground_truth')
+    if 'target_id' not in data.get('perception', {}):
+        raise SystemExit('scenario must select the ArUco observer')
+    target_id = str(data['perception']['target_id'])
     marker=data['marker'];world_marker=np.asarray(data['spawn_pose_enu'][:3])+marker['offset_enu_m']
     yaw=marker['yaw_rad'];world_marker_rotation=rotation([0,0,np.sin(yaw/2),np.cos(yaw/2)])
     rclpy.init();node=rclpy.create_node('aruco_evaluator')
@@ -92,6 +99,15 @@ def main():
     positions=[];angles=[];unmatched=0;frames=0;empty=0;detected=0;errors=[]
 
     camera_frames = 0
+    # Last reported process counters. Absence of diagnostics is distinct from zero.
+    counters = {'stale_results': None, 'dropped_frames': None}
+
+    def diagnostics(msg):
+        for status in msg.status:
+            if status.name == 'aruco_observer':
+                for value in status.values:
+                    if value.key in counters and value.value.isdecimal():
+                        counters[value.key] = int(value.value)
 
     def camera_frame(msg):
         nonlocal camera_frames
@@ -111,7 +127,7 @@ def main():
             errors.append('observation body frame invalid');return
         matched=False
         for detection in msg.detections:
-            if detection.id==str(data['perception']['target_id']) and detection.results:
+            if detection.id == target_id and detection.results:
                 pending.append((stamp(msg.header),*pose_values(detection.results[0].pose.pose)))
                 matched=True
         if matched:detected+=1
@@ -134,6 +150,7 @@ def main():
 
     node.create_subscription(PoseStamped,'/evaluation/vehicle_pose',truth_pose,10)
     node.create_subscription(Detection3DArray,'/perception/aruco/body',observations,10)
+    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
     image_topic = data.get('camera', {}).get('image_topic', '/camera/image_raw')
     node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
     deadline=time.monotonic()+args.seconds
@@ -143,8 +160,9 @@ def main():
         report={'position_error_m':distribution(positions),'orientation_error_deg':distribution(angles),
                 'received_frames':frames,'empty_frames':empty,
                 'camera_frames':camera_frames,
-                'observer_frame_ratio':round(frames/camera_frames,4) if camera_frames else 0.0,
+                'observer_frame_ratio':frames/camera_frames if camera_frames else 0.0,
                 'detection_coverage':round(detected/frames,4) if frames else 0.0,
+                **counters,
                 'unmatched_observations':unmatched+len(pending),
                 'truth_samples_retained':len(truth),'errors':errors,
                 'truth_scope':'evaluation only; matched simulated timestamps, <=50 ms interpolation gaps'}
