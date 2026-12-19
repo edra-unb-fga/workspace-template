@@ -60,7 +60,24 @@ def _find_index(instructions: list[str], predicate, description: str) -> int:
     raise AssertionError(f'Missing expected instruction: {description}')
 
 
+def _copies_package(instruction, package):
+    return instruction.startswith('COPY ') and f'src/{package}' in instruction.split()[1:-1]
+
+
+def test_package_copy_requires_an_exact_source_path():
+    copy = 'COPY src/pad_detector /opt/reference/src/pad'
+    assert _copies_package(copy, 'pad_detector')
+    assert not _copies_package(copy, 'pad')
+
+
 def test_dockerfile_split_stages_isolation_and_package_coverage():
+    packages = json.loads((ROOT / 'docker/packages.json').read_text())
+    assert packages['schema'] == 1
+    assert 'docker/packages.json' in (ROOT / 'tools/demo').read_text()
+
+    def selected(instruction):
+        return instruction.partition('--packages-select ')[2].partition(' --')[0].split()
+
     assert not (ROOT / 'docker' / 'Dockerfile.arm64').exists()
     assert not (ROOT / 'docker' / 'entrypoint.sh').exists()
     assert (ROOT / 'docker' / 'entrypoint-core.sh').is_file()
@@ -91,9 +108,10 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     core_all = stage_map['core-base'] + stage_map['core']
     core_text = '\n'.join(core_all)
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in core_all)
+    for forbidden_sim_pkg in packages['sim_packages']:
+        assert not re.search(rf'\b{re.escape(forbidden_sim_pkg)}\b', core_text), (
+            f'sim package {forbidden_sim_pkg} leaked into core')
     for forbidden in (
-        'reference_sim',
-        'reference_bringup',
         '/opt/px4',
         'gz-jetty',
         'ros-lyrical-rviz2',
@@ -145,11 +163,11 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         and '/opt/reference/docker/check-bt-version.sh' in s,
         'pip install requirements and check BT version',
     )
-    core_cpp_pkgs = ('flight_interfaces', 'mission_executor', 'downstream_example')
+    core_cpp_pkgs = packages['core_cpp_packages']
     idx_cpp_copy = [
         _find_index(
             core_all,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy core C++ package {pkg}',
         )
         for pkg in core_cpp_pkgs
@@ -160,20 +178,15 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and '--packages-select flight_interfaces mission_executor downstream_example' in s
+        and selected(s) == core_cpp_pkgs
         and '--symlink-install' in s,
         'colcon build core C++ packages',
     )
-    core_py_pkgs = (
-        'px4_flight_adapter',
-        'reference_missions',
-        'camera_tools',
-        'aruco_perception',
-    )
+    core_py_pkgs = packages['core_python_packages']
     idx_py_copy = [
         _find_index(
             core_all,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy core Python/mission package {pkg}',
         )
         for pkg in core_py_pkgs
@@ -184,8 +197,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         and 'source /opt/ros/lyrical/setup.bash' in s
         and 'source /opt/reference/install/setup.bash' in s
         and 'source /opt/reference/vendor-install/setup.bash' in s
-        and '--packages-select' in s
-        and all(pkg in s for pkg in core_py_pkgs)
+        and selected(s) == core_py_pkgs
         and '--symlink-install' in s,
         'colcon build core Python/mission packages',
     )
@@ -212,9 +224,10 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in sim_all)
     sim_text = '\n'.join(sim_all)
     for forbidden_core_pkg in core_cpp_pkgs + core_py_pkgs:
-        assert forbidden_core_pkg not in sim_text, f'core package {forbidden_core_pkg} leaked into sim'
+        assert not re.search(rf'\b{re.escape(forbidden_core_pkg)}\b', sim_text), (
+            f'core package {forbidden_core_pkg} leaked into sim')
 
-    sim_pkgs = ('reference_sim', 'reference_bringup')
+    sim_pkgs = packages['sim_packages']
     idx_sim_req = _find_index(
         sim_final,
         lambda s: s.startswith('RUN ') and '-r /opt/reference/docker/requirements.txt' in s,
@@ -223,7 +236,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     idx_sim_pkg_copy = [
         _find_index(
             sim_final,
-            lambda s, pkg=pkg: s.startswith('COPY ') and f'src/{pkg}' in s,
+            lambda s, pkg=pkg: _copies_package(s, pkg),
             f'copy sim package {pkg}',
         )
         for pkg in sim_pkgs
@@ -232,7 +245,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         sim_final,
         lambda s: s.startswith('RUN ')
         and 'colcon build' in s
-        and '--packages-select reference_sim reference_bringup' in s
+        and selected(s) == sim_pkgs
         and '--symlink-install' in s,
         'colcon build sim packages',
     )
@@ -270,6 +283,8 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         repo_src_pkgs.add(pkg_name.strip())
     core_set = set(core_cpp_pkgs) | set(core_py_pkgs)
     sim_set = set(sim_pkgs)
+    assert len(core_set) == len(core_cpp_pkgs) + len(core_py_pkgs)
+    assert len(sim_set) == len(sim_pkgs)
     assert core_set.isdisjoint(sim_set)
     assert core_set | sim_set == repo_src_pkgs
 

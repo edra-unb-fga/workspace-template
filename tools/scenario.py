@@ -13,6 +13,15 @@ WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono',
            'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
+DEFAULT_DICTIONARY = 'DICT_4X4_50'
+DEFAULT_MARKER_ID = 7
+DEFAULT_MARKER_SIZE_M = 0.5
+ARUCO_NODE = ('aruco_perception', 'aruco_node')
+CRITICAL_NODES = {
+    ('px4_flight_adapter', 'flight_adapter'),
+    ('mission_executor', 'mission_runner'),
+    ('camera_tools', 'camera_frames'),
+}
 MISSION_READY_TIMEOUT_S = 120.0
 MISSION_SERVER_WAIT_TIMEOUT_S = 10.0
 MISSION_GOAL_ACCEPT_TIMEOUT_S = 10.0
@@ -54,10 +63,126 @@ def identifier(value, label):
 
 
 def marker_identity(data, id_key, label):
-    dictionary = data.get('dictionary', 'DICT_4X4_50')
-    value = data.get(id_key, 7)
-    if dictionary not in DICTIONARIES or isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < DICTIONARIES[dictionary]:
+    dictionary = data['dictionary']
+    value = data[id_key]
+    if (not isinstance(dictionary, str) or dictionary not in DICTIONARIES
+            or type(value) is not int or not 0 <= value < DICTIONARIES[dictionary]):
         raise ValueError(f'invalid {label} dictionary/id')
+
+
+def package_resource(resource, label):
+    if not isinstance(resource, dict) or set(resource) != {'package', 'name'}:
+        raise ValueError(f'{label} requires exactly package and name')
+    identifier(resource['package'], f'{label} package')
+    identifier(resource['name'], f'{label} name')
+    return resource
+
+
+def perception_node(node):
+    if not isinstance(node, dict) or set(node) - {'package', 'executable', 'parameters'}:
+        raise ValueError('invalid perception node')
+    identifier(node.get('package'), 'perception package')
+    identifier(node.get('executable'), 'perception executable')
+    if (node['package'], node['executable']) in CRITICAL_NODES:
+        raise ValueError('perception cannot start a second instance of a critical node')
+    params = node.get('parameters', {})
+    if not isinstance(params, dict):
+        raise ValueError('perception parameters must be a mapping')
+    for key, value in params.items():
+        identifier(key, 'perception parameter')
+        if key in ('use_sim_time', 'optical_frame'):
+            raise ValueError(f'perception parameter {key} is runtime-owned')
+        values = value if isinstance(value, list) else [value]
+        if (not values or type(values[0]) not in (bool, int, float, str)
+                or any(type(item) is not type(values[0]) for item in values)
+                or any(type(item) is int and not -(2**63) <= item < 2**63 for item in values)
+                or any(isinstance(item, float) and not math.isfinite(item) for item in values)):
+            raise ValueError(f'invalid perception parameter {key}')
+    return node | {'parameters': params}
+
+
+def validate_perception_executables(nodes):
+    """Use the same ament package and libexec lookup as launch before teardown."""
+    if not nodes:
+        return
+    from ament_index_python.packages import PackageNotFoundError
+    from launch import LaunchContext
+    from launch.substitutions import SubstitutionFailure
+    from launch_ros.substitutions import ExecutableInPackage
+
+    context = LaunchContext()
+    for node in nodes:
+        package, executable = node['package'], node['executable']
+        try:
+            ExecutableInPackage(package=package, executable=executable).perform(context)
+        except (PackageNotFoundError, SubstitutionFailure) as exc:
+            raise ValueError(f'perception executable unavailable: {package}/{executable}: {exc}') from exc
+
+
+def aruco_identity(config, marker):
+    params = {
+        'dictionary': config.get('dictionary', DEFAULT_DICTIONARY),
+        'target_id': config.get('target_id', DEFAULT_MARKER_ID),
+        'marker_size_m': config.get('marker_size_m', DEFAULT_MARKER_SIZE_M),
+    }
+    marker_identity(params, 'target_id', 'perception')
+    positive(params['marker_size_m'], 'perception marker_size_m')
+    params['marker_size_m'] = float(params['marker_size_m'])
+    if (params['dictionary'] != marker['dictionary'] or params['target_id'] != marker['id']
+            or not math.isclose(params['marker_size_m'], float(marker['size_m']), rel_tol=0.0, abs_tol=1e-9)):
+        raise ValueError('ArUco perception dictionary, target_id and marker_size_m must match marker')
+    return params
+
+
+def resolve_perception(config, marker):
+    if not isinstance(config, dict):
+        raise ValueError('perception must be a mapping')
+    if 'kind' not in config:
+        config = {'kind': 'custom', 'nodes': [config]}
+    kind = config['kind']
+    if kind == 'none':
+        if set(config) != {'kind'}:
+            raise ValueError('unexpected fields for perception kind none')
+        return {'kind': kind, 'nodes': []}
+    if kind == 'custom':
+        nodes = config.get('nodes')
+        if set(config) != {'kind', 'nodes'} or not isinstance(nodes, list) or not nodes:
+            raise ValueError('custom perception requires a non-empty nodes list')
+        nodes = [perception_node(node) for node in nodes]
+    elif kind == 'aruco':
+        if set(config) - {'kind', 'dictionary', 'target_id', 'marker_size_m'}:
+            raise ValueError('unexpected ArUco perception fields')
+        nodes = [{'package': ARUCO_NODE[0], 'executable': ARUCO_NODE[1],
+                  'parameters': {key: value for key, value in config.items() if key != 'kind'}}]
+    else:
+        raise ValueError('unknown perception kind')
+    identity = {}
+    for node in nodes:
+        if (node['package'], node['executable']) == ARUCO_NODE:
+            if identity:
+                raise ValueError('perception cannot publish duplicate ArUco observation streams')
+            identity = aruco_identity(node['parameters'], marker)
+            node['parameters'] = node['parameters'] | identity
+    return {'kind': kind, **identity, 'nodes': nodes}
+
+
+def resolve_evaluation(config, aruco):
+    if not isinstance(config, dict):
+        raise ValueError('evaluation must be a mapping')
+    if set(config) - {'ground_truth', 'expect_target', 'targets'}:
+        raise ValueError('invalid evaluation fields')
+    truth = config.get('ground_truth', False)
+    expect = config.get('expect_target', truth and aruco)
+    if not isinstance(truth, bool) or not isinstance(expect, bool):
+        raise ValueError('evaluation ground_truth and expect_target must be booleans')
+    targets = config.get('targets', ['reference_marker'] if expect and aruco else [])
+    if not isinstance(targets, list) or (expect and not targets):
+        raise ValueError('evaluation targets must be a list and non-empty when expect_target is true')
+    for target in targets:
+        identifier(target, 'evaluation target')
+    if truth and expect and aruco and 'reference_marker' not in targets:
+        raise ValueError('ArUco evaluation targets must include reference_marker')
+    return config | {'ground_truth': truth, 'expect_target': expect, 'targets': targets}
 
 
 def mission_resource(package, name):
@@ -98,10 +223,21 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
         data['mission'] = {'name': 'waypoint', 'package': 'reference_missions', 'parameters': previous}
         data['schema'] = 2
     data['vehicle'] = vehicle or data.get('vehicle')
-    selected_world = world or data.get('world')
-    data['world'] = 'marker' if selected_world == 'edra_marker' else selected_world
-    if data['vehicle'] not in VEHICLES or data['world'] not in WORLDS:
-        raise ValueError('unknown vehicle or world')
+    if data['vehicle'] not in VEHICLES:
+        raise ValueError('unknown vehicle')
+    if 'world_package' in data:
+        raise ValueError('specify external worlds with world: {package, name}')
+    selected_world = world if world is not None else data.get('world')
+    if isinstance(selected_world, dict):
+        resource = package_resource(selected_world, 'world')
+        data['world'], data['world_package'] = resource['name'], resource['package']
+    else:
+        data['world'] = 'marker' if selected_world == 'edra_marker' else selected_world
+        if not isinstance(data['world'], str) or data['world'] not in WORLDS:
+            raise ValueError('unknown world')
+        data['world_package'] = None if data['world'] == 'default' else 'reference_sim'
+    data['rviz_config'] = package_resource(
+        data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config')
     camera = data.get('camera')
     if not isinstance(camera, dict) or camera.get('kind') != CAMERAS[data['vehicle']]:
         raise ValueError('camera contract does not match vehicle; choose another scenario')
@@ -202,36 +338,34 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     spawn = data.setdefault('spawn_pose_enu', [0,0,0,0,0,0])
     if not isinstance(spawn,list) or len(spawn)!=6 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in spawn):
         raise ValueError('invalid spawn_pose_enu')
-    data.setdefault('perception', {'kind': 'none'})
-    if data['perception'].get('kind') not in ('none', 'aruco'):
-        raise ValueError('unknown perception kind')
-    if data['perception']['kind'] != 'none' and camera['kind'] == 'none':
-        raise ValueError('perception requires a camera')
-    if data['perception']['kind'] == 'aruco':
-        marker_identity(data['perception'], 'target_id', 'perception')
-        positive(data['perception'].get('marker_size_m', .5), 'perception marker_size_m')
-    marker = data.setdefault('marker', {'offset_enu_m': [0,0,.001], 'yaw_rad': 0.,
-                                      'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': .5})
+    marker = data.setdefault('marker', {})
     if not isinstance(marker, dict):
         raise ValueError('invalid marker configuration')
-    marker.setdefault('dictionary', 'DICT_4X4_50')
-    marker.setdefault('id', 7)
+    marker.setdefault('dictionary', DEFAULT_DICTIONARY)
+    marker.setdefault('id', DEFAULT_MARKER_ID)
+    marker.setdefault('size_m', DEFAULT_MARKER_SIZE_M)
+    marker.setdefault('offset_enu_m', [0, 0, .001])
     marker.setdefault('yaw_rad', 0.)
     marker_identity(marker, 'id', 'marker')
     positive(marker.get('size_m'), 'marker size_m')
     offset = marker.get('offset_enu_m')
     if not isinstance(offset, list) or len(offset) != 3 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in offset):
         raise ValueError('invalid marker offset_enu_m')
-    yaw = marker.get('yaw_rad', 0.)
+    yaw = marker['yaw_rad']
     if isinstance(yaw,bool) or not isinstance(yaw,(int,float)) or not math.isfinite(yaw):
         raise ValueError('invalid marker yaw_rad')
+    perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
+    if perception['nodes'] and camera['kind'] == 'none':
+        raise ValueError('perception requires a camera')
+    data['perception'] = perception
+    data['evaluation'] = resolve_evaluation(data.get('evaluation', {}), 'target_id' in perception)
     distractors = data.setdefault('distractors', [])
     if not isinstance(distractors, list):
         raise ValueError('distractors must be a list')
     for item in distractors:
         if not isinstance(item, dict):
             raise ValueError('invalid distractor')
-        item.setdefault('dictionary', 'DICT_4X4_50')
+        item.setdefault('dictionary', DEFAULT_DICTIONARY)
         if 'id' not in item:
             raise ValueError('distractor id is required')
         marker_identity(item, 'id', 'distractor')
@@ -296,8 +430,13 @@ if __name__ == '__main__':
     parser.add_argument('--gui-size', choices=['1280x720', '960x540'])
     parser.add_argument('--no-rviz', action='store_true', default=None)
     args = parser.parse_args()
-    print(json.dumps(load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf,
+    data = load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf,
         mission=args.mission, profile=args.profile, camera_resolution=args.camera_resolution,
         shadows=None if args.shadows is None else args.shadows == 'on',
         gui_size=None if args.gui_size is None else list(map(int, args.gui_size.split('x'))),
-        rviz=None if args.no_rviz is None else False), sort_keys=True))
+        rviz=None if args.no_rviz is None else False)
+    try:
+        validate_perception_executables(data['perception']['nodes'])
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(json.dumps(data, sort_keys=True))

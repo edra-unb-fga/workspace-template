@@ -364,3 +364,193 @@ def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(name, vehicle, ex
     assert data['perception']['target_id'] == expected_target
     assert data['marker']['id'] == expected_target
     assert len(data['distractors']) == expected_distractor_count
+
+
+def _variant(tmp_path, base='x500_down', **fields):
+    import yaml
+    path = Path(__file__).resolve().parents[1] / 'scenarios' / f'{base}.yaml'
+    data = yaml.safe_load(path.read_text()) | fields
+    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    return scenario.load_scenario(base, root=tmp_path)
+
+
+def test_package_resources_resolve_without_sim_packages(tmp_path):
+    world = {'package': 'training_worlds', 'name': 'yard'}
+    rviz = {'package': 'training_views', 'name': 'front'}
+    data = _variant(tmp_path, world=world, rviz_config=rviz)
+    assert (data['world_package'], data['world']) == ('training_worlds', 'yard')
+    assert data['rviz_config'] == rviz
+    assert 'rviz_config' not in data['graphics']
+    assert data['perception'] == {'kind': 'none', 'nodes': []}
+    for name in scenario.WORLDS:
+        stock = scenario.load_scenario('x500_down', world=name, root=tmp_path)
+        assert stock['world'] == name
+        assert stock['world_package'] == (None if name == 'default' else 'reference_sim')
+    assert scenario.load_scenario('x500')['rviz_config'] == {'package': 'reference_bringup', 'name': 'camera'}
+
+
+@pytest.mark.parametrize('field', ['world', 'rviz_config'])
+@pytest.mark.parametrize('value', [
+    'unregistered', [], {'name': 'view'}, {'package': '../other', 'name': 'view'},
+    {'package': 'pkg', 'name': 'a/b'}, {'package': 'pkg', 'name': 'view', 'path': 'view'},
+])
+def test_invalid_package_resources(tmp_path, field, value):
+    with pytest.raises(ValueError, match=field):
+        _variant(tmp_path, **{field: value})
+
+
+def test_custom_perception_normalizes_shorthand_and_multiple_nodes(tmp_path):
+    node = {'package': 'observers', 'executable': 'detect', 'parameters': {
+        'enabled': True, 'count': 2, 'threshold': .25, 'label': 'on', 'ids': [1, 2],
+        'flags': [True, False], 'weights': [.3, .7], 'classes': ['red', 'blue'],
+    }}
+    shorthand = _variant(tmp_path, perception=node)
+    assert shorthand['perception'] == {'kind': 'custom', 'nodes': [node]}
+    second = {'package': 'observers', 'executable': 'track'}
+    data = _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, second]})
+    assert data['perception']['nodes'] == [node, second | {'parameters': {}}]
+    with pytest.raises(ValueError, match='requires a camera'):
+        _variant(tmp_path, base='x500', perception=node)
+
+
+def test_perception_preflight_resolves_installed_executables():
+    node = scenario.load_scenario('aruco_inspection')['perception']['nodes'][0]
+    scenario.validate_perception_executables([node])
+    for invalid in (node | {'package': 'missing_observer'}, node | {'executable': 'missing_node'}):
+        with pytest.raises(ValueError, match='perception executable unavailable'):
+            scenario.validate_perception_executables([node, invalid])
+
+
+@pytest.mark.parametrize('package,executable', [
+    ('px4_flight_adapter', 'flight_adapter'), ('mission_executor', 'mission_runner'),
+    ('camera_tools', 'camera_frames'),
+])
+def test_perception_cannot_duplicate_critical_nodes(tmp_path, package, executable):
+    with pytest.raises(ValueError, match='critical node'):
+        _variant(tmp_path, perception={'package': package, 'executable': executable})
+
+
+def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
+    node = {'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': {'max_age_s': .3}}
+    evaluation = {'ground_truth': True}
+    config = {'kind': 'custom', 'nodes': [{'package': 'observers', 'executable': 'detect'}, node]}
+    data = _variant(tmp_path, perception=config, evaluation=evaluation)
+    assert data['perception']['target_id'] == data['marker']['id']
+    assert data['perception']['nodes'][1]['parameters'] == {
+        'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': .5, 'max_age_s': .3,
+    }
+    assert data['evaluation']['targets'] == ['reference_marker']
+    with pytest.raises(ValueError, match='must include reference_marker'):
+        _variant(tmp_path, perception=config, evaluation=evaluation | {'targets': ['pad']})
+    with pytest.raises(ValueError, match='must match marker'):
+        _variant(tmp_path, perception=node | {'parameters': {'target_id': 8}}, evaluation=evaluation)
+    with pytest.raises(ValueError, match='duplicate ArUco'):
+        _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, node]})
+
+
+@pytest.mark.parametrize('bad', [
+    {'kind': 'custom', 'nodes': []}, {'kind': 'custom', 'nodes': [{}]},
+    {'kind': 'custom', 'nodes': 'invalid'}, {'kind': 'none', 'nodes': [{}]},
+    {'package': '../pkg', 'executable': 'node'}, {'package': 'pkg', 'executable': '/bin/node'},
+    {'package': 'pkg', 'executable': 'node', 'parameters': []},
+    {'kind': 'aruco', 'target_id': True}, {'kind': 'aruco', 'marker_size_m': False},
+    {'kind': 'aruco', 'target_id': 50}, {'kind': 'aruco', 'dictionary': []},
+])
+def test_invalid_perception_configuration(tmp_path, bad):
+    with pytest.raises(ValueError, match='perception'):
+        _variant(tmp_path, perception=bad)
+
+
+@pytest.mark.parametrize('parameters', [
+    {'use_sim_time': True}, {'optical_frame': 'overridden'}, {'limit': float('nan')},
+    {'values': [float('inf')]}, {'values': []}, {'values': [True, 1]}, {'values': [1, .5]},
+    {'values': ['a', 1]}, {'values': [[1]]}, {'nested': {'key': 3}}, {'value': None},
+    {'value': 2**63}, {'values': [0, -2**63 - 1]},
+])
+def test_invalid_perception_parameters(tmp_path, parameters):
+    node = {'package': 'observers', 'executable': 'detect', 'parameters': parameters}
+    with pytest.raises(ValueError, match='perception parameter'):
+        _variant(tmp_path, perception=node)
+
+
+def test_marker_and_observer_defaults_and_negative_control(tmp_path):
+    config = {'marker': {}, 'perception': {'kind': 'aruco'}}
+    data = _variant(tmp_path, evaluation={'ground_truth': True}, **config)
+    assert data['marker'] == {'offset_enu_m': [0, 0, .001], 'yaw_rad': 0., 'id': 7,
+                              'dictionary': 'DICT_4X4_50', 'size_m': .5}
+    params = {'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': .5}
+    assert data['perception'] == {'kind': 'aruco', **params, 'nodes': [
+        {'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': params}]}
+    assert data['evaluation'] == {'ground_truth': True, 'expect_target': True, 'targets': ['reference_marker']}
+    negative = _variant(tmp_path, evaluation={'ground_truth': True, 'expect_target': False}, **config)
+    assert negative['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
+    assert _variant(tmp_path, **config)['evaluation'] == {
+        'ground_truth': False, 'expect_target': False, 'targets': []}
+
+
+@pytest.mark.parametrize('mismatch', [{'target_id': 8}, {'dictionary': 'DICT_5X5_100'}, {'marker_size_m': .51}])
+def test_aruco_requires_matching_marker(tmp_path, mismatch):
+    with pytest.raises(ValueError, match='must match marker'):
+        _variant(tmp_path, perception={'kind': 'aruco', **mismatch})
+
+
+@pytest.mark.parametrize('evaluation', [
+    {'ground_truth': 1}, {'expect_target': 'false'}, {'targets': 'marker'}, {'targets': ['']},
+    {'targets': ['../marker']}, {'targets': [1]}, {'expect_target': True, 'targets': []},
+    {'expect_targets': False}, {'target': ['pad']},
+])
+def test_invalid_evaluation(tmp_path, evaluation):
+    with pytest.raises(ValueError, match='evaluation'):
+        _variant(tmp_path, evaluation=evaluation)
+
+
+def test_top_level_world_package_rejected(tmp_path):
+    with pytest.raises(ValueError, match='world: \\{package, name\\}'):
+        _variant(tmp_path, world_package='training')
+
+
+@pytest.mark.parametrize('base', ['x500_down', 'x500'])
+def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, base):
+    import json
+    from launch import LaunchContext
+    from unittest.mock import Mock
+
+    spec = importlib.util.spec_from_file_location(
+        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py')
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    critical = {'flight_adapter', 'mission_runner'}
+    observers = []
+    if base == 'x500_down':
+        critical.add('camera_frames')
+        observers = [{'package': 'observers', 'executable': name, 'parameters': {'threshold': .4}}
+                     for name in ('detect', 'track')]
+    config = {'kind': 'custom', 'nodes': observers} if observers else {'kind': 'none'}
+    data = _variant(tmp_path, base=base, perception=config)
+    scenario_file = tmp_path / 'scenario.json'
+    scenario_file.write_text(json.dumps(data))
+    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
+    nodes = {}
+    real_node = app.Node
+
+    def record_node(**kwargs):
+        node = real_node(**kwargs)
+        nodes[kwargs['executable']] = (node, kwargs)
+        return node
+
+    monkeypatch.setattr(app, 'Node', record_node)
+    monkeypatch.setattr(app, 'OnProcessExit', Mock(wraps=app.OnProcessExit))
+    context = LaunchContext()
+    context.launch_configurations['use_sim_time'] = 'false'
+    app._launch_nodes(context)
+    shutdown_targets = [
+        call.kwargs['target_action'] for call in app.OnProcessExit.call_args_list
+        if any(isinstance(action, app.EmitEvent) for action in call.kwargs['on_exit'])
+    ]
+    assert set(shutdown_targets) == {nodes[name][0] for name in critical}
+    for observer in observers:
+        node, kwargs = nodes[observer['executable']]
+        assert node not in shutdown_targets
+        assert kwargs['respawn'] is True and kwargs['respawn_delay'] == 2.0
+        assert kwargs['parameters'] == [{'threshold': .4, 'use_sim_time': False,
+                                         'optical_frame': data['camera']['expected_frame']}]

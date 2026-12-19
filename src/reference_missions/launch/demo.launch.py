@@ -116,27 +116,28 @@ def _launch_nodes(context):
         package='mission_executor', executable='mission_runner', output='screen',
         parameters=[executor_params_file],
     )
-    nodes = [
+    critical_nodes = [
         Node(package='px4_flight_adapter', executable='flight_adapter', output='screen',
              parameters=[adapter_params]),
         mission_runner,
     ]
     camera = scenario['camera']
+    perception_nodes = []
     if camera['kind'] != 'none':
-        nodes.append(Node(package='camera_tools', executable='camera_frames', output='screen',
-                          parameters=[camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}]))
-    perception = scenario['perception']
-    if perception['kind'] == 'aruco':
-        nodes.append(Node(package='aruco_perception', executable='aruco_node', output='screen',
-                          parameters=[{'use_sim_time': use_sim_time,
-                                       'optical_frame': camera['expected_frame'],
-                                       'dictionary': perception.get('dictionary', 'DICT_4X4_50'),
-                                       'target_id': int(perception.get('target_id', 7)),
-                                       'marker_size_m': float(perception.get('marker_size_m', .5))}]))
-    return [
+        camera_params = {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
+        critical_nodes.append(Node(package='camera_tools', executable='camera_frames', output='screen',
+                                   parameters=[camera['extrinsics'] | camera_params]))
+        for node in scenario['perception'].get('nodes', []):
+            perception_nodes.append(Node(
+                package=node['package'], executable=node['executable'], output='screen',
+                parameters=[node.get('parameters', {}) | camera_params], respawn=True, respawn_delay=2.0))
+    handlers = [
         RegisterEventHandler(OnProcessExit(
-            on_exit=[EmitEvent(event=Shutdown(reason='ROS graph component exited'))])),
-        RegisterEventHandler(OnProcessExit(
-            target_action=mission_runner,
-            on_exit=[OpaqueFunction(function=lambda _ctx: _cleanup_file(executor_params_file))])),
-    ] + nodes
+            target_action=node,
+            on_exit=[EmitEvent(event=Shutdown(reason='Flight-critical ROS component exited'))]))
+        for node in critical_nodes
+    ]
+    handlers.append(RegisterEventHandler(OnProcessExit(
+        target_action=mission_runner,
+        on_exit=[OpaqueFunction(function=lambda _ctx: _cleanup_file(executor_params_file))])))
+    return handlers + critical_nodes + perception_nodes

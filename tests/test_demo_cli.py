@@ -36,6 +36,9 @@ case " $* " in
       printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME:-}" "$(pwd -P)"
     fi
     ;;
+  *"/prepare_sim.py "*)
+    test -s .runtime/scenario.json.tmp || exit 90
+    exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
 esac
@@ -72,6 +75,8 @@ esac
             env['STUB_DOCKER_INSPECT'] = docker_inspect
         if extra_env:
             env.update(extra_env)
+        metadata = runtime / 'launch.json'
+        previous = metadata.read_bytes() if metadata.exists() else None
         result = subprocess.run([tools / 'demo', 'up', '--restart', *args], text=True,
                                 capture_output=True, env=env)
         assert not (runtime / 'scenario.json.tmp').exists()
@@ -79,9 +84,9 @@ esac
         has_foreign = bool(docker_ps or docker_ps_stack or docker_ps_legacy)
         if (result.returncode or '--help' in args or '-h' in args) and not has_foreign:
             assert (runtime / 'scenario.json').read_text() == 'unchanged'
-            assert not (runtime / 'launch.json').exists()
+            assert (metadata.read_bytes() if metadata.exists() else None) == previous
             if calls.exists() and docker_inspect is None and inspect_rc == 0:
-                assert len(calls.read_text().splitlines()) == 1
+                assert len(calls.read_text().splitlines()) == (2 if output == VALID and rc == 0 else 1)
                 assert ' run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 ' in calls.read_text()
         return result
 
@@ -114,7 +119,9 @@ def test_dri_on_supported_host(launch, tmp_path, args, vendor):
     assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 /opt/reference/tools/scenario.py' in calls
     assert 'exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/run_mission.py --cancel' in calls
     assert 'up -d --no-build sim core' in calls
-    assert calls.index('scenario.py') < calls.index('--cancel') < calls.index(' down ')
+    sim_check = ('run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh '
+                 'python3 /opt/reference/tools/prepare_sim.py --check /run/reference/scenario.json.tmp')
+    assert calls.index('scenario.py') < calls.index(sim_check) < calls.index(' ps ') < calls.index('--cancel') < calls.index(' down ')
 
 
 def test_auto_falls_back_on_nvidia(launch, tmp_path):
@@ -125,10 +132,39 @@ def test_auto_falls_back_on_nvidia(launch, tmp_path):
 
 
 @pytest.mark.parametrize('flag', ['-h', '--help'])
-def test_help_does_not_restart(launch, flag):
-    result = launch(flag, output='usage: scenario.py\n')
+@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/workspace')])
+def test_help_does_not_require_overlays_or_restart(launch, flag, options, root, tmp_path):
+    result = launch(*options, flag, output='usage: scenario.py\n')
     assert result.returncode == 0
     assert result.stdout == 'usage: scenario.py\n'
+    call, = (tmp_path / 'calls').read_text().splitlines()
+    assert call.endswith(f'{root}/tools/scenario.py {flag}')
+
+
+def test_concurrent_startup_cannot_replace_validated_candidate(launch, tmp_path):
+    import fcntl
+
+    runtime = tmp_path / '.runtime'
+    candidate = runtime / 'scenario.json.tmp'
+    candidate.write_text('already validated')
+    fd = os.open(runtime, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run([tmp_path / 'tools/demo', 'up', '--restart'], text=True, capture_output=True)
+        assert result.returncode == 2 and 'Another startup' in result.stderr
+        assert candidate.read_text() == 'already validated'
+        assert not (tmp_path / 'calls').exists()
+    finally:
+        os.close(fd)
+
+
+def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
+    (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.dev.yaml']}))
+    result = launch(extra_env={'SIM_PREFLIGHT_RC': '39'})
+    assert result.returncode == 39
+    calls = (tmp_path / 'calls').read_text()
+    assert 'prepare_sim.py --check /run/reference/scenario.json.tmp' in calls
+    assert all(action not in calls for action in (' ps ', ' inspect ', '--cancel', ' down ', ' up '))
 
 
 @pytest.mark.parametrize('output', ['', 'junk', '{}', '[]', 'null', VALID + 'junk'])
@@ -142,19 +178,23 @@ def test_failed_preflight_preserves_exit_code(launch):
     assert launch(output='partial', rc=37).returncode == 37
 
 
-def test_missing_dev_build_does_not_restart(launch, tmp_path):
-    result = launch('--dev')
+@pytest.mark.parametrize('missing', ['core', 'sim'])
+def test_missing_dev_build_precedes_both_preflight_phases(launch, tmp_path, missing):
+    for service in ('core', 'sim'):
+        (tmp_path / f'install-{service}').mkdir()
+        if service != missing:
+            (tmp_path / f'install-{service}/setup.bash').touch()
+    result = launch('--dev', rc=37, extra_env={'SIM_PREFLIGHT_RC': '39'})
     assert result.returncode == 2
     assert 'Run tools/demo dev-build before starting --dev' in result.stderr
+    assert not (tmp_path / 'calls').exists()
 
-    (tmp_path / 'install-core').mkdir()
-    (tmp_path / 'install-core/setup.bash').write_text('#!/usr/bin/env bash\n')
-    assert launch('--dev').returncode == 2
-
-    (tmp_path / 'install-sim').mkdir()
-    (tmp_path / 'install-sim/setup.bash').write_text('#!/usr/bin/env bash\n')
+    (tmp_path / f'install-{missing}/setup.bash').touch()
     ok = launch('--dev', vendors=('0x8086',))
     assert ok.returncode == 0, ok.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert (calls.index('/workspace/tools/scenario.py') < calls.index('/workspace/tools/prepare_sim.py --check')
+            < calls.index(' ps ') < calls.index('--cancel') < calls.index(' down '))
 
 
 def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(launch, tmp_path):
@@ -437,6 +477,11 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
     shutil.copy2(ROOT / 'tools/demo', tools)
+    (tmp_path / 'docker').mkdir()
+    manifest = tmp_path / 'docker/packages.json'
+    packages = json.loads((ROOT / 'docker/packages.json').read_text())
+    packages['sim_packages'].append('extra_worlds')
+    manifest.write_text(json.dumps(packages))
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
@@ -447,12 +492,13 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(calls) == 2
     assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh' in calls[0]
-    assert 'colcon --log-base log-core build --base-paths src/flight_interfaces ' in calls[0]
+    assert '--log-base log-core build --base-paths src/flight_interfaces ' in calls[0]
     assert 'src/reference_sim' not in calls[0]
     assert '--install-base install-core' in calls[0] and 'px4_flight_adapter' in calls[0]
     assert 'reference_sim' not in calls[0]
     assert 'run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh' in calls[1]
-    assert 'colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup ' in calls[1]
+    assert '--log-base log-sim build --base-paths src/reference_sim src/reference_bringup src/extra_worlds ' in calls[1]
+    assert '--packages-select reference_sim reference_bringup extra_worlds' in calls[1]
     assert 'src/px4_flight_adapter' not in calls[1]
     assert '--install-base install-sim' in calls[1] and 'reference_sim reference_bringup' in calls[1]
     assert 'px4_flight_adapter' not in calls[1]
@@ -465,20 +511,20 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     assert skip_res.returncode == 0
     skip_calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(skip_calls) == 1
-    assert 'colcon --log-base log-core build --base-paths src/flight_interfaces ' in skip_calls[0]
+    assert '--log-base log-core build --base-paths src/flight_interfaces ' in skip_calls[0]
     assert 'src/reference_sim' not in skip_calls[0]
     assert '--packages-skip camera_tools' in skip_calls[0]
 
-    # --packages-select=reference_sim infers sim only.
+    # Even a new manifest entry infers sim only.
     (tmp_path / 'calls').unlink()
-    sim_res = subprocess.run([tools / 'demo', 'dev-build', '--packages-select=reference_sim'],
+    sim_res = subprocess.run([tools / 'demo', 'dev-build', '--packages-select=extra_worlds'],
                              capture_output=True, text=True, check=True)
     assert sim_res.returncode == 0
     sim_calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(sim_calls) == 1
     assert 'bash sim /opt/reference/tools/inside.sh' in sim_calls[0]
-    assert 'colcon --log-base log-sim build --base-paths src/reference_sim src/reference_bringup ' in sim_calls[0]
-    assert '--packages-select=reference_sim' in sim_calls[0]
+    assert '--log-base log-sim build --base-paths src/reference_sim src/reference_bringup src/extra_worlds ' in sim_calls[0]
+    assert '--packages-select=extra_worlds' in sim_calls[0]
 
     # Unknown and cross-service filters fail closed with exit 2.
     for bad_args in [
@@ -719,3 +765,48 @@ esac
         assert ' exec ' not in recorded, f'{cmd} dispatched exec despite foreign ownership: {recorded}'
         assert not any(line.startswith('stats ') for line in recorded.splitlines()), f'{cmd} dispatched docker stats despite foreign ownership: {recorded}'
         assert ' logs ' not in recorded, f'{cmd} dispatched logs despite foreign ownership: {recorded}'
+
+
+def test_gui_defers_xauth_until_after_help_and_startup_lock(tmp_path, monkeypatch):
+    import fcntl
+
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    xauth = tools / 'xauth'
+    xauth.write_text('#!/usr/bin/env bash\necho "$*" >> xauth_calls\nexit 99\n')
+    xauth.chmod(0o755)
+    monkeypatch.setenv('PATH', f"{tools}:{os.environ['PATH']}")
+    env = {k: v for k, v in os.environ.items() if k != 'DISPLAY'}
+    runtime = tmp_path / '.runtime'
+    runtime.mkdir()
+
+    # --help succeeds without DISPLAY/xauth and does not touch .runtime/xauth.
+    help_res = subprocess.run([tools / 'demo', 'gui', '--help'], capture_output=True, text=True, env=env)
+    assert help_res.returncode == 0, help_res.stderr
+    assert not (tmp_path / 'xauth_calls').exists()
+    assert not (runtime / 'xauth').exists()
+    calls = (tmp_path / 'calls').read_text().splitlines()
+    assert len(calls) == 1 and 'compose.gui.yaml' not in calls[0]
+
+    # A held startup lock fails before xauth mutates .runtime/xauth.
+    xauth_file = runtime / 'xauth'
+    xauth_file.write_text('sentinel\n')
+    (tmp_path / 'calls').unlink()
+    lock_fd = os.open(runtime, os.O_RDONLY)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked_res = subprocess.run(
+            [tools / 'demo', 'gui', 'x500_down', '--software'],
+            capture_output=True, text=True, env=env | {'DISPLAY': ':0'},
+        )
+    finally:
+        os.close(lock_fd)
+    assert locked_res.returncode == 2
+    assert 'Another startup is in progress' in locked_res.stderr
+    assert not (tmp_path / 'xauth_calls').exists()
+    assert xauth_file.read_text() == 'sentinel\n'
+    assert not (tmp_path / 'calls').exists()

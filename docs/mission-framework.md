@@ -56,7 +56,7 @@ viewer work remains deferred; execution never depends on a viewer.
 mission YAML/XML resources. It reuses the standard launch graph and flight actions:
 
 ```bash
-tools/demo dev-build --packages-up-to downstream_example
+tools/demo dev-build                  # initial build populates both core and sim overlays
 tools/demo up downstream_example --dev
 tools/demo verify                     # custom plugin, hover and safe landing
 tools/demo down
@@ -80,7 +80,7 @@ Scenarios select `mission.package` and `mission.name`; `--mission` selects anoth
 configuration within that same package. A new composition of existing nodes needs only
 new YAML/XML resources. Use a new package for a coherent reusable mission/plugin or a
 different launch graph with dependencies of its own. Register any new package under `src/`
-in the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
+in `docker/packages.json` and the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
 the adapter.
 
 The example plugin logs the execution ID and returns immediately. Synchronous tree nodes
