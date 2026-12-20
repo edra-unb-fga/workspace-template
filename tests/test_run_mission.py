@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 import rclpy
 from action_msgs.srv import CancelGoal
+from action_msgs.msg import GoalStatus
 from rclpy.task import Future
 
 spec = importlib.util.spec_from_file_location('run_mission', Path(__file__).resolve().parents[1] / 'tools/run_mission.py')
@@ -14,15 +15,31 @@ run_mission = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_mission)
 
 
-def _safe_msg():
-    return SimpleNamespace(active=False, recovering=False, safe=True)
+RUN = 'run-12eeac55-e18f-4b2d-b7c1-9b3933093763'
+
+
+def _safe_msg(owner=RUN):
+    return SimpleNamespace(active=False, recovering=False, safe=True, landed=True, armed=False,
+                           fault=False, execution_id='', last_released_execution_id=owner)
+
+
+def _terminal(detail='landed and disarmed confirmed'):
+    return SimpleNamespace(status=GoalStatus.STATUS_CANCELED,
+                           result=SimpleNamespace(return_message=RUN + ' ' + detail))
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    result = Mock(return_value=_terminal())
+    monkeypatch.setattr(run_mission, 'result_by_uuid', result)
+    return result
 
 
 def _fresh_state():
     return {'msg': _safe_msg(), 'seq': 1}
 
 
-def test_send_goal_timeout_requires_fresh_safe_state_after_cancel(monkeypatch, capsys):
+def test_send_goal_timeout_requires_fresh_safe_state_after_cancel(monkeypatch, capsys, terminal):
     rclpy.init(domain_id=175)
     node = rclpy.create_node('test_run_mission_timeout')
     try:
@@ -34,6 +51,7 @@ def test_send_goal_timeout_requires_fresh_safe_state_after_cancel(monkeypatch, c
                 return Future()
 
         monkeypatch.setattr(run_mission, 'MISSION_GOAL_ACCEPT_TIMEOUT_S', 0.05)
+        monkeypatch.setattr(run_mission, 'MISSION_LATE_ACCEPT_WAIT_S', .03)
         cancel_calls = []
 
         def fake_cancel(_node, goal_uuid, timeout_s):
@@ -91,7 +109,7 @@ def test_send_goal_timeout_requires_fresh_safe_state_after_cancel(monkeypatch, c
         rclpy.shutdown()
 
 
-def test_unknown_goal_id_reconciles_unsettled_late_accept_and_late_reject(monkeypatch, capsys):
+def test_unknown_goal_id_reconciles_unsettled_late_accept_and_late_reject(monkeypatch, capsys, terminal):
     rclpy.init(domain_id=176)
     node = rclpy.create_node('test_run_mission_unknown_goal')
     try:
@@ -193,7 +211,7 @@ def test_unknown_goal_id_reconciles_unsettled_late_accept_and_late_reject(monkey
         rclpy.shutdown()
 
 
-def test_send_goal_interrupt_cancels_by_assigned_uuid(monkeypatch, capsys):
+def test_send_goal_interrupt_cancels_by_assigned_uuid(monkeypatch, capsys, terminal):
     rclpy.init(domain_id=177)
     node = rclpy.create_node('test_run_mission_interrupt')
     try:
@@ -236,7 +254,7 @@ def test_send_goal_interrupt_cancels_by_assigned_uuid(monkeypatch, capsys):
         rclpy.shutdown()
 
 
-def test_accepted_goal_result_timeout_reconciles_cancel_and_fresh_state(monkeypatch, capsys):
+def test_accepted_goal_result_timeout_reconciles_cancel_and_fresh_state(monkeypatch, capsys, terminal):
     rclpy.init(domain_id=178)
     node = rclpy.create_node('test_run_mission_result_timeout')
     try:
@@ -362,6 +380,143 @@ def test_interrupt_during_uuid_cancel_still_emits_unresolved_warning(monkeypatch
         err = capsys.readouterr().err
         assert 'unresolved mission execution' in err
         assert bytes(sent_uuids[0].uuid).hex() in err
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.mark.parametrize('release', ['', 'run-unrelated', RUN])
+def test_interrupt_inside_send_uses_same_uuid_for_late_cancel_and_result(monkeypatch, terminal, capsys, release):
+    rclpy.init(domain_id=175)
+    node = rclpy.create_node('test_interrupt_in_dispatch')
+    try:
+        monkeypatch.setattr(run_mission, 'MISSION_CANCEL_TIMEOUT_S', .12)
+        monkeypatch.setattr(run_mission, 'MISSION_LATE_ACCEPT_WAIT_S', .01)
+        client = Mock()
+        sent = []
+
+        def dispatch(goal, goal_uuid):
+            sent.append(goal_uuid)
+            raise KeyboardInterrupt()
+
+        client.send_goal_async.side_effect = dispatch
+        cancel = Mock(side_effect=[
+            CancelGoal.Response(return_code=CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID),
+            CancelGoal.Response(return_code=CancelGoal.Response.ERROR_NONE)])
+        state = _fresh_state()
+        node.create_timer(.01, lambda: run_mission.record_flight_state(state, _safe_msg(release)))
+        with pytest.raises(KeyboardInterrupt):
+            run_mission.execute_mission(node, client, object(), {}, state, cancel)
+        assert len(sent) == 1 and any(sent[0].uuid)
+        assert [call.args[1] for call in cancel.call_args_list] == sent * 2
+        terminal.assert_called_once_with(node, sent[0], .12)
+        assert ('unresolved mission execution' in capsys.readouterr().err) == (release != RUN)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_pre_begin_cancellation_requires_explicit_uuid_bound_terminal_result(terminal):
+    node, goal = Mock(), Mock()
+    terminal.return_value = _terminal('cancelled before BeginExecution; no reservation')
+    assert run_mission.reconcile_result(node, goal, _fresh_state(), .01)
+    terminal.assert_called_once_with(node, goal, .01)
+    terminal.return_value.status = GoalStatus.STATUS_UNKNOWN
+    assert not run_mission.reconcile_result(node, goal, _fresh_state(), .01)
+    terminal.return_value = None
+    assert not run_mission.reconcile_result(node, goal, _fresh_state(), .01)
+
+
+@pytest.mark.parametrize('failure', ['reservation timed out', 'action unavailable', 'takeoff rejected',
+                                     'acceptance timed out', 'dispatch interrupted'])
+def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, failure):
+    import failsafe
+    node, begin, action = Mock(), Mock(), Mock()
+    node.create_client.return_value = begin
+    begin.call_async.return_value.done.return_value = failure != 'reservation timed out'
+    begin.call_async.return_value.result.return_value.accepted = True
+    action.wait_for_server.return_value = failure != 'action unavailable'
+    action.send_goal_async.return_value.done.return_value = failure != 'acceptance timed out'
+    action.send_goal_async.return_value.result.return_value.accepted = False
+    if failure == 'dispatch interrupted':
+        action.send_goal_async.side_effect = RuntimeError(failure)
+    monkeypatch.setattr(failsafe, 'ActionClient', Mock(return_value=action))
+    monkeypatch.setattr(failsafe, 'spin_until',
+                        lambda node, done, seconds: seconds == 60 or done())
+    cancel = Mock(side_effect=RuntimeError('cancel transport unavailable'))
+    finish = Mock(side_effect=RuntimeError('finish transport unavailable'))
+    monkeypatch.setattr(failsafe, 'cancel_goal_by_uuid', cancel)
+    monkeypatch.setattr(failsafe, 'finish_reservation', finish)
+    with pytest.raises((SystemExit, RuntimeError), match=failure):
+        failsafe.run_test(node)
+    owner = begin.call_async.call_args.args[0].execution_id
+    assert owner and finish.call_args.args[1] == owner
+    if failure in ('acceptance timed out', 'dispatch interrupted'):
+        action.send_goal_async.assert_called_once()
+        goal_uuid = action.send_goal_async.call_args.kwargs['goal_uuid']
+        assert any(goal_uuid.uuid)
+        cancel.assert_called_once_with(node, goal_uuid, 3., action='/flight/takeoff')
+    else:
+        cancel.assert_not_called()
+
+
+def test_failsafe_resumes_before_cancellation_and_finish(monkeypatch):
+    import failsafe
+    events = []
+    monkeypatch.setattr(failsafe.os, 'kill', lambda pid, sig: events.append((pid, sig)))
+    monkeypatch.setattr(failsafe, 'cancel_goal_by_uuid',
+                        lambda node, goal, timeout, action: events.append((goal, action)))
+    monkeypatch.setattr(failsafe, 'finish_reservation',
+                        lambda node, owner, state, success, deadline: events.append(owner))
+    failsafe.cleanup(Mock(), 54321, 'test-uuid', RUN, {}, False)
+    assert events == [(54321, failsafe.signal.SIGCONT), ('test-uuid', '/flight/takeoff'), RUN]
+
+
+@pytest.mark.parametrize('evidence', ['typed', 'matching', 'wrong-owner', 'stale', 'contradictory'])
+def test_failsafe_finish_verifies_release_and_deadline(monkeypatch, evidence):
+    import failsafe
+    from flight_interfaces.srv import FinishExecution
+    node = Mock()
+    client = node.create_client.return_value
+    reply = FinishExecution.Response(accepted=True, safe=True, status=(
+        FinishExecution.Response.STATUS_RELEASED if evidence == 'typed'
+        else FinishExecution.Response.STATUS_RECOVERING))
+    client.call_async.return_value.result.return_value = reply
+    now = [10.]
+    state = {'msg': _safe_msg(), 'at': 9.9}
+
+    def spin(node, done, seconds):
+        now[0] += min(.25, seconds)
+        if evidence in ('matching', 'wrong-owner'):
+            state.update(msg=_safe_msg(RUN if evidence == 'matching' else 'other'), at=now[0])
+        return done()
+
+    monkeypatch.setattr(failsafe.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(failsafe.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(failsafe, 'spin_until', spin)
+    assert failsafe.finish_reservation(node, RUN, state, False, 11.) == (evidence in ('typed', 'matching'))
+    assert 10. < now[0] <= 11.
+    assert all(call.args[0].execution_id == RUN for call in client.call_async.call_args_list)
+
+
+def test_uuid_result_service_uses_assigned_goal_id():
+    from unique_identifier_msgs.msg import UUID
+    rclpy.init(domain_id=175)
+    node = rclpy.create_node('test_uuid_result')
+    try:
+        goal_uuid = UUID(uuid=list(range(16)))
+        seen = []
+
+        def get_result(request, response):
+            seen.append(request.goal_id)
+            response.status = GoalStatus.STATUS_CANCELED
+            response.result.return_message = RUN + ' cancelled before BeginExecution; no reservation'
+            return response
+
+        node.create_service(run_mission.ExecuteTree.Impl.GetResultService,
+                            '/mission/execute/_action/get_result', get_result)
+        assert run_mission.reconcile_result(node, goal_uuid, _fresh_state(), 2.)
+        assert seen == [goal_uuid]
     finally:
         node.destroy_node()
         rclpy.shutdown()

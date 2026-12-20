@@ -2,12 +2,15 @@
 """Isolated SITL test: pause the heartbeat owner and observe PX4 exit Offboard."""
 import os
 import signal
+import sys
 import time
 import uuid
 
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
+from unique_identifier_msgs.msg import UUID
 from rclpy.qos import qos_profile_sensor_data
 from flight_interfaces.action import Takeoff
 from flight_interfaces.srv import BeginExecution, FinishExecution
@@ -18,6 +21,10 @@ from px4_flight_adapter.adapter import (
     VEHICLE_STATUS_TOPIC,
 )
 from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
+from run_mission import cancel_goal_by_uuid, released_by
+
+
+CLEANUP_TIMEOUT_S = 20.0
 
 
 def adapter_pid():
@@ -41,16 +48,60 @@ def spin_until(node, predicate, timeout):
     return False
 
 
-def main():
-    rclpy.init()
-    node = Node('failsafe_test')
-    state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'landed': False}
+def finish_reservation(node, execution_id, adapter_state, success, deadline):
+    started = time.monotonic()
+
+    def released():
+        return (started <= adapter_state['at'] and time.monotonic() - adapter_state['at'] < 1.
+                and released_by(adapter_state['msg'], execution_id))
+
+    def remaining():
+        return max(0., deadline - time.monotonic())
+
+    finish = node.create_client(FinishExecution, '/flight/finish_execution')
+    request = FinishExecution.Request(execution_id=execution_id, success=success,
+                                      reason='heartbeat interruption test')
+    # A lost Begin reply can race a first rejected finish. Retry only this ID.
+    while remaining() > 0 and rclpy.ok():
+        if not finish.wait_for_service(timeout_sec=min(1., remaining())):
+            if spin_until(node, released, min(.2, remaining())):
+                return True
+            continue
+        future = finish.call_async(request)
+        if spin_until(node, lambda: future.done() or released(), min(3., remaining())):
+            if released():
+                return True
+            reply = future.result()
+            if reply.accepted and reply.safe and reply.status == FinishExecution.Response.STATUS_RELEASED:
+                return True
+            if reply.accepted and reply.status == FinishExecution.Response.STATUS_UNCONFIRMED:
+                return False
+        if spin_until(node, released, min(1., remaining())):
+            return True
+    return False
+
+
+def cleanup(node, pid, goal_uuid, execution_id, adapter_state, success):
+    deadline = time.monotonic() + CLEANUP_TIMEOUT_S
+    if pid is not None:
+        os.kill(pid, signal.SIGCONT)
+    if goal_uuid is not None:
+        try:
+            cancel_goal_by_uuid(node, goal_uuid, 3., action='/flight/takeoff')
+        except (Exception, KeyboardInterrupt) as exc:
+            print(f'takeoff cancellation failed: {exc}', file=sys.stderr)
+    return finish_reservation(node, execution_id, adapter_state, success, deadline)
+
+
+def run_test(node):
+    state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
     adapter_state = {'msg': None, 'at': 0.}
     node.create_subscription(FlightState, '/flight/state',
                              lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10)
     node.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC,
                              lambda msg: state.update(nav=msg.nav_state, ready=msg.pre_flight_checks_pass,
-                                                      armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED),
+                                                      armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED,
+                                                      disarmed=msg.arming_state == VehicleStatus.ARMING_STATE_DISARMED),
                              qos_profile_sensor_data)
     node.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC,
                              lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
@@ -70,63 +121,60 @@ def main():
         raise SystemExit('flight execution service unavailable')
     request = BeginExecution.Request()
     request.execution_id = execution_id
-    reservation = begin.call_async(request)
-    if not spin_until(node, reservation.done, 10):
-        raise SystemExit('flight execution reservation timed out')
-    if not reservation.result().accepted:
-        raise SystemExit('flight execution reservation rejected: '+reservation.result().message)
-    client = ActionClient(node, Takeoff, '/flight/takeoff')
-    if not client.wait_for_server(timeout_sec=60):
-        raise SystemExit('takeoff action unavailable')
-    goal = Takeoff.Goal()
-    goal.execution_id = execution_id
-    goal.altitude_m, goal.timeout_s = 2.0, 90.0
-    handle = None
-    accept_deadline = time.monotonic() + 20
-    while time.monotonic() < accept_deadline:
-        future = client.send_goal_async(goal)
-        if spin_until(node, lambda: future.done(), 5) and future.result().accepted:
-            handle = future.result()
-            break
-        time.sleep(0.5)
-    if handle is None:
-        raise SystemExit('takeoff rejected')
-    result = handle.get_result_async()
-    if not spin_until(node, lambda: result.done(), 100) or not result.result().result.success:
-        raise SystemExit('takeoff failed')
-    if state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD or not state['armed'] or state['landed']:
-        raise SystemExit('PX4 was not airborne in Offboard before interruption')
-    pid = adapter_pid()
-    os.kill(pid, signal.SIGSTOP)
+    goal_uuid = pid = None
+    success = safe = False
     try:
+        reservation = begin.call_async(request)
+        if not spin_until(node, reservation.done, 10):
+            raise SystemExit('flight execution reservation timed out')
+        if not reservation.result().accepted:
+            raise SystemExit('flight execution reservation rejected: ' + reservation.result().message)
+        client = ActionClient(node, Takeoff, '/flight/takeoff')
+        if not client.wait_for_server(timeout_sec=60):
+            raise SystemExit('takeoff action unavailable')
+        goal = Takeoff.Goal(execution_id=execution_id, altitude_m=2., timeout_s=90.)
+        goal_uuid = UUID(uuid=list(uuid.uuid4().bytes))
+        future = client.send_goal_async(goal, goal_uuid=goal_uuid)
+        if not spin_until(node, future.done, 20):
+            raise SystemExit('takeoff acceptance timed out')
+        handle = future.result()
+        if not handle.accepted:
+            goal_uuid = None
+            raise SystemExit('takeoff rejected')
+        result = handle.get_result_async()
+        if not spin_until(node, result.done, 100):
+            raise SystemExit('takeoff timed out')
+        goal_uuid = None  # terminal goal
+        if not result.result().result.success:
+            raise SystemExit('takeoff failed')
+        if state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD or not state['armed'] or state['landed']:
+            raise SystemExit('PX4 was not airborne in Offboard before interruption')
+        pid = adapter_pid()
+        os.kill(pid, signal.SIGSTOP)
         exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 30)
         nav_on_loss = state['nav']
         auto_land = nav_on_loss == VehicleStatus.NAVIGATION_STATE_AUTO_LAND
-        landed = spin_until(node, lambda: state['landed'] and not state['armed'], 90) if exited else False
+        landed = exited and spin_until(node, lambda: state['landed'] and state['disarmed'], 90)
+        success = bool(auto_land and landed)
     finally:
-        os.kill(pid, signal.SIGCONT)
-    finish = node.create_client(FinishExecution, '/flight/finish_execution')
-    if not finish.wait_for_service(timeout_sec=10):
-        raise SystemExit('adapter did not resume after heartbeat test')
-    request = FinishExecution.Request()
-    request.execution_id, request.success, request.reason = execution_id, bool(auto_land and landed), 'heartbeat interruption test'
-    safe = False
-    resume_deadline = time.monotonic() + 15
-    while time.monotonic() < resume_deadline and not safe:
-        released = finish.call_async(request)
-        safe = spin_until(node, released.done, 3) and released.result().safe
-        def released_and_confirmed():
-            msg = adapter_state['msg']
-            return (msg is not None and time.monotonic()-adapter_state['at'] < 1
-                    and msg.safe and msg.last_released_execution_id == execution_id
-                    and msg.landed and not msg.armed and not msg.active
-                    and not msg.recovering and not msg.fault)
+        try:
+            safe = cleanup(node, pid, goal_uuid, execution_id, adapter_state, success)
+        except (Exception, KeyboardInterrupt) as exc:
+            print(f'failsafe cleanup failed: {exc}', file=sys.stderr)
         if not safe:
-            safe = spin_until(node, released_and_confirmed, 1)
+            print(f'unconfirmed release for {execution_id}', file=sys.stderr)
     print(f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}')
-    node.destroy_node()
-    rclpy.shutdown()
-    raise SystemExit(0 if auto_land and landed and safe else 1)
+    return 0 if success and safe else 1
+
+
+def main():
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = Node('failsafe_test')
+    try:
+        raise SystemExit(run_test(node))
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

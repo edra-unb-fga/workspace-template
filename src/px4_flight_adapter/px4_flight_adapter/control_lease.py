@@ -23,3 +23,20 @@ def handoff_live(now, until, status_at, position_at):
 
 def offboard_stream_ready(start_us, current_us, required_us=1_200_000):
     return start_us > 0 and current_us >= start_us + required_us
+
+
+# In SITL the XRCE source clock and ROS /clock both follow Gazebo. Permit
+# asynchronous clock delivery, but never refresh evidence by replaying a stamp.
+SOURCE_MAX_AGE_US = 2_500_000
+SOURCE_MAX_LEAD_US = 250_000
+SOURCE_PAIR_SKEW_US = 1_500_000
+
+
+def source_fresh(stamp_us, now_us):
+    return (stamp_us > 0 and now_us > 0
+            and -SOURCE_MAX_LEAD_US <= now_us - stamp_us <= SOURCE_MAX_AGE_US)
+
+
+def coherent_disarm(status_us, landed_us, boundary_us):
+    return (min(status_us, landed_us) > boundary_us
+            and abs(status_us - landed_us) <= SOURCE_PAIR_SKEW_US)

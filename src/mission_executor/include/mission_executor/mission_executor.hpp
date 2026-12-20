@@ -43,6 +43,11 @@ public:
       const BT::TreeNode& node,
       BT::NodeStatus previous,
       BT::NodeStatus current) override {
+    // The service wrapper enters RUNNING before constructing or sending Begin.
+    // Once observed, even a missing service response may hide a reservation.
+    if (node.registrationName() == "BeginExecution" && current == BT::NodeStatus::RUNNING) {
+      begin_started_ = true;
+    }
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp = node_->now();
     msg.execution_id = id_;
@@ -64,8 +69,11 @@ public:
 
   void flush() override {}
 
+  bool beginStarted() const { return begin_started_; }
+
 private:
   rclcpp::Node::SharedPtr node_;
+  bool begin_started_{false};
   std::string id_, tree_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
 };
@@ -273,7 +281,9 @@ protected:
     logger_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
     busy_ = false;
-    return detail;
+    // ExecuteTree returns this string to the requesting goal UUID, including
+    // cancellation before the first feedback. Keep the runtime-owned ID.
+    return id_ + " " + detail;
   }
 
   std::optional<std::string> onLoopFeedback() override {
@@ -312,7 +322,9 @@ private:
       const std::string& reason,
       std::chrono::milliseconds wait_service) {
     using namespace std::chrono_literals;
-    if (shutting_down_.load() || !rclcpp::ok()) {
+    // Explicit component shutdown stops admissions and long state waits.
+    // A still-spinning ROS executor can service one bounded finish RPC.
+    if (!rclcpp::ok()) {
       return {FinishCallResult::Kind::kNotSent, std::nullopt};
     }
     const auto srv_deadline = std::chrono::steady_clock::now() + wait_service;
@@ -329,10 +341,10 @@ private:
     req->success = success;
     req->reason = reason;
     auto pending = finish_->async_send_request(req);
-    const auto rsp_deadline =
-        std::chrono::steady_clock::now() + std::chrono::duration<double>(finish_rpc_timeout_s_);
+    const auto sent_at = std::chrono::steady_clock::now();
+    const auto rsp_deadline = sent_at + std::chrono::duration<double>(finish_rpc_timeout_s_);
     while (std::chrono::steady_clock::now() < rsp_deadline) {
-      if (shutting_down_.load() || !rclcpp::ok()) {
+      if (!rclcpp::ok() || (shutting_down_.load() && std::chrono::steady_clock::now() - sent_at >= 500ms)) {
         finish_->remove_pending_request(pending);
         return {FinishCallResult::Kind::kNotSent, std::nullopt};
       }
@@ -370,10 +382,17 @@ private:
     }
     finalized_ = true;
 
-    if (initial_finish_sent_ && !initial_finish_timed_out_ &&
-        initial_finish_accepted_ && initial_finish_safe_ &&
+    if (user_cancelled && logger_ && !logger_->beginStarted() && !initial_finish_sent_) {
+      final_detail_ = "cancelled before BeginExecution; no reservation";
+      publish("cancelled", final_detail_);
+      return final_detail_;
+    }
+
+    // An invalidated origin can reject a successful finish while physically
+    // releasing the aircraft. onLoopAfterTick has already forced failure.
+    if (initial_finish_sent_ && !initial_finish_timed_out_ && initial_finish_safe_ &&
         initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
-      final_detail_ = "landed and disarmed confirmed";
+      final_detail_ = initial_finish_accepted_ ? "landed and disarmed confirmed" : forced_abort_reason_;
       publish(tree_succeeded ? "succeeded" : (user_cancelled ? "cancelled" : "failed"), final_detail_);
       return final_detail_;
     }
