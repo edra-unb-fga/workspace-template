@@ -69,6 +69,7 @@ class EntryEvidence:
     """One outstanding entry command. Retain its evidence through recovery."""
     pending: int = ARM
     sent_at: float = 0.
+    ack_boundary_us: int = 0
     boundary_us: int = 0
     arm_seen: bool = False
     arm_rejected: bool = False
@@ -144,7 +145,7 @@ class FlightAdapter(Node):
             if (entry is None or not entry.pending or msg.command != entry.pending
                     or msg.target_system != 1 or msg.target_component != ENTRY_COMPONENT
                     or msg.from_external or arrived_at <= entry.sent_at
-                    or msg.timestamp < entry.boundary_us
+                    or msg.timestamp < entry.ack_boundary_us
                     or not source_fresh(msg.timestamp, self.stamp_us())):
                 return
             if msg.result in REJECTED:
@@ -154,7 +155,8 @@ class FlightAdapter(Node):
             elif msg.result != VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED:
                 return  # In progress, failed after execution, or unknown.
             entry.pending = 0
-            entry.boundary_us = msg.timestamp
+            entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+            entry.boundary_us = max(entry.boundary_us, msg.timestamp)
 
     def on_status(self, msg):
         arrived_at = time.monotonic()
@@ -167,16 +169,18 @@ class FlightAdapter(Node):
             entry = self.entry
             # A positive state transition also proves processing if a best-effort
             # ACK was dropped. Disarmed alone can never resolve a pending ARM.
-            if (entry and arrived_at > entry.sent_at and msg.timestamp > entry.boundary_us
+            if (entry and arrived_at > entry.sent_at and msg.timestamp > entry.ack_boundary_us
                     and self.armed()):
                 if not entry.arm_seen:
                     entry.arm_seen = True
-                    entry.boundary_us = msg.timestamp
+                    entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+                    entry.boundary_us = max(entry.boundary_us, msg.timestamp)
                     if entry.pending == ARM:
                         entry.pending = 0
                 if entry.pending == SET_MODE and self.in_offboard():
                     entry.pending = 0
-                    entry.boundary_us = msg.timestamp
+                    entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+                    entry.boundary_us = max(entry.boundary_us, msg.timestamp)
             self._check_authority_locked()
 
     def on_position(self, msg):
@@ -267,7 +271,11 @@ class FlightAdapter(Node):
         if (self.execution and self.position and not self.execution_invalid
                 and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)):
             self.execution_invalid = True
-            self.start_recovery('position reset, clock reset or clock source changed')
+            if not self.safe() or self.active is not None or self.hover_target is not None or self.reserved:
+                self.start_recovery('position reset, clock reset or clock source changed')
+            else:
+                self.detail = 'position reset, clock reset or clock source changed; execution invalidated'
+                self._publish_state_locked()
         return clock_ns
 
     def begin_execution(self, request, response):
@@ -542,6 +550,7 @@ class FlightAdapter(Node):
         entry = self.entry
         entry.pending = command
         entry.mode_sent = command == SET_MODE
+        entry.ack_boundary_us = max(entry.ack_boundary_us, self.status.timestamp)
         entry.boundary_us = max(entry.boundary_us, self.stamp_us(), self.status.timestamp)
         self.command(command, *params, source_component=ENTRY_COMPONENT)
         entry.sent_at = time.monotonic()

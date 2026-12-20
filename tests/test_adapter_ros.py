@@ -353,7 +353,7 @@ def test_arm_rejection_requires_both_post_ack_sources_but_no_armed_transition(ad
     arm_from_ground(adapter)
     denied = VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED
     ack(adapter, result=denied, component=1)
-    ack(adapter, result=denied, stamp=adapter.entry.boundary_us - 1)
+    ack(adapter, result=denied, stamp=adapter.entry.ack_boundary_us - 1)
     ack(adapter, result=denied, command=SET_MODE)
     ack(adapter, result=VehicleCommandAck.VEHICLE_CMD_RESULT_IN_PROGRESS)
     ack(adapter, result=VehicleCommandAck.VEHICLE_CMD_RESULT_FAILED)
@@ -1212,10 +1212,57 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
 
 
 def test_reset_at_finish_releases_grounded_execution_but_rejects_success(adapter):
+    from unittest.mock import Mock
+    from flight_interfaces.action import Takeoff
+    from px4_msgs.msg import VehicleCommand
+    from rclpy.action import GoalResponse
+
     ready_ground(adapter)
+    adapter.command_pub.publish = Mock()
     assert adapter.begin_execution(BeginExecution.Request(execution_id='finish'), BeginExecution.Response()).accepted
-    adapter.position.xy_reset_counter += 1
+    pos = VehicleLocalPosition()
+    pos.xy_valid = pos.z_valid = True
+    pos.xy_reset_counter = adapter.position.xy_reset_counter + 1
+    pos.z_reset_counter = adapter.position.z_reset_counter
+    adapter.on_position(pos)
+    adapter.control_tick()
+    assert adapter.execution_invalid and adapter.recovery is None
+    assert adapter.execution is not None and adapter.execution.execution_id == 'finish'
+    assert adapter.goal_callback(Takeoff.Goal(execution_id='finish', altitude_m=2.0, timeout_s=30.0)) == GoalResponse.REJECT
+    assert not any(call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
+                   for call in adapter.command_pub.publish.call_args_list)
     reply = adapter.finish_execution(
         FinishExecution.Request(execution_id='finish', success=True), FinishExecution.Response())
     assert not reply.accepted and reply.safe and reply.status == FinishExecution.Response.STATUS_RELEASED
     assert adapter.execution is None and adapter.last_released_execution_id == 'finish'
+    assert not any(call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
+                   for call in adapter.command_pub.publish.call_args_list)
+
+
+def test_on_ack_accepts_rejection_when_ros_clock_leads_px4_source_time(adapter):
+    from px4_msgs.msg import VehicleCommand
+    from px4_flight_adapter.adapter import EntryEvidence
+
+    adapter.set_parameters([Parameter('use_sim_time', value=True)])
+    clock = adapter.get_clock()
+    clock.set_ros_time_override(rclpy.time.Time(seconds=12))
+    ready_ground(adapter)
+    adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_AUTO_LOITER
+    assert adapter.begin_execution(BeginExecution.Request(execution_id='ack-lead'), BeginExecution.Response()).accepted
+    clock.set_ros_time_override(rclpy.time.Time(seconds=12, nanoseconds=100_000_000))
+    adapter.entry = EntryEvidence()
+    adapter._send_entry(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
+    assert adapter.entry.boundary_us == 12_100_000
+    assert adapter.entry.ack_boundary_us == 12_000_000
+    ack_msg = VehicleCommandAck()
+    ack_msg.timestamp = 12_020_000
+    ack_msg.command = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
+    ack_msg.result = VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED
+    ack_msg.target_system = 1
+    ack_msg.target_component = 191
+    ack_msg.from_external = False
+    adapter.on_ack(ack_msg)
+    assert adapter.entry.arm_rejected is True and adapter.entry.pending == 0
+    assert adapter.entry.boundary_us == 12_100_000
+    assert adapter.entry.ack_boundary_us == 12_020_000
+    assert adapter.recovery is not None

@@ -460,6 +460,23 @@ def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, fai
         cancel.assert_not_called()
 
 
+def test_failsafe_begin_rejected_skips_finish_cleanup(monkeypatch, capsys):
+    import failsafe
+    node, begin = Mock(), Mock()
+    node.create_client.return_value = begin
+    begin.call_async.return_value.done.return_value = True
+    begin.call_async.return_value.result.return_value.accepted = False
+    begin.call_async.return_value.result.return_value.message = 'busy'
+    monkeypatch.setattr(failsafe, 'spin_until',
+                        lambda node, done, seconds: seconds == 60 or done())
+    cleanup = Mock()
+    monkeypatch.setattr(failsafe, 'cleanup', cleanup)
+    with pytest.raises(SystemExit, match='flight execution reservation rejected: busy'):
+        failsafe.run_test(node)
+    cleanup.assert_not_called()
+    assert 'unconfirmed release' not in capsys.readouterr().err
+
+
 def test_failsafe_resumes_before_cancellation_and_finish(monkeypatch):
     import failsafe
     events = []

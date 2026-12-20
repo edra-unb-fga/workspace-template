@@ -122,12 +122,15 @@ def run_test(node):
     request = BeginExecution.Request()
     request.execution_id = execution_id
     goal_uuid = pid = None
+    may_hold_reservation = False
     success = safe = False
     try:
+        may_hold_reservation = True
         reservation = begin.call_async(request)
         if not spin_until(node, reservation.done, 10):
             raise SystemExit('flight execution reservation timed out')
         if not reservation.result().accepted:
+            may_hold_reservation = False
             raise SystemExit('flight execution reservation rejected: ' + reservation.result().message)
         client = ActionClient(node, Takeoff, '/flight/takeoff')
         if not client.wait_for_server(timeout_sec=60):
@@ -157,12 +160,13 @@ def run_test(node):
         landed = exited and spin_until(node, lambda: state['landed'] and state['disarmed'], 90)
         success = bool(auto_land and landed)
     finally:
-        try:
-            safe = cleanup(node, pid, goal_uuid, execution_id, adapter_state, success)
-        except (Exception, KeyboardInterrupt) as exc:
-            print(f'failsafe cleanup failed: {exc}', file=sys.stderr)
-        if not safe:
-            print(f'unconfirmed release for {execution_id}', file=sys.stderr)
+        if may_hold_reservation or pid is not None or goal_uuid is not None:
+            try:
+                safe = cleanup(node, pid, goal_uuid, execution_id, adapter_state, success)
+            except (Exception, KeyboardInterrupt) as exc:
+                print(f'failsafe cleanup failed: {exc}', file=sys.stderr)
+            if not safe:
+                print(f'unconfirmed release for {execution_id}', file=sys.stderr)
     print(f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}')
     return 0 if success and safe else 1
 
