@@ -22,7 +22,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
-        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Build amd64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -47,42 +47,14 @@ jobs:
           cache-from: type=gha,scope=sim-amd64
       - name: Record tested amd64 image fingerprints and verify core isolation
         run: |
-          echo "TESTED_CORE_FP=$(python3 tools/image_fingerprint.py local reference-core:local)" >> "$GITHUB_ENV"
-          echo "TESTED_SIM_FP=$(python3 tools/image_fingerprint.py local reference-sim:local)" >> "$GITHUB_ENV"
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
-            set -euo pipefail
-            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
-              if [[ -e "$forbidden_path" ]]; then
-                echo "forbidden simulator path present in core: $forbidden_path" >&2
-                exit 1
-              fi
-            done
-            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
-              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
-                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
-                exit 1
-              fi
-            done
-            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              pkg_out=""
-              pkg_rc=0
-              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
-              if ((pkg_rc == 0)); then
-                if [[ "$pkg_out" != "not-installed" ]]; then
-                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
-                  exit 1
-                fi
-              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
-                continue
-              else
-                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
-                exit 1
-              fi
-            done
-          '
+          core_fp="$(python3 tools/image_fingerprint.py local reference-core:local)"
+          echo "TESTED_CORE_FP=$core_fp" >> "$GITHUB_ENV"
+          sim_fp="$(python3 tools/image_fingerprint.py local reference-sim:local)"
+          echo "TESTED_SIM_FP=$sim_fp" >> "$GITHUB_ENV"
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local \
+            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
       - name: Test amd64 core and sim stack
         run: |
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
           docker run --rm --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
@@ -95,9 +67,9 @@ jobs:
           tools/demo up x500
           tools/demo failsafe
           tools/demo down
-      - name: Cleanup containers on failure
+      - name: Clean up owned containers
         if: always()
-        run: tools/demo down || docker compose down || true
+        run: tools/demo down
       - name: Push tested amd64 core digest
         id: push-core
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -145,7 +117,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
-        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Build arm64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -159,41 +131,12 @@ jobs:
           cache-from: type=gha,scope=core-arm64
       - name: Record tested arm64 image fingerprint and verify core isolation
         run: |
-          echo "TESTED_CORE_FP=$(python3 tools/image_fingerprint.py local reference-core:local)" >> "$GITHUB_ENV"
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh bash -c '
-            set -euo pipefail
-            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
-              if [[ -e "$forbidden_path" ]]; then
-                echo "forbidden simulator path present in core: $forbidden_path" >&2
-                exit 1
-              fi
-            done
-            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
-              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
-                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
-                exit 1
-              fi
-            done
-            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              pkg_out=""
-              pkg_rc=0
-              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
-              if ((pkg_rc == 0)); then
-                if [[ "$pkg_out" != "not-installed" ]]; then
-                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
-                  exit 1
-                fi
-              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
-                continue
-              else
-                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
-                exit 1
-              fi
-            done
-          '
+          core_fp="$(python3 tools/image_fingerprint.py local reference-core:local)"
+          echo "TESTED_CORE_FP=$core_fp" >> "$GITHUB_ENV"
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local \
+            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
       - name: Test arm64 core image
         run: |
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
       - name: Push tested arm64 core digest
         id: push-core
@@ -227,7 +170,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
-        run: echo "GHCR_REPO=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+        run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Create multi-arch core manifest, tag sim image, and verify registry manifests
         run: |
           mkdir -p artifacts

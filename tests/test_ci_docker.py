@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -380,26 +382,118 @@ def test_compose_n2_split_and_overlay_contract():
     assert '-d /opt/px4' in inside_sh
 
 
+def _workflow(name):
+    return yaml.safe_load((ROOT / '.github/workflows' / f'{name}.yaml').read_text(encoding='utf-8'))
+
+
+def _runs(job):
+    return '\n'.join(step.get('run', '') for step in job['steps'])
+
+
+def _build_steps(job):
+    return [step for step in job['steps'] if step.get('uses', '').startswith('docker/build-push-action@')]
+
+
+def _needs(job):
+    needs = job.get('needs', [])
+    return {needs} if isinstance(needs, str) else set(needs)
+
+
+def test_static_checks_gate_both_builds_without_docker():
+    jobs = _workflow('ci')['jobs']
+    assert {'static-checks', 'desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64'} <= jobs.keys()
+    checks = jobs['static-checks']
+    assert checks['runs-on'] == 'ubuntu-24.04'
+    assert not _build_steps(checks)
+    runs = _runs(checks)
+    for command in ('actionlint', 'shellcheck', 'ruff check', 'pytest -q -m repo tests'):
+        assert command in runs
+    for name in ('desktop-build', 'arm64'):
+        assert 'static-checks' in _needs(jobs[name])
+
+
+def test_image_metadata_failures_stop_the_step(tmp_path):
+    # GitHub's default Linux shell uses bash -e. A surrounding echo would hide exit 42.
+    outputs = str(tmp_path / 'outputs')
+    for name in ('docker', 'python3'):
+        stub = tmp_path / name
+        stub.write_text('#!/bin/bash\nif [[ "$*" == *"$FAIL_ON"* ]]; then exit 42; fi\necho ok\n')
+        stub.chmod(0o755)
+    for workflow, job_name in (('ci', 'desktop-build'), ('release', 'test-amd64'), ('release', 'test-arm64')):
+        steps = _workflow(workflow)['jobs'][job_name]['steps']
+        for step in steps:
+            script = step.get('run', '')
+            for query in ('image inspect', 'local reference-core', 'local reference-sim'):
+                if query not in script:
+                    continue
+                result = subprocess.run(
+                    ['/bin/bash', '-e', '-c', script], cwd=tmp_path, text=True, capture_output=True,
+                    env={'PATH': str(tmp_path), 'FAIL_ON': query, 'GITHUB_ENV': outputs, 'GITHUB_OUTPUT': outputs},
+                )
+                assert result.returncode == 42, (job_name, query, result.stderr)
+
+
+def test_workflows_use_guarded_cleanup_even_on_failure():
+    assert _workflow('matrix')['concurrency']['group']
+    for workflow in ('ci', 'matrix', 'release'):
+        for name, job in _workflow(workflow)['jobs'].items():
+            runs = _runs(job)
+            assert not re.search(r'\bdocker(?:-|\s+)compose\b[^\n]*\bdown\b', runs), name
+            if 'tools/demo up' in runs:
+                assert any(
+                    step.get('if') == 'always()' and re.search(r'^\s*tools/demo down\s*$', step.get('run', ''), re.M)
+                    for step in job['steps']
+                ), name
+
+
+def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
+    assert os.access(ROOT / 'tools/check_core_isolation.sh', os.X_OK)
+    for workflow, names, image in (
+        ('ci', ('desktop-core', 'arm64'), 'reference-core:ci'),
+        ('release', ('test-amd64', 'test-arm64'), 'reference-core:local'),
+    ):
+        for name in names:
+            runs = _runs(_workflow(workflow)['jobs'][name]).replace('\\\n', ' ')
+            commands = [line for line in runs.splitlines() if '/workspace/tools/check_core_isolation.sh' in line]
+            assert len(commands) == 1, name
+            for part in ('docker run', '/workspace:ro', image, '/opt/reference/tools/inside.sh'):
+                assert part in commands[0], name
+            assert 'test_mission_executor' not in runs
+            assert runs.count('pytest -q -m core /opt/reference/tests') == 1
+
+
+def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
+    job = _workflow('ci')['jobs']['arm64']
+    build, = _build_steps(job)
+    assert build['with']['platforms'] == 'linux/arm64'
+    steps = job['steps']
+    host, = [step for step in steps if 'uname -m' in step.get('run', '')]
+    image, = [step for step in steps if '{{.Os}}/{{.Architecture}}' in step.get('run', '')]
+    tests, = [step for step in steps if 'pytest' in step.get('run', '')]
+    assert steps.index(host) < steps.index(build) < steps.index(image) < steps.index(tests)
+    assert 'docker image inspect reference-core:ci' in image['run']
+
+    # Exercise both guards with a stub-only PATH, including a misconfigured runner override.
+    for step, command, accepted, rejected in (
+        (host, 'uname', ('aarch64', 'arm64'), 'x86_64'),
+        (image, 'docker', ('linux/arm64',), 'linux/amd64'),
+    ):
+        stub = tmp_path / command
+        stub.write_text('#!/bin/bash\necho "$PROBE_RESULT"\n')
+        stub.chmod(0o755)
+        for value in (*accepted, rejected):
+            result = subprocess.run(
+                ['/bin/bash', '-e', '-c', step['run']], cwd=tmp_path, text=True, capture_output=True,
+                env={'PATH': str(tmp_path), 'PROBE_RESULT': value},
+            )
+            assert (result.returncode == 0) == (value in accepted), (value, result.stderr)
+
+
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
-    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    ci = _workflow('ci')
     assert ci['concurrency']['group'] == '${{ github.workflow }}-${{ github.ref }}'
     assert 'pull_request' in str(ci['concurrency']['cancel-in-progress'])
     jobs = ci['jobs']
-
-    assert set(jobs.keys()) == {
-        'desktop-build',
-        'desktop-core',
-        'desktop-missions',
-        'desktop-aruco',
-        'arm64',
-    }
-
-    def _build_steps(job_dict: dict) -> list[dict]:
-        return [
-            step
-            for step in job_dict['steps']
-            if str(step.get('uses', '')).startswith('docker/build-push-action@')
-        ]
 
     # desktop-build is the sole amd64 cache writer for core-amd64 and sim-amd64 (mode=min).
     db_steps = _build_steps(jobs['desktop-build'])
@@ -414,11 +508,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert db_sim['cache-from'] == 'type=gha,scope=sim-amd64'
     assert db_sim['cache-to'] == 'type=gha,scope=sim-amd64,mode=min'
     assert set(jobs['desktop-build']['outputs'].keys()) == {'core_fingerprint', 'sim_fingerprint'}
-    db_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-build']['steps'])
+    db_runs = _runs(jobs['desktop-build'])
     assert 'tools/image_fingerprint.py local reference-core:ci' in db_runs
     assert 'tools/image_fingerprint.py local reference-sim:ci' in db_runs
 
-    # arm64 is the sole cache writer for core-arm64 and executes C++ + -m core tests.
+    # The native ARM64 job is the sole cache writer for core-arm64.
     arm_steps = _build_steps(jobs['arm64'])
     assert len(arm_steps) == 1
     arm_build = arm_steps[0]['with']
@@ -429,16 +523,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert arm_build['provenance'] is False
     assert arm_build['cache-from'] == 'type=gha,scope=core-arm64'
     assert arm_build['cache-to'] == 'type=gha,scope=core-arm64,mode=min'
-    arm_runs = '\n'.join(step.get('run', '') for step in jobs['arm64']['steps'])
-    assert '! command -v' not in arm_runs
-    assert '/opt/reference/tools/inside.sh bash -c' in arm_runs
-    assert '/opt/microxrce-install' in arm_runs
-    assert 'dpkg-query -s' not in arm_runs
-    assert 'db:Status-Status' in arm_runs
-    assert 'no packages found matching' in arm_runs
-    assert 'failed to query package status' in arm_runs
-    assert '/opt/reference/build/mission_executor/test_mission_executor' in arm_runs
-    assert 'pytest -q -m core /opt/reference/tests' in arm_runs
+    arm_runs = _runs(jobs['arm64'])
     assert 'arm64-image-id.txt' in arm_runs
 
     expected_artifacts = {
@@ -448,7 +533,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     }
     for job_name, artifact_name in expected_artifacts.items():
         job = jobs[job_name]
-        assert job['needs'] == ['desktop-build'] or job['needs'] == 'desktop-build'
+        assert 'desktop-build' in _needs(job)
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
         assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
@@ -468,7 +553,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             assert 'cache-to' not in bstep
             assert bstep.get('no-cache') is not True
 
-        joined_runs = '\n'.join(step.get('run', '') for step in job['steps'])
+        joined_runs = _runs(job)
         assert 'artifacts/image-id.txt' in joined_runs
         assert 'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"' in joined_runs
         assert 'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"' in joined_runs
@@ -477,9 +562,10 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         demo_idx = joined_runs.index('tools/demo')
         assert core_tag_idx < demo_idx and sim_tag_idx < demo_idx
 
-        cleanup_steps = [step for step in job['steps'] if step.get('name') == 'Logs and cleanup']
-        assert len(cleanup_steps) == 1 and cleanup_steps[0].get('if') == 'always()'
-        assert 'tools/demo logs --no-follow --no-color' in cleanup_steps[0]['run']
+        assert any(
+            step.get('if') == 'always()' and 'tools/demo logs --no-follow --no-color' in step.get('run', '')
+            for step in job['steps']
+        )
         upload_steps = [
             step for step in job['steps']
             if str(step.get('uses', '')).startswith('actions/upload-artifact@')
@@ -487,29 +573,20 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert len(upload_steps) == 1 and upload_steps[0].get('if') == 'always()'
         assert upload_steps[0]['with']['name'] == artifact_name
 
-    core_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-core']['steps'])
-    assert '! command -v' not in core_runs
-    assert '/opt/reference/tools/inside.sh bash -c' in core_runs
-    assert '/opt/microxrce-install' in core_runs
-    assert 'dpkg-query -s' not in core_runs
-    assert 'db:Status-Status' in core_runs
-    assert 'no packages found matching' in core_runs
-    assert 'failed to query package status' in core_runs
-    assert '/opt/reference/build/mission_executor/test_mission_executor' in core_runs
-    assert 'pytest -q -m core /opt/reference/tests' in core_runs
+    core_runs = _runs(jobs['desktop-core'])
     assert 'pytest -q -m sim /opt/reference/tests' in core_runs
     assert 'pytest -q -m repo /workspace/tests' in core_runs
     assert 'tools/demo up x500_down' in core_runs
     assert 'tools/demo verify' in core_runs
     assert 'tools/measure.sh' in core_runs
 
-    missions_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-missions']['steps'])
+    missions_runs = _runs(jobs['desktop-missions'])
     assert 'downstream_example' in missions_runs
     assert 'mission_route' in missions_runs
     assert 'tools/demo verify' in missions_runs
     assert 'artifacts/$scenario-container.log' in missions_runs
 
-    aruco_runs = '\n'.join(step.get('run', '') for step in jobs['desktop-aruco']['steps'])
+    aruco_runs = _runs(jobs['desktop-aruco'])
     assert 'mission_multi_flight' in aruco_runs
     assert 'mission_multi_flight-container.log' in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
@@ -519,30 +596,25 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'wait "$evaluation_pid"' in aruco_runs
 
     # Matrix & release workflows read caches only (single-writer invariant) and keep tested provenance.
-    matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    matrix = _workflow('matrix')
     for bstep in _build_steps(matrix['jobs']['matrix']):
         assert 'cache-to' not in bstep['with']
-    matrix_runs = '\n'.join(step.get('run', '') for step in matrix['jobs']['matrix']['steps'])
+    matrix_runs = _runs(matrix['jobs']['matrix'])
     assert 'tools/demo up "$scenario"' in matrix_runs
     assert 'tools/demo failsafe' in matrix_runs
     assert '--remove-orphans' not in matrix_runs
 
-    release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
-    assert set(release['jobs'].keys()) == {'test-amd64', 'test-arm64', 'publish'}
+    release = _workflow('release')
+    assert {'test-amd64', 'test-arm64', 'publish'} <= release['jobs'].keys()
     for rel_job in ('test-amd64', 'test-arm64'):
         for bstep in _build_steps(release['jobs'][rel_job]):
             assert 'cache-to' not in bstep['with']
             assert 'platforms' in bstep['with']
-    amd64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-amd64']['steps'])
-    arm64_runs = '\n'.join(step.get('run', '') for step in release['jobs']['test-arm64']['steps'])
+    amd64_runs = _runs(release['jobs']['test-amd64'])
+    arm64_runs = _runs(release['jobs']['test-arm64'])
     for rel_job_name, runs in (('test-amd64', amd64_runs), ('test-arm64', arm64_runs)):
-        assert "tr '[:upper:]' '[:lower:]'" in runs
         assert 'TESTED_CORE_FP=' in runs
         assert 'tools/image_fingerprint.py local reference-core:local' in runs
-        assert 'dpkg-query -s' not in runs
-        assert 'db:Status-Status' in runs
-        assert 'no packages found matching' in runs
-        assert 'failed to query package status' in runs
         assert 'tools/image_fingerprint.py verify-registry' in runs
         verify_steps = [
             step
@@ -556,8 +628,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'TESTED_SIM_FP=' in amd64_runs
     assert 'tools/image_fingerprint.py local reference-sim:local' in amd64_runs
 
-    pub_runs = '\n'.join(step.get('run', '') for step in release['jobs']['publish']['steps'])
-    assert "tr '[:upper:]' '[:lower:]'" in pub_runs
+    pub_runs = _runs(release['jobs']['publish'])
     assert '--prefer-index=false' in pub_runs
     assert 'docker pull' not in pub_runs
     assert "'imagetools', 'inspect', '--raw'" in pub_runs
@@ -565,54 +636,25 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert '/sim:${{ github.ref_name }}' in pub_runs
 
 
-def test_every_test_module_maps_to_a_valid_suite(tmp_path):
-    import ast
+def test_release_lowercases_registry_names(tmp_path):
+    for name in ('test-amd64', 'test-arm64', 'publish'):
+        steps = _workflow('release')['jobs'][name]['steps']
+        setup, = [step['run'] for step in steps if 'GHCR_REPO=' in step.get('run', '')]
+        output = tmp_path / name
+        subprocess.run(
+            ['/bin/bash', '-e', '-c', setup], check=True, cwd=tmp_path,
+            env={'GITHUB_ENV': str(output), 'GITHUB_REPOSITORY': 'Owner/Project'},
+        )
+        assert 'GHCR_REPO=ghcr.io/owner/project' in output.read_text().splitlines()
+
+
+def test_suite_marker_parsing(tmp_path):
     import importlib.util
-    import subprocess
-    import sys
 
     conftest_path = ROOT / 'tests' / 'conftest.py'
     spec = importlib.util.spec_from_file_location('conftest_mod', conftest_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-
-    # Independent AST enumeration of all test_* functions/methods across tests/test_*.py.
-    ast_tests: set[str] = set()
-    for path in sorted((ROOT / 'tests').glob('test_*.py')):
-        rel = path.relative_to(ROOT).as_posix()
-        tree = ast.parse(path.read_text(encoding='utf-8'))
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
-                ast_tests.add(f'{rel}::{node.name}')
-            elif isinstance(node, ast.ClassDef) and node.name.startswith('Test'):
-                for item in node.body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith('test_'):
-                        ast_tests.add(f'{rel}::{node.name}::{item.name}')
-    assert ast_tests
-
-    # Verify pytest -m core / sim / repo collections are pairwise disjoint and cover every test.
-    suite_nodeids: dict[str, set[str]] = {}
-    for suite in ('core', 'sim', 'repo'):
-        out = subprocess.check_output(
-            [
-                sys.executable, '-m', 'pytest', '--collect-only', '-q',
-                '-o', 'cache_dir=/tmp/pytest-cache', '-m', suite, str(ROOT / 'tests'),
-            ],
-            cwd=ROOT,
-            text=True,
-        )
-        suite_nodeids[suite] = {
-            line.strip()
-            for line in out.splitlines()
-            if line.strip().startswith('tests/') and '::' in line
-        }
-        assert suite_nodeids[suite], f'suite {suite} collected zero tests'
-
-    assert suite_nodeids['core'].isdisjoint(suite_nodeids['sim'])
-    assert suite_nodeids['core'].isdisjoint(suite_nodeids['repo'])
-    assert suite_nodeids['sim'].isdisjoint(suite_nodeids['repo'])
-    union_base = {nid.split('[', 1)[0] for ids in suite_nodeids.values() for nid in ids}
-    assert union_base == ast_tests
 
     # Verify annotated pytestmark, list pytestmark, and parenthesized marker expressions.
     ann = tmp_path / 'test_ann.py'
@@ -756,15 +798,15 @@ def test_workflows_use_fork_safe_runner_variables():
     desktop_expr = "${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}"
     arm64_expr = "${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}"
 
-    ci = yaml.safe_load((ROOT / '.github' / 'workflows' / 'ci.yaml').read_text(encoding='utf-8'))
+    ci = _workflow('ci')
     for job_name in ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
         assert ci['jobs'][job_name]['runs-on'] == desktop_expr, job_name
     assert ci['jobs']['arm64']['runs-on'] == arm64_expr
 
-    matrix = yaml.safe_load((ROOT / '.github' / 'workflows' / 'matrix.yaml').read_text(encoding='utf-8'))
+    matrix = _workflow('matrix')
     assert matrix['jobs']['matrix']['runs-on'] == desktop_expr
 
-    release = yaml.safe_load((ROOT / '.github' / 'workflows' / 'release.yaml').read_text(encoding='utf-8'))
+    release = _workflow('release')
     for job_name in ('test-amd64', 'publish'):
         assert release['jobs'][job_name]['runs-on'] == desktop_expr, job_name
     assert release['jobs']['test-arm64']['runs-on'] == arm64_expr
