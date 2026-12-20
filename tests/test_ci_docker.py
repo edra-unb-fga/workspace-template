@@ -462,7 +462,89 @@ def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
             assert runs.count('pytest -q -m core /opt/reference/tests') == 1
 
 
+def test_check_core_isolation_accepts_clean_and_rejects_leaks(tmp_path):
+    script = ROOT / 'tools/check_core_isolation.sh'
+    fake_root = tmp_path / 'root'
+    (fake_root / 'opt/reference/src').mkdir(parents=True)
+    manifest = tmp_path / 'packages.json'
+    manifest.write_text(json.dumps({'schema': 1, 'sim_packages': ['reference_sim', 'extra_sim']}))
+    stub_bin = tmp_path / 'bin'
+    stub_bin.mkdir()
+    dpkg = stub_bin / 'dpkg-query'
+    dpkg.write_text('''#!/usr/bin/env bash
+pkg="${@: -1}"
+if [[ "${STUB_DPKG_MODE:-clean}" == "installed" && "$pkg" == "gz-jetty" ]]; then
+  echo "installed"
+  exit 0
+elif [[ "${STUB_DPKG_MODE:-clean}" == "error" ]]; then
+  echo "dpkg database locked" >&2
+  exit 2
+elif [[ "${STUB_DPKG_MODE:-clean}" == "unexpected-rc1" ]]; then
+  echo "unexpected failure" >&2
+  exit 1
+elif [[ "$pkg" == "ros-lyrical-rviz2" ]]; then
+  echo "not-installed"
+  exit 0
+fi
+echo "dpkg-query: no packages found matching $pkg" >&2
+exit 1
+''')
+    dpkg.chmod(0o755)
+    base_env = os.environ | {
+        'PATH': f'{stub_bin}:{os.environ["PATH"]}',
+        'REFERENCE_ISOLATION_ROOT': str(fake_root),
+    }
+
+    clean = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    assert clean.returncode == 0, clean.stderr
+    assert 'CORE_ISOLATION_OK' in clean.stdout
+
+    missing = subprocess.run([script, tmp_path / 'absent.json'], capture_output=True, text=True, env=base_env)
+    assert missing.returncode != 0 and 'Missing package manifest' in missing.stderr
+
+    bad_manifest = tmp_path / 'bad.json'
+    bad_manifest.write_text(json.dumps({'schema': 1, 'sim_packages': ['../bad']}))
+    invalid = subprocess.run([script, bad_manifest], capture_output=True, text=True, env=base_env)
+    assert invalid.returncode != 0 and 'Invalid simulator package list' in invalid.stderr
+
+    bad_schema = tmp_path / 'bad-schema.json'
+    bad_schema.write_text(json.dumps({'schema': 2, 'sim_packages': ['reference_sim']}))
+    assert subprocess.run([script, bad_schema], capture_output=True, text=True, env=base_env).returncode != 0
+
+    for rel in ('opt/microxrce-install', 'opt/reference/src/extra_sim'):
+        leak = fake_root / rel
+        leak.mkdir(parents=True)
+        res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+        assert res.returncode != 0 and rel in res.stderr
+        leak.rmdir()
+
+    dangling = fake_root / 'opt/reference/src/extra_sim'
+    dangling.symlink_to('/nonexistent-target')
+    res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    assert res.returncode != 0 and 'extra_sim' in res.stderr
+    dangling.unlink()
+
+    fake_gz = stub_bin / 'gz'
+    fake_gz.write_text('#!/usr/bin/env bash\nexit 0\n')
+    fake_gz.chmod(0o755)
+    res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    assert res.returncode != 0 and 'forbidden simulator executable present in core: gz' in res.stderr
+    fake_gz.unlink()
+
+    for mode, expected in (
+        ('installed', 'forbidden simulator package present in core: gz-jetty'),
+        ('error', 'failed to query package status'),
+        ('unexpected-rc1', 'failed to query package status'),
+    ):
+        res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env | {'STUB_DPKG_MODE': mode})
+        assert res.returncode != 0 and expected in res.stderr
+
+
 def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
+    release_arm = _workflow('release')['jobs']['test-arm64']
+    release_first = release_arm['steps'][0]
+    assert 'uname -m' in release_first.get('run', '')
+    assert 'aarch64' in release_first['run'] and 'arm64' in release_first['run']
     job = _workflow('ci')['jobs']['arm64']
     build, = _build_steps(job)
     assert build['with']['platforms'] == 'linux/arm64'

@@ -30,7 +30,9 @@ def _inventory():
                 suites = marks | _suite_marks(node.decorator_list) or {'core'}
                 nodeid = f'{prefix}::{node.name}'
                 assert len(suites) == 1, f'{nodeid} belongs to multiple suites: {suites}'
-                expected[next(iter(suites))].add(nodeid)
+                suite = next(iter(suites))
+                assert nodeid not in expected[suite], f'duplicate test name: {nodeid}'
+                expected[suite].add(nodeid)
 
     for path in sorted((ROOT / 'tests').glob('test_*.py')):
         body = ast.parse(path.read_text(encoding='utf-8')).body

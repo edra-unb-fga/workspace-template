@@ -42,9 +42,9 @@ jobs:
           PY
       - name: Check shell scripts
         run: |
-          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh docker/*.sh
-          # Wave 1.6 (#63) will split tools/demo's existing UID/GID exports.
-          shellcheck -S warning -e SC2155 tools/demo
+          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh tools/bin/gz docker/*.sh
+          # Wave 1.6 (#63) will split existing SC2155 exports in tools/demo and tools/bin/gz-env.
+          shellcheck -S warning -e SC2155 tools/demo tools/bin/gz-env
       - name: Check Python
         run: |
           # Wave 1.6 (#63) tracks the existing violations. Keep other rules active in these files.

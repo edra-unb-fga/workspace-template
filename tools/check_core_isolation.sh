@@ -5,6 +5,7 @@ set -euo pipefail
 manifest="${1:-$(dirname "${BASH_SOURCE[0]}")/../docker/packages.json}"
 python3 - "$manifest" <<'PY'
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -17,8 +18,9 @@ if (data.get("schema") != 1 or not isinstance(packages, list) or not packages
         or not all(isinstance(pkg, str) and pkg.isidentifier() for pkg in packages)):
     raise SystemExit(f"Invalid simulator package list or schema in {manifest}")
 
-paths = [Path("/opt/px4"), Path("/opt/microxrce-install")]
-paths.extend(Path("/opt/reference/src") / pkg for pkg in packages)
+root = Path(os.environ.get("REFERENCE_ISOLATION_ROOT", "/"))
+paths = [root / "opt/px4", root / "opt/microxrce-install"]
+paths.extend(root / "opt/reference/src" / pkg for pkg in packages)
 for path in paths:
     if path.exists() or path.is_symlink():
         raise SystemExit(f"forbidden simulator path present in core: {path}")
