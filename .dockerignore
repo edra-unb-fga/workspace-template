@@ -9,7 +9,7 @@ install-*
 log-*
 **/__pycache__
 **/.pytest_cache
-*.pyc
+**/*.pyc
 README.md
 AGENTS.md
 docs/*

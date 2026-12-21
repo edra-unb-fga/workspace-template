@@ -13,3 +13,56 @@ For simulation performance, record host CPU/GPU and driver, image digest, scenar
 Prefer current stable application dependencies that pass the affected checks, then pin them. Record any coordinated ROS/PX4 baseline or tooling/ABI constraint in `docs/dependencies.md`; an unsuccessful upgrade is evidence for a justified exception. Optional dependencies belong in a derived image or isolated environment when their requirements differ from the core tooling. Issue comments should link the tested commit, evidence, limits and remaining gates; keep Status In progress until acceptance is actually verified.
 
 Before a PR, follow [AGENTS.md](../AGENTS.md) and the relevant guides in `docs/`. The PR template captures applicable verification and unverified paths. This workflow and the forms are an initial version for backlog review.
+
+## Branching and CI tiers
+
+Keep a single always-green `main` branch with short-lived feature, stacked, or wave branches merged via squash merge (no permanent `dev` branch).
+
+- **Tier 0 ([static-checks.yaml](workflows/static-checks.yaml)):** runs on GitHub `ubuntu-24.04` (~25–30 s, zero Blacksmith minutes) for every PR event (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, `release.yaml`, and `matrix.yaml`. It installs the locked Python wheels from `docker/tools/requirements.txt` (`--only-binary=:all: --require-hashes` + `pip check`) and upstream binaries from `docker/tools/binaries.json`, then runs `bash tools/check.sh`, `edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs`, `pytest -q -m repo tests`, and `tools/ci_changes.py`.
+- **Tier 1 (Blacksmith jobs in [ci.yaml](workflows/ci.yaml)):** `desktop-build`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`.
+- **Tier 2 ([matrix.yaml](workflows/matrix.yaml), [release.yaml](workflows/release.yaml)):** manual 4-scenario matrix plus failsafe (`matrix.yaml`, gated by `static-checks`) and `v*` tag release (`release.yaml`, gated by `static-checks` and `verify-release-ref`, which explicitly fetches `origin/main` and requires `GITHUB_SHA` to be reachable from `refs/remotes/origin/main`).
+
+### Draft vs Ready gate (`ci-draft` vs `ci-gate`)
+
+The final `gate` job in [ci.yaml](workflows/ci.yaml) uses a dynamic name: **`ci-draft`** on draft PRs and **`ci-gate`** on ready PRs, pushes to `main`, and `workflow_dispatch`. Draft PRs therefore never emit a passing or skipped `ci-gate` check-run on a commit SHA, avoiding a stale-green race when marking a draft PR ready without pushing a new commit. `tools/ci_gate.py` enforces strict expected results for every job (`skipped` is allowed only on draft PRs or ready docs-only PRs when `static-checks` succeeds; missing, cancelled, failed, or unexpectedly skipped jobs fail closed).
+
+### Docs-only allowlist (`tools/ci_changes.py`)
+
+For `pull_request` events, `tools/ci_changes.py` inspects `git diff --name-only -z --no-renames "$base...$head"` (disabling rename detection so moving code into `docs/` still reports the deleted code path). Docker CI is skipped only when every changed path matches:
+
+- `docs/**`, except `docs/dependencies.md` (copied into `core` by `docker/Dockerfile`)
+- `**/*.md` outside `src/**`, except `docs/dependencies.md`
+- `.github/ISSUE_TEMPLATE/**`, `.github/pull_request_template.md`, `.github/WORKFLOW.md`
+- `.vscode/**`, `LICENSE`, `.git-blame-ignore-revs`
+
+Non-PR events, missing or invalid SHAs, git errors, empty diffs, `.github/workflows/**`, `.github/actions/**`, `docs/dependencies.md`, and `src/**` always force `run_docker=true`.
+
+## Local static checks
+
+Use `tools/demo check` to run the same checks as CI offline inside a content-addressed `reference-tools:<hash>` container built from `docker/tools/Dockerfile`, `requirements.txt`, `binaries.json`, `tools/edra_lint/**`, `tools/check.sh`, `tools/yamlio.py`, `tools/install_ci_binaries.py`, `pyproject.toml`, `.clang-format`, and `.shellcheckrc` (read-only mount, `--network none`, `--read-only`, `--tmpfs /tmp`). Use `tools/demo check --fix` to mount `:rw`, run safe lint fixes (`ruff check --fix`) before final formatting (`ruff format`, `clang-format -i`), and re-run the full verification pass.
+
+## Formatting baseline and rebasing
+
+Enable blame filtering once locally:
+
+```bash
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```
+
+To rebase an older branch across a mechanical formatting squash commit `S`:
+
+```bash
+git rebase S^
+git checkout S -- pyproject.toml .clang-format .shellcheckrc
+tools/demo check --fix   # or run the pinned standalone ruff/clang-format versions
+git commit -am 'Apply repository formatting'
+git rebase S             # resolve any remaining conflicts normally
+```
+
+## Branch protection cutover checklist (operator-only)
+
+After this workflow merges, confirm three canary PRs before switching `main` branch protection to require `ci-gate` only:
+
+1. **Draft code PR:** emits `ci-draft` green with no `ci-gate` check-run and zero Blacksmith jobs run.
+2. **Draft → Ready transition (same SHA):** marking that PR ready triggers `ready_for_review`, runs Tier 1 Blacksmith jobs, and emits `ci-gate` green only after all 5 heavy jobs pass.
+3. **Ready docs-only PR:** skips Docker jobs and emits `ci-gate` green after `static-checks` passes.

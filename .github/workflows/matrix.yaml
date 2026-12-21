@@ -5,7 +5,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  static-checks:
+    uses: ./.github/workflows/static-checks.yaml
   matrix:
+    needs: static-checks
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 150
     steps:

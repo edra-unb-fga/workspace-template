@@ -1,6 +1,7 @@
 name: Reference demo
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -9,51 +10,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   static-checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install pinned check tools
-        run: |
-          cd "$RUNNER_TEMP" || exit 1
-          python3 -m venv --without-pip ci
-          python3 -m pip --python ci install pytest==9.0.2 PyYAML==6.0.3 ruff==0.14.10 shellcheck-py==0.11.0.1
-          curl -fsSL --retry 3 -o actionlint.tar.gz \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
-          tar -xzf actionlint.tar.gz -C ci/bin actionlint
-          echo "$RUNNER_TEMP/ci/bin" >> "$GITHUB_PATH"
-      - name: Lint workflows and composite actions
-        run: |
-          actionlint .github/workflows/*.yaml
-          # actionlint accepts workflows only. Check each composite's steps inside a job.
-          PYTHONPATH=tools python3 - .github/actions/*/action.yaml <<'PY'
-          from pathlib import Path
-          import subprocess
-          import sys
-          import yaml
-          import yamlio
-
-          for path in sys.argv[1:]:
-              steps = yamlio.load_unique(Path(path).read_text())['runs']['steps']
-              job = {'runs-on': 'ubuntu-24.04', 'steps': steps}
-              workflow = {'on': 'workflow_dispatch', 'jobs': {'composite': job}}
-              subprocess.run(['actionlint', '-stdin-filename', path, '-'],
-                             input=yaml.safe_dump(workflow), text=True, check=True)
-          PY
-      - name: Check shell scripts
-        run: |
-          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh tools/bin/gz tools/bin/gz-env tools/demo docker/*.sh
-      - name: Check Python
-        run: |
-          ruff format --check --diff .
-          ruff check .
-          PYTHONPATH=tools python3 -m edra_lint --root .
-      - name: Test repository without ROS
-        run: pytest -q -m repo tests
+    uses: ./.github/workflows/static-checks.yaml
+    with:
+      event_name: ${{ github.event_name }}
+      base_sha: ${{ github.event.pull_request.base.sha }}
+      head_sha: ${{ github.event.pull_request.head.sha }}
 
   desktop-build:
     needs: static-checks
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     outputs:
@@ -285,6 +250,7 @@ jobs:
           path: artifacts/
   arm64:
     needs: static-checks
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
     runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
     steps:
@@ -329,3 +295,21 @@ jobs:
         with:
           name: arm64-core-logs
           path: artifacts/
+
+  gate:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-draft' || 'ci-gate' }}
+    if: always()
+    needs: [static-checks, desktop-build, desktop-core, desktop-missions, desktop-aruco, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify required job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          RUN_DOCKER: ${{ needs.static-checks.outputs.run_docker }}
+        run: python3 tools/ci_gate.py
