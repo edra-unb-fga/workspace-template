@@ -109,7 +109,8 @@ def _split_table_row(line):
     stripped = line.strip()
     if not stripped.startswith('|'):
         return None
-    return [cell.strip() for cell in stripped.strip('|').split('|')]
+    inner = stripped[1:-1] if stripped.endswith('|') and len(stripped) > 1 else stripped[1:]
+    return [cell.strip() for cell in inner.split('|')]
 
 
 def _parse_module_map(text):
@@ -151,7 +152,7 @@ def _parse_module_map(text):
             not header
             or not separator
             or len(header) < 2
-            or len(separator) < 2
+            or len(separator) != len(header)
             or header[0].strip('` ').lower() != 'package'
             or 'service' not in header[1].strip('` ').lower()
             or not all(re.fullmatch(r':?-{3,}:?', cell) for cell in separator)
