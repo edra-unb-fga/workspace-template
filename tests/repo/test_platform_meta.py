@@ -67,13 +67,15 @@ def image_meta():
         'release_id': R1,
         'contract_id': CONTRACT,
         'service': 'core',
-        'abi_packages': {'python3-numpy': '2.3.5'},
+        'abi_packages': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0'),
     }
 
 
 @pytest.mark.parametrize('service', ['core', 'tools'])
 def test_non_sim_meta_forbids_px4_hash(image_meta, service):
     image_meta['service'] = service
+    if service == 'tools':
+        image_meta['abi_packages'] = {}
     assert meta.validate_platform_meta(image_meta) == image_meta
     image_meta['px4_binary_sha256'] = None
     assert meta.validate_platform_meta(image_meta) == image_meta
@@ -84,6 +86,7 @@ def test_non_sim_meta_forbids_px4_hash(image_meta, service):
 
 def test_sim_meta_requires_raw_px4_hash(image_meta):
     image_meta['service'] = 'sim'
+    image_meta['abi_packages'] = dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0')
     with pytest.raises(ValueError, match='px4_binary_sha256'):
         meta.validate_platform_meta(image_meta)
     for invalid in (None, PX4_SHA[:-1], FINGERPRINT, 123):
@@ -91,6 +94,21 @@ def test_sim_meta_requires_raw_px4_hash(image_meta):
             meta.validate_platform_meta(image_meta | {'px4_binary_sha256': invalid})
     image_meta['px4_binary_sha256'] = PX4_SHA
     assert meta.validate_platform_meta(image_meta) == image_meta
+
+
+def test_platform_meta_requires_service_abi_packages(image_meta):
+    partial_core = dict(image_meta['abi_packages'])
+    removed_core = partial_core.pop(meta.CORE_ABI_APT_PACKAGES[0])
+    assert removed_core == '1.0'
+    with pytest.raises(ValueError, match=meta.CORE_ABI_APT_PACKAGES[0]):
+        meta.validate_platform_meta(image_meta | {'abi_packages': partial_core})
+
+    sim_packages = dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0')
+    sim_packages.pop(meta.SIM_ABI_APT_PACKAGES[0])
+    with pytest.raises(ValueError, match=meta.SIM_ABI_APT_PACKAGES[0]):
+        meta.validate_platform_meta(
+            image_meta | {'service': 'sim', 'px4_binary_sha256': PX4_SHA, 'abi_packages': sim_packages}
+        )
 
 
 @pytest.mark.parametrize(
@@ -148,8 +166,12 @@ def test_core_only_consumer_has_no_sim_overlays(stamp):
         ('release_id', R1[:-1]),
         ('contract_id', 'sha256:' + 'X' * 64),
         ('overlay_id', 1),
+        ('overlay_id', ''),
+        ('overlay_id', '   '),
         ('overlays', None),
         ('overlays', 'install'),
+        ('overlays', ['']),
+        ('overlays', ['  ']),
         ('overlays', ['install', False]),
     ],
 )
@@ -187,7 +209,10 @@ def manifest():
             'runtime_env_api': 1,
         },
         'px4_binary_sha256': PX4_SHA,
-        'abi_packages': {'core': {'python3-numpy': '2.3.5'}, 'sim': {'gz-jetty': '1.0'}},
+        'abi_packages': {
+            'core': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0'),
+            'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0'),
+        },
         'launcher': {'dir': 'tools', 'entry': 'demo'},
     }
 
@@ -241,6 +266,32 @@ def test_required_manifest_fields(manifest, section):
         ('px4_binary_sha256', CONTRACT),
         ('px4_binary_sha256', 'g' * 64),
         ('abi_packages', []),
+        ('abi_packages', {}),
+        ('abi_packages', {'core': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0')}),
+        ('abi_packages', {'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0')}),
+        (
+            'abi_packages',
+            {
+                'core': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0'),
+                'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0'),
+                'typo': {'pkg': '1.0'},
+            },
+        ),
+        (
+            'abi_packages',
+            {
+                1: dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0'),
+                'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0'),
+            },
+        ),
+        ('abi_packages', {'core': {}, 'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0')}),
+        (
+            'abi_packages',
+            {
+                'core': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES[:-1], '1.0'),
+                'sim': dict.fromkeys(meta.SIM_ABI_APT_PACKAGES, '1.0'),
+            },
+        ),
         ('abi_packages', {'sim': []}),
         ('abi_packages', {'core': {'pkg': 1}}),
         ('source', None),
@@ -300,4 +351,25 @@ def test_shipped_compose_files_exclude_upstream_only(tmp_path):
 def test_unknown_compose_file_requires_shipping_decision(tmp_path):
     (tmp_path / 'compose.rogue.yaml').touch()
     with pytest.raises(ValueError, match=r'compose\.rogue\.yaml'):
+        meta.select_shipped_compose_files(tmp_path)
+
+
+def test_select_shipped_compose_files_rejects_symlinks_and_directories(tmp_path):
+    broken = tmp_path / 'compose.broken.yaml'
+    broken.symlink_to('/nonexistent')
+    with pytest.raises(ValueError, match=r'symlink.*compose\.broken\.yaml'):
+        meta.select_shipped_compose_files(tmp_path)
+    broken.unlink()
+
+    target = tmp_path / 'real.yaml'
+    target.write_text('services: {}\n', encoding='utf-8')
+    linked = tmp_path / 'compose.yaml'
+    linked.symlink_to(target)
+    with pytest.raises(ValueError, match=r'symlink.*compose\.yaml'):
+        meta.select_shipped_compose_files(tmp_path)
+    linked.unlink()
+
+    folder = tmp_path / 'compose.extra.yaml'
+    folder.mkdir()
+    with pytest.raises(ValueError, match=r'regular file.*compose\.extra\.yaml'):
         meta.select_shipped_compose_files(tmp_path)

@@ -22,5 +22,10 @@ _edra_source_setups() {
   fi
 }
 
-_edra_source_setups || return
-unset -f _edra_source_setups
+if _edra_source_setups; then
+  unset -f _edra_source_setups
+else
+  _edra_env_rc=$?
+  unset -f _edra_source_setups
+  return "$_edra_env_rc"
+fi

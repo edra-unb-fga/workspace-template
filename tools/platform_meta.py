@@ -82,11 +82,21 @@ _IMAGE_PLATFORMS = {
     'sim': ('linux/amd64',),
     'tools': ('linux/amd64', 'linux/arm64'),
 }
+_REQUIRED_ABI_PACKAGES = {
+    'core': CORE_ABI_APT_PACKAGES,
+    'sim': SIM_ABI_APT_PACKAGES,
+}
 
 
 def select_shipped_compose_files(root: Path) -> list[str]:
     """Require an explicit shipping decision for every root Compose file."""
-    names = {path.name for path in root.glob('compose*.yaml') if path.is_file()}
+    names = set()
+    for path in sorted(root.glob('compose*.yaml')):
+        if path.is_symlink():
+            raise ValueError(f'Compose entry must not be a symlink: {path.name}')
+        if not path.is_file():
+            raise ValueError(f'Compose entry must be a regular file: {path.name}')
+        names.add(path.name)
     unknown = names - UPSTREAM_ONLY_COMPOSE_FILES - SHIPPED_COMPOSE_ALLOWLIST
     if unknown:
         raise ValueError(f'Unknown Compose files: {", ".join(sorted(unknown))}')
@@ -147,10 +157,14 @@ def _validate_release(data: dict, commit: str) -> None:
         raise ValueError('release_id must match version and commit')
 
 
-def _validate_packages(packages: dict) -> None:
-    for name, version in _mapping(packages, 'abi_packages').items():
+def _validate_packages(packages: dict, *, required: tuple[str, ...] = ()) -> None:
+    packages = _mapping(packages, 'abi_packages')
+    for name, version in packages.items():
         _string(name, 'abi_packages package name')
         _string(version, f'abi_packages.{name}')
+    missing = [pkg for pkg in required if pkg not in packages]
+    if missing:
+        raise ValueError(f'abi_packages missing required packages: {", ".join(missing)}')
 
 
 def validate_platform_meta(data: dict) -> dict:
@@ -161,7 +175,7 @@ def validate_platform_meta(data: dict) -> dict:
     service = _string(data.get('service'), 'service')
     if service not in _IMAGE_PLATFORMS:
         raise ValueError(f'Invalid image service: {service!r}')
-    _validate_packages(data.get('abi_packages'))
+    _validate_packages(data.get('abi_packages'), required=_REQUIRED_ABI_PACKAGES.get(service, ()))
     px4 = data.get('px4_binary_sha256')
     if service == 'sim':
         _string(px4, 'px4_binary_sha256', _SHA256)
@@ -180,11 +194,13 @@ def validate_dev_stamp(data: dict) -> dict:
     version, _, commit = release_id.partition('+')
     format_release_id(version, commit)
     _string(data.get('contract_id'), 'contract_id', _DIGEST)
-    if data.get('overlay_id') is not None and not isinstance(data['overlay_id'], str):
-        raise ValueError('overlay_id must be a string or null')
+    if data.get('overlay_id') is not None:
+        _string(data['overlay_id'], 'overlay_id')
     overlays = data.get('overlays')
-    if not isinstance(overlays, list) or not all(isinstance(path, str) for path in overlays):
+    if not isinstance(overlays, list):
         raise ValueError('overlays must be a list of strings')
+    for path in overlays:
+        _string(path, 'overlays[]')
     return data
 
 
@@ -227,9 +243,15 @@ def validate_platform_json(data: dict) -> dict:
     _validate_images(_mapping(data.get('images'), 'images'))
     _validate_contract(_mapping(data.get('contract'), 'contract'))
     _string(data.get('px4_binary_sha256'), 'px4_binary_sha256', _SHA256)
-    for service, packages in _mapping(data.get('abi_packages'), 'abi_packages').items():
+    abi_by_service = _mapping(data.get('abi_packages'), 'abi_packages')
+    for service, packages in abi_by_service.items():
         _string(service, 'abi_packages service')
-        _validate_packages(packages)
+        if service not in _IMAGE_PLATFORMS:
+            raise ValueError(f'Invalid abi_packages service: {service!r}')
+        _validate_packages(packages, required=_REQUIRED_ABI_PACKAGES.get(service, ()))
+    missing_services = [service for service in RUNTIME_SERVICES if service not in abi_by_service]
+    if missing_services:
+        raise ValueError(f'abi_packages missing required services: {", ".join(missing_services)}')
     launcher = _mapping(data.get('launcher'), 'launcher')
     _string(launcher.get('dir'), 'launcher.dir')
     _string(launcher.get('entry'), 'launcher.entry')
