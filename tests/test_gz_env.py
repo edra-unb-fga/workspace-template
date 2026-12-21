@@ -17,19 +17,23 @@ def test_gz_wrapper_strips_ros_gz_vendor_paths():
     assert GZ_WRAPPER.stat().st_mode & stat.S_IXUSR
     assert GZ_ENV.stat().st_mode & stat.S_IXUSR
     env = os.environ.copy()
-    env['LD_LIBRARY_PATH'] = ':'.join([
-        '/opt/ros/lyrical/opt/rviz_ogre_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_transport_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_msgs_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_math_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_utils_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_tools_vendor/lib',
-        '/opt/ros/lyrical/opt/gz_cmake_vendor/lib',
-        '/opt/ros/lyrical/opt/sdformat_vendor/lib',
-        '/opt/ros/lyrical/lib/x86_64-linux-gnu',
-        '/usr/local/lib',
-    ])
-    env['GZ_CONFIG_PATH'] = '/opt/ros/lyrical/opt/gz_transport_vendor/share/gz:/opt/ros/lyrical/opt/gz_msgs_vendor/share/gz'
+    env['LD_LIBRARY_PATH'] = ':'.join(
+        [
+            '/opt/ros/lyrical/opt/rviz_ogre_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_transport_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_msgs_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_math_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_utils_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_tools_vendor/lib',
+            '/opt/ros/lyrical/opt/gz_cmake_vendor/lib',
+            '/opt/ros/lyrical/opt/sdformat_vendor/lib',
+            '/opt/ros/lyrical/lib/x86_64-linux-gnu',
+            '/usr/local/lib',
+        ]
+    )
+    env['GZ_CONFIG_PATH'] = (
+        '/opt/ros/lyrical/opt/gz_transport_vendor/share/gz:/opt/ros/lyrical/opt/gz_msgs_vendor/share/gz'
+    )
     env['GZ_REAL_BIN'] = '/usr/bin/env'
 
     proc = subprocess.run([str(GZ_WRAPPER)], env=env, text=True, capture_output=True, check=True)

@@ -2,32 +2,40 @@
 #include <behaviortree_ros2/plugins.hpp>
 
 // Keep synchronous plugins brief. Long work belongs in asynchronous ROS tasks.
-class ReportExecution : public BT::SyncActionNode {
+class ReportExecution : public BT::SyncActionNode
+{
 public:
-  ReportExecution(const std::string& name, const BT::NodeConfig& config,
-                  const BT::RosNodeParams& params)
-    : SyncActionNode(name, config), node_(params.nh) {}
-  static BT::PortsList providedPorts() {
+  ReportExecution(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : SyncActionNode(name, config), node_(params.nh)
+  {
+  }
+  static BT::PortsList providedPorts()
+  {
     return {
-        BT::InputPort<std::string>("execution_id"),
-        BT::InputPort<std::string>("label"),
+      BT::InputPort<std::string>("execution_id"),
+      BT::InputPort<std::string>("label"),
     };
   }
-  BT::NodeStatus tick() override {
+  BT::NodeStatus tick() override
+  {
     auto id = getInput<std::string>("execution_id");
     auto label = getInput<std::string>("label");
     auto node = node_.lock();
     if (!id || id.value().empty() || !label || label.value().empty() || !node) {
       return BT::NodeStatus::FAILURE;
     }
-    RCLCPP_INFO(node->get_logger(), "Downstream example execution %s (%s)",
-                id.value().c_str(), label.value().c_str());
+    RCLCPP_INFO(
+      node->get_logger(), "Downstream example execution %s (%s)", id.value().c_str(),
+      label.value().c_str());
     return BT::NodeStatus::SUCCESS;
   }
+
 private:
   std::weak_ptr<rclcpp::Node> node_;
 };
 
-BT_REGISTER_ROS_NODES(factory, params) {
+BT_REGISTER_ROS_NODES(factory, params)
+{
   factory.registerNodeType<ReportExecution>("ReportExecution", params);
 }

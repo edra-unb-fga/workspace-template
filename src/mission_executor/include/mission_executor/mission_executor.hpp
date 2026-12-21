@@ -24,25 +24,25 @@
 #include <flight_interfaces/msg/mission_state.hpp>
 #include <flight_interfaces/srv/finish_execution.hpp>
 
-class TransitionLogger : public BT::StatusChangeLogger {
+class TransitionLogger : public BT::StatusChangeLogger
+{
 public:
   TransitionLogger(
-      const BT::Tree& tree,
-      rclcpp::Node::SharedPtr node,
-      rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher,
-      std::string id,
-      std::string name)
-      : StatusChangeLogger(tree.rootNode()),
-        node_(std::move(node)),
-        id_(std::move(id)),
-        tree_(std::move(name)),
-        pub_(std::move(publisher)) {}
+    const BT::Tree & tree, rclcpp::Node::SharedPtr node,
+    rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher, std::string id,
+    std::string name)
+  : StatusChangeLogger(tree.rootNode()),
+    node_(std::move(node)),
+    id_(std::move(id)),
+    tree_(std::move(name)),
+    pub_(std::move(publisher))
+  {
+  }
 
   void callback(
-      BT::Duration,
-      const BT::TreeNode& node,
-      BT::NodeStatus previous,
-      BT::NodeStatus current) override {
+    BT::Duration, const BT::TreeNode & node, BT::NodeStatus previous,
+    BT::NodeStatus current) override
+  {
     // The service wrapper enters RUNNING before constructing or sending Begin.
     // Once observed, even a missing service response may hide a reservation.
     if (node.registrationName() == "BeginExecution" && current == BT::NodeStatus::RUNNING) {
@@ -58,13 +58,8 @@ public:
     msg.status = BT::toStr(current);
     pub_->publish(msg);
     RCLCPP_INFO(
-        node_->get_logger(),
-        "BT %s %u %s: %s -> %s",
-        id_.c_str(),
-        msg.node_uid,
-        msg.node_name.c_str(),
-        msg.previous_status.c_str(),
-        msg.status.c_str());
+      node_->get_logger(), "BT %s %u %s: %s -> %s", id_.c_str(), msg.node_uid,
+      msg.node_name.c_str(), msg.previous_status.c_str(), msg.status.c_str());
   }
 
   void flush() override {}
@@ -78,7 +73,8 @@ private:
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
 };
 
-class MissionExecutor : public BT::TreeExecutionServer {
+class MissionExecutor : public BT::TreeExecutionServer
+{
 public:
   using FlightState = flight_interfaces::msg::FlightState;
   using FinishSrv = flight_interfaces::srv::FinishExecution;
@@ -86,7 +82,8 @@ public:
   // onGoalReceived never outlives client acceptance or starves serialized cancel.
   static constexpr double kMaxReadyWaitS = 5.0;
 
-  explicit MissionExecutor(const rclcpp::Node::SharedPtr& node) : TreeExecutionServer(node) {
+  explicit MissionExecutor(const rclcpp::Node::SharedPtr & node) : TreeExecutionServer(node)
+  {
     using namespace std::chrono_literals;
     mission_ = node->declare_parameter<std::string>("mission", "Waypoint");
     deadline_s_ = node->declare_parameter<double>("mission_timeout_s", 300.0);
@@ -97,38 +94,40 @@ public:
       throw std::invalid_argument("ready_wait_s must be finite and within [0, 5]");
     }
 
-    loadTypedParameters<double>(node, "mission_double_keys", "mission_double_values", double_values_);
-    loadTypedParameters<std::string>(node, "mission_string_keys", "mission_string_values", string_values_);
+    loadTypedParameters<double>(
+      node, "mission_double_keys", "mission_double_values", double_values_);
+    loadTypedParameters<std::string>(
+      node, "mission_string_keys", "mission_string_values", string_values_);
     loadTypedParameters<bool>(node, "mission_bool_keys", "mission_bool_values", bool_values_);
 
     state_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions state_sub_opts;
     state_sub_opts.callback_group = state_group_;
     sub_ = node->create_subscription<FlightState>(
-        "/flight/state", 10,
-        [this](FlightState::SharedPtr msg) {
-          std::lock_guard<std::mutex> lock(mutex_);
-          state_ = *msg;
-          state_at_ = std::chrono::steady_clock::now();
-          state_updates_.fetch_add(1, std::memory_order_release);
-          cv_.notify_all();
-        },
-        state_sub_opts);
+      "/flight/state", 10,
+      [this](FlightState::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_ = *msg;
+        state_at_ = std::chrono::steady_clock::now();
+        state_updates_.fetch_add(1, std::memory_order_release);
+        cv_.notify_all();
+      },
+      state_sub_opts);
     pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
-        "/mission/state", rclcpp::QoS(1).transient_local());
+      "/mission/state", rclcpp::QoS(1).transient_local());
     // Advertise before execution so pre-existing observers discover the endpoint
     // before the first tick. The per-run logger owns identity, not endpoint lifetime.
-    transitions_ = node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
+    transitions_ =
+      node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
     client_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     finish_ = node->create_client<FinishSrv>(
-        "/flight/finish_execution", rclcpp::ServicesQoS(), client_group_);
+      "/flight/finish_execution", rclcpp::ServicesQoS(), client_group_);
   }
 
-  ~MissionExecutor() override {
-    shutdown();
-  }
+  ~MissionExecutor() override { shutdown(); }
 
-  void shutdown() {
+  void shutdown()
+  {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       shutting_down_ = true;
@@ -138,55 +137,46 @@ public:
   }
 
 protected:
-  uint64_t stateUpdateCount() const {
-    return state_updates_.load(std::memory_order_acquire);
-  }
+  uint64_t stateUpdateCount() const { return state_updates_.load(std::memory_order_acquire); }
 
-  bool onGoalReceived(const std::string& name, const std::string& payload) override {
+  bool onGoalReceived(const std::string & name, const std::string & payload) override
+  {
     if (name != mission_ || !payload.empty()) {
       RCLCPP_WARN(
-          node()->get_logger(),
-          "Rejecting goal name=%s expected=%s payload_empty=%d",
-          name.c_str(),
-          mission_.c_str(),
-          payload.empty() ? 1 : 0);
+        node()->get_logger(), "Rejecting goal name=%s expected=%s payload_empty=%d", name.c_str(),
+        mission_.c_str(), payload.empty() ? 1 : 0);
       return false;
     }
     std::unique_lock<std::mutex> lock(mutex_);
     auto now = std::chrono::steady_clock::now();
     using namespace std::chrono_literals;
-    if (rclcpp::ok() && !shutting_down_.load() && !busy_ &&
-        !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
-      const auto deadline =
-          now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(ready_wait_s_));
-      while (rclcpp::ok() && !shutting_down_.load() && !busy_ &&
-             !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && now < deadline) {
+    if (
+      rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
+      !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
+      const auto deadline = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                    std::chrono::duration<double>(ready_wait_s_));
+      while (rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
+             !isFlightBlockedLocked(now) && now < deadline) {
         const auto slice_end = std::min(deadline, now + 50ms);
         cv_.wait_until(lock, slice_end, [this] {
           const auto t = std::chrono::steady_clock::now();
-          return !rclcpp::ok() || shutting_down_.load() || busy_ ||
-                 isFlightReadyLocked(t) || isFlightBlockedLocked(t);
+          return !rclcpp::ok() || shutting_down_.load() || busy_ || isFlightReadyLocked(t) ||
+                 isFlightBlockedLocked(t);
         });
         now = std::chrono::steady_clock::now();
       }
     }
     if (!rclcpp::ok() || shutting_down_.load() || busy_ || !isFlightReadyLocked(now)) {
       const long long state_age_ms =
-          state_at_ == std::chrono::steady_clock::time_point{}
-              ? -1
-              : std::chrono::duration_cast<std::chrono::milliseconds>(now - state_at_).count();
+        state_at_ == std::chrono::steady_clock::time_point{}
+          ? -1
+          : std::chrono::duration_cast<std::chrono::milliseconds>(now - state_at_).count();
       RCLCPP_WARN(
-          node()->get_logger(),
-          "Rejecting goal name=%s shutting_down=%d busy=%d ready=%d active=%d recovering=%d fault=%d state_age_ms=%lld",
-          name.c_str(),
-          shutting_down_.load() ? 1 : 0,
-          busy_.load() ? 1 : 0,
-          state_.ready ? 1 : 0,
-          state_.active ? 1 : 0,
-          state_.recovering ? 1 : 0,
-          state_.fault ? 1 : 0,
-          state_age_ms);
+        node()->get_logger(),
+        "Rejecting goal name=%s shutting_down=%d busy=%d ready=%d active=%d recovering=%d fault=%d "
+        "state_age_ms=%lld",
+        name.c_str(), shutting_down_.load() ? 1 : 0, busy_.load() ? 1 : 0, state_.ready ? 1 : 0,
+        state_.active ? 1 : 0, state_.recovering ? 1 : 0, state_.fault ? 1 : 0, state_age_ms);
       return false;
     }
     // A steady clock measures deadlines, but its epoch can repeat after reboot.
@@ -206,15 +196,16 @@ protected:
     return true;
   }
 
-  void onTreeCreated(BT::Tree& tree) override {
+  void onTreeCreated(BT::Tree & tree) override
+  {
     auto board = tree.subtrees.front()->blackboard;
-    for (const auto& [key, value] : double_values_) {
+    for (const auto & [key, value] : double_values_) {
       board->set(key, value);
     }
-    for (const auto& [key, value] : string_values_) {
+    for (const auto & [key, value] : string_values_) {
       board->set(key, value);
     }
-    for (const auto& [key, value] : bool_values_) {
+    for (const auto & [key, value] : bool_values_) {
       board->set(key, static_cast<bool>(value));
     }
     // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
@@ -223,7 +214,8 @@ protected:
     publish("running", "tree created");
   }
 
-  std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override {
+  std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override
+  {
     using namespace std::chrono_literals;
     if (std::chrono::steady_clock::now() - started_ > std::chrono::duration<double>(deadline_s_)) {
       forced_abort_ = true;
@@ -233,20 +225,22 @@ protected:
     if (status == BT::NodeStatus::SUCCESS) {
       auto call = callFinishExecution(true, "tree finished", 500ms);
       if (call.kind == FinishCallResult::Kind::kNotSent) {
-        RCLCPP_WARN(node()->get_logger(), "Execution %s: completion service unavailable", id_.c_str());
+        RCLCPP_WARN(
+          node()->get_logger(), "Execution %s: completion service unavailable", id_.c_str());
         forced_abort_ = true;
         forced_abort_reason_ = "completion service unavailable";
         return BT::NodeStatus::FAILURE;
       }
       if (call.kind == FinishCallResult::Kind::kTimedOut) {
-        RCLCPP_WARN(node()->get_logger(), "Execution %s: completion service deadline expired", id_.c_str());
+        RCLCPP_WARN(
+          node()->get_logger(), "Execution %s: completion service deadline expired", id_.c_str());
         initial_finish_sent_ = true;
         initial_finish_timed_out_ = true;
         forced_abort_ = true;
         forced_abort_reason_ = "completion service deadline expired";
         return BT::NodeStatus::FAILURE;
       }
-      const auto& reply = *call.response;
+      const auto & reply = *call.response;
       initial_finish_sent_ = true;
       initial_finish_timed_out_ = false;
       initial_finish_accepted_ = reply.accepted;
@@ -254,29 +248,26 @@ protected:
       initial_finish_status_ = reply.status;
       if (!reply.accepted || !reply.safe || reply.status != FinishSrv::Response::STATUS_RELEASED) {
         RCLCPP_WARN(
-            node()->get_logger(),
-            "Execution %s: completion accepted=%d safe=%d status=%u: %s",
-            id_.c_str(),
-            reply.accepted,
-            reply.safe,
-            reply.status,
-            reply.message.c_str());
+          node()->get_logger(), "Execution %s: completion accepted=%d safe=%d status=%u: %s",
+          id_.c_str(), reply.accepted, reply.safe, reply.status, reply.message.c_str());
         forced_abort_ = true;
         forced_abort_reason_ =
-            reply.message.empty() ? "mission finished before safe landing" : reply.message;
+          reply.message.empty() ? "mission finished before safe landing" : reply.message;
         return BT::NodeStatus::FAILURE;
       }
     }
     return std::nullopt;
   }
 
-  std::optional<std::string> onTreeExecutionCompleted(BT::NodeStatus status, bool cancelled) override {
+  std::optional<std::string> onTreeExecutionCompleted(
+    BT::NodeStatus status, bool cancelled) override
+  {
     const bool effective_cancelled = cancelled && !forced_abort_;
     const bool tree_succeeded =
-        (status == BT::NodeStatus::SUCCESS) && !effective_cancelled && !forced_abort_;
-    const std::string reason = forced_abort_
-        ? forced_abort_reason_
-        : (effective_cancelled ? "mission cancelled" : "mission completed or failed");
+      (status == BT::NodeStatus::SUCCESS) && !effective_cancelled && !forced_abort_;
+    const std::string reason =
+      forced_abort_ ? forced_abort_reason_
+                    : (effective_cancelled ? "mission cancelled" : "mission completed or failed");
     const std::string detail = finalizeExecution(tree_succeeded, effective_cancelled, reason);
     logger_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -286,23 +277,20 @@ protected:
     return id_ + " " + detail;
   }
 
-  std::optional<std::string> onLoopFeedback() override {
-    return id_ + " running " + treeName();
-  }
+  std::optional<std::string> onLoopFeedback() override { return id_ + " running " + treeName(); }
 
 private:
   template <typename T>
   void loadTypedParameters(
-      const rclcpp::Node::SharedPtr& node,
-      const std::string& keys_param,
-      const std::string& values_param,
-      std::vector<std::pair<std::string, T>>& out) {
+    const rclcpp::Node::SharedPtr & node, const std::string & keys_param,
+    const std::string & values_param, std::vector<std::pair<std::string, T>> & out)
+  {
     const auto keys =
-        node->declare_parameter<std::vector<std::string>>(keys_param, std::vector<std::string>{});
-    const auto values =
-        node->declare_parameter<std::vector<T>>(values_param, std::vector<T>{});
+      node->declare_parameter<std::vector<std::string>>(keys_param, std::vector<std::string>{});
+    const auto values = node->declare_parameter<std::vector<T>>(values_param, std::vector<T>{});
     if (keys.size() != values.size()) {
-      throw std::invalid_argument(keys_param + " and " + values_param + " must have matching lengths");
+      throw std::invalid_argument(
+        keys_param + " and " + values_param + " must have matching lengths");
     }
     for (size_t i = 0; i < keys.size(); ++i) {
       if (keys[i].empty() || keys[i] == "execution_id") {
@@ -312,15 +300,15 @@ private:
     }
   }
 
-  struct FinishCallResult {
+  struct FinishCallResult
+  {
     enum class Kind { kNotSent, kTimedOut, kResponded } kind{Kind::kNotSent};
     std::optional<FinishSrv::Response> response;
   };
 
   FinishCallResult callFinishExecution(
-      bool success,
-      const std::string& reason,
-      std::chrono::milliseconds wait_service) {
+    bool success, const std::string & reason, std::chrono::milliseconds wait_service)
+  {
     using namespace std::chrono_literals;
     // Explicit component shutdown stops admissions and long state waits.
     // A still-spinning ROS executor can service one bounded finish RPC.
@@ -334,7 +322,8 @@ private:
         return {FinishCallResult::Kind::kNotSent, std::nullopt};
       }
       const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(srv_deadline - now);
-      std::this_thread::sleep_for(std::min<std::chrono::milliseconds>(50ms, std::max<std::chrono::milliseconds>(1ms, rem)));
+      std::this_thread::sleep_for(
+        std::min<std::chrono::milliseconds>(50ms, std::max<std::chrono::milliseconds>(1ms, rem)));
     }
     auto req = std::make_shared<FinishSrv::Request>();
     req->execution_id = id_;
@@ -344,7 +333,9 @@ private:
     const auto sent_at = std::chrono::steady_clock::now();
     const auto rsp_deadline = sent_at + std::chrono::duration<double>(finish_rpc_timeout_s_);
     while (std::chrono::steady_clock::now() < rsp_deadline) {
-      if (!rclcpp::ok() || (shutting_down_.load() && std::chrono::steady_clock::now() - sent_at >= 500ms)) {
+      if (
+        !rclcpp::ok() ||
+        (shutting_down_.load() && std::chrono::steady_clock::now() - sent_at >= 500ms)) {
         finish_->remove_pending_request(pending);
         return {FinishCallResult::Kind::kNotSent, std::nullopt};
       }
@@ -356,26 +347,30 @@ private:
     return {FinishCallResult::Kind::kTimedOut, std::nullopt};
   }
 
-  bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const {
-    return state_at_ != std::chrono::steady_clock::time_point{} &&
-           state_.ready && !state_.active && !state_.recovering && !state_.fault &&
-           (now - state_at_) <= std::chrono::seconds(3);
+  bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const
+  {
+    return state_at_ != std::chrono::steady_clock::time_point{} && state_.ready && !state_.active &&
+           !state_.recovering && !state_.fault && (now - state_at_) <= std::chrono::seconds(3);
   }
 
-  bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const {
+  bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const
+  {
     return state_at_ != std::chrono::steady_clock::time_point{} &&
            (now - state_at_) <= std::chrono::seconds(3) &&
            (state_.active || state_.recovering || state_.fault);
   }
 
-  bool isFreshReleasedLocked(const std::chrono::steady_clock::time_point& now) const {
+  bool isFreshReleasedLocked(const std::chrono::steady_clock::time_point & now) const
+  {
     using namespace std::chrono_literals;
     return (now - state_at_) < 3s && state_.safe && state_.landed && !state_.armed &&
-           !state_.active && !state_.recovering && !state_.fault &&
-           state_.execution_id.empty() && state_.last_released_execution_id == id_;
+           !state_.active && !state_.recovering && !state_.fault && state_.execution_id.empty() &&
+           state_.last_released_execution_id == id_;
   }
 
-  std::string finalizeExecution(bool tree_succeeded, bool user_cancelled, const std::string& reason) {
+  std::string finalizeExecution(
+    bool tree_succeeded, bool user_cancelled, const std::string & reason)
+  {
     using namespace std::chrono_literals;
     if (finalized_) {
       return final_detail_;
@@ -390,10 +385,13 @@ private:
 
     // An invalidated origin can reject a successful finish while physically
     // releasing the aircraft. onLoopAfterTick has already forced failure.
-    if (initial_finish_sent_ && !initial_finish_timed_out_ && initial_finish_safe_ &&
-        initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
-      final_detail_ = initial_finish_accepted_ ? "landed and disarmed confirmed" : forced_abort_reason_;
-      publish(tree_succeeded ? "succeeded" : (user_cancelled ? "cancelled" : "failed"), final_detail_);
+    if (
+      initial_finish_sent_ && !initial_finish_timed_out_ && initial_finish_safe_ &&
+      initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
+      final_detail_ =
+        initial_finish_accepted_ ? "landed and disarmed confirmed" : forced_abort_reason_;
+      publish(
+        tree_succeeded ? "succeeded" : (user_cancelled ? "cancelled" : "failed"), final_detail_);
       return final_detail_;
     }
 
@@ -404,10 +402,11 @@ private:
     bool should_wait_on_state = false;
 
     if (initial_finish_sent_ && !initial_finish_timed_out_) {
-      if (!initial_finish_accepted_ ||
-          initial_finish_status_ == FinishSrv::Response::STATUS_REJECTED ||
-          initial_finish_status_ == FinishSrv::Response::STATUS_UNCONFIRMED ||
-          initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
+      if (
+        !initial_finish_accepted_ ||
+        initial_finish_status_ == FinishSrv::Response::STATUS_REJECTED ||
+        initial_finish_status_ == FinishSrv::Response::STATUS_UNCONFIRMED ||
+        initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
         fatal_reject_or_unconfirmed = true;
       } else {
         should_wait_on_state = true;
@@ -423,14 +422,15 @@ private:
       } else {
         auto call = callFinishExecution(false, reason, 2s);
         if (call.kind == FinishCallResult::Kind::kResponded) {
-          const auto& reply = *call.response;
+          const auto & reply = *call.response;
           const bool had_initial_timeout = initial_finish_timed_out_;
           initial_finish_sent_ = true;
           initial_finish_timed_out_ = false;
           initial_finish_accepted_ = reply.accepted;
           initial_finish_safe_ = reply.safe;
           initial_finish_status_ = reply.status;
-          if (reply.accepted && reply.safe && reply.status == FinishSrv::Response::STATUS_RELEASED) {
+          if (
+            reply.accepted && reply.safe && reply.status == FinishSrv::Response::STATUS_RELEASED) {
             confirmed = true;
           } else if (reply.accepted && reply.status == FinishSrv::Response::STATUS_RECOVERING) {
             should_wait_on_state = true;
@@ -457,29 +457,29 @@ private:
 
     if (!confirmed && !fatal_reject_or_unconfirmed && should_wait_on_state) {
       std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait_for(
-          lock, std::chrono::duration<double>(recovery_s_), [this] {
-            if (shutting_down_.load() || !rclcpp::ok()) {
-              return true;
-            }
-            const auto now = std::chrono::steady_clock::now();
-            return isFreshReleasedLocked(now) || ((now - state_at_) < 3s && state_.fault);
-          });
+      cv_.wait_for(lock, std::chrono::duration<double>(recovery_s_), [this] {
+        if (shutting_down_.load() || !rclcpp::ok()) {
+          return true;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        return isFreshReleasedLocked(now) || ((now - state_at_) < 3s && state_.fault);
+      });
       confirmed = !shutting_down_.load() && rclcpp::ok() &&
                   isFreshReleasedLocked(std::chrono::steady_clock::now());
       lock.unlock();
     }
 
-    final_detail_ = confirmed ? "landed and disarmed confirmed"
-                              : "recovery unconfirmed; restart simulation";
-    const std::string terminal_state = confirmed
-        ? (user_cancelled ? "cancelled" : (tree_succeeded ? "succeeded" : "failed"))
-        : "recovery_unconfirmed";
+    final_detail_ =
+      confirmed ? "landed and disarmed confirmed" : "recovery unconfirmed; restart simulation";
+    const std::string terminal_state =
+      confirmed ? (user_cancelled ? "cancelled" : (tree_succeeded ? "succeeded" : "failed"))
+                : "recovery_unconfirmed";
     publish(terminal_state, final_detail_);
     return final_detail_;
   }
 
-  void publish(const std::string& state, const std::string& detail) {
+  void publish(const std::string & state, const std::string & detail)
+  {
     flight_interfaces::msg::MissionState msg;
     msg.header.stamp = node()->now();
     msg.execution_id = id_;

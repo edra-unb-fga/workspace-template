@@ -1,4 +1,5 @@
 """Scenario owns the persistent ROS graph; missions are explicit action requests."""
+
 import atexit
 import json
 import os
@@ -94,11 +95,17 @@ def _cleanup_file(path):
 
 
 def generate_launch_description():
-    return LaunchDescription([
-        DeclareLaunchArgument('use_sim_time', default_value='true', choices=['true', 'false'],
-                              description='Use an externally supplied ROS /clock'),
-        OpaqueFunction(function=_launch_nodes),
-    ])
+    return LaunchDescription(
+        [
+            DeclareLaunchArgument(
+                'use_sim_time',
+                default_value='true',
+                choices=['true', 'false'],
+                description='Use an externally supplied ROS /clock',
+            ),
+            OpaqueFunction(function=_launch_nodes),
+        ]
+    )
 
 
 def _launch_nodes(context):
@@ -113,31 +120,52 @@ def _launch_nodes(context):
         # before MissionExecutor hits its own recovery_timeout_s watchdog.
         adapter_params['recovery_timeout_s'] = max(1.0, float(mission['parameters']['recovery_timeout_s']) - 5.0)
     mission_runner = Node(
-        package='mission_executor', executable='mission_runner', output='screen',
+        package='mission_executor',
+        executable='mission_runner',
+        output='screen',
         parameters=[executor_params_file],
     )
     critical_nodes = [
-        Node(package='px4_flight_adapter', executable='flight_adapter', output='screen',
-             parameters=[adapter_params]),
+        Node(package='px4_flight_adapter', executable='flight_adapter', output='screen', parameters=[adapter_params]),
         mission_runner,
     ]
     camera = scenario['camera']
     perception_nodes = []
     if camera['kind'] != 'none':
         camera_params = {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
-        critical_nodes.append(Node(package='camera_tools', executable='camera_frames', output='screen',
-                                   parameters=[camera['extrinsics'] | camera_params]))
+        critical_nodes.append(
+            Node(
+                package='camera_tools',
+                executable='camera_frames',
+                output='screen',
+                parameters=[camera['extrinsics'] | camera_params],
+            )
+        )
         for node in scenario['perception'].get('nodes', []):
-            perception_nodes.append(Node(
-                package=node['package'], executable=node['executable'], output='screen',
-                parameters=[node.get('parameters', {}) | camera_params], respawn=True, respawn_delay=2.0))
+            perception_nodes.append(
+                Node(
+                    package=node['package'],
+                    executable=node['executable'],
+                    output='screen',
+                    parameters=[node.get('parameters', {}) | camera_params],
+                    respawn=True,
+                    respawn_delay=2.0,
+                )
+            )
     handlers = [
-        RegisterEventHandler(OnProcessExit(
-            target_action=node,
-            on_exit=[EmitEvent(event=Shutdown(reason='Flight-critical ROS component exited'))]))
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=node, on_exit=[EmitEvent(event=Shutdown(reason='Flight-critical ROS component exited'))]
+            )
+        )
         for node in critical_nodes
     ]
-    handlers.append(RegisterEventHandler(OnProcessExit(
-        target_action=mission_runner,
-        on_exit=[OpaqueFunction(function=lambda _ctx: _cleanup_file(executor_params_file))])))
+    handlers.append(
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=mission_runner,
+                on_exit=[OpaqueFunction(function=lambda _ctx: _cleanup_file(executor_params_file))],
+            )
+        )
+    )
     return handlers + critical_nodes + perception_nodes

@@ -1,4 +1,5 @@
 """Latest-frame calibrated observations in optical/body frames; never commands PX4."""
+
 import copy
 import threading
 import time
@@ -21,7 +22,11 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 from visualization_msgs.msg import Marker, MarkerArray
 
 from camera_tools.perception import (
-    DiagnosticSnapshot, LatestSlot, build_diagnostic_array, evaluate_freshness, stamp_ns,
+    DiagnosticSnapshot,
+    LatestSlot,
+    build_diagnostic_array,
+    evaluate_freshness,
+    stamp_ns,
 )
 from camera_tools.probe import calibration_error
 from .geometry import pose_candidates, quaternion_from_matrix
@@ -41,10 +46,10 @@ def diagnostic_fields(error, visible_ids):
 class ArucoNode(Node):
     def __init__(self):
         super().__init__('aruco_observer')
-        self.size = float(self.declare_parameter('marker_size_m', .5).value)
+        self.size = float(self.declare_parameter('marker_size_m', 0.5).value)
         self.dictionary_name = self.declare_parameter('dictionary', 'DICT_4X4_50').value
         self.target = int(self.declare_parameter('target_id', 7).value)
-        self.max_age = float(self.declare_parameter('max_age_s', .5).value)
+        self.max_age = float(self.declare_parameter('max_age_s', 0.5).value)
         self.optical_frame = self.declare_parameter('optical_frame', 'camera_optical_frame').value
         self.body_frame = self.declare_parameter('body_frame', 'base_link').value
         dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary_name))
@@ -57,8 +62,13 @@ class ArucoNode(Node):
         self._last_error = float('inf')
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
-            state='waiting', last_accepted_stamp_ns=0, last_accepted_wall_s=started, last_received_wall_s=started,
-            count=0, stale_results=0, dropped_frames=0,
+            state='waiting',
+            last_accepted_stamp_ns=0,
+            last_accepted_wall_s=started,
+            last_received_wall_s=started,
+            count=0,
+            stale_results=0,
+            dropped_frames=0,
             extra=diagnostic_fields(self._last_error, ()),
         )
         self.tf = Buffer()
@@ -70,7 +80,7 @@ class ArucoNode(Node):
         self.create_subscription(Image, '/camera/image_raw', self.image, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, '/camera/camera_info', self.info, qos_profile_sensor_data)
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
-        self.create_timer(.2, self.health, clock=self.wall_clock)
+        self.create_timer(0.2, self.health, clock=self.wall_clock)
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
 
@@ -116,7 +126,9 @@ class ArucoNode(Node):
                 return
             self.latest.put(msg, received)
             self._snapshot = replace(
-                self._snapshot, last_received_wall_s=received, dropped_frames=self.latest.dropped_count,
+                self._snapshot,
+                last_received_wall_s=received,
+                dropped_frames=self.latest.dropped_count,
             )
 
     def info(self, msg):
@@ -136,8 +148,13 @@ class ArucoNode(Node):
             snapshot = self._snapshot
             now = self.get_clock().now()
             out, state = build_diagnostic_array(
-                'aruco_observer', 'camera', snapshot, now_sim_ns=now.nanoseconds,
-                now_wall_s=time.monotonic(), max_age_s=self.max_age, now_msg=now.to_msg(),
+                'aruco_observer',
+                'camera',
+                snapshot,
+                now_sim_ns=now.nanoseconds,
+                now_wall_s=time.monotonic(),
+                max_age_s=self.max_age,
+                now_msg=now.to_msg(),
             )
             self._safe_publish(self.diagnostics, out)
             if state != 'observed':
@@ -163,7 +180,10 @@ class ArucoNode(Node):
 
     def _is_fresh(self, stamp, received):
         return evaluate_freshness(
-            stamp, self.get_clock().now().nanoseconds, received, time.monotonic(),
+            stamp,
+            self.get_clock().now().nanoseconds,
+            received,
+            time.monotonic(),
             max_age_s=self.max_age,
         ).is_fresh
 
@@ -171,7 +191,8 @@ class ArucoNode(Node):
         with self._state_lock:
             previous = self._snapshot
             self._snapshot = replace(
-                previous, state=state,
+                previous,
+                state=state,
                 last_accepted_stamp_ns=previous.last_accepted_stamp_ns if stamp is None else stamp,
                 last_accepted_wall_s=previous.last_accepted_wall_s if stamp is None else received,
                 # Another image may have arrived while we were processing this one.
@@ -194,9 +215,14 @@ class ArucoNode(Node):
         if image.header.frame_id != self.optical_frame:
             self._commit('unexpected_frame', received)
             return
-        matching = [i for i in infos if i.header.frame_id == image.header.frame_id
-                    and i.width == image.width and i.height == image.height
-                    and abs(stamp_ns(i.header) - stamp) <= 50_000_000]
+        matching = [
+            i
+            for i in infos
+            if i.header.frame_id == image.header.frame_id
+            and i.width == image.width
+            and i.height == image.height
+            and abs(stamp_ns(i.header) - stamp) <= 50_000_000
+        ]
         if not matching:
             self._commit('camera_info_mismatch', received)
             return
@@ -241,7 +267,7 @@ class ArucoNode(Node):
             return 'pose_rejected', float('inf')
         error, rotation, translation = candidates[0]
         r1 = cv2.Rodrigues(rotation)[0]
-        if len(candidates) > 1 and candidates[1][0] - error < .1:
+        if len(candidates) > 1 and candidates[1][0] - error < 0.1:
             r2 = cv2.Rodrigues(candidates[1][1])[0]
             angle = np.arccos(np.clip((np.trace(r1.T @ r2) - 1) / 2, -1, 1))
             if angle > np.deg2rad(15):
@@ -249,8 +275,10 @@ class ArucoNode(Node):
 
         try:
             transform = self.tf.lookup_transform(
-                self.body_frame, optical.header.frame_id, rclpy.time.Time.from_msg(optical.header.stamp),
-                timeout=Duration(seconds=.1),
+                self.body_frame,
+                optical.header.frame_id,
+                rclpy.time.Time.from_msg(optical.header.stamp),
+                timeout=Duration(seconds=0.1),
             )
         except TransformException:
             return 'tf_unavailable', float('inf')
@@ -276,9 +304,9 @@ class ArucoNode(Node):
         marker = Marker(header=body.header, id=self.target, ns='aruco', type=Marker.CUBE, action=Marker.ADD)
         marker.pose = converted.bbox.center
         marker.scale.x = marker.scale.y = self.size
-        marker.scale.z = .005
-        marker.color.g = 1.
-        marker.color.a = .65
+        marker.scale.z = 0.005
+        marker.color.g = 1.0
+        marker.color.a = 0.65
         marker.lifetime.sec = 1
         markers.markers.append(marker)
         return 'observed', error

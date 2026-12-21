@@ -27,7 +27,9 @@ def test_estimator_or_clock_reset_invalidates_context():
     assert not context.update_clock(21, (1, 0))
 
 
-@pytest.mark.parametrize('identifier,position,clock', [('../bad',(0,0,0),1), ('ok',(0,0,float('nan')),1), ('ok',(0,0,0),0)])
+@pytest.mark.parametrize(
+    'identifier,position,clock', [('../bad', (0, 0, 0), 1), ('ok', (0, 0, float('nan')), 1), ('ok', (0, 0, 0), 0)]
+)
 def test_invalid_context_rejected(identifier, position, clock):
     with pytest.raises(ValueError):
-        Context.begin(identifier, position, (0,0), clock)
+        Context.begin(identifier, position, (0, 0), clock)

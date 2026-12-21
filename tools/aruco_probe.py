@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Observe actual calibrated poses during the explicit ArUco hover mission."""
+
 import argparse
 import json
 import math
@@ -37,7 +38,7 @@ def main():
             pose = detection.results[0].pose.pose
             xyz = [pose.position.x, pose.position.y, pose.position.z]
             q = [pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w]
-            if not all(math.isfinite(x) for x in xyz + q) or abs(sum(x*x for x in q)-1) > 1e-3:
+            if not all(math.isfinite(x) for x in xyz + q) or abs(sum(x * x for x in q) - 1) > 1e-3:
                 errors.append('invalid metric pose')
             if kind == 'optical' and xyz[2] <= 0:
                 errors.append('target behind camera')
@@ -58,10 +59,15 @@ def main():
     deadline = time.monotonic() + args.seconds
     try:
         while time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.1)
+            rclpy.spin_once(node, timeout_sec=0.1)
         matched = len({s['stamp_ns'] for s in samples['optical']} & {s['stamp_ns'] for s in samples['body']})
-        report = {'matched_observations': matched, 'states': sorted(states), 'visible_marker_ids': sorted(visible_ids), 'errors': errors,
-                  'samples': {key: list(value) for key, value in samples.items()}}
+        report = {
+            'matched_observations': matched,
+            'states': sorted(states),
+            'visible_marker_ids': sorted(visible_ids),
+            'errors': errors,
+            'samples': {key: list(value) for key, value in samples.items()},
+        }
         Path(args.output).write_text(json.dumps(report, indent=2))
         print(f'ArUco paired poses={matched}, states={sorted(states)}, errors={errors}', flush=True)
         return 0 if matched >= 10 and 'observed' in states and not errors else 1

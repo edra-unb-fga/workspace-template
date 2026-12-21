@@ -156,9 +156,7 @@ def test_redirect_handler_strips_auth_cross_origin_and_blocks_downgrade():
     )
     req.add_unredirected_header('Authorization', 'Bearer secret')
 
-    same_origin = handler.redirect_request(
-        req, None, 302, 'Found', {}, 'https://ghcr.io/v2/other/path'
-    )
+    same_origin = handler.redirect_request(req, None, 302, 'Found', {}, 'https://ghcr.io/v2/other/path')
     assert same_origin.get_header('Authorization') == 'Bearer secret'
 
     cross_origin = handler.redirect_request(
@@ -231,10 +229,13 @@ def test_registry_fingerprint_bearer_auth_and_fail_closed_checks(monkeypatch):
         fp.parse_bearer_challenge('Bearer realm="https://ghcr.io/other",service="ghcr.io"', registry='ghcr.io')
     with pytest.raises(RuntimeError, match='Untrusted bearer challenge realm'):
         fp.parse_bearer_challenge('Bearer realm="https://other.example/token"', registry='registry.internal:5000')
-    assert fp.parse_bearer_challenge(
-        'Bearer realm="https://registry.internal:5000/v2/token"',
-        registry='registry.internal:5000',
-    )['realm'] == 'https://registry.internal:5000/v2/token'
+    assert (
+        fp.parse_bearer_challenge(
+            'Bearer realm="https://registry.internal:5000/v2/token"',
+            registry='registry.internal:5000',
+        )['realm']
+        == 'https://registry.internal:5000/v2/token'
+    )
 
     # Cross-origin 401 challenge (e.g. after CDN redirect) must never trigger a token request.
     cross_origin_opener = _FakeOpener(

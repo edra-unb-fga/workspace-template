@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Collect Gazebo RTF and camera source rate evidence inside the sim container."""
+
 import argparse
 from contextlib import ExitStack, contextmanager
 import json
@@ -29,7 +30,7 @@ def wait_for_camera_source_topic(bridge_file, timeout_s=120.0):
                             return gz_topic
             except (OSError, yaml.YAMLError):
                 pass
-        time.sleep(.2)
+        time.sleep(0.2)
     raise RuntimeError('camera bridge mapping never became ready')
 
 
@@ -113,8 +114,8 @@ def _wait_for_streams_ready(factors_stream, rates_stream, timeout_s):
             return
         if time.monotonic() >= deadline:
             missing = [label for label, s in streams if getattr(s, 'seen_event', None) and not s.seen_event.is_set()]
-            raise RuntimeError(f"timed out waiting for initial {', '.join(missing)} sample(s)")
-        time.sleep(.05)
+            raise RuntimeError(f'timed out waiting for initial {", ".join(missing)} sample(s)')
+        time.sleep(0.05)
 
 
 def _extract_stream_samples(stream):
@@ -130,18 +131,13 @@ def _is_finite_number(value):
 def _filter_to_window(values, timestamps, start, end):
     if start is None or end is None or len(values) != len(timestamps):
         return values, timestamps
-    kept = [
-        (v, t) for v, t in zip(values, timestamps)
-        if (not _is_finite_number(t)) or (start <= t <= end)
-    ]
+    kept = [(v, t) for v, t in zip(values, timestamps) if (not _is_finite_number(t)) or (start <= t <= end)]
     return [v for v, _ in kept], [t for _, t in kept]
 
 
 def validate_stream_coverage(label, timestamps, seconds, window_started, window_ended):
     elapsed_s = (
-        window_ended - window_started
-        if _is_finite_number(window_started) and _is_finite_number(window_ended)
-        else None
+        window_ended - window_started if _is_finite_number(window_started) and _is_finite_number(window_ended) else None
     )
     if seconds is not None:
         if not _is_finite_number(seconds) or seconds <= 0:
@@ -231,7 +227,7 @@ def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stre
                 measuring_event.clear()
                 window_ended = time.monotonic()
                 break
-            time.sleep(.05)
+            time.sleep(0.05)
         else:
             raise RuntimeError('timed out waiting for benchmark measurement window completion')
     finally:
@@ -250,12 +246,10 @@ def collect_sim_metrics(args, world, source_topic, measuring_event, factors_stre
     if len(source_rates) < min_samples:
         raise RuntimeError(f'missing Gazebo camera source rate samples (got {len(source_rates)}, need {min_samples})')
     rtf_coverage = validate_stream_coverage('Gazebo RTF', factor_ts, seconds, window_started, window_ended)
-    rate_coverage = validate_stream_coverage('Gazebo camera source rate', rate_ts, seconds, window_started, window_ended)
-    elapsed_s = (
-        window_ended - window_started
-        if window_started is not None and window_ended is not None
-        else None
+    rate_coverage = validate_stream_coverage(
+        'Gazebo camera source rate', rate_ts, seconds, window_started, window_ended
     )
+    elapsed_s = window_ended - window_started if window_started is not None and window_ended is not None else None
     return {
         'world': world,
         'gazebo_topic': source_topic,
@@ -289,12 +283,8 @@ def main():
     source_topic = wait_for_camera_source_topic(args.bridge_file)
     measuring_event = threading.Event()
     with ExitStack() as stack:
-        factors = stack.enter_context(
-            gazebo_reader(measuring_event, '-e', f'/world/{world}/stats', 'real_time_factor')
-        )
-        rates = stack.enter_context(
-            gazebo_reader(measuring_event, '-f', source_topic, 'average rate')
-        )
+        factors = stack.enter_context(gazebo_reader(measuring_event, '-e', f'/world/{world}/stats', 'real_time_factor'))
+        rates = stack.enter_context(gazebo_reader(measuring_event, '-f', source_topic, 'average rate'))
         report = collect_sim_metrics(args, world, source_topic, measuring_event, factors, rates)
         write_signal(args.output, report)
         print(json.dumps(report), flush=True)

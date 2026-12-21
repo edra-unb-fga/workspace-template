@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run fresh Compose trials across core + sim containers, preserving raw evidence and cancelling safely."""
+
 import argparse
 import datetime
 import hashlib
@@ -51,9 +52,14 @@ def _discover_owned_trial_containers(trial_id, project_name):
     try:
         output = subprocess.check_output(
             [
-                'docker', 'ps', '-a', '-q',
-                '--filter', f'label=reference.trial_id={trial_id}',
-                '--filter', f'label=reference.stack={STACK_LABEL}',
+                'docker',
+                'ps',
+                '-a',
+                '-q',
+                '--filter',
+                f'label=reference.trial_id={trial_id}',
+                '--filter',
+                f'label=reference.stack={STACK_LABEL}',
             ],
             cwd=ROOT,
             text=True,
@@ -114,8 +120,13 @@ def _container_exec(container, *cmd):
 
 
 GOAL_STATUS_NAMES = {
-    0: 'UNKNOWN', 1: 'ACCEPTED', 2: 'EXECUTING', 3: 'CANCELING',
-    4: 'SUCCEEDED', 5: 'CANCELED', 6: 'ABORTED',
+    0: 'UNKNOWN',
+    1: 'ACCEPTED',
+    2: 'EXECUTING',
+    3: 'CANCELING',
+    4: 'SUCCEEDED',
+    5: 'CANCELED',
+    6: 'ABORTED',
 }
 
 
@@ -130,9 +141,16 @@ def parse_terminal_mission_status(log_text):
 def verify_cancellation(rc, log_text, elapsed):
     status, message = parse_terminal_mission_status(log_text)
     if rc != 1 or status != 5 or 'landed and disarmed confirmed' not in message:
-        raise RuntimeError(f'benchmark cancellation did not confirm safe landing: exit {rc}, status {status}: {message}')
-    return {'exit_code': rc, 'goal_status': status, 'goal_status_name': GOAL_STATUS_NAMES.get(status, 'UNKNOWN'),
-            'message': message, 'cancel_to_landed_wall_s': elapsed}
+        raise RuntimeError(
+            f'benchmark cancellation did not confirm safe landing: exit {rc}, status {status}: {message}'
+        )
+    return {
+        'exit_code': rc,
+        'goal_status': status,
+        'goal_status_name': GOAL_STATUS_NAMES.get(status, 'UNKNOWN'),
+        'message': message,
+        'cancel_to_landed_wall_s': elapsed,
+    }
 
 
 def wait_for_samplers_ready(targets, timeout=150):
@@ -154,7 +172,7 @@ def wait_for_samplers_ready(targets, timeout=150):
             return
         if time.monotonic() >= deadline:
             raise RuntimeError('timed out waiting for sampler readiness')
-        time.sleep(.1)
+        time.sleep(0.1)
 
 
 def wait_for_ready_file(path, sample_proc, timeout=150, log_name='sample.log'):
@@ -184,12 +202,14 @@ def wait_for_samplers_complete(sample_proc, sim_sample_proc, timeout, window_fil
             break
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(getattr(sample_proc, 'args', 'benchmark_sample'), timeout)
-        time.sleep(.2)
+        time.sleep(0.2)
     if sample_rc != 0:
         raise subprocess.CalledProcessError(sample_rc, getattr(sample_proc, 'args', ['benchmark_sample.py']))
     sim_sample_rc = sim_sample_proc.wait(timeout=sim_grace)
     if sim_sample_rc != 0:
-        raise subprocess.CalledProcessError(sim_sample_rc, getattr(sim_sample_proc, 'args', ['benchmark_sim_sample.py']))
+        raise subprocess.CalledProcessError(
+            sim_sample_rc, getattr(sim_sample_proc, 'args', ['benchmark_sim_sample.py'])
+        )
 
 
 def _default_docker_sock():
@@ -218,8 +238,10 @@ def read_container_stat_unix(container_id, sock_path=None):
             if response.status != 200:
                 raise OSError(f'Docker stats HTTP {response.status}')
             data = json.load(response)
-            return {'cpu_ns': int(data['cpu_stats']['cpu_usage']['total_usage']),
-                    'memory_bytes': int(data['memory_stats']['usage'])}
+            return {
+                'cpu_ns': int(data['cpu_stats']['cpu_usage']['total_usage']),
+                'memory_bytes': int(data['memory_stats']['usage']),
+            }
     finally:
         conn.close()
 
@@ -229,7 +251,8 @@ def read_containers_stats_cli(services):
     cids = list(services.values())
     output = subprocess.check_output(
         ['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', *cids],
-        text=True, timeout=8,
+        text=True,
+        timeout=8,
     )
     rows = []
     for line in output.splitlines():
@@ -251,7 +274,8 @@ def read_containers_stats_cli(services):
             result[name] = rows[0][1]
             continue
         matches = [
-            stat for row_id, stat in rows
+            stat
+            for row_id, stat in rows
             if row_id and (expected_cid.startswith(row_id) or row_id.startswith(expected_cid))
         ]
         if len(matches) != 1:
@@ -282,8 +306,10 @@ def read_services_stats(services):
 
 def compute_contemporaneous_series(ticks, include_per_service=False, expected_services=None):
     """Ticks are (monotonic seconds, {service: Docker stats}). Advance baselines only on joint snapshots."""
-    services = sorted(expected_services) if expected_services is not None else sorted(
-        {name for _, stats in ticks for name in stats}
+    services = (
+        sorted(expected_services)
+        if expected_services is not None
+        else sorted({name for _, stats in ticks for name in stats})
     )
     cpu, memory = [], []
     per_service = {name: {'cpu_percent': [], 'memory_mib': []} for name in services}
@@ -389,7 +415,7 @@ class ResourceSampler(threading.Thread):
             if state == 'done':
                 return
             if state != 'measuring':
-                self.finished.wait(.1)
+                self.finished.wait(0.1)
                 continue
             start = time.monotonic()
             try:
@@ -400,7 +426,7 @@ class ResourceSampler(threading.Thread):
             if self.window_state() != 'measuring':
                 return
             self.ticks.append((time.monotonic(), stats))
-            self.finished.wait(max(0., 1 - (time.monotonic() - start)))
+            self.finished.wait(max(0.0, 1 - (time.monotonic() - start)))
 
     def stop(self):
         self.finished.set()
@@ -411,18 +437,21 @@ class ResourceSampler(threading.Thread):
             self.ticks, include_per_service=True, expected_services=self.services.keys()
         )
         fallback_ticks = sum(
-            1 for _, stats in self.ticks
+            1
+            for _, stats in self.ticks
             if stats and all(name in stats and 'cpu_percent' in stats[name] for name in self.services)
         )
         return {
             'source': 'docker_host_contemporaneous',
-            'services': self.services, 'ticks': len(self.ticks),
+            'services': self.services,
+            'ticks': len(self.ticks),
             'complete_ticks': len(series['cpu_percent']),
             'fallback_ticks': fallback_ticks,
             'unix_segments': series['unix_segments'],
             'errors': self.errors,
-            'docker_stats_fallback_samples': sum('cpu_percent' in stat for _, stats in self.ticks
-                                                 for stat in stats.values()),
+            'docker_stats_fallback_samples': sum(
+                'cpu_percent' in stat for _, stats in self.ticks for stat in stats.values()
+            ),
             'cpu_percent': distribution(series['cpu_percent']),
             'memory_mib': distribution(series['memory_mib']),
             'per_service': {
@@ -526,10 +555,13 @@ def merge_sim_report(report, sim_report, seconds=None):
                 span_s + last_gap_s > elapsed_s + 2 * eps
                 or start_gap > max_gap_s + 2.5 * eps
                 or (entry_count == 1 and span_s > eps)
-                or (entry_count >= 2 and (
-                    (max_gap_s + 0.5 * eps) * (entry_count + 1) < elapsed_s - eps
-                    or (max_gap_s + 0.5 * eps) * (entry_count - 1) < span_s - eps
-                ))
+                or (
+                    entry_count >= 2
+                    and (
+                        (max_gap_s + 0.5 * eps) * (entry_count + 1) < elapsed_s - eps
+                        or (max_gap_s + 0.5 * eps) * (entry_count - 1) < span_s - eps
+                    )
+                )
             ):
                 raise RuntimeError(
                     f'physically inconsistent {label} temporal coverage in sim-sample.json: '
@@ -544,9 +576,7 @@ def merge_sim_report(report, sim_report, seconds=None):
                         f'last_gap={last_gap_s:.2f}s (limit {max_allowed_gap:.2f}s)'
                     )
                 if span_s < min_span:
-                    raise RuntimeError(
-                        f'{label} stream span {span_s:.2f}s below {min_span:.2f}s in sim-sample.json'
-                    )
+                    raise RuntimeError(f'{label} stream span {span_s:.2f}s below {min_span:.2f}s in sim-sample.json')
         report['camera']['gazebo_coverage'] = coverage
     report['rtf'] = rtf
     report['camera']['gazebo_wall_hz'] = hz
@@ -579,18 +609,24 @@ def main():
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--output', help='Artifact directory; default is timestamped')
     args, launch = parser.parse_known_args()
-    if (not math.isfinite(args.warmup) or not math.isfinite(args.seconds) or args.repeats < 1
-            or args.seconds <= 0 or args.warmup < 0 or args.seconds + args.warmup > 180):
+    if (
+        not math.isfinite(args.warmup)
+        or not math.isfinite(args.seconds)
+        or args.repeats < 1
+        or args.seconds <= 0
+        or args.warmup < 0
+        or args.seconds + args.warmup > 180
+    ):
         parser.error('use positive repeats/seconds and a total warmup+measurement <=180 seconds')
     timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     directory = Path(args.output or ROOT / 'artifacts' / f'benchmark-{timestamp}').resolve()
-    if not directory.is_relative_to(ROOT/'artifacts'):
-        parser.error('output must be under this checkout\'s artifacts directory')
+    if not directory.is_relative_to(ROOT / 'artifacts'):
+        parser.error("output must be under this checkout's artifacts directory")
     directory.mkdir(parents=True, exist_ok=True)
-    relative = directory.relative_to(ROOT/'artifacts')
+    relative = directory.relative_to(ROOT / 'artifacts')
     reports = []
     for index in range(args.repeats):
-        trial = directory / f'trial-{index+1}'
+        trial = directory / f'trial-{index + 1}'
         # A previous run's readiness signal must never authorize takeoff.
         try:
             trial.mkdir()
@@ -606,16 +642,17 @@ def main():
         script_root = '/opt/reference'
         trial_id = uuid.uuid4().hex
         project_name = _checkout_project_name()
-        with (trial/'mission.log').open('w') as log:
+        with (trial / 'mission.log').open('w') as log:
             try:
                 trial_start_wall = time.monotonic()
                 attempt_started = True
                 subprocess.run(
-                    [str(ROOT/'tools/demo'), 'up' if args.headless else 'gui', 'benchmark', *launch],
-                    cwd=ROOT, check=True,
+                    [str(ROOT / 'tools/demo'), 'up' if args.headless else 'gui', 'benchmark', *launch],
+                    cwd=ROOT,
+                    check=True,
                     env=os.environ | {'REFERENCE_TRIAL_ID': trial_id, 'COMPOSE_PROJECT_NAME': project_name},
                 )
-                launch_data = json.loads((ROOT/'.runtime/launch.json').read_text())
+                launch_data = json.loads((ROOT / '.runtime/launch.json').read_text())
                 project_name = launch_data.get('project_name') or project_name
                 compose = ['docker', 'compose', '-f', 'compose.yaml']
                 for overlay in launch_data['overlays']:
@@ -643,39 +680,61 @@ def main():
                 containers = candidates
                 output = Path('/artifacts') / relative / trial.name
                 sim_sample_cmd = _container_exec(
-                    containers['sim'], 'python3', f'{script_root}/tools/benchmark_sim_sample.py',
-                    '--ready-file', f'{output}/sim-sampler-ready.json',
-                    '--window-file', f'{output}/measuring-window.json',
-                    '--output', f'{output}/sim-sample.json',
-                    '--seconds', str(args.seconds),
+                    containers['sim'],
+                    'python3',
+                    f'{script_root}/tools/benchmark_sim_sample.py',
+                    '--ready-file',
+                    f'{output}/sim-sampler-ready.json',
+                    '--window-file',
+                    f'{output}/measuring-window.json',
+                    '--output',
+                    f'{output}/sim-sample.json',
+                    '--seconds',
+                    str(args.seconds),
                 )
                 sample_cmd = _container_exec(
-                    containers['core'], 'python3', f'{script_root}/tools/benchmark_sample.py',
-                    '--warmup', str(args.warmup), '--seconds', str(args.seconds),
-                    '--ready-file', f'{output}/sampler-ready.json',
-                    '--window-file', f'{output}/measuring-window.json',
-                    '--output', f'{output}/sample.json',
+                    containers['core'],
+                    'python3',
+                    f'{script_root}/tools/benchmark_sample.py',
+                    '--warmup',
+                    str(args.warmup),
+                    '--seconds',
+                    str(args.seconds),
+                    '--ready-file',
+                    f'{output}/sampler-ready.json',
+                    '--window-file',
+                    f'{output}/measuring-window.json',
+                    '--output',
+                    f'{output}/sample.json',
                 )
-                with (trial/'sim-sample.log').open('w') as sim_sample_log, (trial/'sample.log').open('w') as sample_log:
+                with (
+                    (trial / 'sim-sample.log').open('w') as sim_sample_log,
+                    (trial / 'sample.log').open('w') as sample_log,
+                ):
                     sim_sample_proc = subprocess.Popen(
                         sim_sample_cmd, cwd=ROOT, env=env, stdout=sim_sample_log, stderr=subprocess.STDOUT
                     )
                     sample_proc = subprocess.Popen(
                         sample_cmd, cwd=ROOT, env=env, stdout=sample_log, stderr=subprocess.STDOUT
                     )
-                wait_for_samplers_ready([
-                    (trial/'sim-sampler-ready.json', sim_sample_proc, 'sim-sample.log'),
-                    (trial/'sampler-ready.json', sample_proc, 'sample.log'),
-                ])
+                wait_for_samplers_ready(
+                    [
+                        (trial / 'sim-sampler-ready.json', sim_sample_proc, 'sim-sample.log'),
+                        (trial / 'sampler-ready.json', sample_proc, 'sample.log'),
+                    ]
+                )
                 ready_elapsed = time.monotonic() - trial_start_wall
                 mission_launch_epoch_s = time.time()
                 mission_launch_wall = time.monotonic()
                 mission = subprocess.Popen(
                     _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py'),
-                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                    cwd=ROOT,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
                 resources = ResourceSampler(
                     {'core': containers['core'], 'sim': containers['sim']},
-                    trial/'measuring-window.json',
+                    trial / 'measuring-window.json',
                 )
                 resources.start()
                 try:
@@ -683,7 +742,7 @@ def main():
                         sample_proc,
                         sim_sample_proc,
                         args.warmup + args.seconds + 180,
-                        trial/'measuring-window.json',
+                        trial / 'measuring-window.json',
                         trial,
                     )
                 finally:
@@ -695,37 +754,63 @@ def main():
                 cancel_sent_wall = time.monotonic()
                 subprocess.run(
                     _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
-                    cwd=ROOT, check=True, timeout=15,
+                    cwd=ROOT,
+                    check=True,
+                    timeout=15,
                 )
                 rc = mission.wait(timeout=80)
                 cancel_to_landed_wall_s = time.monotonic() - cancel_sent_wall
-                cancellation = verify_cancellation(rc, (trial/'mission.log').read_text(), cancel_to_landed_wall_s)
-                report = json.loads((trial/'sample.json').read_text())
-                sim_report = json.loads((trial/'sim-sample.json').read_text())
+                cancellation = verify_cancellation(rc, (trial / 'mission.log').read_text(), cancel_to_landed_wall_s)
+                report = json.loads((trial / 'sample.json').read_text())
+                sim_report = json.loads((trial / 'sim-sample.json').read_text())
                 merge_sim_report(report, sim_report, seconds=args.seconds)
-                enrich_report(report, resource_summary, cancellation, ready_elapsed, mission_launch_epoch_s,
-                              mission_launch_wall - trial_start_wall)
+                enrich_report(
+                    report,
+                    resource_summary,
+                    cancellation,
+                    ready_elapsed,
+                    mission_launch_epoch_s,
+                    mission_launch_wall - trial_start_wall,
+                )
                 report['image_ids'] = {
                     'core': identities['core']['Image'],
                     'sim': identities['sim']['Image'],
                 }
                 report['image_id'] = identities['core']['Image']
-                report['source'] = {'commit': subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-                                    'dirty': bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())}
+                report['source'] = {
+                    'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+                    'dirty': bool(
+                        subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True).strip()
+                    ),
+                }
                 report['launch'] = launch_data
-                report['host'] = {'platform': platform.platform(), 'logical_cpus': os.cpu_count(), 'cpu_model': next((line.split(':',1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('model name')), 'unknown')}
+                report['host'] = {
+                    'platform': platform.platform(),
+                    'logical_cpus': os.cpu_count(),
+                    'cpu_model': next(
+                        (
+                            line.split(':', 1)[1].strip()
+                            for line in Path('/proc/cpuinfo').read_text().splitlines()
+                            if line.startswith('model name')
+                        ),
+                        'unknown',
+                    ),
+                }
                 report['host']['render_nodes'] = [str(p) for p in Path('/dev/dri').glob('renderD*')]
                 report['host']['gpu_counters'] = 'unavailable'
                 try:
-                    report['host']['pci_drivers'] = subprocess.check_output(['lspci','-nnk'],text=True)
+                    report['host']['pci_drivers'] = subprocess.check_output(['lspci', '-nnk'], text=True)
                 except (FileNotFoundError, subprocess.CalledProcessError):
                     report['host']['pci_drivers'] = 'unavailable'
                 report['safe_landing'] = True
-                enriched = trial/'enriched.json'
+                enriched = trial / 'enriched.json'
                 enriched.write_text(json.dumps(report, indent=2))
-                enriched.replace(trial/'sample.json')
+                enriched.replace(trial / 'sample.json')
                 reports.append(report)
-                print(f"trial {index+1}: RTF p10={report['rtf']['p10']:.3f}, median={report['rtf']['median']:.3f}; CPU median={report['cpu_percent']['median']:.1f}%; RAM max={report['memory_mib']['max']:.0f} MiB; camera={report['camera']['wall_hz']:.1f} wall Hz", flush=True)
+                print(
+                    f'trial {index + 1}: RTF p10={report["rtf"]["p10"]:.3f}, median={report["rtf"]["median"]:.3f}; CPU median={report["cpu_percent"]["median"]:.1f}%; RAM max={report["memory_mib"]["max"]:.0f} MiB; camera={report["camera"]["wall_hz"]:.1f} wall Hz',
+                    flush=True,
+                )
             finally:
                 for proc in (sample_proc, sim_sample_proc):
                     if proc and proc.poll() is None:
@@ -741,13 +826,17 @@ def main():
                         if mission and mission.poll() is None:
                             mission.terminate()
                         if not discovered:
-                            print('benchmark could not verify owned core/sim container identities; refusing teardown', file=sys.stderr, flush=True)
+                            print(
+                                'benchmark could not verify owned core/sim container identities; refusing teardown',
+                                file=sys.stderr,
+                                flush=True,
+                            )
                         else:
                             for svc in ('core', 'sim'):
                                 cid = discovered.get(svc)
                                 if not cid:
                                     continue
-                                with (trial/f'{svc}.log').open('w') as container_log:
+                                with (trial / f'{svc}.log').open('w') as container_log:
                                     subprocess.run(
                                         ['docker', 'logs', cid],
                                         cwd=ROOT,
@@ -758,15 +847,26 @@ def main():
                                 subprocess.run(['docker', 'stop', '-t', '10', cid], cwd=ROOT, env=env)
                                 subprocess.run(['docker', 'rm', '-f', cid], cwd=ROOT, env=env)
                             if set(discovered) != set(SERVICES):
-                                print('partial startup: cleaned verified trial container(s), refusing teardown of missing/unverified service', file=sys.stderr, flush=True)
+                                print(
+                                    'partial startup: cleaned verified trial container(s), refusing teardown of missing/unverified service',
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
                     else:
                         # Attempt recovery on any failed sampling path before shutdown.
                         if mission and mission.poll() is None:
                             if _owns_service_container(compose, env, 'core', containers['core']):
                                 try:
                                     subprocess.run(
-                                        _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
-                                        cwd=ROOT, check=True, timeout=15,
+                                        _container_exec(
+                                            containers['core'],
+                                            'python3',
+                                            f'{script_root}/tools/run_mission.py',
+                                            '--cancel',
+                                        ),
+                                        cwd=ROOT,
+                                        check=True,
+                                        timeout=15,
                                     )
                                     mission.wait(timeout=80)
                                 except (subprocess.SubprocessError, RuntimeError):
@@ -776,7 +876,7 @@ def main():
                         for svc in ('core', 'sim'):
                             cid = containers[svc]
                             if _owns_service_container(compose, env, svc, cid, include_stopped=True):
-                                with (trial/f'{svc}.log').open('w') as container_log:
+                                with (trial / f'{svc}.log').open('w') as container_log:
                                     subprocess.run(
                                         ['docker', 'logs', cid],
                                         cwd=ROOT,
@@ -787,24 +887,33 @@ def main():
                                 subprocess.run(['docker', 'stop', '-t', '10', cid], cwd=ROOT, env=env)
                                 subprocess.run(['docker', 'rm', '-f', cid], cwd=ROOT, env=env)
                             else:
-                                print(f'{svc} container changed outside benchmark; refusing teardown', file=sys.stderr, flush=True)
+                                print(
+                                    f'{svc} container changed outside benchmark; refusing teardown',
+                                    file=sys.stderr,
+                                    flush=True,
+                                )
     write_summary(directory, reports)
 
 
 def write_summary(directory, reports):
-    (directory/'summary.json').write_text(json.dumps({'schema': 2, 'trials': reports}, indent=2))
-    lines = ['# Benchmark results', '',
-             '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz | Fresh camera Hz | Latency p95 ms | Cancel s |',
-             '|---|---:|---:|---:|---:|---:|---:|---:|']
+    (directory / 'summary.json').write_text(json.dumps({'schema': 2, 'trials': reports}, indent=2))
+    lines = [
+        '# Benchmark results',
+        '',
+        '| Trial | RTF p10 / median | CPU median | RAM max MiB | Camera wall Hz | Fresh camera Hz | Latency p95 ms | Cancel s |',
+        '|---|---:|---:|---:|---:|---:|---:|---:|',
+    ]
     for i, r in enumerate(reports, 1):
         camera = r['camera']
         p95 = camera['latency_wall_s']['p95']
         latency = f'{1000 * p95:.1f}' if p95 is not None else 'unavailable'
-        lines.append(f"| {i} | {r['rtf']['p10']:.3f} / {r['rtf']['median']:.3f} | "
-                     f"{r['cpu_percent']['median']:.1f}% | {r['memory_mib']['max']:.0f} | "
-                     f"{camera['wall_hz']:.1f} | {camera['fresh_wall_hz']:.1f} | {latency} | "
-                     f"{r['cancellation']['cancel_to_landed_wall_s']:.2f} |")
-    (directory/'summary.md').write_text('\n'.join(lines)+'\n')
+        lines.append(
+            f'| {i} | {r["rtf"]["p10"]:.3f} / {r["rtf"]["median"]:.3f} | '
+            f'{r["cpu_percent"]["median"]:.1f}% | {r["memory_mib"]["max"]:.0f} | '
+            f'{camera["wall_hz"]:.1f} | {camera["fresh_wall_hz"]:.1f} | {latency} | '
+            f'{r["cancellation"]["cancel_to_landed_wall_s"]:.2f} |'
+        )
+    (directory / 'summary.md').write_text('\n'.join(lines) + '\n')
     print(f'Evidence: {directory}')
 
 

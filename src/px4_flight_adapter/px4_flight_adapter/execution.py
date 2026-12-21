@@ -1,4 +1,5 @@
 """Execution ownership and coordinate lifetime, independent of ROS transport."""
+
 from dataclasses import dataclass
 import math
 import re
@@ -24,8 +25,7 @@ class ExecutionContext:
 
     def target_ned(self, enu):
         # ENU axes remain parallel to world axes, independent of vehicle heading.
-        return (self.origin_ned[0] + enu[1], self.origin_ned[1] + enu[0],
-                self.origin_ned[2] - enu[2])
+        return (self.origin_ned[0] + enu[1], self.origin_ned[1] + enu[0], self.origin_ned[2] - enu[2])
 
     def update_clock(self, clock_ns, counters, *, use_sim_time=True):
         # Never compare elapsed times across different clock epochs.

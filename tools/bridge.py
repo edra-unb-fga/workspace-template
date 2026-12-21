@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Resolve stock Gazebo camera topics at runtime and bridge to fixed ROS names."""
+
 import argparse
 import os
 import re
@@ -17,35 +18,56 @@ def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None, dept
     scoped = [t for t in topics if model_path.search(t)]
     if rgb_sensor:
         scoped = [t for t in scoped if f'/sensor/{rgb_sensor}/' in t]
+
     def is_rgb_stream(topic):
         sensor_path = topic.split('/sensor/', 1)[-1].lower()
         return 'depth' not in sensor_path and 'stereo' not in sensor_path
+
     rgb = [t for t in scoped if t.endswith('/image') and is_rgb_stream(t)]
     info = [t for t in scoped if t.endswith('/camera_info') and is_rgb_stream(t)]
     if not rgb or not info:
         raise ValueError(f'RGB image and camera_info missing for {model}: {scoped}')
     if len(rgb) != 1 or len(info) != 1:
         raise ValueError(f'ambiguous RGB camera selection for {model}')
-    mappings = [(rgb[0], '/camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
-                (info[0], '/camera/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo')]
+    mappings = [
+        (rgb[0], '/camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
+        (info[0], '/camera/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo'),
+    ]
     if kind == 'depth':
-        depth = ([t for t in topics if t == depth_topic] if depth_topic else
-                 [t for t in topics if t == '/depth_camera' or
-                  (('depth' in t.lower() or 'stereo' in t.lower()) and t.endswith(('/image', '/depth_image')))])
+        depth = (
+            [t for t in topics if t == depth_topic]
+            if depth_topic
+            else [
+                t
+                for t in topics
+                if t == '/depth_camera'
+                or (('depth' in t.lower() or 'stereo' in t.lower()) and t.endswith(('/image', '/depth_image')))
+            ]
+        )
         if not depth:
             raise ValueError(f'depth stream missing: {topics}')
         mappings.append((depth[0], '/camera/depth/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'))
         depth_info = [t for t in topics if t == depth_info_topic]
         if len(depth_info) != 1:
             raise ValueError(f'depth CameraInfo missing for {depth[0]}')
-        mappings.append((depth_info[0], '/camera/depth/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo'))
+        mappings.append(
+            (depth_info[0], '/camera/depth/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo')
+        )
     return mappings
 
 
 def bridge_config(mappings):
-    return [{'gz_topic_name': gz, 'ros_topic_name': ros, 'ros_type_name': ros_type,
-             'gz_type_name': gz_type, 'direction': 'GZ_TO_ROS', 'qos_profile': 'SENSOR_DATA'}
-            for gz, ros, ros_type, gz_type in mappings]
+    return [
+        {
+            'gz_topic_name': gz,
+            'ros_topic_name': ros,
+            'ros_type_name': ros_type,
+            'gz_type_name': gz_type,
+            'direction': 'GZ_TO_ROS',
+            'qos_profile': 'SENSOR_DATA',
+        }
+        for gz, ros, ros_type, gz_type in mappings
+    ]
 
 
 def main():
@@ -69,15 +91,33 @@ def main():
             continue
         if raw.returncode == 0:
             try:
-                mappings = select_topics(raw.stdout.splitlines(), args.vehicle, args.kind,
-                                         args.rgb_sensor, args.depth_topic, args.depth_info_topic)
+                mappings = select_topics(
+                    raw.stdout.splitlines(),
+                    args.vehicle,
+                    args.kind,
+                    args.rgb_sensor,
+                    args.depth_topic,
+                    args.depth_info_topic,
+                )
                 output_path = Path(args.output)
                 tmp_path = output_path.with_name(f'.{output_path.name}.tmp')
                 tmp_path.write_text(yaml.safe_dump(bridge_config(mappings)))
                 tmp_path.replace(output_path)
                 print(mappings, flush=True)
-                os.execvp('ros2', ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', '--ros-args',
-                                   '-p', f'config_file:={args.output}', '-p', f'override_frame_id:={args.frame}'])
+                os.execvp(
+                    'ros2',
+                    [
+                        'ros2',
+                        'run',
+                        'ros_gz_bridge',
+                        'parameter_bridge',
+                        '--ros-args',
+                        '-p',
+                        f'config_file:={args.output}',
+                        '-p',
+                        f'override_frame_id:={args.frame}',
+                    ],
+                )
                 return
             except ValueError:
                 pass

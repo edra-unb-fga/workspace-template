@@ -40,13 +40,14 @@ def custom_scene(tmp_path, monkeypatch):
     (model / 'model.sdf').write_text('<sdf version="1.9"><model name="pad"><static>true</static></model></sdf>')
     (share / 'gz/worlds').mkdir()
     (share / 'gz/worlds/yard.sdf').write_text(
-        '<sdf version="1.9"><world name="yard">'
-        '<include><name>pad</name><uri>model://pad</uri></include></world></sdf>')
+        '<sdf version="1.9"><world name="yard"><include><name>pad</name><uri>model://pad</uri></include></world></sdf>'
+    )
     (share / 'config').mkdir()
     (share / 'config/pad.rviz').write_text('Visualization Manager: {}\n')
     lookup = sim.get_package_share_directory
-    monkeypatch.setattr(sim, 'get_package_share_directory',
-                        lambda pkg: str(share) if pkg == 'training' else lookup(pkg))
+    monkeypatch.setattr(
+        sim, 'get_package_share_directory', lambda pkg: str(share) if pkg == 'training' else lookup(pkg)
+    )
     data = _sim_scenario('aruco_inspection')
     data.update(world='yard', world_package='training', rviz_config={'package': 'training', 'name': 'pad'})
     return sim, data, share
@@ -182,7 +183,7 @@ def test_generated_assets_preserve_stock_flight_and_distinguish_marker_identitie
     world = module('prepare_sim').prepare(data, tmp_path)
     tree = ET.parse(world)
     target = next(i for i in tree.findall('.//include') if i.findtext('name') == 'reference_marker')
-    assert list(map(float, target.findtext('pose').split()))[:3] == [1., 2., .001]
+    assert list(map(float, target.findtext('pose').split()))[:3] == [1.0, 2.0, 0.001]
     detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
     for name, expected in [('reference_marker', 7), ('reference_distractor_0', 8)]:
         uri = ET.parse(tmp_path / 'models' / name / 'model.sdf').findtext('.//albedo_map')
@@ -194,7 +195,9 @@ def test_generated_assets_preserve_stock_flight_and_distinguish_marker_identitie
     original = ET.parse(upstream / 'models/x500_mono_cam/model.sdf')
     generated = ET.parse(tmp_path / 'models/x500_mono_cam/model.sdf')
     for tag in ('inertial', 'collision', 'joint', 'sensor'):
-        assert [ET.tostring(e) for e in original.findall(f'.//{tag}')] == [ET.tostring(e) for e in generated.findall(f'.//{tag}')]
+        assert [ET.tostring(e) for e in original.findall(f'.//{tag}')] == [
+            ET.tostring(e) for e in generated.findall(f'.//{tag}')
+        ]
     stock_camera = ET.parse(upstream / 'models/mono_cam/model.sdf').find('.//sensor')
     camera = ET.parse(tmp_path / 'models/mono_cam/model.sdf').find('.//sensor')
     assert camera.findtext('camera/image/width') == '640'
@@ -203,10 +206,13 @@ def test_generated_assets_preserve_stock_flight_and_distinguish_marker_identitie
     assert camera.findtext('pose') == stock_camera.findtext('pose')
 
 
-@pytest.mark.parametrize('scenario,target,distractor', [
-    ('aruco_front_inspection', (1., 2., .001, 0., 0., 0.), (1.8, 2., .001, 0., 0., 0.)),
-    ('aruco_inspection', (0., 0., .001, 0., 0., 0.), (.7, 0., .001, 0., 0., .3)),
-])
+@pytest.mark.parametrize(
+    'scenario,target,distractor',
+    [
+        ('aruco_front_inspection', (1.0, 2.0, 0.001, 0.0, 0.0, 0.0), (1.8, 2.0, 0.001, 0.0, 0.0, 0.0)),
+        ('aruco_inspection', (0.0, 0.0, 0.001, 0.0, 0.0, 0.0), (0.7, 0.0, 0.001, 0.0, 0.0, 0.3)),
+    ],
+)
 def test_gazebo_fixture_world_poses(tmp_path, scenario, target, distractor):
     import os
     import signal
@@ -216,13 +222,13 @@ def test_gazebo_fixture_world_poses(tmp_path, scenario, target, distractor):
     data = _sim_scenario(scenario)
     world = module('prepare_sim').prepare(data, tmp_path)
     # A paused, isolated server avoids shared topics with tools/demo test.
-    env = dict(os.environ, GZ_PARTITION=uuid.uuid4().hex,
-               GZ_SIM_RESOURCE_PATH=str(tmp_path / 'models'), HOME=str(tmp_path))
+    env = dict(
+        os.environ, GZ_PARTITION=uuid.uuid4().hex, GZ_SIM_RESOURCE_PATH=str(tmp_path / 'models'), HOME=str(tmp_path)
+    )
     server = subprocess.Popen(['gz', 'sim', '-s', str(world)], env=env, start_new_session=True)
     try:
         for name, expected in [('reference_marker', target), ('reference_distractor_0', distractor)]:
-            out = subprocess.check_output(['gz', 'model', '-m', name, '-p'],
-                                          env=env, text=True, timeout=15)
+            out = subprocess.check_output(['gz', 'model', '-m', name, '-p'], env=env, text=True, timeout=15)
             assert f'Name: {name}' in out, out
             xyz, rpy = out.strip().splitlines()[-2:]
             pose = [float(n) for line in (xyz, rpy) for n in line.strip(' []').split()]
@@ -266,13 +272,17 @@ def test_inspect_launch_uses_selected_rviz_config(custom_scene, tmp_path, monkey
     scenario = tmp_path / 'scenario.json'
     scenario.write_text(json.dumps(data))
     spec = importlib.util.spec_from_file_location(
-        'inspect_launch', ROOT / 'src/reference_bringup/launch/inspect.launch.py')
+        'inspect_launch', ROOT / 'src/reference_bringup/launch/inspect.launch.py'
+    )
     app = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(app)
     monkeypatch.setattr(app, 'get_package_share_directory', sim.get_package_share_directory)
     monkeypatch.setattr(app, 'Path', lambda path: scenario if path == '/run/reference/scenario.json' else Path(path))
     monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
     app.generate_launch_description()
-    app.Node.assert_called_once_with(package='rviz2', executable='rviz2',
-                                     arguments=['-d', str(share / 'config/pad.rviz')],
-                                     parameters=[{'use_sim_time': True}])
+    app.Node.assert_called_once_with(
+        package='rviz2',
+        executable='rviz2',
+        arguments=['-d', str(share / 'config/pad.rviz')],
+        parameters=[{'use_sim_time': True}],
+    )

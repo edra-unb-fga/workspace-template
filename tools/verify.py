@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One bounded headless scenario test: world, mission, and actual sensor frames."""
+
 import argparse
 import json
 import os
@@ -19,20 +20,21 @@ def verify_sim(data, deadline):
     model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
     while time.monotonic() < deadline:
         try:
-            topics = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10).stdout
+            topics = subprocess.run(
+                ['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10
+            ).stdout
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             pass
-        if (f"/world/{data['world']}/" in topics and
-                any(model_path.search(topic) and '/sensor/imu_sensor/imu' in topic
-                    for topic in topics.splitlines())):
+        if f'/world/{data["world"]}/' in topics and any(
+            model_path.search(topic) and '/sensor/imu_sensor/imu' in topic for topic in topics.splitlines()
+        ):
             break
         time.sleep(2)
     else:
-        raise SystemExit(f"project world {data['world']} or stock vehicle {model} is not ready")
-    print(f"world {data['world']} and vehicle {model} ready", flush=True)
+        raise SystemExit(f'project world {data["world"]} or stock vehicle {model} is not ready')
+    print(f'world {data["world"]} and vehicle {model} ready', flush=True)
     if data['camera']['kind'] == 'none':
-        if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic
-               for topic in topics.splitlines()):
+        if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic for topic in topics.splitlines()):
             raise SystemExit('base x500 unexpectedly exposes a camera image')
 
 
@@ -48,10 +50,16 @@ def verify_core(data, deadline):
             required_topics.add(camera['depth_info_topic'])
     while time.monotonic() < deadline:
         try:
-            actions = set(subprocess.run(['ros2', 'action', 'list'], capture_output=True, text=True,
-                                         check=True, timeout=10).stdout.splitlines())
-            ros_topics = set(subprocess.run(['ros2', 'topic', 'list'], capture_output=True, text=True,
-                                            check=True, timeout=10).stdout.splitlines())
+            actions = set(
+                subprocess.run(
+                    ['ros2', 'action', 'list'], capture_output=True, text=True, check=True, timeout=10
+                ).stdout.splitlines()
+            )
+            ros_topics = set(
+                subprocess.run(
+                    ['ros2', 'topic', 'list'], capture_output=True, text=True, check=True, timeout=10
+                ).stdout.splitlines()
+            )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             actions, ros_topics = set(), set()
         if required_actions <= actions and required_topics <= ros_topics:
@@ -81,8 +89,12 @@ def verify_core(data, deadline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--sim-only', action='store_true', help='verify only Gazebo world, vehicle IMU, and no-camera invariant')
-    mode.add_argument('--core-only', action='store_true', help='verify only ROS flight actions, camera topics, probe, and mission')
+    mode.add_argument(
+        '--sim-only', action='store_true', help='verify only Gazebo world, vehicle IMU, and no-camera invariant'
+    )
+    mode.add_argument(
+        '--core-only', action='store_true', help='verify only ROS flight actions, camera topics, probe, and mission'
+    )
     args = parser.parse_args()
 
     data = json.loads(Path('/run/reference/scenario.json').read_text())

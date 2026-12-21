@@ -1,4 +1,5 @@
 """Compare each suite's real collection with the same ROS-free source inventory."""
+
 import ast
 from pathlib import Path
 import subprocess
@@ -12,9 +13,13 @@ SUITES = {'repo', 'core', 'sim'}
 
 def _suite_marks(expressions):
     return {
-        node.attr for expr in expressions for node in ast.walk(expr)
-        if isinstance(node, ast.Attribute) and node.attr in SUITES
-        and isinstance(node.value, ast.Attribute) and node.value.attr == 'mark'
+        node.attr
+        for expr in expressions
+        for node in ast.walk(expr)
+        if isinstance(node, ast.Attribute)
+        and node.attr in SUITES
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == 'mark'
     }
 
 
@@ -58,10 +63,7 @@ def _check_collection(suite):
         cwd=ROOT,
         text=True,
     )
-    collected = {
-        line.split('[', 1)[0] for line in out.splitlines()
-        if line.startswith('tests/') and '::' in line
-    }
+    collected = {line.split('[', 1)[0] for line in out.splitlines() if line.startswith('tests/') and '::' in line}
     assert collected == _inventory()[suite]
 
 
@@ -84,6 +86,5 @@ def test_no_duplicate_module_test_names():
         names = {}
         for node in ast.parse(path.read_text()).body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
-                assert node.name not in names, (
-                    f'{path}:{node.lineno} shadows {node.name} on line {names[node.name]}')
+                assert node.name not in names, f'{path}:{node.lineno} shadows {node.name} on line {names[node.name]}'
                 names[node.name] = node.lineno

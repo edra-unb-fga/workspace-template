@@ -16,8 +16,9 @@ def _load_bridge():
 def test_mono_mapping_uses_actual_model_topics():
     bridge = _load_bridge()
     prefix = '/world/marker/model/x500_mono_cam_down_0/link/camera_link/sensor/camera'
-    actual = bridge.select_topics([prefix + '/image', prefix + '/camera_info'],
-                                  'gz_x500_mono_cam_down', 'mono', 'camera')
+    actual = bridge.select_topics(
+        [prefix + '/image', prefix + '/camera_info'], 'gz_x500_mono_cam_down', 'mono', 'camera'
+    )
     assert [m[1] for m in actual] == ['/camera/image_raw', '/camera/camera_info']
     assert bridge.bridge_config(actual)[0]['direction'] == 'GZ_TO_ROS'
 

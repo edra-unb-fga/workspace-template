@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Bounded client for the selected scenario's official ExecuteTree action."""
+
 import argparse
 import json
 import time
 import sys
 import uuid
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario import (
     MISSION_CANCEL_TIMEOUT_S,
@@ -30,7 +32,7 @@ MISSION_LATE_ACCEPT_WAIT_S = 2.0
 def wait(node, future, seconds):
     end = time.monotonic() + seconds
     while rclpy.ok() and not future.done() and time.monotonic() < end:
-        rclpy.spin_once(node, timeout_sec=.1)
+        rclpy.spin_once(node, timeout_sec=0.1)
     if not future.done():
         raise TimeoutError('ROS request timed out')
     return future.result()
@@ -42,7 +44,7 @@ def action_request(node, service, name, request, timeout_s):
     try:
         if not client.wait_for_service(timeout_sec=min(3.0, timeout_s)):
             return None
-        return wait(node, client.call_async(request), max(0., deadline - time.monotonic()))
+        return wait(node, client.call_async(request), max(0.0, deadline - time.monotonic()))
     except (TimeoutError, RuntimeError):
         return None
     finally:
@@ -57,8 +59,9 @@ def cancel_goal_by_uuid(node, goal_uuid, timeout_s=MISSION_CANCEL_TIMEOUT_S, *, 
 def result_by_uuid(node, goal_uuid, timeout_s):
     # Dispatch may have reached the server even if no ClientGoalHandle survived.
     service = ExecuteTree.Impl.GetResultService
-    return action_request(node, service, '/mission/execute/_action/get_result',
-                          service.Request(goal_id=goal_uuid), timeout_s)
+    return action_request(
+        node, service, '/mission/execute/_action/get_result', service.Request(goal_id=goal_uuid), timeout_s
+    )
 
 
 def record_flight_state(state, msg):
@@ -68,9 +71,18 @@ def record_flight_state(state, msg):
 
 
 def released_by(msg, execution_id):
-    return bool(msg is not None and execution_id and not msg.active and not msg.recovering
-                and msg.safe and msg.landed and not msg.armed and not msg.fault
-                and not msg.execution_id and msg.last_released_execution_id == execution_id)
+    return bool(
+        msg is not None
+        and execution_id
+        and not msg.active
+        and not msg.recovering
+        and msg.safe
+        and msg.landed
+        and not msg.armed
+        and not msg.fault
+        and not msg.execution_id
+        and msg.last_released_execution_id == execution_id
+    )
 
 
 def _unresolved_warning(uuid_hex):
@@ -85,8 +97,11 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     seq = state.get('seq', 0)
     deadline = time.monotonic() + timeout_s
     reply = result_by_uuid(node, goal_uuid, timeout_s)
-    if reply is None or reply.status not in (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED,
-                                             GoalStatus.STATUS_SUCCEEDED):
+    if reply is None or reply.status not in (
+        GoalStatus.STATUS_CANCELED,
+        GoalStatus.STATUS_ABORTED,
+        GoalStatus.STATUS_SUCCEEDED,
+    ):
         return False
     execution_id, _, detail = reply.result.return_message.partition(' ')
     try:
@@ -98,13 +113,16 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     if detail == 'cancelled before BeginExecution; no reservation':
         return reply.status == GoalStatus.STATUS_CANCELED
     while rclpy.ok():
-        if (state.get('seq', 0) > seq and time.monotonic() - state.get('at', 0.) < 3.
-                and released_by(state.get('msg'), execution_id)):
+        if (
+            state.get('seq', 0) > seq
+            and time.monotonic() - state.get('at', 0.0) < 3.0
+            and released_by(state.get('msg'), execution_id)
+        ):
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        rclpy.spin_once(node, timeout_sec=min(.1, remaining))
+        rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
     return False
 
 
@@ -129,7 +147,7 @@ def cancel_dispatched(node, goal_uuid, send_future, cancel_by_uuid_fn):
         while rclpy.ok() and time.monotonic() < deadline:
             if send_future is not None and send_future.done():
                 break
-            rclpy.spin_once(node, timeout_sec=.05)
+            rclpy.spin_once(node, timeout_sec=0.05)
 
 
 def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_goal_by_uuid):
@@ -175,12 +193,10 @@ def main():
             print(f'cancel response={response.return_code}')
             return 0 if response.return_code == 0 else 1
         state = {'msg': None, 'seq': 0}
-        sub = node.create_subscription(
-            FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10
-        )
+        sub = node.create_subscription(FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10)
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while (state['msg'] is None or not state['msg'].ready) and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.2)
+            rclpy.spin_once(node, timeout_sec=0.2)
             if state['msg'] and (state['msg'].active or state['msg'].recovering or state['msg'].fault):
                 raise RuntimeError('flight unavailable: ' + state['msg'].detail)
         if state['msg'] is None or not state['msg'].ready:
@@ -194,7 +210,8 @@ def main():
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         return 0 if result.status == 4 else 1
     finally:
-        node.destroy_node(); rclpy.shutdown()
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':
