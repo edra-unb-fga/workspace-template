@@ -453,6 +453,12 @@ def load_scenario(
         if 'id' not in item:
             raise ValueError('distractor id is required')
         marker_identity(item, 'id', 'distractor')
+        if (
+            'target_id' in perception
+            and item['id'] == perception['target_id']
+            and item['dictionary'] == perception.get('dictionary')
+        ):
+            raise ValueError('distractor must not match perception target identity')
         if item['id'] == marker['id'] and item['dictionary'] == marker['dictionary']:
             raise ValueError('distractor must have a different marker identity')
         positive(item.get('size_m'), 'distractor size_m')

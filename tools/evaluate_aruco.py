@@ -11,27 +11,53 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
+from flight_interfaces.msg import FlightState
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo, Image
 from vision_msgs.msg import Detection3DArray
 
-from camera_tools.topics import CAMERA_IMAGE_TOPIC
+from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
+
+DEFAULT_MIN_POSITIONS = 20
+DEFAULT_MAX_POS_P95_M = 0.15
+DEFAULT_MAX_ORI_P95_DEG = 15.0
+DEFAULT_MIN_OBSERVER_FRAME_RATIO = 0.25
+DEFAULT_MIN_TRUTH_COVERAGE = 0.8
+DEFAULT_MIN_ELIGIBLE_FRAMES = 20
+# Empirically qualified on live 360p aruco_inspection runs (software: 0.8665, DRI: 0.8941);
+# leaves headroom for hosted CI CPU jitter and planar IPPE ambiguity while rejecting selective reporting.
+DEFAULT_MIN_VISIBLE_RECALL = 0.60
+DEFAULT_MIN_CAMERA_FRAMES = 20
+DEFAULT_MIN_OBSERVER_FRAMES = 20
+DEFAULT_MAX_FALSE_POSITIVE_FRAMES = 0
+
+CAMERA_INFO_MAX_DELTA_NS = 50_000_000
+TRUTH_MAX_GAP_NS = 50_000_000
+FRAME_MATCH_TOLERANCE_NS = 1_000_000
+FLIGHT_STATE_MAX_GAP_NS = 1_000_000_000
+FLIGHT_STATE_EDGE_GAP_NS = 500_000_000
+BODY_OFFSET_Z_M = 0.24
 
 
 def rotation(q):
-    x, y, z, w = np.asarray(q) / np.linalg.norm(q)
+    arr = np.asarray(q, dtype=np.float64)
+    norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm) or norm <= 0.0:
+        raise ValueError('invalid quaternion')
+    x, y, z, w = arr / norm
     return np.array(
         [
             [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
             [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
             [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
+        ],
+        dtype=np.float64,
     )
 
 
 def slerp(a, b, fraction):
-    a, b = np.asarray(a), np.asarray(b)
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
     a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
     dot = float(a @ b)
     if dot < 0:
@@ -50,10 +76,10 @@ def stamp(header):
 
 def pose_values(pose):
     p, q = pose.position, pose.orientation
-    return np.array([p.x, p.y, p.z]), np.array([q.x, q.y, q.z, q.w])
+    return np.array([p.x, p.y, p.z], dtype=np.float64), np.array([q.x, q.y, q.z, q.w], dtype=np.float64)
 
 
-def interpolate(samples, at, max_gap_ns=50_000_000):
+def interpolate(samples, at, max_gap_ns=TRUTH_MAX_GAP_NS):
     before = next((sample for sample in reversed(samples) if sample[0] <= at), None)
     after = next((sample for sample in samples if sample[0] >= at), None)
     if before is None or after is None or after[0] - before[0] > max_gap_ns:
@@ -65,7 +91,7 @@ def interpolate(samples, at, max_gap_ns=50_000_000):
 def distribution(values):
     if not values:
         return None
-    a = np.asarray(values)
+    a = np.asarray(values, dtype=np.float64)
     return {
         'count': len(values),
         'mean': float(a.mean()),
@@ -76,22 +102,282 @@ def distribution(values):
     }
 
 
-def evaluate_report_pass(
-    report, *, min_positions=20, max_pos_p95_m=0.15, max_ori_p95_deg=15.0, min_observer_frame_ratio=0.25
-) -> bool:
-    """Require accurate poses and adequate observer output over the camera stream."""
-    positions = report['position_error_m']
-    orientations = report['orientation_error_deg']
+def _finite_number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _nonneg_int(value):
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
+def is_valid_camera_info(width, height, k, d=()):
+    """Validate pinhole intrinsics and image dimensions without ROS types."""
+    if (
+        isinstance(width, bool)
+        or isinstance(height, bool)
+        or not isinstance(width, int)
+        or not isinstance(height, int)
+        or width <= 0
+        or height <= 0
+    ):
+        return False
+    try:
+        k_vals = [float(x) for x in k]
+        d_vals = [float(x) for x in d]
+    except (TypeError, ValueError):
+        return False
     return (
-        not report['errors']
-        and report['camera_frames'] > 0
-        and report['observer_frame_ratio'] >= min_observer_frame_ratio
-        and positions is not None
-        and positions['count'] >= min_positions
-        and positions['p95'] < max_pos_p95_m
-        and orientations is not None
-        and orientations['p95'] < max_ori_p95_deg
+        len(k_vals) == 9
+        and all(math.isfinite(x) for x in (*k_vals, *d_vals))
+        and k_vals[0] > 0.0
+        and k_vals[4] > 0.0
+        and 0.0 <= k_vals[2] <= width
+        and 0.0 <= k_vals[5] <= height
+        and k_vals[6] == 0.0
+        and k_vals[7] == 0.0
+        and k_vals[8] == 1.0
     )
+
+
+def marker_world_corners(world_marker, world_marker_rotation, size_m):
+    """Return the 4 coded-square corners in world ENU frame in cyclic order."""
+    half = float(size_m) / 2.0
+    local = np.array(
+        [[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]],
+        dtype=np.float64,
+    )
+    origin = np.asarray(world_marker, dtype=np.float64).reshape(3)
+    rot = np.asarray(world_marker_rotation, dtype=np.float64).reshape(3, 3)
+    return origin + (rot @ local.T).T
+
+
+def is_airborne_at(
+    flight_states,
+    at_ns,
+    *,
+    max_gap_ns=FLIGHT_STATE_MAX_GAP_NS,
+    max_edge_gap_ns=FLIGHT_STATE_EDGE_GAP_NS,
+):
+    """Return True iff timestamped /flight/state samples verify armed and not landed at at_ns."""
+    before = next((sample for sample in reversed(flight_states) if sample[0] <= at_ns), None)
+    after = next((sample for sample in flight_states if sample[0] >= at_ns), None)
+    if before is not None and after is not None:
+        if after[0] - before[0] > max_gap_ns:
+            return False
+        return bool(before[1] and not before[2] and after[1] and not after[2])
+    if before is not None and at_ns - before[0] <= max_edge_gap_ns:
+        return bool(before[1] and not before[2])
+    if after is not None and after[0] - at_ns <= max_edge_gap_ns:
+        return bool(after[1] and not after[2])
+    return False
+
+
+def evaluate_marker_visibility(
+    model_p,
+    model_q,
+    extrinsics,
+    camera_info,
+    world_marker,
+    world_marker_rotation,
+    marker_size_m,
+    *,
+    airborne,
+    min_depth_m=0.4,
+    max_incidence_deg=60.0,
+    min_edge_px=24.0,
+    min_margin_px=12.0,
+    min_margin_ratio=0.04,
+    body_offset_z_m=BODY_OFFSET_Z_M,
+):
+    """Determine whether the known square marker is cleanly visible in a camera frame."""
+    if not airborne:
+        return False, 'not_airborne'
+    if not isinstance(camera_info, dict) or not is_valid_camera_info(
+        camera_info.get('width'),
+        camera_info.get('height'),
+        camera_info.get('k', ()),
+        camera_info.get('d', ()),
+    ):
+        return False, 'invalid_camera_info'
+    if not _finite_number(marker_size_m) or marker_size_m <= 0.0:
+        return False, 'invalid_marker_size'
+    if not isinstance(extrinsics, dict):
+        return False, 'invalid_extrinsics'
+    try:
+        r_wb = rotation(model_q)
+        t_bo = np.asarray(extrinsics['translation'], dtype=np.float64).reshape(3)
+        r_bo = rotation(extrinsics['rotation_xyzw'])
+        model_pos = np.asarray(model_p, dtype=np.float64).reshape(3)
+        marker_pos = np.asarray(world_marker, dtype=np.float64).reshape(3)
+        marker_rot = np.asarray(world_marker_rotation, dtype=np.float64).reshape(3, 3)
+    except (KeyError, TypeError, ValueError):
+        return False, 'invalid_geometry'
+    if not (
+        np.isfinite(model_pos).all()
+        and np.isfinite(t_bo).all()
+        and np.isfinite(marker_pos).all()
+        and np.isfinite(marker_rot).all()
+    ):
+        return False, 'invalid_geometry'
+
+    # Pinned x500_base's merged model pose puts base_link 0.24 m above root-model origin.
+    # cameras.yaml stores base_link -> camera_optical_frame (p_body = t_bo + R_bo @ p_opt).
+    body_p = model_pos + r_wb @ np.array([0.0, 0.0, body_offset_z_m], dtype=np.float64)
+    cam_p_w = body_p + r_wb @ t_bo
+    r_wo = r_wb @ r_bo
+
+    corners_w = marker_world_corners(marker_pos, marker_rot, marker_size_m)
+    corners_o = (r_wo.T @ (corners_w - cam_p_w).T).T
+    if np.any(corners_o[:, 2] <= 0.0):
+        return False, 'behind_camera'
+    if np.any(corners_o[:, 2] < min_depth_m):
+        return False, 'too_close'
+
+    marker_normal_w = marker_rot @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    to_cam = cam_p_w - marker_pos
+    dist = float(np.linalg.norm(to_cam))
+    if dist <= 1e-9:
+        return False, 'too_close'
+    cos_incidence = float(marker_normal_w @ (to_cam / dist))
+    incidence_deg = float(np.degrees(np.arccos(np.clip(cos_incidence, -1.0, 1.0))))
+    if incidence_deg > max_incidence_deg:
+        return False, 'steep_incidence'
+
+    k_mat = np.asarray(camera_info['k'], dtype=np.float64).reshape(3, 3)
+    projected = (k_mat @ corners_o.T).T
+    uv = projected[:, :2] / projected[:, 2:3]
+    if not np.isfinite(uv).all():
+        return False, 'nonfinite_projection'
+
+    width = float(camera_info['width'])
+    height = float(camera_info['height'])
+    margin = max(float(min_margin_px), float(min_margin_ratio) * min(width, height))
+    if (
+        np.any(uv[:, 0] < margin)
+        or np.any(uv[:, 0] > width - margin)
+        or np.any(uv[:, 1] < margin)
+        or np.any(uv[:, 1] > height - margin)
+    ):
+        return False, 'out_of_margin'
+
+    edges = [float(np.linalg.norm(uv[(i + 1) % 4] - uv[i])) for i in range(4)]
+    if min(edges) < min_edge_px:
+        return False, 'too_small'
+    return True, 'eligible'
+
+
+def deduplicate_stamps(stamps):
+    """Return (sorted_unique_stamps, duplicate_count) for integer nanosecond stamps."""
+    seen = set()
+    duplicates = 0
+    for value in stamps:
+        if value in seen:
+            duplicates += 1
+        else:
+            seen.add(value)
+    return sorted(seen), duplicates
+
+
+def match_unique_frames(eligible_stamps, observed_stamps, *, tolerance_ns=FRAME_MATCH_TOLERANCE_NS):
+    """Perform 1-to-1 unique-timestamp matching within tolerance_ns (zero duplicate credit)."""
+    unique_eligible, _ = deduplicate_stamps(eligible_stamps)
+    unique_observed, duplicate_observed = deduplicate_stamps(observed_stamps)
+    i = j = matched = 0
+    while i < len(unique_eligible) and j < len(unique_observed):
+        diff = unique_observed[j] - unique_eligible[i]
+        if abs(diff) <= tolerance_ns:
+            matched += 1
+            i += 1
+            j += 1
+        elif diff < 0:
+            j += 1
+        else:
+            i += 1
+    eligible_count = len(unique_eligible)
+    recall = matched / eligible_count if eligible_count > 0 else 0.0
+    return {
+        'eligible_frames': eligible_count,
+        'matched_eligible_frames': matched,
+        'visible_target_recall': recall,
+        'duplicate_observed_stamps': duplicate_observed,
+    }
+
+
+def evaluate_report_pass(
+    report,
+    *,
+    min_positions=DEFAULT_MIN_POSITIONS,
+    max_pos_p95_m=DEFAULT_MAX_POS_P95_M,
+    max_ori_p95_deg=DEFAULT_MAX_ORI_P95_DEG,
+    min_observer_frame_ratio=DEFAULT_MIN_OBSERVER_FRAME_RATIO,
+    min_truth_coverage=DEFAULT_MIN_TRUTH_COVERAGE,
+    min_eligible_frames=DEFAULT_MIN_ELIGIBLE_FRAMES,
+    min_visible_recall=DEFAULT_MIN_VISIBLE_RECALL,
+    min_camera_frames=DEFAULT_MIN_CAMERA_FRAMES,
+    min_observer_frames=DEFAULT_MIN_OBSERVER_FRAMES,
+    max_false_positive_frames=DEFAULT_MAX_FALSE_POSITIVE_FRAMES,
+) -> bool:
+    """Apply explicit positive-control recall/accuracy or negative-control false-positive gates."""
+    if not isinstance(report, dict) or report.get('errors'):
+        return False
+    expect_target = report.get('expect_target')
+    if not isinstance(expect_target, bool):
+        return False
+    camera_frames = report.get('camera_frames')
+    observer_frame_ratio = report.get('observer_frame_ratio')
+    if not _nonneg_int(camera_frames) or not _finite_number(observer_frame_ratio):
+        return False
+
+    if expect_target:
+        truth_coverage = report.get('truth_coverage')
+        eligible_frames = report.get('eligible_frames')
+        visible_target_recall = report.get('visible_target_recall')
+        positions = report.get('position_error_m')
+        orientations = report.get('orientation_error_deg')
+        return (
+            camera_frames > 0
+            and _finite_number(truth_coverage)
+            and truth_coverage >= min_truth_coverage
+            and observer_frame_ratio >= min_observer_frame_ratio
+            and _nonneg_int(eligible_frames)
+            and eligible_frames >= min_eligible_frames
+            and _finite_number(visible_target_recall)
+            and visible_target_recall >= min_visible_recall
+            and isinstance(positions, dict)
+            and _nonneg_int(positions.get('count'))
+            and positions['count'] >= min_positions
+            and _finite_number(positions.get('p95'))
+            and positions['p95'] < max_pos_p95_m
+            and isinstance(orientations, dict)
+            and _finite_number(orientations.get('p95'))
+            and orientations['p95'] < max_ori_p95_deg
+        )
+
+    received_frames = report.get('received_frames')
+    target_detection_frames = report.get('target_detection_frames')
+    return (
+        camera_frames >= min_camera_frames
+        and observer_frame_ratio >= min_observer_frame_ratio
+        and _nonneg_int(received_frames)
+        and received_frames >= min_observer_frames
+        and _nonneg_int(target_detection_frames)
+        and target_detection_frames <= max_false_positive_frames
+    )
+
+
+def _match_camera_info(infos, at_ns, width, height, frame_id, expected_frame):
+    matching = [
+        info
+        for info in infos
+        if abs(info[0] - at_ns) <= CAMERA_INFO_MAX_DELTA_NS
+        and info[1] == width
+        and info[2] == height
+        and (not frame_id or info[3] == frame_id)
+        and (not expected_frame or info[3] == expected_frame)
+    ]
+    if not matching:
+        return None
+    return min(matching, key=lambda item: abs(item[0] - at_ns))
 
 
 def main():
@@ -101,39 +387,115 @@ def main():
     parser.add_argument(
         '--min-observer-frame-ratio',
         type=float,
-        default=0.25,
+        default=DEFAULT_MIN_OBSERVER_FRAME_RATIO,
         help='Minimum observer messages per camera image, including empty messages',
     )
+    parser.add_argument(
+        '--min-truth-coverage',
+        type=float,
+        default=DEFAULT_MIN_TRUTH_COVERAGE,
+        help='Minimum fraction of camera frames matched to interpolated ground truth',
+    )
+    parser.add_argument(
+        '--min-eligible-frames',
+        type=int,
+        default=DEFAULT_MIN_ELIGIBLE_FRAMES,
+        help='Minimum visible eligible camera frames required in positive-control mode',
+    )
+    parser.add_argument(
+        '--min-visible-recall',
+        type=float,
+        default=DEFAULT_MIN_VISIBLE_RECALL,
+        help='Minimum unique-frame recall over eligible visible camera frames',
+    )
+    parser.add_argument('--min-positions', type=int, default=DEFAULT_MIN_POSITIONS)
+    parser.add_argument('--max-pos-p95-m', type=float, default=DEFAULT_MAX_POS_P95_M)
+    parser.add_argument('--max-ori-p95-deg', type=float, default=DEFAULT_MAX_ORI_P95_DEG)
+    parser.add_argument('--min-camera-frames', type=int, default=DEFAULT_MIN_CAMERA_FRAMES)
+    parser.add_argument('--min-observer-frames', type=int, default=DEFAULT_MIN_OBSERVER_FRAMES)
+    parser.add_argument('--max-false-positive-frames', type=int, default=DEFAULT_MAX_FALSE_POSITIVE_FRAMES)
     args = parser.parse_args()
+
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error('--seconds must be finite and positive')
-    if not 0 <= args.min_observer_frame_ratio <= 1:
-        parser.error('--min-observer-frame-ratio must be between 0 and 1')
+    for flag, value in (
+        ('--min-observer-frame-ratio', args.min_observer_frame_ratio),
+        ('--min-truth-coverage', args.min_truth_coverage),
+        ('--min-visible-recall', args.min_visible_recall),
+    ):
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            parser.error(f'{flag} must be finite and between 0 and 1')
+    for flag, value in (
+        ('--max-pos-p95-m', args.max_pos_p95_m),
+        ('--max-ori-p95-deg', args.max_ori_p95_deg),
+    ):
+        if not math.isfinite(value) or value <= 0.0:
+            parser.error(f'{flag} must be finite and positive')
+    for flag, value in (
+        ('--min-eligible-frames', args.min_eligible_frames),
+        ('--min-positions', args.min_positions),
+        ('--min-camera-frames', args.min_camera_frames),
+        ('--min-observer-frames', args.min_observer_frames),
+        ('--max-false-positive-frames', args.max_false_positive_frames),
+    ):
+        if value < 0:
+            parser.error(f'{flag} must be non-negative')
+
     data = json.loads(Path('/run/reference/scenario.json').read_text())
-    if not data.get('evaluation', {}).get('ground_truth'):
+    evaluation = data.get('evaluation', {})
+    if not evaluation.get('ground_truth'):
         raise SystemExit('scenario must enable evaluation.ground_truth')
     if 'target_id' not in data.get('perception', {}):
         raise SystemExit('scenario must select the ArUco observer')
+    expect_target = evaluation.get('expect_target', True)
+    if not isinstance(expect_target, bool):
+        raise SystemExit('evaluation.expect_target must be a boolean')
+
     target_id = str(data['perception']['target_id'])
-    marker = data['marker']
-    world_marker = np.asarray(data['spawn_pose_enu'][:3]) + marker['offset_enu_m']
-    yaw = marker['yaw_rad']
-    world_marker_rotation = rotation([0, 0, np.sin(yaw / 2), np.cos(yaw / 2)])
+    marker = data.get('marker', {})
+    world_marker = None
+    world_marker_rotation = None
+    marker_size_m = None
+    if expect_target:
+        world_marker = np.asarray(data['spawn_pose_enu'][:3], dtype=np.float64) + np.asarray(
+            marker['offset_enu_m'], dtype=np.float64
+        )
+        yaw = float(marker['yaw_rad'])
+        world_marker_rotation = rotation([0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)])
+        marker_size_m = float(marker.get('size_m', data['perception'].get('marker_size_m', 0.5)))
+
+    camera_cfg = data.get('camera', {})
+    extrinsics = camera_cfg.get('extrinsics')
+    expected_frame = camera_cfg.get('expected_frame', OPTICAL_FRAME) if 'expected_frame' in camera_cfg else None
+
     rclpy.init()
     node = rclpy.create_node('aruco_evaluator')
-    truth = deque(maxlen=3000)
-    pending = deque(maxlen=1000)
+    truth = deque(maxlen=6000)
+    flight_states = deque(maxlen=2000)
+    camera_infos = deque(maxlen=1024)
+    pending_images = deque()
+    pending_poses = deque(maxlen=2000)
+    seen_camera_stamps = set()
+    seen_target_stamps = set()
+    seen_pose_stamps = set()
+    eligible_stamps = []
+    ineligible_reasons = {}
     positions = []
     angles = []
     unmatched = 0
     frames = 0
     empty = 0
     detected = 0
+    camera_frames = 0
+    truth_matched_camera_frames = 0
+    unstamped_target_observations = 0
+    duplicate_target_observations = 0
+    duplicate_pose_observations = 0
     errors = []
 
-    camera_frames = 0
     # Last reported process counters. Absence of diagnostics is distinct from zero.
     counters = {'stale_results': None, 'dropped_frames': None}
+    observed_visible_marker_ids = set()
 
     def diagnostics(msg):
         for status in msg.status:
@@ -141,10 +503,32 @@ def main():
                 for value in status.values:
                     if value.key in counters and value.value.isdecimal():
                         counters[value.key] = int(value.value)
+                    elif value.key == 'visible_marker_ids' and value.value:
+                        for raw_token in value.value.split(','):
+                            token = raw_token.strip()
+                            if token.isdecimal():
+                                observed_visible_marker_ids.add(int(token))
 
     def camera_frame(msg):
         nonlocal camera_frames
         camera_frames += 1
+        t_img = stamp(msg.header)
+        if t_img <= 0 or t_img in seen_camera_stamps:
+            return
+        seen_camera_stamps.add(t_img)
+        pending_images.append((t_img, int(msg.width), int(msg.height), msg.header.frame_id))
+
+    def camera_info_cb(msg):
+        t_info = stamp(msg.header)
+        if t_info <= 0:
+            return
+        camera_infos.append((t_info, int(msg.width), int(msg.height), msg.header.frame_id, tuple(msg.k), tuple(msg.d)))
+
+    def flight_state_cb(msg):
+        t_state = stamp(msg.header)
+        if t_state <= 0:
+            return
+        flight_states.append((t_state, bool(msg.armed), bool(msg.landed)))
 
     def truth_pose(msg):
         if msg.header.frame_id != data['world'] or stamp(msg.header) <= 0:
@@ -155,59 +539,160 @@ def main():
 
     def observations(msg):
         nonlocal frames, empty, detected
+        nonlocal unstamped_target_observations, duplicate_target_observations, duplicate_pose_observations
         frames += 1
         if not msg.detections:
             empty += 1
         if msg.header.frame_id != 'base_link':
             errors.append('observation body frame invalid')
             return
-        matched = False
-        for detection in msg.detections:
-            if detection.id == target_id and detection.results:
-                pending.append((stamp(msg.header), *pose_values(detection.results[0].pose.pose)))
-                matched = True
-        if matched:
+        t_obs = stamp(msg.header)
+        target_matches = [detection for detection in msg.detections if detection.id == target_id]
+        pose_matches = [detection for detection in target_matches if detection.results]
+        if target_matches:
+            if t_obs <= 0:
+                errors.append('observation timestamp invalid')
+                unstamped_target_observations += 1
+                duplicate_target_observations += len(target_matches) - 1
+            elif t_obs in seen_target_stamps:
+                duplicate_target_observations += len(target_matches)
+            else:
+                seen_target_stamps.add(t_obs)
+                duplicate_target_observations += len(target_matches) - 1
+        if pose_matches:
             detected += 1
+            if t_obs <= 0:
+                duplicate_pose_observations += len(pose_matches) - 1
+            elif t_obs in seen_pose_stamps:
+                duplicate_pose_observations += len(pose_matches)
+            else:
+                seen_pose_stamps.add(t_obs)
+                duplicate_pose_observations += len(pose_matches) - 1
+                if expect_target:
+                    pending_poses.append((t_obs, *pose_values(pose_matches[0].results[0].pose.pose)))
 
-    def evaluate():
-        nonlocal unmatched
-        while pending and truth and pending[0][0] <= truth[-1][0]:
-            at, observed_p, observed_q = pending.popleft()
-            actual = interpolate(truth, at)
-            if actual is None:
-                unmatched += 1
+    def _record_ineligible(reason):
+        ineligible_reasons[reason] = ineligible_reasons.get(reason, 0) + 1
+
+    def evaluate(*, flush=False):
+        nonlocal unmatched, truth_matched_camera_frames
+        if expect_target:
+            while pending_poses and truth and (flush or pending_poses[0][0] <= truth[-1][0]):
+                at, observed_p, observed_q = pending_poses.popleft()
+                actual = interpolate(truth, at)
+                if actual is None:
+                    unmatched += 1
+                    continue
+                model_p, model_q = actual
+                r = rotation(model_q)
+                # Pinned x500_base's merged model pose puts base_link 0.24 m above
+                # the root-model origin. Never use PX4 estimator position as truth.
+                body_p = model_p + r @ np.array([0.0, 0.0, BODY_OFFSET_Z_M])
+                estimated_p = body_p + r @ observed_p
+                estimated_rotation = r @ rotation(observed_q)
+                positions.append(float(np.linalg.norm(estimated_p - world_marker)))
+                relative = world_marker_rotation.T @ estimated_rotation
+                angles.append(float(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1)))))
+            if flush and pending_poses:
+                unmatched += len(pending_poses)
+                pending_poses.clear()
+
+        while pending_images:
+            t_img, img_w, img_h, img_frame = pending_images[0]
+            if not flush:
+                if not truth or truth[-1][0] < t_img:
+                    break
+                if expect_target:
+                    has_state = bool(flight_states and flight_states[-1][0] >= t_img)
+                    state_timed_out = truth[-1][0] - t_img > FLIGHT_STATE_MAX_GAP_NS
+                    if not (has_state or state_timed_out):
+                        break
+                    has_info = _match_camera_info(camera_infos, t_img, img_w, img_h, img_frame, expected_frame)
+                    info_passed = bool(camera_infos and camera_infos[-1][0] >= t_img + CAMERA_INFO_MAX_DELTA_NS)
+                    info_timed_out = truth[-1][0] - t_img > 200_000_000
+                    if has_info is None and not (info_passed or info_timed_out):
+                        break
+            pending_images.popleft()
+            actual = interpolate(truth, t_img) if truth else None
+            if actual is not None:
+                truth_matched_camera_frames += 1
+            if not expect_target:
                 continue
-            model_p, model_q = actual
-            r = rotation(model_q)
-            # Pinned x500_base's merged model pose puts base_link 0.24 m above
-            # the root-model origin. Never use PX4 estimator position as truth.
-            body_p = model_p + r @ np.array([0.0, 0.0, 0.24])
-            estimated_p = body_p + r @ observed_p
-            estimated_rotation = r @ rotation(observed_q)
-            positions.append(float(np.linalg.norm(estimated_p - world_marker)))
-            relative = world_marker_rotation.T @ estimated_rotation
-            angles.append(float(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1)))))
+            if actual is None:
+                _record_ineligible('unmatched_truth')
+                continue
+            info_match = _match_camera_info(camera_infos, t_img, img_w, img_h, img_frame, expected_frame)
+            if info_match is None:
+                _record_ineligible('unmatched_camera_info')
+                continue
+            info_dict = {
+                'width': info_match[1],
+                'height': info_match[2],
+                'k': info_match[4],
+                'd': info_match[5],
+            }
+            airborne = is_airborne_at(flight_states, t_img)
+            eligible, reason = evaluate_marker_visibility(
+                actual[0],
+                actual[1],
+                extrinsics,
+                info_dict,
+                world_marker,
+                world_marker_rotation,
+                marker_size_m,
+                airborne=airborne,
+            )
+            if eligible:
+                eligible_stamps.append(t_img)
+            else:
+                _record_ineligible(reason)
 
     node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
+    node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
     node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
     node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
-    image_topic = data.get('camera', {}).get('image_topic', CAMERA_IMAGE_TOPIC)
+    image_topic = camera_cfg.get('image_topic', CAMERA_IMAGE_TOPIC)
+    info_topic = camera_cfg.get('info_topic', CAMERA_INFO_TOPIC)
     node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
+    node.create_subscription(CameraInfo, info_topic, camera_info_cb, qos_profile_sensor_data)
     deadline = time.monotonic() + args.seconds
     try:
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
             evaluate()
+        evaluate(flush=True)
+        match_summary = (
+            match_unique_frames(eligible_stamps, seen_pose_stamps)
+            if expect_target
+            else {
+                'eligible_frames': 0,
+                'matched_eligible_frames': 0,
+                'visible_target_recall': None,
+            }
+        )
+        target_detection_frames = len(seen_target_stamps) + unstamped_target_observations
         report = {
-            'position_error_m': distribution(positions),
-            'orientation_error_deg': distribution(angles),
+            'expect_target': expect_target,
+            'position_error_m': distribution(positions) if expect_target else None,
+            'orientation_error_deg': distribution(angles) if expect_target else None,
             'received_frames': frames,
             'empty_frames': empty,
             'camera_frames': camera_frames,
             'observer_frame_ratio': frames / camera_frames if camera_frames else 0.0,
             'detection_coverage': round(detected / frames, 4) if frames else 0.0,
+            'truth_matched_camera_frames': truth_matched_camera_frames,
+            'truth_coverage': truth_matched_camera_frames / camera_frames if camera_frames else 0.0,
+            'eligible_frames': match_summary['eligible_frames'],
+            'matched_eligible_frames': match_summary['matched_eligible_frames'],
+            'visible_target_recall': match_summary['visible_target_recall'],
+            'target_detection_frames': target_detection_frames,
+            'false_positive_frames': None if expect_target else target_detection_frames,
+            'duplicate_target_observations': duplicate_target_observations,
+            'duplicate_pose_observations': duplicate_pose_observations,
+            'observed_visible_marker_ids': sorted(observed_visible_marker_ids),
+            'ineligible_reasons': ineligible_reasons,
             **counters,
-            'unmatched_observations': unmatched + len(pending),
+            'unmatched_observations': unmatched + len(pending_poses),
             'truth_samples_retained': len(truth),
             'errors': errors,
             'truth_scope': 'evaluation only; matched simulated timestamps, <=50 ms interpolation gaps',
@@ -218,7 +703,16 @@ def main():
             0
             if evaluate_report_pass(
                 report,
+                min_positions=args.min_positions,
+                max_pos_p95_m=args.max_pos_p95_m,
+                max_ori_p95_deg=args.max_ori_p95_deg,
                 min_observer_frame_ratio=args.min_observer_frame_ratio,
+                min_truth_coverage=args.min_truth_coverage,
+                min_eligible_frames=args.min_eligible_frames,
+                min_visible_recall=args.min_visible_recall,
+                min_camera_frames=args.min_camera_frames,
+                min_observer_frames=args.min_observer_frames,
+                max_false_positive_frames=args.max_false_positive_frames,
             )
             else 1
         )

@@ -83,6 +83,20 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     if world is None:
         raise ValueError(f'missing world element in {source}')
     evaluation = data.get('evaluation', {})
+    reference_include = next(
+        (item for item in world.findall('.//include') if item.findtext('name') == 'reference_marker'), None
+    )
+    if evaluation.get('ground_truth') and not evaluation.get('expect_target') and reference_include is not None:
+        raise ValueError(
+            f'negative-control world {source} must not include reference_marker when expect_target is false'
+        )
+    perception = data.get('perception', {})
+    target_id = perception.get('target_id')
+    target_dict = perception.get('dictionary')
+    if target_id is not None and target_dict is not None:
+        for distractor in data.get('distractors', []):
+            if distractor.get('id') == target_id and distractor.get('dictionary') == target_dict:
+                raise ValueError(f'distractor ({target_dict}, {target_id}) must not match perception target identity')
     if evaluation.get('ground_truth') and (evaluation.get('expect_target') or evaluation.get('targets')):
         targets = evaluation.get('targets')
         if not targets:
@@ -143,9 +157,6 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             element = ET.SubElement(physics, 'real_time_factor')
         element.text = str(data.get('max_rtf', 1.0))
     spawn = data.get('spawn_pose_enu', [0, 0, 0, 0, 0, 0])
-    reference_include = next(
-        (item for item in world.findall('include') if item.findtext('name') == 'reference_marker'), None
-    )
     if reference_include is not None or data.get('distractors'):
         marker_model = Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker'
     if reference_include is not None:

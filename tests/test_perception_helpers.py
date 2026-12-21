@@ -19,7 +19,16 @@ from camera_tools.perception import (
     evaluate_freshness,
     stamp_ns,
 )
-from evaluate_aruco import evaluate_report_pass
+from evaluate_aruco import (
+    DEFAULT_MIN_VISIBLE_RECALL,
+    deduplicate_stamps,
+    evaluate_marker_visibility,
+    evaluate_report_pass,
+    is_airborne_at,
+    is_valid_camera_info,
+    match_unique_frames,
+    rotation,
+)
 
 pytestmark = pytest.mark.core
 
@@ -134,9 +143,15 @@ def test_diagnostics_reject_stale_or_rewound_clocks(state, sim_ns, wall, expecte
 
 def test_report_requires_camera_frames_and_observer_coverage_even_with_perfect_poses():
     report = {
+        'expect_target': True,
         'camera_frames': 100,
         'received_frames': 25,
         'observer_frame_ratio': 0.25,
+        'truth_coverage': 0.95,
+        'eligible_frames': 25,
+        'matched_eligible_frames': 25,
+        'visible_target_recall': 1.0,
+        'target_detection_frames': 25,
         'errors': [],
         'position_error_m': {'count': 25, 'p95': 0.0},
         'orientation_error_deg': {'count': 25, 'p95': 0.0},
@@ -153,6 +168,344 @@ def test_report_requires_camera_frames_and_observer_coverage_even_with_perfect_p
     assert not evaluate_report_pass(report, min_positions=26)
     assert not evaluate_report_pass(report, max_pos_p95_m=0.0)
     assert not evaluate_report_pass(report, max_ori_p95_deg=0.0)
+    assert not evaluate_report_pass(dict(report, eligible_frames=19))
+    assert not evaluate_report_pass(dict(report, truth_coverage=0.79))
+    assert not evaluate_report_pass(dict(report, visible_target_recall=DEFAULT_MIN_VISIBLE_RECALL - 0.01))
+    # Missing or non-boolean expect_target must fail closed.
+    without_flag = {k: v for k, v in report.items() if k != 'expect_target'}
+    assert not evaluate_report_pass(without_flag)
+    for bad_flag in (None, 'true', 1, 0):
+        assert not evaluate_report_pass(dict(report, expect_target=bad_flag))
+
+
+def test_selective_reporting_counterexample_fails_recall_gate():
+    report = {
+        'expect_target': True,
+        'camera_frames': 1000,
+        'received_frames': 250,
+        'empty_frames': 230,
+        'observer_frame_ratio': 0.25,
+        'truth_coverage': 1.0,
+        'eligible_frames': 500,
+        'matched_eligible_frames': 20,
+        'visible_target_recall': 20 / 500,
+        'target_detection_frames': 20,
+        'errors': [],
+        'position_error_m': {'count': 20, 'p95': 0.02},
+        'orientation_error_deg': {'count': 20, 'p95': 3.0},
+    }
+    assert not evaluate_report_pass(report)
+
+
+def test_negative_control_gate_checks_stream_health_and_zero_false_positives():
+    report = {
+        'expect_target': False,
+        'camera_frames': 100,
+        'received_frames': 50,
+        'empty_frames': 50,
+        'observer_frame_ratio': 0.5,
+        'truth_coverage': 1.0,
+        'eligible_frames': 0,
+        'matched_eligible_frames': 0,
+        'visible_target_recall': None,
+        'target_detection_frames': 0,
+        'false_positive_frames': 0,
+        'position_error_m': None,
+        'orientation_error_deg': None,
+        'errors': [],
+    }
+    assert evaluate_report_pass(report)
+    assert not evaluate_report_pass(dict(report, target_detection_frames=1, false_positive_frames=1))
+    assert not evaluate_report_pass(dict(report, camera_frames=19))
+    assert not evaluate_report_pass(dict(report, received_frames=19))
+    assert not evaluate_report_pass(dict(report, observer_frame_ratio=0.24))
+    assert not evaluate_report_pass(dict(report, errors=['observation body frame invalid']))
+    missing_fp = {k: v for k, v in report.items() if k != 'target_detection_frames'}
+    assert not evaluate_report_pass(missing_fp)
+
+
+def test_unique_frame_matching_gives_zero_duplicate_credit():
+    unique, dupes = deduplicate_stamps([100, 100, 200, 200, 200, 300])
+    assert unique == [100, 200, 300]
+    assert dupes == 3
+
+    # Duplicate observations at the same timestamp or within 1 ms cannot double-count one eligible frame.
+    eligible = [1_000_000_000, 2_000_000_000, 3_000_000_000, 4_000_000_000]
+    observed = [
+        1_000_000_000,
+        1_000_000_000,
+        1_000_500_000,  # Within 1 ms of already-matched frame 1.
+        2_000_800_000,  # Within 1 ms of frame 2.
+        3_002_000_000,  # Outside 1 ms tolerance of frame 3.
+    ]
+    matched = match_unique_frames(eligible, observed)
+    assert matched == {
+        'eligible_frames': 4,
+        'matched_eligible_frames': 2,
+        'visible_target_recall': 0.5,
+        'duplicate_observed_stamps': 1,
+    }
+    assert match_unique_frames([], [1_000_000_000])['visible_target_recall'] == 0.0
+
+
+def test_visibility_projection_geometry_and_airborne_correlation():
+    import numpy as np
+
+    # Stock downward camera extrinsics from cameras.yaml.
+    down_extrinsics = {
+        'translation': [0.0, 0.0, -0.14],
+        'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
+    }
+    # 360p calibrated pinhole intrinsics (~60 deg HFOV).
+    info_360p = {
+        'width': 640,
+        'height': 360,
+        'k': [554.25, 0.0, 320.0, 0.0, 554.25, 180.0, 0.0, 0.0, 1.0],
+        'd': [0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+    marker_pos = np.array([0.0, 0.0, 0.001])
+    marker_rot = np.eye(3)
+    identity_q = np.array([0.0, 0.0, 0.0, 1.0])
+
+    assert is_valid_camera_info(640, 360, info_360p['k'], info_360p['d'])
+    assert not is_valid_camera_info(0, 360, info_360p['k'], info_360p['d'])
+    assert not is_valid_camera_info(640, 360, [float('nan')] * 9, info_360p['d'])
+    assert not is_valid_camera_info(640, 360, [554.0, 0.0, 320.0, 0.0, 554.0, 180.0, 0.0, 0.0, 0.0], ())
+
+    # Hovering cleanly at 2.0 m directly above the 0.5 m marker -> eligible.
+    ok, reason = evaluate_marker_visibility(
+        [0.0, 0.0, 2.0], identity_q, down_extrinsics, info_360p, marker_pos, marker_rot, 0.5, airborne=True
+    )
+    assert (ok, reason) == (True, 'eligible')
+
+    # Grounded -> ineligible.
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 2.0], identity_q, down_extrinsics, info_360p, marker_pos, marker_rot, 0.5, airborne=False
+    ) == (False, 'not_airborne')
+
+    # Invalid CameraInfo -> ineligible.
+    bad_info = dict(info_360p, k=[0.0] * 9)
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 2.0], identity_q, down_extrinsics, bad_info, marker_pos, marker_rot, 0.5, airborne=True
+    ) == (False, 'invalid_camera_info')
+
+    # Behind camera (marker above downward camera) -> ineligible.
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 2.0],
+        identity_q,
+        down_extrinsics,
+        info_360p,
+        np.array([0.0, 0.0, 5.0]),
+        marker_rot,
+        0.5,
+        airborne=True,
+    ) == (False, 'behind_camera')
+
+    # Too close (< 0.4 m stand-off: model z=0.2 -> cam z=0.2+0.24-0.14=0.30 m) -> ineligible.
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 0.2], identity_q, down_extrinsics, info_360p, marker_pos, marker_rot, 0.5, airborne=True
+    ) == (False, 'too_close')
+
+    # Out of image margin (offset laterally so corners clip near the 360p edge) -> ineligible.
+    assert evaluate_marker_visibility(
+        [0.5, 0.0, 2.0], identity_q, down_extrinsics, info_360p, marker_pos, marker_rot, 0.5, airborne=True
+    ) == (False, 'out_of_margin')
+
+    # Steep incidence (> 60 deg: front camera looking down at flat ground marker 6 m ahead from 2 m height).
+    front_extrinsics = {
+        'translation': [0.12, 0.03, 0.002],
+        'rotation_xyzw': [-0.5, 0.5, -0.5, 0.5],
+    }
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 2.0],
+        identity_q,
+        front_extrinsics,
+        info_360p,
+        np.array([6.0, 0.0, 0.001]),
+        marker_rot,
+        0.5,
+        airborne=True,
+    ) == (False, 'steep_incidence')
+
+    # Too small (< 24 px edge: hovering at 15 m altitude -> ~18.5 px edge) -> ineligible.
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 15.0], identity_q, down_extrinsics, info_360p, marker_pos, marker_rot, 0.5, airborne=True
+    ) == (False, 'too_small')
+
+    # /flight/state airborne correlation checks bracketing, transitions, and gaps.
+    states = [
+        (1_000_000_000, False, True),  # grounded
+        (1_200_000_000, True, False),  # airborne
+        (1_400_000_000, True, False),  # airborne
+        (3_000_000_000, True, False),  # > 1 s gap from 1.4 s
+    ]
+    assert not is_airborne_at(states, 1_000_000_000)
+    assert not is_airborne_at(states, 1_100_000_000)  # transition interval
+    assert is_airborne_at(states, 1_300_000_000)
+    assert not is_airborne_at(states, 2_000_000_000)  # gap > 1 s
+    assert is_airborne_at(states, 3_200_000_000)  # within 0.5 s edge window
+    assert not is_airborne_at(states, 3_600_000_000)  # past 0.5 s edge window
+    assert not is_airborne_at([], 1_300_000_000)
+    assert rotation([0.0, 0.0, 0.0, 1.0]).shape == (3, 3)
+
+
+def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    from diagnostic_msgs.msg import DiagnosticArray, KeyValue
+    from flight_interfaces.msg import FlightState
+    from geometry_msgs.msg import Pose, PoseStamped
+    from sensor_msgs.msg import CameraInfo, Image
+    from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
+
+    import evaluate_aruco
+
+    down_extrinsics = {
+        'translation': [0.0, 0.0, -0.14],
+        'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
+    }
+
+    def run_case(scenario, deliver_fn, extra_args=()):
+        paths = Mock()
+        paths.return_value.read_text.return_value = json.dumps(scenario)
+        monkeypatch.setattr(evaluate_aruco, 'Path', paths)
+        monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1', *extra_args])
+        monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=[0.0, 0.0, 1.0])))
+        ros = Mock()
+        monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
+        callbacks = {}
+        ros.create_node.return_value.create_subscription.side_effect = lambda _t, name, cb, _q: callbacks.setdefault(
+            name, cb
+        )
+        ros.spin_once.side_effect = lambda _node, timeout_sec: deliver_fn(callbacks)
+        rc = evaluate_aruco.main()
+        return rc, json.loads(paths.return_value.write_text.call_args.args[0])
+
+    def _stamp(ns):
+        return Time(sec=ns // 10**9, nanosec=ns % 10**9)
+
+    def _det(ns, target='7'):
+        det = Detection3D(id=target)
+        hyp = ObjectHypothesisWithPose()
+        pose = Pose()
+        pose.position.z = -2.239
+        pose.orientation.w = 1.0
+        hyp.pose.pose = pose
+        det.results = [hyp]
+        return Detection3DArray(header=Header(stamp=_stamp(ns), frame_id='base_link'), detections=[det])
+
+    pos_scenario = {
+        'world': 'marker',
+        'evaluation': {'ground_truth': True, 'expect_target': True},
+        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'},
+        'spawn_pose_enu': [0.0, 0.0, 0.0],
+        'marker': {'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0, 'size_m': 0.5},
+    }
+
+    def deliver_duplicates(cb):
+        for idx in range(4):
+            t_ns = (idx + 1) * 100_000_000
+            hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
+            pose = PoseStamped(header=Header(stamp=_stamp(t_ns), frame_id='marker'))
+            pose.pose.position.z = 2.0
+            pose.pose.orientation.w = 1.0
+            cb['/evaluation/vehicle_pose'](pose)
+            cb['/flight/state'](FlightState(header=Header(stamp=_stamp(t_ns)), armed=True, landed=False))
+            cb['/camera/camera_info'](
+                CameraInfo(
+                    header=hdr,
+                    width=640,
+                    height=360,
+                    k=[554.25, 0.0, 320.0, 0.0, 554.25, 180.0, 0.0, 0.0, 1.0],
+                    d=[0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            )
+            cb['/camera/image_raw'](Image(header=hdr, width=640, height=360))
+        # Emit 5 duplicate detections all stamped at frame 1 (100 ms): must count as 1 unique frame & 1 pose.
+        for _ in range(5):
+            cb['/perception/aruco/body'](_det(100_000_000))
+
+    rc, pos_report = run_case(
+        pos_scenario,
+        deliver_duplicates,
+        extra_args=('--min-eligible-frames', '4', '--min-positions', '2', '--min-visible-recall', '0.5'),
+    )
+    assert rc == 1
+    assert pos_report['eligible_frames'] == 4
+    assert pos_report['matched_eligible_frames'] == 1
+    assert pos_report['visible_target_recall'] == 0.25
+    assert pos_report['position_error_m']['count'] == 1
+    assert pos_report['duplicate_target_observations'] == 4
+    assert pos_report['duplicate_pose_observations'] == 4
+
+    neg_scenario = {
+        'world': 'default',
+        'evaluation': {'ground_truth': True, 'expect_target': False},
+        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'},
+        'spawn_pose_enu': [0.0, 0.0, 0.0],
+    }
+
+    def deliver_negative(cb, *, inject_fp=False):
+        for idx in range(25):
+            t_ns = (idx + 1) * 50_000_000
+            hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
+            cb['/camera/image_raw'](Image(header=hdr, width=640, height=360))
+            if inject_fp and idx == 10:
+                cb['/perception/aruco/body'](_det(t_ns, target='7'))
+            else:
+                cb['/perception/aruco/body'](Detection3DArray(header=Header(stamp=_stamp(t_ns), frame_id='base_link')))
+        cb['/diagnostics'](
+            DiagnosticArray(
+                status=[
+                    DiagnosticStatus(
+                        name='aruco_observer',
+                        values=[KeyValue(key='visible_marker_ids', value='8')],
+                    )
+                ]
+            )
+        )
+
+    rc_ok, neg_ok = run_case(neg_scenario, lambda cb: deliver_negative(cb, inject_fp=False))
+    assert rc_ok == 0
+    assert neg_ok['expect_target'] is False
+    assert neg_ok['false_positive_frames'] == 0
+    assert neg_ok['target_detection_frames'] == 0
+    assert neg_ok['observed_visible_marker_ids'] == [8]
+    assert neg_ok['position_error_m'] is None and neg_ok['visible_target_recall'] is None
+
+    rc_fp, neg_fp = run_case(neg_scenario, lambda cb: deliver_negative(cb, inject_fp=True))
+    assert rc_fp == 1
+    assert neg_fp['false_positive_frames'] == 1
+    assert neg_fp['target_detection_frames'] == 1
+
+
+@pytest.mark.parametrize(
+    'flag,value',
+    [
+        ('--min-observer-frame-ratio', '-0.1'),
+        ('--min-observer-frame-ratio', '1.1'),
+        ('--min-observer-frame-ratio', 'nan'),
+        ('--min-truth-coverage', '1.5'),
+        ('--min-visible-recall', 'inf'),
+        ('--min-eligible-frames', '-1'),
+        ('--min-positions', '-1'),
+        ('--max-pos-p95-m', '0'),
+        ('--max-ori-p95-deg', '-5'),
+        ('--min-camera-frames', '-1'),
+        ('--min-observer-frames', '-1'),
+        ('--max-false-positive-frames', '-1'),
+    ],
+)
+def test_evaluator_validates_threshold_flags(monkeypatch, flag, value):
+    import evaluate_aruco
+
+    monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', flag, value])
+    with pytest.raises(SystemExit) as error:
+        evaluate_aruco.main()
+    assert error.value.code == 2
 
 
 @pytest.mark.parametrize(
