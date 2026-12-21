@@ -2,6 +2,7 @@
 
 import ast
 import os
+import subprocess
 
 import pytest
 
@@ -107,3 +108,19 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if item.get_closest_marker('sim') is None and item.get_closest_marker('repo') is None:
             item.add_marker(pytest.mark.core)
+
+
+@pytest.fixture
+def git_repo(tmp_path, monkeypatch):
+    """Build real histories without relying on the working checkout or a configured identity."""
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(
+            ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgSign=false', *args],
+            text=True,
+        ).strip()
+
+    git('init', '-q')
+    git('commit', '--allow-empty', '-qm', 'initial')
+    return git

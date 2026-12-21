@@ -52,6 +52,8 @@ def _inventory():
             if any(isinstance(target, ast.Name) and target.id == 'pytestmark' for target in targets):
                 marks.update(_suite_marks([stmt.value]))
         add_tests(body, path.relative_to(ROOT).as_posix(), marks)
+    repo_modules = {nodeid.split('::')[0] for nodeid in expected['repo']}
+    assert {'tests/test_ci_changes.py', 'tests/test_ci_gate.py'} <= repo_modules
     assert all(expected.values()), 'Every suite must have tests'
     return expected
 

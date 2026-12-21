@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -922,6 +923,7 @@ def saved_stack(tmp_path, monkeypatch):
     docker.write_text("""#!/usr/bin/env bash
 echo "$* | ${REFERENCE_CORE_IMAGE:-} ${REFERENCE_SIM_IMAGE:-}" >> calls
 case " $* " in
+  *" image inspect "*) exit "${INSPECT_RC:-0}";;
   *" compose "*" down "*) touch teardown; exit "${DOWN_RC:-0}";;
   *" compose "*" ps -a -q sim core "*)
     if [[ -e teardown ]]; then
@@ -1033,3 +1035,70 @@ def test_live_test_restores_overlay_and_checks_ownership(saved_stack):
         result, calls = run('test', '-m', 'core', **env)
         assert result.returncode == 2
         assert ' exec ' not in calls and ' run ' not in calls
+
+
+@pytest.fixture
+def run_check(saved_stack, tmp_path):
+    metadata, run = saved_stack
+    metadata.write_text('invalid launch data')
+    shutil.copytree(ROOT / 'docker/tools', tmp_path / 'docker/tools')
+    shutil.copytree(
+        ROOT / 'tools/edra_lint', tmp_path / 'tools/edra_lint', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    for name in (
+        'tools/check.sh',
+        'tools/yamlio.py',
+        'tools/install_ci_binaries.py',
+        'pyproject.toml',
+        '.clang-format',
+        '.shellcheckrc',
+    ):
+        shutil.copy2(ROOT / name, tmp_path / name)
+
+    def check(*args, cached=True):
+        result, calls = run('check', *args, INSPECT_RC='0' if cached else '1')
+        assert result.returncode == 0, result.stderr
+        assert metadata.read_text() == 'invalid launch data'
+        assert 'compose' not in calls
+        return [line.partition(' | ')[0] for line in calls.splitlines()]
+
+    return check
+
+
+@pytest.mark.parametrize(('args', 'mode'), [((), 'ro'), (('--fix',), 'rw')])
+def test_check_uses_isolated_tools_image_only_builds_on_miss(run_check, tmp_path, args, mode):
+    inspect, build, run = run_check(*args, cached=False)
+    tag = inspect.removeprefix('image inspect ')
+    assert re.fullmatch('reference-tools:[0-9a-f]{12}', tag)
+    assert build == f'build -f docker/tools/Dockerfile -t {tag} .'
+    assert run == (
+        f'run --rm --network none --read-only --tmpfs /tmp --user {os.getuid()}:{os.getgid()} '
+        f'-e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v {tmp_path}:/src:{mode} -w /src {tag}' + (' --fix' if args else '')
+    )
+    assert run_check(*args) == [inspect, run]
+
+
+def test_check_hash_includes_paths_content_modes_but_ignores_bytecode(run_check, tmp_path):
+    original = run_check()[0]
+    folder = tmp_path / 'tools/edra_lint'
+    (folder / '__pycache__').mkdir()
+    (folder / '__pycache__/ignored').touch()
+    (folder / 'ignored.pyc').touch()
+    assert run_check('--fix')[0] == original
+    source = folder / 'rules/extra.py'
+    source.touch()
+    added = run_check()[0]
+    source.write_text('# changed')
+    edited = run_check()[0]
+    source.rename(folder / 'rules/renamed.py')
+    renamed = run_check()[0]
+    (tmp_path / 'tools/check.sh').chmod(0o644)
+    assert len({original, added, edited, renamed, run_check()[0]}) == 5
+
+
+@pytest.mark.parametrize('args', [('--bad',), ('--fix', '--fix'), ('--fix', 'file')])
+def test_check_rejects_extra_arguments_before_docker(saved_stack, args):
+    _, run = saved_stack
+    result, calls = run('check', *args)
+    assert result.returncode == 2
+    assert not calls

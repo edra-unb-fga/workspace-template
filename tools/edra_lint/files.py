@@ -1,5 +1,6 @@
 """Discover repository sources and retain locations while parsing them."""
 
+import argparse
 import ast
 import contextlib
 import io
@@ -37,9 +38,11 @@ HASH_TOKENS = re.compile(
 )
 
 
-def sources(root):
-    files = {}
-    for directory, dirs, names in os.walk(root):
+def repository_files(root):
+    def fail(error):
+        raise error
+
+    for directory, dirs, names in os.walk(root, onerror=fail):
         folder = Path(directory).relative_to(root)
         dirs[:] = [
             d
@@ -51,11 +54,38 @@ def sources(root):
         ]
         for name in names:
             path = folder / name
-            if path.suffix not in SUFFIXES and name not in {'CMakeLists.txt', 'demo', 'Dockerfile'}:
-                continue
             if not (root / path).is_symlink():
-                files[path.as_posix()] = Source(path, (root / path).read_text(encoding='utf-8'))
-    return dict(sorted(files.items()))
+                yield path
+
+
+def sources(root):
+    return {
+        path.as_posix(): Source(path, (root / path).read_text(encoding='utf-8'))
+        for path in sorted(repository_files(root), key=Path.as_posix)
+        if path.suffix in SUFFIXES or path.name in {'CMakeLists.txt', 'demo', 'Dockerfile'}
+    }
+
+
+def is_shell(path):
+    if path.suffix == '.sh':
+        return True
+    if path.suffix or path.parts[0] not in {'tools', 'docker'}:
+        return False
+    with path.open('rb') as handle:
+        return bool(re.match(rb'^#!\s*(?:/\S*/)?(?:env\s+(?:-S\s+)?)?(?:bash|sh)(?:\s|$)', handle.readline(256)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='List repository sources, one path per line.')
+    parser.add_argument('kind', choices=('cpp', 'shell'))
+    args = parser.parse_args()
+    matches = is_shell if args.kind == 'shell' else lambda path: path.suffix in CPP
+    for path in sorted(repository_files(Path('.')), key=Path.as_posix):
+        if matches(path):
+            name = path.as_posix()
+            if '\n' in name:
+                parser.error(f'Newline in source path: {name!r}')
+            print('./' + name if name.startswith('-') else name)
 
 
 def argument(call, index, keyword):
@@ -275,3 +305,7 @@ class Source:
             for match in HASH_TOKENS.finditer(self.text):
                 if match['comment']:
                     yield *self.location(match.start()), match['comment']
+
+
+if __name__ == '__main__':
+    main()

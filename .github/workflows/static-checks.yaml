@@ -1,0 +1,49 @@
+name: Static checks
+on:
+  workflow_call:
+    inputs:
+      event_name:
+        type: string
+        required: false
+      base_sha:
+        type: string
+        required: false
+      head_sha:
+        type: string
+        required: false
+    outputs:
+      run_docker:
+        description: Whether to run the Docker jobs
+        value: ${{ jobs.checks.outputs.run_docker }}
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      run_docker: ${{ steps.changes.outputs.run_docker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install pinned check tools
+        run: |
+          python3 -m venv --without-pip "$RUNNER_TEMP/ci"
+          python3 -m pip --python "$RUNNER_TEMP/ci" install --only-binary=:all: --require-hashes -r docker/tools/requirements.txt
+          python3 -m pip --python "$RUNNER_TEMP/ci" check
+          python3 tools/install_ci_binaries.py --dest "$RUNNER_TEMP/ci/bin"
+          echo "$RUNNER_TEMP/ci/bin" >> "$GITHUB_PATH"
+      - name: Check sources and workflows
+        run: bash tools/check.sh
+      - name: Verify ignored revisions in full history
+        run: PYTHONPATH=tools python3 -m edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs
+      - name: Test repository without ROS
+        run: pytest -q -m repo tests
+      - name: Classify changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ inputs.event_name }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: python3 tools/ci_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"

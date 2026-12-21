@@ -1,12 +1,18 @@
+import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tarfile
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
+import install_ci_binaries
 import yamlio
 
 pytestmark = pytest.mark.repo
@@ -390,7 +396,7 @@ def _workflow(name):
 
 
 def _runs(job):
-    return '\n'.join(step.get('run', '') for step in job['steps'])
+    return '\n'.join(step.get('run', '') for step in job.get('steps', ()))
 
 
 def _build_steps(job):
@@ -402,33 +408,101 @@ def _needs(job):
     return {needs} if isinstance(needs, str) else set(needs)
 
 
-def test_static_checks_gate_both_builds_without_docker():
-    jobs = _workflow('ci')['jobs']
-    assert {
-        'static-checks',
-        'desktop-build',
-        'desktop-core',
-        'desktop-missions',
-        'desktop-aruco',
-        'arm64',
-    } <= jobs.keys()
-    checks = jobs['static-checks']
+def test_reusable_static_checks_run_without_docker():
+    for name in ('ci', 'matrix', 'release'):
+        caller = _workflow(name)['jobs']['static-checks']
+        assert caller['uses'] == './.github/workflows/static-checks.yaml'
+    workflow = _workflow('static-checks')
+    call = workflow[True]['workflow_call']  # PyYAML reads unquoted "on" as True.
+    assert set(call['inputs']) == {'event_name', 'base_sha', 'head_sha'}
+    assert all(value['type'] == 'string' and not value.get('required') for value in call['inputs'].values())
+    assert call['outputs']['run_docker']['value'] == '${{ jobs.checks.outputs.run_docker }}'
+    assert workflow['permissions'] == {'contents': 'read'}
+    checks = workflow['jobs']['checks']
     assert checks['runs-on'] == 'ubuntu-24.04'
+    assert checks['timeout-minutes'] == 10
     assert not _build_steps(checks)
+    checkout = checks['steps'][0]
+    assert re.fullmatch(r'actions/checkout@[0-9a-f]{40}', checkout['uses'])
+    assert checkout['with']['fetch-depth'] == 0
     runs = _runs(checks)
     for command in (
-        'actionlint',
-        'shellcheck',
-        'ruff format --check --diff .',
-        'ruff check .',
-        'PYTHONPATH=tools python3 -m edra_lint --root .',
+        'install --only-binary=:all: --require-hashes -r docker/tools/requirements.txt',
+        'pip --python "$RUNNER_TEMP/ci" check',
+        'python3 tools/install_ci_binaries.py --dest "$RUNNER_TEMP/ci/bin"',
+        'echo "$RUNNER_TEMP/ci/bin" >> "$GITHUB_PATH"',
+        'bash tools/check.sh',
+        'PYTHONPATH=tools python3 -m edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs',
         'pytest -q -m repo tests',
     ):
         assert command in runs
-    assert '-e SC2155' not in runs
-    assert '--extend-per-file-ignores' not in runs
+    assert '--no-deps' not in runs
+    assert checks['outputs']['run_docker'] == '${{ steps.changes.outputs.run_docker }}'
+    (changes,) = [step for step in checks['steps'] if step.get('id') == 'changes']
+    assert changes['env'] == {key.upper(): '${{ inputs.' + key + ' }}' for key in call['inputs']}
+    assert changes['run'] == (
+        'python3 tools/ci_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"'
+    )
+
+
+def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
+    workflow = _workflow('ci')
+    events = workflow[True]
+    assert events['pull_request']['types'] == ['opened', 'synchronize', 'reopened', 'ready_for_review']
+    assert events['push']['branches'] == ['main']
+    assert 'workflow_dispatch' in events
+    jobs = workflow['jobs']
+    assert jobs['static-checks']['with'] == {
+        'event_name': '${{ github.event_name }}',
+        'base_sha': '${{ github.event.pull_request.base.sha }}',
+        'head_sha': '${{ github.event.pull_request.head.sha }}',
+    }
     for name in ('desktop-build', 'arm64'):
-        assert 'static-checks' in _needs(jobs[name])
+        assert _needs(jobs[name]) == {'static-checks'}
+        assert jobs[name]['if'] == (
+            "github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')"
+        )
+    gate = jobs['gate']
+    assert gate['name'] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-draft' || 'ci-gate' }}"
+    )
+    assert gate['if'] == 'always()'
+    assert gate['runs-on'] == 'ubuntu-24.04'
+    assert gate['timeout-minutes'] == 5
+    assert gate['permissions'] == {'contents': 'read'}
+    assert (
+        _needs(gate)
+        == set(jobs) - {'gate'}
+        == {
+            'static-checks',
+            'desktop-build',
+            'desktop-core',
+            'desktop-missions',
+            'desktop-aruco',
+            'arm64',
+        }
+    )
+    (step,) = [step for step in gate['steps'] if step.get('run') == 'python3 tools/ci_gate.py']
+    assert step['env'] == {
+        'NEEDS': '${{ toJSON(needs) }}',
+        'EVENT': '${{ github.event_name }}',
+        'DRAFT': "${{ github.event.pull_request.draft || 'false' }}",
+        'RUN_DOCKER': '${{ needs.static-checks.outputs.run_docker }}',
+    }
+
+
+def test_release_ancestry_and_matrix_gates():
+    assert _needs(_workflow('matrix')['jobs']['matrix']) == {'static-checks'}
+    jobs = _workflow('release')['jobs']
+    for name in ('test-amd64', 'test-arm64'):
+        assert _needs(jobs[name]) == {'static-checks', 'verify-release-ref'}
+    assert jobs['test-arm64']['steps'][0]['name'] == 'Require a native ARM64 runner'
+    verify = jobs['verify-release-ref']
+    assert verify['steps'][0]['with']['fetch-depth'] == 0
+    runs = _runs(verify)
+    assert runs.index('git fetch --no-tags origin main:refs/remotes/origin/main') < runs.index(
+        'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main'
+    )
 
 
 def test_blame_ignore_revs_contains_full_commit_ids():
@@ -958,3 +1032,99 @@ def test_cpp_warnings_are_private_to_owned_targets_and_werror_is_opt_in():
     for flag in ('EDRA_WERROR', '-Wall', '-Wextra', '-Wpedantic', '-Werror'):
         assert flag not in interfaces
     assert '-DEDRA_WERROR=ON' not in (ROOT / 'docker/Dockerfile').read_text()
+
+
+def test_tools_image_is_pinned_and_installs_both_locks():
+    base = _pins()['tools_base_image']
+    assert re.fullmatch(r'python:3\.14-slim-trixie@sha256:[0-9a-f]{64}', base)
+    assert base in (ROOT / 'docs/dependencies.md').read_text()
+    ((stage, instructions),) = _stages(ROOT / 'docker/tools/Dockerfile')
+    assert stage == 'tools' and instructions[0] == f'FROM {base} AS tools'
+    copies = [line for line in instructions if line.startswith('COPY ')]
+    assert all('#' not in line and line.split()[-1].startswith('/opt/edra-tools/') for line in copies)
+    assert {name for line in copies for name in line.split()[1:-1]} == {
+        'tools/edra_lint',
+        'tools/check.sh',
+        'tools/yamlio.py',
+        'tools/install_ci_binaries.py',
+        'pyproject.toml',
+        '.clang-format',
+        '.shellcheckrc',
+        'docker/tools/requirements.txt',
+        'docker/tools/binaries.json',
+    }
+    runs = '\n'.join(instructions)
+    assert '--no-deps' not in runs
+    assert 'python -m pip install --only-binary=:all: --require-hashes -r /opt/edra-tools/requirements.txt' in runs
+    assert 'python -m pip check' in runs
+    assert 'install_ci_binaries.py --manifest /opt/edra-tools/binaries.json' in runs
+    assert '--dest /opt/edra-tools/bin --licenses-dir /opt/edra-tools/LICENSES/' in runs
+    assert instructions[-1] == 'ENTRYPOINT ["bash", "/opt/edra-tools/bin/check.sh"]'
+    assert os.access(ROOT / 'tools/check.sh', os.X_OK)
+
+
+def test_tools_wheel_lock_matches_ruff_and_shared_python_pins():
+    pins = _pins()['python']
+    ruff = tomllib.loads((ROOT / 'pyproject.toml').read_text())['tool']['ruff']
+    expected = {
+        'ruff': ruff['required-version'],
+        'clang-format': '==21.1.8',
+        **{name.lower(): '==' + pins['requirements'][name] for name in ('pytest', 'PyYAML')},
+    }
+    folder = ROOT / 'docker/tools'
+    direct = [Requirement(line) for line in _logical_instructions(folder / 'requirements.in')]
+    assert {req.name.lower(): str(req.specifier) for req in direct} == expected
+    expected.update({name.lower(): pin for name, pin in pins['constraints'].items() if name != 'numpy'})
+    for version in ('3.12', '3.14'):
+        for machine in ('x86_64', 'aarch64'):
+            env = {'python_version': version, 'python_full_version': f'{version}.0', 'platform_machine': machine}
+            locked = {}
+            for line in _logical_instructions(folder / 'requirements.txt'):
+                requirement, *hashes = line.split(' --hash=')
+                req = Requirement(requirement)
+                assert hashes and all(re.fullmatch('sha256:[a-f0-9]{64}', digest) for digest in hashes)
+                if req.marker is None or req.marker.evaluate(env):
+                    assert req.name.lower() not in locked
+                    locked[req.name.lower()] = str(req.specifier)
+            assert locked == expected
+
+
+def test_ci_binary_pins_cover_both_linux_architectures():
+    pins = json.loads((ROOT / 'docker/tools/binaries.json').read_text())
+    assert set(pins) == {'actionlint', 'shellcheck'}
+    assert pins['actionlint']['version'] == '1.7.12'
+    assert pins['shellcheck']['version'] == '0.11.0'
+    assert pins['actionlint']['archives']['amd64']['sha256'] == (
+        '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+    )
+    for machine, arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:
+        assert install_ci_binaries.ARCHITECTURES[machine] == arch
+        for name, expected in [
+            ('actionlint', f'actionlint_1.7.12_linux_{arch}.tar.gz'),
+            ('shellcheck', f'shellcheck-v0.11.0.linux.{machine}.tar.xz'),
+        ]:
+            release = pins[name]['archives'][arch]
+            assert release['filename'] == expected
+            assert re.fullmatch('[0-9a-f]{64}', release['sha256'])
+
+
+def test_installer_verifies_before_extraction_and_ignores_unexpected_paths(tmp_path, monkeypatch):
+    pin = json.loads((ROOT / 'docker/tools/binaries.json').read_text())['shellcheck']
+    buf = io.BytesIO()
+    with tarfile.open(mode='w:xz', fileobj=buf) as archive:
+        for path in ('../escape', 'shellcheck-v0.11.0/shellcheck', 'shellcheck-v0.11.0/LICENSE.txt'):
+            info = tarfile.TarInfo(path)
+            info.size = 4
+            archive.addfile(info, io.BytesIO(b'test'))
+    monkeypatch.setattr(install_ci_binaries, 'urlopen', lambda url, timeout: io.BytesIO(buf.getvalue()))
+    dest = tmp_path / 'bin'
+    dest.mkdir()
+    with pytest.raises(ValueError, match='SHA-256'):
+        install_ci_binaries.install('shellcheck', pin, 'amd64', dest, tmp_path)
+    assert not list(dest.iterdir())
+    pin['archives']['amd64']['sha256'] = hashlib.sha256(buf.getvalue()).hexdigest()
+    install_ci_binaries.install('shellcheck', pin, 'amd64', dest, tmp_path)
+    assert (dest / 'shellcheck').stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / 'LICENSE.txt').read_bytes() == b'test'
+    assert 'https://github.com/koalaman/shellcheck/tree/v0.11.0' in (tmp_path / 'NOTICE.txt').read_text()
+    assert not (tmp_path / 'escape').exists()

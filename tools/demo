@@ -40,7 +40,7 @@ _restore_launch_config() {
 # Lock before reading launch metadata so down cannot act on a superseded project.
 if [[ "$action" == down ]]; then _lock_runtime; fi
 saved_project=''
-if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
+if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
   saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
   if [[ "$action" != test ]]; then _restore_launch_config; fi
 fi
@@ -314,6 +314,43 @@ Path('.runtime/launch.json').write_text(json.dumps({
 }))
 PY
     "${compose[@]}" up -d --no-build sim core
+    ;;
+  check)
+    mode=ro
+    fix_args=()
+    if [[ $# == 1 && $1 == --fix ]]; then
+      mode=rw
+      fix_args=(--fix)
+    elif (( $# )); then
+      echo 'Usage: tools/demo check [--fix]' >&2
+      exit 2
+    fi
+    tag="$(python3 - <<'PY'
+import hashlib
+from pathlib import Path
+
+inputs = [
+    'docker/tools/Dockerfile', 'docker/tools/requirements.txt', 'docker/tools/binaries.json',
+    'tools/check.sh', 'tools/yamlio.py', 'tools/install_ci_binaries.py',
+    'pyproject.toml', '.clang-format', '.shellcheckrc',
+]
+inputs.extend(
+    path.as_posix() for path in Path('tools/edra_lint').rglob('*')
+    if '__pycache__' not in path.parts and path.suffix != '.pyc' and path.is_file()
+)
+digest = hashlib.sha256()
+for name in sorted(inputs):
+    path = Path(name)
+    digest.update(f'{name}\0{path.stat().st_mode & 0o777:o}\0'.encode())
+    digest.update(hashlib.sha256(path.read_bytes()).digest())
+print('reference-tools:' + digest.hexdigest()[:12])
+PY
+)"
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then
+      docker build -f docker/tools/Dockerfile -t "$tag" .
+    fi
+    docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
+      -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
     ;;
   build)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
@@ -920,6 +957,7 @@ PY
     ;;
   *) cat <<'HELP'
 Usage (from repository root):
+  tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]

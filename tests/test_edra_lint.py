@@ -1,11 +1,16 @@
 """Exercise checks on isolated sources without importing ROS or compiling trees."""
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from yaml.constructor import ConstructorError
 
+import yamlio
+from edra_lint import actionlint_all, blame_revs
 from edra_lint.__main__ import main
 from edra_lint.core import lint
 from edra_lint.rules import REGISTRY
@@ -415,8 +420,6 @@ def test_cli_formats_and_selection(tmp_path, capsys):
 
 
 def test_camera_constants_and_benchmark_helpers_import_without_ros():
-    import subprocess
-
     subprocess.run(
         [
             sys.executable,
@@ -435,3 +438,93 @@ assert 'rclpy' not in sys.modules
         cwd=ROOT,
         check=True,
     )
+
+
+def test_discover_cpp_and_shell_sources(tmp_path):
+    for folder in (
+        'build-core',
+        'install',
+        'log-sim',
+        '.runtime',
+        'artifacts',
+        'src/px4_msgs',
+        'docs/benchmarks',
+        'tests/fixtures',
+        'tests/group/fixtures',
+    ):
+        write(tmp_path, f'{folder}/x.cpp', '')
+        write(tmp_path, f'{folder}/x.sh', '')
+    write(tmp_path, 'include/a.hpp', '')
+    write(tmp_path, 'main.cpp', '')
+    write(tmp_path, 'tests/example with spaces.sh', '')
+    write(tmp_path, 'tools/demo', '#!/usr/bin/env bash\n')
+    write(tmp_path, 'tools/bin/gz', '#!/bin/bash -e\n')
+    write(tmp_path, 'tools/bin/gz-env', '#!/usr/bin/env sh\n')
+    write(tmp_path, 'docker/run', '#!/bin/sh\n')
+    write(tmp_path, 'tools/helper', '#!/usr/bin/python3\n')
+    write(tmp_path, 'outside', '#!/bin/sh\n')
+    (tmp_path / 'symlink.sh').symlink_to('tools/demo')
+
+    def discover(kind):
+        return subprocess.check_output(
+            [sys.executable, '-m', 'edra_lint.files', kind],
+            cwd=tmp_path,
+            env=os.environ | {'PYTHONPATH': str(ROOT / 'tools')},
+            text=True,
+        ).splitlines()
+
+    assert discover('cpp') == ['include/a.hpp', 'main.cpp']
+    assert discover('shell') == [
+        'docker/run',
+        'tests/example with spaces.sh',
+        'tools/bin/gz',
+        'tools/bin/gz-env',
+        'tools/demo',
+    ]
+
+
+def test_actionlint_checks_workflows_and_unique_composite_steps(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    workflow = '.github/workflows/check.yaml'
+    action = '.github/actions/example/action.yaml'
+    write(tmp_path, workflow, 'name: check')
+    write(tmp_path, action, 'runs:\n  steps:\n    - run: echo ok\n      shell: bash\n')
+    calls = []
+    monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: calls.append((list(map(str, args)), kwargs)))
+    actionlint_all.main()
+    (workflows, options), (stdin, job) = calls
+    assert workflows == ['actionlint', workflow] and options['check']
+    assert stdin == ['actionlint', '-stdin-filename', action, '-'] and job['check']
+    assert yamlio.load_unique(job['input'])['jobs']['composite'] == {
+        'runs-on': 'ubuntu-24.04',
+        'steps': [{'run': 'echo ok', 'shell': 'bash'}],
+    }
+    write(tmp_path, action, 'runs: {steps: [], steps: []}')
+    with pytest.raises(ConstructorError, match='duplicate key'):
+        actionlint_all.main()
+
+
+def test_blame_revs_syntax_needs_no_git(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', '')
+    path = Path('.git-blame-ignore-revs')
+    path.write_text('# format\n\n' + 'a' * 40 + '\n')
+    blame_revs.main([str(path)])
+    for invalid in ('HEAD', 'A' * 40, '0' * 39, 'f' * 41, ' ' + 'a' * 40, 'a' * 40 + ' # comment'):
+        path.write_text(invalid)
+        with pytest.raises(SystemExit):
+            blame_revs.main([str(path)])
+
+
+def test_blame_revs_checks_history_only_when_requested(git_repo):
+    initial = git_repo('rev-parse', 'HEAD')
+    git_repo('commit', '--allow-empty', '-qm', 'later')
+    later = git_repo('rev-parse', 'HEAD')
+    git_repo('checkout', '--detach', '-q', initial)
+    path = Path('.git-blame-ignore-revs')
+    path.write_text(initial)
+    blame_revs.main(['--check-ancestry', str(path)])
+    path.write_text(later)
+    blame_revs.main([str(path)])
+    with pytest.raises(SystemExit):
+        blame_revs.main(['--check-ancestry', str(path)])

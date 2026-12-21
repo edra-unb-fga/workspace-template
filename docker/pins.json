@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "base_image": "ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f",
+  "tools_base_image": "python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76",
   "px4": {
     "repo": "https://github.com/PX4/PX4-Autopilot.git",
     "version": "v1.18.0",
