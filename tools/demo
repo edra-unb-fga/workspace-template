@@ -767,6 +767,12 @@ def _rewrite_selector(tok):
         is_narrowing = True
     return rewritten + suffix, host_file, is_narrowing, checkout_rel
 
+if platform_only and any(tok.startswith('@') for tok in args):
+    sys.stdout.buffer.write(
+        b'error\0tools/demo test: --platform-only does not allow @file argument expansion\0'
+    )
+    raise SystemExit(0)
+
 i = 0
 while i < len(args):
     tok = args[i]
@@ -828,11 +834,6 @@ while i < len(args):
         non_positional_args.append(tok)
         i += 1
         continue
-    if platform_only and tok.startswith('@'):
-        sys.stdout.buffer.write(
-            b'error\0tools/demo test: --platform-only does not allow @file argument expansion\0'
-        )
-        raise SystemExit(0)
     if platform_only and (tok == '--pyargs' or tok.startswith('--pyargs=')):
         sys.stdout.buffer.write(
             b'error\0tools/demo test: --platform-only does not allow --pyargs\0'

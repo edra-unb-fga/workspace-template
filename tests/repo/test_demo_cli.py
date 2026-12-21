@@ -834,6 +834,8 @@ exit 0
     (tmp_path / 'selectors.txt').write_text('tests/reference/test_reference_scenarios.py\n')
     for bad_plat in (
         ['--platform-only', '@selectors.txt'],
+        ['--platform-only', '-k', '@selectors.txt'],
+        ['--platform-only', '--junit-xml', '@selectors.txt'],
         ['--platform-only', '--pyargs'],
         ['--platform-only', '--pyargs=tests.reference'],
         ['--platform-only', 'other_target'],

@@ -426,6 +426,18 @@ def test_orientation_links_and_missing_catalogue_rule(tmp_path):
     write(
         tmp_path,
         'docs/architecture.md',
+        '## Package & Service Module Map\n\n```markdown\n| Package | Service |\n| --- | --- |\n| alpha_pkg | core |\n```\n',
+    )
+    assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
+        'docs/architecture.md'
+    ]
+    write(tmp_path, 'docs/architecture.md', '## Package & Service Module Map\n\n| alpha_pkg | core |\n')
+    assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
+        'docs/architecture.md'
+    ]
+    write(
+        tmp_path,
+        'docs/architecture.md',
         'Prose mentions alpha_pkg.\n\n## Package & Service Module Map\n\n| Package | Service |\n| --- | --- |\n| other_pkg | core |\n',
     )
     assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [

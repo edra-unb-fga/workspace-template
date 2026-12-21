@@ -570,7 +570,6 @@ def main():
     duplicate_target_observations = 0
     duplicate_pose_observations = 0
     draining = False
-    diagnostics_after_deadline = False
     errors = []
 
     # Last reported process counters. Absence of diagnostics is distinct from zero.
@@ -581,11 +580,9 @@ def main():
     diagnostics_decode_counts_seen = False
 
     def diagnostics(msg):
-        nonlocal diagnostics_after_deadline, diagnostics_decode_counts_seen, prev_decode_counts
+        nonlocal diagnostics_decode_counts_seen, prev_decode_counts
         for status in msg.status:
             if status.name == 'aruco_observer':
-                if draining:
-                    diagnostics_after_deadline = True
                 for value in status.values:
                     if value.key in counters and value.value.isdecimal():
                         counters[value.key] = int(value.value)
@@ -777,7 +774,7 @@ def main():
             now = time.monotonic()
         draining = True
         drain_deadline = now + DRAIN_DIAGNOSTICS_S
-        while now < drain_deadline and not diagnostics_after_deadline:
+        while now < drain_deadline:
             rclpy.spin_once(node, timeout_sec=min(0.05, drain_deadline - now))
             evaluate()
             now = time.monotonic()

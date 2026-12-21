@@ -389,12 +389,13 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
     }
 
-    def run_case(scenario, deliver_fn, extra_args=(), drain_fn=None):
+    def run_case(scenario, deliver_fn, extra_args=(), drain_fns=()):
         paths = Mock()
         paths.return_value.read_text.return_value = json.dumps(scenario)
         monkeypatch.setattr(evaluate_aruco, 'Path', paths)
         monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1', *extra_args])
-        clock = iter([0.0, 0.0, 1.0, 1.4])
+        times = [0.0, 0.0, 1.0, *(1.0 + 0.15 * (idx + 1) for idx in range(max(len(drain_fns) - 1, 0))), 1.4]
+        clock = iter(times)
         monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
         ros = Mock()
         monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
@@ -408,8 +409,8 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
             spin_count[0] += 1
             if spin_count[0] == 1:
                 deliver_fn(callbacks)
-            elif spin_count[0] == 2 and drain_fn is not None:
-                drain_fn(callbacks)
+            elif spin_count[0] - 2 < len(drain_fns):
+                drain_fns[spin_count[0] - 2](callbacks)
 
         ros.spin_once.side_effect = spin_once
         rc = evaluate_aruco.main()
@@ -555,10 +556,23 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     )
     assert rc_restart_fp == 1 and restart_fp['decoded_marker_counts'] == {'7': 1, '8': 12}
 
-    # Final diagnostic drain captures late false decode while ignoring post-deadline frames.
-    def deliver_late_diag(cb):
+    # Final diagnostic drain continues for the full 350 ms window: an unchanged
+    # first post-deadline tick (e.g. during TF lookup) must not hide a later decode.
+    def deliver_unchanged_diag(cb):
         cb['/camera/image_raw'](Image(header=Header(stamp=_stamp(9_000_000_000), frame_id='camera_optical_frame')))
         cb['/perception/aruco/body'](_det(9_000_000_000, target='7'))
+        cb['/diagnostics'](
+            DiagnosticArray(
+                status=[
+                    DiagnosticStatus(
+                        name='aruco_observer',
+                        values=[KeyValue(key='decoded_marker_counts', value='8:25')],
+                    )
+                ]
+            )
+        )
+
+    def deliver_late_diag(cb):
         cb['/diagnostics'](
             DiagnosticArray(
                 status=[
@@ -570,7 +584,9 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
             )
         )
 
-    rc_drain, drain_report = run_case(neg_scenario, deliver_negative, drain_fn=deliver_late_diag)
+    rc_drain, drain_report = run_case(
+        neg_scenario, deliver_negative, drain_fns=(deliver_unchanged_diag, deliver_late_diag)
+    )
     assert rc_drain == 1
     assert drain_report['camera_frames'] == 25
     assert drain_report['received_frames'] == 25

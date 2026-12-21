@@ -105,37 +105,73 @@ def _package_manifests(files, root):
     return sources, dangling
 
 
+def _split_table_row(line):
+    stripped = line.strip()
+    if not stripped.startswith('|'):
+        return None
+    return [cell.strip() for cell in stripped.strip('|').split('|')]
+
+
 def _parse_module_map(text):
     lines = text.splitlines()
+    in_fence = [False] * len(lines)
+    fence = None
+    for idx, line in enumerate(lines):
+        if fence is None:
+            match = re.match(r'^\s*(`{3,}|~{3,})', line)
+            if match:
+                fence = (match[1][0], len(match[1]))
+                in_fence[idx] = True
+        else:
+            in_fence[idx] = True
+            if re.match(rf'^\s*{re.escape(fence[0])}{{{fence[1]},}}\s*$', line):
+                fence = None
+
     start = None
     for idx, line in enumerate(lines):
-        if re.match(r'^##\s+Package\s+&\s+Service\s+Module\s+Map\s*$', line.strip()):
+        if not in_fence[idx] and re.match(r'^##\s+Package\s+&\s+Service\s+Module\s+Map\s*$', line.strip()):
             start = idx + 1
             break
     if start is None:
         return False, {}, []
     end = len(lines)
     for idx in range(start, len(lines)):
-        if re.match(r'^##\s+', lines[idx]):
+        if not in_fence[idx] and re.match(r'^##\s+', lines[idx]):
             end = idx
             break
+
     entries = {}
     duplicates = []
-    for idx in range(start, end):
-        stripped = lines[idx].strip()
-        if not stripped.startswith('|'):
+    for idx in range(start, end - 1):
+        if in_fence[idx] or in_fence[idx + 1]:
             continue
-        cells = [cell.strip() for cell in stripped.strip('|').split('|')]
-        if len(cells) < 2:
+        header = _split_table_row(lines[idx])
+        separator = _split_table_row(lines[idx + 1])
+        if (
+            not header
+            or not separator
+            or len(header) < 2
+            or len(separator) < 2
+            or header[0].strip('` ').lower() != 'package'
+            or 'service' not in header[1].strip('` ').lower()
+            or not all(re.fullmatch(r':?-{3,}:?', cell) for cell in separator)
+        ):
             continue
-        pkg = cells[0].strip('` ').strip()
-        svc = cells[1].strip('` ').strip()
-        if not pkg or pkg.lower() == 'package' or set(pkg) <= {'-', ':', ' '}:
-            continue
-        if pkg in entries:
-            duplicates.append((idx + 1, pkg))
-        else:
-            entries[pkg] = svc
+        for row_idx in range(idx + 2, end):
+            if in_fence[row_idx]:
+                break
+            cells = _split_table_row(lines[row_idx])
+            if not cells:
+                break
+            pkg = cells[0].strip('` ').strip()
+            svc = cells[1].strip('` ').strip() if len(cells) >= 2 else ''
+            if not pkg:
+                continue
+            if pkg in entries:
+                duplicates.append((row_idx + 1, pkg))
+            else:
+                entries[pkg] = svc
+        break
     return True, entries, duplicates
 
 
