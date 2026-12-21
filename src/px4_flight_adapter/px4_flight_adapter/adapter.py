@@ -1,6 +1,7 @@
 """The single owner of PX4 Offboard messages and the bounded flight actions."""
 import math
 import time
+from dataclasses import dataclass
 from threading import Lock
 
 import rclpy
@@ -12,7 +13,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPo
 from rclpy.task import Future
 from rclpy.clock import Clock, ClockType
 from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleCommand,
-                          VehicleLocalPosition, VehicleStatus, VehicleLandDetected)
+                          VehicleLocalPosition, VehicleStatus, VehicleLandDetected, VehicleCommandAck)
 from flight_interfaces.action import Takeoff, GoTo, Land
 from flight_interfaces.srv import BeginExecution, FinishExecution
 from flight_interfaces.msg import FlightState
@@ -20,6 +21,8 @@ from .execution import ExecutionContext
 from .frames import enu_to_ned, ned_to_enu, distance_enu
 from .control_lease import (
     action_live,
+    coherent_disarm,
+    source_fresh,
     handoff_live,
     landed_fresh,
     offboard_stream_ready,
@@ -44,9 +47,36 @@ def versioned_px4_topic(base_topic, msg_cls):
 OFFBOARD_CONTROL_MODE_TOPIC = versioned_px4_topic('/fmu/in/offboard_control_mode', OffboardControlMode)
 TRAJECTORY_SETPOINT_TOPIC = versioned_px4_topic('/fmu/in/trajectory_setpoint', TrajectorySetpoint)
 VEHICLE_COMMAND_TOPIC = versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand)
+VEHICLE_COMMAND_ACK_TOPIC = versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck)
 VEHICLE_STATUS_TOPIC = versioned_px4_topic('/fmu/out/vehicle_status', VehicleStatus)
 VEHICLE_LOCAL_POSITION_TOPIC = versioned_px4_topic('/fmu/out/vehicle_local_position', VehicleLocalPosition)
 VEHICLE_LAND_DETECTED_TOPIC = versioned_px4_topic('/fmu/out/vehicle_land_detected', VehicleLandDetected)
+
+
+ARM = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
+SET_MODE = VehicleCommand.VEHICLE_CMD_DO_SET_MODE
+# Use a dedicated sender for entry. An idle Hold ACK is also DO_SET_MODE.
+ENTRY_COMPONENT = 191
+REJECTED = (
+    VehicleCommandAck.VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED,
+    VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED,
+    VehicleCommandAck.VEHICLE_CMD_RESULT_UNSUPPORTED,
+)
+
+
+@dataclass
+class EntryEvidence:
+    """One outstanding entry command. Retain its evidence through recovery."""
+    pending: int = ARM
+    sent_at: float = 0.
+    ack_boundary_us: int = 0
+    boundary_us: int = 0
+    arm_seen: bool = False
+    arm_rejected: bool = False
+    mode_sent: bool = False
+
+    def processed(self):
+        return not self.pending and (self.arm_seen or self.arm_rejected)
 
 
 class FlightAdapter(Node):
@@ -74,12 +104,14 @@ class FlightAdapter(Node):
         self.reserved = False
         self.hover_target = None
         self.hover_until = 0.0
-        self.mode_sent_at = 0.0
+        self.entry = None
         self.land_sent_at = 0.0
         self.waiters = []
         self.mode_pub = self.create_publisher(OffboardControlMode, OFFBOARD_CONTROL_MODE_TOPIC, 10)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, TRAJECTORY_SETPOINT_TOPIC, 10)
         self.command_pub = self.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, 10)
+        self.create_subscription(VehicleCommandAck, VEHICLE_COMMAND_ACK_TOPIC, self.on_ack, out_qos,
+                                 callback_group=self.group)
         self.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group)
         self.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group)
         self.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group)
@@ -106,34 +138,70 @@ class FlightAdapter(Node):
             if not waiter.done():
                 waiter.set_result(None)
 
+    def on_ack(self, msg):
+        arrived_at = time.monotonic()
+        with self.lock:
+            entry = self.entry
+            if (entry is None or not entry.pending or msg.command != entry.pending
+                    or msg.target_system != 1 or msg.target_component != ENTRY_COMPONENT
+                    or msg.from_external or arrived_at <= entry.sent_at
+                    or msg.timestamp < entry.ack_boundary_us
+                    or not source_fresh(msg.timestamp, self.stamp_us())):
+                return
+            if msg.result in REJECTED:
+                entry.arm_rejected = msg.command == ARM
+                if self.recovery is None and not self.fault:
+                    self.start_recovery(f'PX4 rejected entry command {msg.command}')
+            elif msg.result != VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED:
+                return  # In progress, failed after execution, or unknown.
+            entry.pending = 0
+            entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+            entry.boundary_us = max(entry.boundary_us, msg.timestamp)
+
     def on_status(self, msg):
         arrived_at = time.monotonic()
         with self.lock:
-            if arrived_at >= self.status_at:
-                self.status, self.status_at = msg, arrived_at
-                op = self.active
-                if (op is not None and op['kind'] == 'takeoff'
-                        and (op.get('arm_commanded', False)
-                             or msg.arming_state == VehicleStatus.ARMING_STATE_ARMED)
-                        and msg.nav_state in PX4_RECOVERY_NAV_STATES):
-                    op['recovery_nav_seen'] = True
-                    if op['done'] is not None and op['done'][0]:
-                        op['done'] = None
-                        self.hover_target = None
-                        if self.recovery is None:
-                            self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+            if (arrived_at < self.status_at
+                    or (self.status is not None and msg.timestamp <= self.status.timestamp)
+                    or not source_fresh(msg.timestamp, self.stamp_us())):
+                return
+            self.status, self.status_at = msg, arrived_at
+            entry = self.entry
+            # A positive state transition also proves processing if a best-effort
+            # ACK was dropped. Disarmed alone can never resolve a pending ARM.
+            if (entry and arrived_at > entry.sent_at and msg.timestamp > entry.ack_boundary_us
+                    and self.armed()):
+                if not entry.arm_seen:
+                    entry.arm_seen = True
+                    entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+                    entry.boundary_us = max(entry.boundary_us, msg.timestamp)
+                    if entry.pending == ARM:
+                        entry.pending = 0
+                if entry.pending == SET_MODE and self.in_offboard():
+                    entry.pending = 0
+                    entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
+                    entry.boundary_us = max(entry.boundary_us, msg.timestamp)
+            self._check_authority_locked()
 
     def on_position(self, msg):
         arrived_at = time.monotonic()
         with self.lock:
             if arrived_at >= self.position_at:
                 self.position, self.position_at = msg, arrived_at
+                self._check_execution_locked()
 
     def on_landed(self, msg):
         arrived_at = time.monotonic()
         with self.lock:
-            if arrived_at >= self.landed_at:
+            if (arrived_at >= self.landed_at
+                    and (self.landed is None or msg.timestamp > self.landed.timestamp)
+                    and source_fresh(msg.timestamp, self.stamp_us())):
                 self.landed, self.landed_at = msg, arrived_at
+
+    def _source_current(self, msg):
+        # Both clocks are validated on receipt. Only recheck the shared
+        # simulation clock at use. Wall-clock corrections cannot age a hold.
+        return not self.get_clock().ros_time_is_active or source_fresh(msg.timestamp, self.stamp_us())
 
     def _position_finite(self):
         return (self.position is not None
@@ -146,18 +214,46 @@ class FlightAdapter(Node):
         return (self.status is not None and self.position is not None
                 and self.get_clock().now().nanoseconds > 0
                 and telemetry_fresh(now, self.status_at, self.position_at)
+                and self._source_current(self.status)
                 and self._position_finite()
                 and self.position.xy_valid and self.position.z_valid)
 
     def armed(self):
         return self.status is not None and self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED
 
+    def in_offboard(self):
+        return self.armed() and self.status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+
     def safe(self):
-        now = time.monotonic()
+        entry = self.entry
         return (self.ready() and self.landed is not None and self.landed.landed
-                and landed_fresh(now, self.landed_at) and not self.armed()
-                and (self.mode_sent_at == 0.0
-                     or (self.status_at > self.mode_sent_at and self.landed_at > self.mode_sent_at)))
+                and landed_fresh(time.monotonic(), self.landed_at) and self._source_current(self.landed)
+                and self.status.arming_state == VehicleStatus.ARMING_STATE_DISARMED
+                and (entry is None or (entry.processed()
+                                       and min(self.status_at, self.landed_at) > entry.sent_at))
+                and coherent_disarm(self.status.timestamp, self.landed.timestamp,
+                                    entry.boundary_us if entry else 0))
+
+    def _check_authority_locked(self):
+        op = self.active
+        if self.recovery or self.fault or (op is not None and op['done'] and not op['done'][0]):
+            return
+        established = self.hover_target is not None or (op is not None and op['kind'] == 'goto')
+        if op is not None and op['kind'] == 'takeoff':
+            commanded = op.get('arm_commanded', False)
+            if (op.get('recovery_nav_seen') or ((commanded or self.armed())
+                    and self.status.nav_state in PX4_RECOVERY_NAV_STATES)):
+                op['recovery_nav_seen'] = True
+                self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+                return
+            if commanded and self.in_offboard() and (self.entry is None or self.entry.arm_seen):
+                op['offboard_acquired'] = True
+            established = established or op.get('offboard_acquired', False)
+            if commanded and self.entry and self.entry.arm_seen and not self.armed():
+                self.start_recovery('PX4 disarmed during entry')
+                return
+        if established and not self.in_offboard():
+            self.start_recovery('PX4 did not retain armed Offboard')
 
     def counters(self):
         return (self.position.xy_reset_counter, self.position.z_reset_counter)
@@ -169,6 +265,18 @@ class FlightAdapter(Node):
         if clock.ros_time_is_active:
             return clock.now().nanoseconds, True
         return time.monotonic_ns(), False
+
+    def _check_execution_locked(self):
+        clock_ns, use_sim_time = self.execution_clock()
+        if (self.execution and self.position and not self.execution_invalid
+                and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)):
+            self.execution_invalid = True
+            if not self.safe() or self.active is not None or self.hover_target is not None or self.reserved:
+                self.start_recovery('position reset, clock reset or clock source changed')
+            else:
+                self.detail = 'position reset, clock reset or clock source changed; execution invalidated'
+                self._publish_state_locked()
+        return clock_ns
 
     def begin_execution(self, request, response):
         with self.lock:
@@ -202,6 +310,7 @@ class FlightAdapter(Node):
             self.fault = False
             self.execution_invalid = False
             self.finish_requested = False
+            self.entry = None
             self.detail = 'execution ready'
             response.accepted = True
             response.message = self.detail
@@ -239,10 +348,15 @@ class FlightAdapter(Node):
                 response.message = 'execution ownership mismatch'
                 return response
             response.accepted = True
+            self._check_execution_locked()
             self.finish_requested = True
             active_unfinished = self.active is not None and self.active['done'] is None
             if self.safe() and not active_unfinished and self.active is None and not self.reserved:
-                self._release_execution('landed and disarmed; execution released')
+                # Reject success against an invalid origin, while reporting the
+                # actual safe release independently via status and safe.
+                response.accepted = not (request.success and self.execution_invalid)
+                self._release_execution('landed and disarmed; execution released' if response.accepted
+                                        else 'execution invalidated; landed and disarmed; execution released')
                 response.safe = True
                 response.status = FinishExecution.Response.STATUS_RELEASED
             elif self.fault and self.recovery is None and not self.safe():
@@ -260,6 +374,8 @@ class FlightAdapter(Node):
             return response
 
     def start_recovery(self, reason):
+        if self.active and self.active['done'] and self.active['done'][0]:
+            self.active['done'] = None
         if self.recovery is None:
             self.recovery = {'start': time.monotonic(), 'reason': reason}
         self.hover_target = None
@@ -293,6 +409,7 @@ class FlightAdapter(Node):
 
     def goal_callback(self, request):
         with self.lock:
+            self._check_execution_locked()
             if (self.active is not None or self.reserved or self.recovery is not None
                     or self.fault or self.execution_invalid or self.finish_requested
                     or not self.ready() or self.execution is None
@@ -331,6 +448,7 @@ class FlightAdapter(Node):
         now = time.monotonic()
         with self.lock:
             self.reserved = False
+            self._check_execution_locked()
             if (self.active is not None or self.recovery is not None or self.fault
                     or self.execution_invalid or self.finish_requested
                     or not self.ready() or self.execution is None
@@ -392,19 +510,8 @@ class FlightAdapter(Node):
                     if self.recovery is None and op['done'] is None:
                         self.hover_target = None
                         self.start_recovery('action cancelled')
-                takeoff_recovery = (
-                    op['kind'] == 'takeoff'
-                    and (op.get('recovery_nav_seen', False)
-                         or ((op.get('arm_commanded', False) or self.armed())
-                             and self.status is not None
-                             and self.status.nav_state in PX4_RECOVERY_NAV_STATES))
-                )
-                if takeoff_recovery and (op['done'] is None or op['done'][0]):
-                    op['recovery_nav_seen'] = True
-                    op['done'] = None
-                    self.hover_target = None
-                    if self.recovery is None:
-                        self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+                self._check_execution_locked()
+                self._check_authority_locked()
                 if op['done'] is not None:
                     success, message = op['done']
                     if cancel_requested:
@@ -427,16 +534,26 @@ class FlightAdapter(Node):
     def stamp_us(self):
         return self.get_clock().now().nanoseconds // 1000
 
-    def command(self, command, p1=0.0, p2=0.0, p3=0.0):
+    def command(self, command, p1=0.0, p2=0.0, p3=0.0, *, source_component=1):
         msg = VehicleCommand()
         msg.timestamp = self.stamp_us()
         msg.command = command
         msg.param1, msg.param2 = float(p1), float(p2)
         msg.param3 = float(p3)
         msg.target_system = msg.source_system = 1
-        msg.target_component = msg.source_component = 1
+        msg.target_component = 1
+        msg.source_component = source_component
         msg.from_external = True
         self.command_pub.publish(msg)
+
+    def _send_entry(self, command, *params):
+        entry = self.entry
+        entry.pending = command
+        entry.mode_sent = command == SET_MODE
+        entry.ack_boundary_us = max(entry.ack_boundary_us, self.status.timestamp)
+        entry.boundary_us = max(entry.boundary_us, self.stamp_us(), self.status.timestamp)
+        self.command(command, *params, source_component=ENTRY_COMPONENT)
+        entry.sent_at = time.monotonic()
 
     def send_land(self):
         self.command(VehicleCommand.VEHICLE_CMD_NAV_LAND)
@@ -449,12 +566,14 @@ class FlightAdapter(Node):
         if self.safe() and self.status.nav_state != VehicleStatus.NAVIGATION_STATE_AUTO_LOITER:
             self.command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1, 4, 3)  # AUTO/LOITER
 
-    def publish_setpoint(self, target):
+    def publish_heartbeat(self):
         mode = OffboardControlMode()
         mode.timestamp, mode.position = self.stamp_us(), True
         self.mode_pub.publish(mode)
+
+    def publish_setpoint(self, target):
         sp = TrajectorySetpoint()
-        sp.timestamp = mode.timestamp
+        sp.timestamp = self.stamp_us()
         sp.position = list(target)
         sp.velocity = [math.nan] * 3
         sp.acceleration = [math.nan] * 3
@@ -467,14 +586,7 @@ class FlightAdapter(Node):
         with self.lock:
             now = time.monotonic()
             op = self.active
-            clock_ns, use_sim_time = self.execution_clock()
-            if (self.execution and self.position and not self.execution_invalid
-                    and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)):
-                self.execution_invalid = True
-                # A completed hold may still be awaiting its action callback.
-                if op is not None and op['done'] is not None and op['done'][0]:
-                    op['done'] = None
-                self.start_recovery('position reset, clock reset or clock source changed')
+            clock_ns = self._check_execution_locked()
             if self.recovery is not None:
                 recovery = self.recovery
                 if self.safe():
@@ -507,23 +619,17 @@ class FlightAdapter(Node):
                     if op['done'] is None:
                         self.start_recovery('action cancelled')
                         return
-            if (op is not None and not self.fault and op['kind'] == 'takeoff'
-                    and (op['done'] is None or op['done'][0])
-                    and (op.get('recovery_nav_seen', False)
-                         or ((op.get('arm_commanded', False) or self.armed())
-                             and self.status is not None
-                             and self.status.nav_state in PX4_RECOVERY_NAV_STATES))):
-                op['recovery_nav_seen'] = True
-                op['done'] = None
-                self.hover_target = None
-                self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
+            self._check_authority_locked()
+            if self.recovery:
                 return
             if self.fault or (op is not None and op['done'] is not None):
                 return
             if op is None:
                 if self._complete_pending_finish_locked():
                     return
-                if self.hover_target is not None and handoff_live(now, self.hover_until, self.status_at, self.position_at) and self.ready():
+                if (self.hover_target is not None and self.in_offboard() and self.ready()
+                        and handoff_live(now, self.hover_until, self.status_at, self.position_at)):
+                    self.publish_heartbeat()
                     self.publish_setpoint(self.hover_target)
                 else:
                     self.hover_target = None
@@ -543,34 +649,31 @@ class FlightAdapter(Node):
                     self.restore_idle_mode()
                     op['done'] = (True, 'landed and disarmed')
                 return
-            if op['kind'] == 'takeoff':
-                if (op.get('arm_commanded', False) and self.armed()
-                        and self.status.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD):
-                    op['offboard_acquired'] = True
-                elif op.get('offboard_acquired', False):
-                    self.start_recovery('PX4 did not retain Offboard')
+            self.publish_heartbeat()
+            if op['kind'] == 'takeoff' and not op.get('offboard_acquired'):
+                if now - op['start'] > 30:
+                    self.start_recovery('PX4 did not enter Offboard')
                     return
+                if not op.get('stream_started_at'):
+                    op['stream_started_at'] = time.monotonic()
+                    op['stream_started_us'] = self.stamp_us()
+                if (op['px4_start_us'] == 0 and self.status_at > op['stream_started_at']
+                        and self.status.timestamp > op['stream_started_us']):
+                    op['px4_start_us'] = self.status.timestamp
+                if (not op.get('arm_commanded') and self.safe()
+                        and offboard_stream_ready(op['px4_start_us'], self.status.timestamp)):
+                    self.entry = EntryEvidence()
+                    self._send_entry(ARM, 1)
+                    op['arm_commanded'] = True
+                elif (op.get('arm_commanded') and self.entry and self.entry.arm_seen
+                      and not self.entry.mode_sent and self.armed()):
+                    self._send_entry(SET_MODE, 1, 6)
+                return
+            if not self.in_offboard():
+                self.start_recovery('PX4 did not retain armed Offboard')
+                return
             target = op['target']
             self.publish_setpoint(target)
-            if op['kind'] == 'takeoff':
-                if op.get('stream_started_at', 0.0) == 0.0:
-                    op['stream_started_at'] = time.monotonic()
-                if (op['px4_start_us'] == 0
-                        and self.status_at > op['stream_started_at']
-                        and self.status.timestamp > 0):
-                    op['px4_start_us'] = self.status.timestamp
-                if (offboard_stream_ready(op['px4_start_us'], self.status.timestamp)
-                        and now - self.mode_sent_at > 1.0
-                        and (not self.armed()
-                             or self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD)):
-                    self.command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1)
-                    self.command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1, 6)
-                    op['arm_commanded'] = True
-                    self.mode_sent_at = time.monotonic()
-            if not self.armed() or self.status.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
-                if op['kind'] == 'goto' or now - op['start'] > 30:
-                    self.start_recovery('PX4 did not enter or retain Offboard')
-                return
             current = (self.position.x, self.position.y, self.position.z)
             distance = math.dist(current, target)
             feedback = Takeoff.Feedback() if op['kind'] == 'takeoff' else GoTo.Feedback()

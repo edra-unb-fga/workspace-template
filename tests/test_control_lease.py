@@ -36,3 +36,15 @@ def test_landed_fresh_matches_slow_sim_status_budget():
     assert landed_fresh(10.0, 6.0)
     assert not landed_fresh(10.0, 10.0 - LANDED_MAX_AGE_S)
     assert not landed_fresh(10.0, 1.0)
+
+
+def test_source_epoch_skew_and_strict_disarm_boundary():
+    from px4_flight_adapter.control_lease import coherent_disarm, source_fresh
+    assert source_fresh(10_250_000, 10_000_000)
+    assert not source_fresh(10_250_001, 10_000_000)
+    assert not source_fresh(7_499_999, 10_000_000)
+    assert not source_fresh(0, 0)
+    assert not coherent_disarm(10, 12, 10)
+    assert not coherent_disarm(12, 10, 10)
+    assert not coherent_disarm(11, 1_500_012, 10)
+    assert coherent_disarm(11, 1_500_011, 10)

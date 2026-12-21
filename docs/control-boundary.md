@@ -2,7 +2,7 @@
 
 The mission chooses *where* to go and *when* to start or finish. The adapter translates local ENU waypoints to PX4's NED frame, handles arming and Offboard entry, streams `OffboardControlMode` and `TrajectorySetpoint`, and enforces action timeouts. PX4's position controller, attitude controller, actuator allocation, estimator, and configured failsafes remain responsible for stabilization. The starter does not publish body rates, thrust, actuator, or motor commands.
 
-PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams for over one second of PX4 simulation time, then commands arm and Offboard. Its timer runs independently of the BT action callbacks. After a successful action, it holds the last safe position for at most five wall-clock seconds while the next action starts. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires fresh landed and disarmed telemetry, using the same safety check as execution completion. Old confirmation keeps the action pending until fresh telemetry arrives or its deadline expires. The current adapter holds
+PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams only `OffboardControlMode` for at least 1.2 seconds of PX4 time. It sends ARM once, waits for armed status and then requests Offboard if needed. It publishes `TrajectorySetpoint` only with fresh armed Offboard status, including during GoTo and the five-wall-second handoff after a successful hold. An observed loss of authority clears the handoff and revokes pending success immediately, even between control ticks. An onboard transition can still precede the corresponding status callback. The timer runs independently of BT actions. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires fresh landed and disarmed telemetry, using the same safety check as execution completion. Old confirmation keeps the action pending until fresh telemetry arrives or its deadline expires. The current adapter holds
 `TrajectorySetpoint.yaw = 0` in PX4 NED (north in its estimated heading frame);
 mission-specific yaw is not configurable yet. The front-camera inspection fixture
 places its target toward world +Y to match this heading in the pinned simulation,
@@ -18,6 +18,18 @@ target holds use monotonic elapsed time so system clock corrections cannot short
 or extend a hold. Prestream duration comes from PX4 status timestamps in both modes.
 Switching clock sources during an execution, a backwards simulation clock or a change
 to estimator reset counters triggers recovery. See [PX4's ROS 2 time guidance](https://docs.px4.io/main/en/ros2/user_guide).
+
+The adapter checks status and land detection source stamps in microseconds against
+the shared simulation clock, independently of wall-clock receipt age. It ignores
+zero, duplicate or regressing stamps and allows up to 250 ms of clock lead and
+2.5 seconds of lag. Landed and explicitly disarmed samples must be within 1.5
+seconds of each other. The adapter serializes entry commands and matches
+`VehicleCommandAck` by command, source time and destination (system 1, component
+191). Idle Hold uses a separate sender. An observed armed or armed Offboard
+transition can resolve a missing ACK. After dispatch, both safety samples must
+postdate the command boundary and its processing evidence. An accepted arm needs
+an observed armed transition. A definitive rejection permits confirmation without
+that transition. An ambiguous outcome expires as unconfirmed and prevents rearm.
 
 An execution ID reserves the adapter. GoTo coordinates are offsets from the execution's
 fixed ENU origin, captured before the first takeoff; they are not offsets from the latest
@@ -38,6 +50,24 @@ new actions; inspect `/flight/state` and reset the simulation with `--restart`. 
 reset counters or a backwards simulation clock invalidate the coordinate context and
 trigger the same recovery. The starter cannot guarantee a landing if PX4 or simulation
 telemetry stops; it reports recovery as unconfirmed instead of claiming success.
+
+The adapter rechecks execution clock and estimator counters at the hold decision,
+action delivery and finish. When an invalidated execution is physically safe to
+release, a request to finish successfully receives `accepted=false`, `safe=true`
+and `STATUS_RELEASED`. The executor fails that mission.
+
+The executor prefixes the ExecuteTree result message with the runtime execution
+ID. After an interrupt or timeout, the CLI cancels the assigned goal UUID and
+queries that UUID's terminal result. It requires fresh safe state naming the
+same released execution. An explicit cancellation before the BeginExecution
+node starts has no reservation to release. Missing identity or release evidence
+produces an unresolved warning. The isolated failsafe test resumes its adapter
+before targeted cancellation and bounded finish cleanup.
+
+Explicit executor shutdown closes admission immediately. With a live ROS
+context, a spinning executor and a reachable adapter it allows a short finish
+RPC (up to 500 ms during shutdown). This cannot guarantee release during graph
+teardown, signal-driven context shutdown or process death.
 
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 

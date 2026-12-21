@@ -1,5 +1,5 @@
 diff --git a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
-index 11bfc96..25f3616 100644
+index 11bfc96..c4a25b5 100644
 --- a/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
 +++ b/behaviortree_ros2/include/behaviortree_ros2/bt_action_node.hpp
 @@ -393,6 +393,7 @@ inline NodeStatus RosActionNode<T>::tick()
@@ -28,6 +28,18 @@ index 11bfc96..25f3616 100644
            if(!goal_handle_)
            {
              RCLCPP_ERROR(logger(), "Goal was rejected by server");
+@@ -547,6 +548,11 @@ inline void RosActionNode<T>::cancelGoal()
+       {
+         goal_handle_ = future_goal_handle_.get();
+         future_goal_handle_ = {};
++        if(!goal_handle_)
++        {
++          // A rejected goal also completes the future.
++          return;
++        }
+       }
+     }
+     else
 diff --git a/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp b/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp
 index a7e0a19..318c05a 100644
 --- a/behaviortree_ros2/include/behaviortree_ros2/tree_execution_server.hpp
