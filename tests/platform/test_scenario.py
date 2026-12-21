@@ -245,6 +245,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
     demo_launch = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(demo_launch)
     exec_params = demo_launch._executor_parameters(loaded['mission'])
+    assert exec_params['ros_plugins_timeout'] == 5000
     assert exec_params['recovery_timeout_s'] == 20.0
     assert 'recovery_timeout_s' not in exec_params.get('mission_double_keys', [])
 

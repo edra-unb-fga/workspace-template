@@ -2,6 +2,8 @@
 
 The mission executor uses the official [BehaviorTree.ROS2 execution server and task wrappers](https://behaviortree.dev/docs/ros2_integration/). Each execution has a fresh `run-<UUIDv4>` ID, independent of process and machine uptime. Its custom status logger publishes every node transition on `/mission/transitions` and writes the same information to container logs. `/mission/state` publishes the execution lifecycle and final safety confirmation; `/flight/state` publishes the adapter's ownership, readiness and recovery state.
 
+Before the first mission, the executor publishes `ready` once on `/mission/state` when the selected tree is registered and a fresh `/flight/state` reports readiness. The message names the mission and has an empty `execution_id`. After the first admission, flight updates never republish `ready`. A late transient-local subscriber sees the latest terminal state (`succeeded`, `failed`, `cancelled` or `recovery_unconfirmed`) until the next admission. Check fresh `/flight/state` separately before attempting another flight.
+
 ## Inspect and record a run
 
 Start a scenario, then open `tools/demo shell`. In that container shell:

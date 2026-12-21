@@ -26,6 +26,7 @@
 #include <flight_interfaces/srv/begin_execution.hpp>
 #include <flight_interfaces/srv/finish_execution.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/wait_for_message.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 
 #include "mission_executor/mission_executor.hpp"
@@ -348,6 +349,87 @@ static std::vector<rclcpp::Parameter> baseParams(
     rclcpp::Parameter("mission_timeout_s", timeout_s),
     rclcpp::Parameter("recovery_timeout_s", recovery_s),
   };
+}
+
+TEST(MissionExecutorLifecycleTest, DefaultReadyWaitExceedsFastDdsDiscoveryInterval)
+{
+  auto node = std::make_shared<rclcpp::Node>("default_ready_wait");
+  MissionExecutor server(node);
+  const double ready_wait_s = node->get_parameter("ready_wait_s").as_double();
+  EXPECT_DOUBLE_EQ(ready_wait_s, 4.5);
+  EXPECT_GE(ready_wait_s, 4.0);
+  EXPECT_LE(ready_wait_s, MissionExecutor::kMaxReadyWaitS);
+}
+
+TEST(
+  MissionExecutorLifecycleTest,
+  PublishesReadyMissionStateOnceTreesLoadedAndFlightReadyAndPreservesTerminalState)
+{
+  ExecutorHarness h(
+    baseParams("TestMission"),
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree></root>)",
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    },
+    nullptr, false);
+
+  ASSERT_TRUE(h.waitForStateSubscriber(5s));
+  EXPECT_FALSE(h.waitForState("ready", 100ms));
+  h.state_pub->publish(FlightState{});
+  ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
+  EXPECT_FALSE(h.waitForState("ready", 100ms));
+
+  h.publishCurrentState();
+  ASSERT_TRUE(h.waitForState("ready", 5s));
+  auto observer = std::make_shared<rclcpp::Node>("late_observer");
+  MissionState retained;
+  const auto qos = rclcpp::QoS(1).transient_local();
+  ASSERT_TRUE(rclcpp::wait_for_message(retained, observer, "/mission/state", 5s, qos));
+  EXPECT_EQ(retained.state, "ready");
+  EXPECT_EQ(retained.mission, "TestMission");
+  EXPECT_TRUE(retained.execution_id.empty());
+
+  for (int run = 0; run < 2; ++run) {
+    const auto updates = h.server->stateUpdateCount();
+    h.publishCurrentState();
+    h.publishCurrentState();
+    ASSERT_TRUE(h.waitForStateUpdates(updates + 2, 3s));
+    const auto names = h.stateNames();
+    ASSERT_FALSE(names.empty());
+    EXPECT_EQ(std::count(names.begin(), names.end(), "ready"), 1);
+    if (run == 1) {
+      EXPECT_EQ(names.back(), "succeeded");
+      ASSERT_TRUE(rclcpp::wait_for_message(retained, observer, "/mission/state", 5s, qos));
+      EXPECT_EQ(retained.state, "succeeded");
+    }
+
+    auto handle = h.sendGoal("TestMission");
+    ASSERT_NE(handle, nullptr);
+    auto result = h.action_client->async_get_result(handle);
+    ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
+    EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+    ASSERT_TRUE(h.waitForState("succeeded", 3s));
+  }
+  EXPECT_EQ(h.finish_calls.load(), 2);
+}
+
+TEST(MissionExecutorLifecycleTest, RejectsUnregisteredMissionWithoutWaitingForFlight)
+{
+  ExecutorHarness h(
+    baseParams("TestMission"),
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Other"><AlwaysSuccess/></BehaviorTree></root>)",
+    [](int, const auto &, auto &, FlightState &, std::mutex &) {}, nullptr, false);
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+  ASSERT_TRUE(h.waitForStateSubscriber(5s));
+  h.publishCurrentState();
+  ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
+  EXPECT_FALSE(h.waitForState("ready", 100ms));
+  EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
 }
 
 TEST(MissionExecutorLifecycleTest, SuccessReleasesOwnershipOnce)

@@ -22,6 +22,7 @@ from camera_tools.topics import (
 from camera_tools.validation import calibration_error, image_error
 
 ASSOCIATION_TOLERANCE_NS = 50_000_000
+CALIBRATION_READY_TIMEOUT_S = 5.0
 CAMERA_INFO_QOS = QoSProfile(
     reliability=ReliabilityPolicy.BEST_EFFORT,
     durability=DurabilityPolicy.VOLATILE,
@@ -213,7 +214,7 @@ def observe(node, seconds):
                 break
             rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
 
-    spin_until(ready, 2.0)
+    spin_until(ready, CALIBRATION_READY_TIMEOUT_S)
     if not ready():
         if not node.calibrations:
             node.errors.append('RGB calibration readiness timed out')

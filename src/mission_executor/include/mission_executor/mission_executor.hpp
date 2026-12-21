@@ -89,7 +89,7 @@ public:
     deadline_s_ = node->declare_parameter<double>("mission_timeout_s", 300.0);
     recovery_s_ = node->declare_parameter<double>("recovery_timeout_s", 65.0);
     finish_rpc_timeout_s_ = node->declare_parameter<double>("finish_rpc_timeout_s", 3.0);
-    ready_wait_s_ = node->declare_parameter<double>("ready_wait_s", 2.5);
+    ready_wait_s_ = node->declare_parameter<double>("ready_wait_s", 4.5);
     if (!std::isfinite(ready_wait_s_) || ready_wait_s_ < 0.0 || ready_wait_s_ > kMaxReadyWaitS) {
       throw std::invalid_argument("ready_wait_s must be finite and within [0, 5]");
     }
@@ -100,6 +100,8 @@ public:
       node, "mission_string_keys", "mission_string_values", string_values_);
     loadTypedParameters<bool>(node, "mission_bool_keys", "mission_bool_values", bool_values_);
 
+    pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
+      "/mission/state", rclcpp::QoS(1).transient_local());
     state_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions state_sub_opts;
     state_sub_opts.callback_group = state_group_;
@@ -110,11 +112,23 @@ public:
         state_ = *msg;
         state_at_ = std::chrono::steady_clock::now();
         state_updates_.fetch_add(1, std::memory_order_release);
+        maybePublishReadyLocked(state_at_);
         cv_.notify_all();
       },
       state_sub_opts);
-    pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
-      "/mission/state", rclcpp::QoS(1).transient_local());
+    // Use the default callback group so registration, this check and goals are serialized.
+    ready_timer_ = node->create_wall_timer(20ms, [this] {
+      if (shutting_down_.load()) {
+        ready_timer_->cancel();
+        return;
+      }
+      if (hasMissionTree()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        trees_loaded_ = true;
+        ready_timer_->cancel();
+        maybePublishReadyLocked(std::chrono::steady_clock::now());
+      }
+    });
     // Advertise before execution so pre-existing observers discover the endpoint
     // before the first tick. The per-run logger owns identity, not endpoint lifetime.
     transitions_ =
@@ -131,6 +145,9 @@ public:
     {
       std::lock_guard<std::mutex> lock(mutex_);
       shutting_down_ = true;
+      if (ready_timer_) {
+        ready_timer_->cancel();
+      }
       cv_.notify_all();
     }
     stopAndJoin();
@@ -148,11 +165,18 @@ protected:
       return false;
     }
     std::unique_lock<std::mutex> lock(mutex_);
+    // Never wait for registration here: its one-shot timer shares this callback group.
+    if (!trees_loaded_ && hasMissionTree()) {
+      trees_loaded_ = true;
+      if (ready_timer_) {
+        ready_timer_->cancel();
+      }
+    }
     auto now = std::chrono::steady_clock::now();
     using namespace std::chrono_literals;
     if (
-      rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
-      !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
+      trees_loaded_ && rclcpp::ok() && !shutting_down_.load() && !busy_ &&
+      !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
       const auto deadline = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                     std::chrono::duration<double>(ready_wait_s_));
       while (rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
@@ -166,7 +190,9 @@ protected:
         now = std::chrono::steady_clock::now();
       }
     }
-    if (!rclcpp::ok() || shutting_down_.load() || busy_ || !isFlightReadyLocked(now)) {
+    if (
+      !trees_loaded_ || !rclcpp::ok() || shutting_down_.load() || busy_ ||
+      !isFlightReadyLocked(now)) {
       const long long state_age_ms =
         state_at_ == std::chrono::steady_clock::time_point{}
           ? -1
@@ -174,14 +200,16 @@ protected:
       RCLCPP_WARN(
         node()->get_logger(),
         "Rejecting goal name=%s shutting_down=%d busy=%d ready=%d active=%d recovering=%d fault=%d "
-        "state_age_ms=%lld",
+        "trees_loaded=%d state_age_ms=%lld",
         name.c_str(), shutting_down_.load() ? 1 : 0, busy_.load() ? 1 : 0, state_.ready ? 1 : 0,
-        state_.active ? 1 : 0, state_.recovering ? 1 : 0, state_.fault ? 1 : 0, state_age_ms);
+        state_.active ? 1 : 0, state_.recovering ? 1 : 0, state_.fault ? 1 : 0,
+        trees_loaded_ ? 1 : 0, state_age_ms);
       return false;
     }
     // A steady clock measures deadlines, but its epoch can repeat after reboot.
     id_ = "run-" + boost::uuids::to_string(boost::uuids::random_generator()());
     busy_ = true;
+    ever_admitted_ = true;
     forced_abort_ = false;
     forced_abort_reason_.clear();
     finalized_ = false;
@@ -348,6 +376,23 @@ private:
     return {FinishCallResult::Kind::kTimedOut, std::nullopt};
   }
 
+  // Only the default callback group may inspect the factory, never state_group_.
+  bool hasMissionTree()
+  {
+    const auto trees = factory().registeredBehaviorTrees();
+    return std::find(trees.begin(), trees.end(), mission_) != trees.end();
+  }
+
+  void maybePublishReadyLocked(std::chrono::steady_clock::time_point now)
+  {
+    if (
+      trees_loaded_ && !shutting_down_.load() && !busy_ && !ever_admitted_ && !ready_announced_ &&
+      isFlightReadyLocked(now)) {
+      ready_announced_ = true;
+      publish("ready", "ready for mission");
+    }
+  }
+
   bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const
   {
     return state_at_ != std::chrono::steady_clock::time_point{} && state_.ready && !state_.active &&
@@ -494,7 +539,7 @@ private:
   std::atomic<bool> shutting_down_{false};
   std::atomic<uint64_t> state_updates_{0};
   std::string id_, mission_;
-  double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{2.5};
+  double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;
@@ -502,6 +547,10 @@ private:
   std::mutex mutex_;
   std::condition_variable cv_;
   FlightState state_;
+  bool trees_loaded_{false};
+  bool ever_admitted_{false};
+  bool ready_announced_{false};
+  rclcpp::TimerBase::SharedPtr ready_timer_;
   bool forced_abort_{false};
   std::string forced_abort_reason_;
   bool finalized_{false};

@@ -57,7 +57,11 @@ def verify_core(data, deadline):
             )
             ros_topics = set(
                 subprocess.run(
-                    ['ros2', 'topic', 'list'], capture_output=True, text=True, check=True, timeout=10
+                    ['ros2', 'topic', 'list', '--no-daemon', '--spin-time', '0.5'],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
                 ).stdout.splitlines()
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -68,23 +72,41 @@ def verify_core(data, deadline):
     else:
         raise SystemExit('flight actions or expected camera bridge topics unavailable')
     print('flight actions and expected camera topics ready', flush=True)
-    if camera['kind'] != 'none':
-        args = ['ros2', 'run', 'camera_tools', 'camera_probe', '--frame', camera['expected_frame'], '--seconds', '30']
-        if camera['kind'] == 'depth':
-            args.append('--depth')
-        probe = subprocess.Popen(args)
     command = [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')]
     verification = data.get('verification', {'expect_flight': True})
     if verification['expect_flight']:
         command.append('--verify-flight')
     else:
         print(f'ground-only verification: {verification["reason"]}', flush=True)
-    mission = subprocess.run(
-        command,
-        timeout=verify_mission_timeout_s(data['mission']['parameters']),
-        check=False,
-    )
-    camera_code = probe.wait(timeout=40) if probe is not None else 0
+    try:
+        if camera['kind'] != 'none':
+            args = [
+                'ros2',
+                'run',
+                'camera_tools',
+                'camera_probe',
+                '--frame',
+                camera['expected_frame'],
+                '--seconds',
+                '30',
+            ]
+            if camera['kind'] == 'depth':
+                args.append('--depth')
+            probe = subprocess.Popen(args)
+        mission = subprocess.run(
+            command,
+            timeout=verify_mission_timeout_s(data['mission']['parameters']),
+            check=False,
+        )
+        camera_code = probe.wait(timeout=45) if probe is not None else 0
+    finally:
+        if probe is not None and probe.poll() is None:
+            probe.terminate()
+            try:
+                probe.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                probe.kill()
+                probe.wait()
     if mission.returncode != 0 or camera_code != 0:
         raise SystemExit(1)
 

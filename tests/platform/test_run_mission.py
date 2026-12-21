@@ -619,7 +619,19 @@ def verify_execution(monkeypatch):
     import json
     import sys
 
-    def run(samples, *, params=None, baseline=None, release=None, result_id=RUN, verify=True, result_delay=0.0):
+    def run(
+        samples,
+        *,
+        params=None,
+        baseline=None,
+        release=None,
+        result_id=RUN,
+        verify=True,
+        result_delay=0.0,
+        mission_state='ready',
+        server_ready=True,
+        flight_updates=None,
+    ):
         now = [10.0]
         monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
         monkeypatch.setattr(sys, 'argv', ['run_mission.py'] + (['--verify-flight'] if verify else []))
@@ -629,20 +641,45 @@ def verify_execution(monkeypatch):
         monkeypatch.setattr(run_mission, 'Path', path)
         ros = Mock()
         monkeypatch.setattr(run_mission, 'rclpy', ros)
-        monkeypatch.setattr(run_mission, 'ActionClient', Mock())
+        client = Mock()
+        client.server_is_ready.return_value = server_ready
+        monkeypatch.setattr(run_mission, 'ActionClient', Mock(return_value=client))
         node = ros.create_node.return_value
+        callbacks = {}
         delivered = []
         dispatched = False
+        mission_updates = iter(mission_state if isinstance(mission_state, list) else [mission_state])
+        flights = iter(flight_updates) if flight_updates is not None else None
+
+        def subscribe(msg_type, topic, callback, qos):
+            if topic == '/mission/state':
+                assert msg_type is run_mission.MissionState
+                assert qos.depth == 1 and qos.durability == run_mission.DurabilityPolicy.TRANSIENT_LOCAL
+                assert qos.reliability == run_mission.ReliabilityPolicy.RELIABLE
+            else:
+                assert topic == '/flight/state' and qos == (1 if verify else 10)
+            callbacks[topic] = callback
+
+        node.create_subscription.side_effect = subscribe
 
         def publish(msg):
-            assert node.create_subscription.call_args.args[1] == '/flight/state'
-            node.create_subscription.call_args.args[2](msg)
+            callbacks['/flight/state'](msg)
             delivered.append(msg)
 
         def spin(_node, timeout_sec):
             now[0] += timeout_sec
             if not dispatched:
-                publish(baseline if delivered and baseline is not None else _sample(now[0], owner=''))
+                run_mission.ActionClient.assert_called_once_with(node, run_mission.ExecuteTree, '/mission/execute')
+                assert callbacks.keys() == {'/flight/state', '/mission/state'}
+                update = next(mission_updates, None)
+                if isinstance(update, str):
+                    update = SimpleNamespace(mission='Test', state=update)
+                if update is not None:
+                    callbacks['/mission/state'](update)
+                if flights is None:
+                    publish(baseline if delivered and baseline is not None else _sample(now[0], owner=''))
+                elif (msg := next(flights, None)) is not None:
+                    publish(msg)
             elif release is not False:
                 publish(release or _sample(now[0]))
 
@@ -660,10 +697,56 @@ def verify_execution(monkeypatch):
             )
 
         ros.spin_once.side_effect = spin
-        monkeypatch.setattr(run_mission, 'execute_mission', dispatch)
+        monkeypatch.setattr(run_mission, 'execute_mission', Mock(side_effect=dispatch))
         return run_mission.main()
 
     return run
+
+
+@pytest.mark.parametrize('updates', [[None, 'ready'], ['recovering', 'succeeded']])
+def test_mission_waits_for_idle_executor_before_dispatch(verify_execution, updates):
+    assert verify_execution([], verify=False, mission_state=updates) == 0
+    assert run_mission.rclpy.spin_once.call_count == 2
+    run_mission.execute_mission.assert_called_once()
+
+
+@pytest.mark.parametrize('terminal_state', ['succeeded', 'failed', 'cancelled', 'recovery_unconfirmed'])
+def test_mission_accepts_previous_terminal_state(verify_execution, terminal_state):
+    assert verify_execution([], verify=False, mission_state=terminal_state) == 0
+    run_mission.execute_mission.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    'options, error',
+    [
+        ({'mission_state': None}, 'mission executor not ready for flight state'),
+        ({'server_ready': False}, 'mission executor unavailable'),
+        ({'flight_updates': []}, 'flight adapter not ready'),
+        ({'flight_updates': [_sample(10)], 'mission_state': [None] * 17 + ['ready']}, 'flight adapter not ready'),
+    ],
+)
+def test_mission_readiness_timeout_prevents_dispatch(verify_execution, options, error):
+    with pytest.raises(RuntimeError, match=error):
+        verify_execution([], verify=False, **options)
+    run_mission.execute_mission.assert_not_called()
+
+
+def test_mission_rejects_scenario_mismatch_immediately(verify_execution):
+    with pytest.raises(RuntimeError, match='mission executor scenario mismatch: expected Test, running Other'):
+        verify_execution(
+            [], verify=False, mission_state=SimpleNamespace(mission='Other', state='ready'), server_ready=False
+        )
+    run_mission.rclpy.spin_once.assert_called_once()
+    run_mission.execute_mission.assert_not_called()
+
+
+@pytest.mark.parametrize('flag', ['active', 'recovering', 'fault'])
+def test_mission_rejects_blocked_flight_immediately(verify_execution, flag):
+    msg = _sample(10, detail='blocked', **{flag: True})
+    with pytest.raises(RuntimeError, match='flight unavailable: blocked'):
+        verify_execution([], verify=False, mission_state=None, flight_updates=[msg])
+    run_mission.rclpy.spin_once.assert_called_once()
+    run_mission.execute_mission.assert_not_called()
 
 
 def _flight(height=1.0, owner=RUN):
@@ -761,3 +844,41 @@ def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch
     monkeypatch.setattr(verify.subprocess, 'run', run)
     verify.verify_core(data, verify.time.monotonic() + 2)
     assert ('--verify-flight' in run.call_args.args[0]) is not ground_only
+
+
+@pytest.mark.parametrize('slow_exit', [False, True])
+def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeypatch, slow_exit):
+    import subprocess
+
+    import verify
+
+    data = {
+        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'mission': {'parameters': {'mission_timeout_s': 60}},
+    }
+    timeout = subprocess.TimeoutExpired('mission', 60)
+    run = Mock(
+        side_effect=[
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/clock\n/rgb\n/info\n'),
+            timeout,
+        ]
+    )
+    probe = Mock()
+    probe.poll.return_value = None
+    if slow_exit:
+        probe.wait.side_effect = [subprocess.TimeoutExpired('probe', 5), -9]
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    monkeypatch.setattr(verify.subprocess, 'Popen', Mock(return_value=probe))
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        verify.verify_core(data, verify.time.monotonic() + 2)
+    assert caught.value is timeout
+    assert run.call_args_list[0].args[0] == ['ros2', 'action', 'list']
+    assert run.call_args_list[1].args[0] == ['ros2', 'topic', 'list', '--no-daemon', '--spin-time', '0.5']
+    probe.terminate.assert_called_once_with()
+    probe.wait.assert_any_call(timeout=5)
+    if slow_exit:
+        probe.kill.assert_called_once_with()
+        probe.wait.assert_called_with()
+    else:
+        probe.kill.assert_not_called()
