@@ -37,6 +37,9 @@ The image build is the same for Intel, AMD, and NVIDIA hosts. Gazebo and RViz ch
 
 ## Incremental source development
 
+To skip mechanical formatting commits in `git blame`, run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` once in this checkout.
+
 After a clean `tools/demo build`, build the mounted overlays separately (`install-core` for `core`, `install-sim` for `sim`):
 
 ```bash

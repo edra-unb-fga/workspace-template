@@ -2,6 +2,7 @@
 """One bounded headless scenario test: world, mission, and actual sensor frames."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -19,12 +20,10 @@ def verify_sim(data, deadline):
     model = data['vehicle'].removeprefix('gz_')
     model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
     while time.monotonic() < deadline:
-        try:
+        with contextlib.suppress(subprocess.CalledProcessError, subprocess.TimeoutExpired):
             topics = subprocess.run(
                 ['gz', 'topic', '-l'], capture_output=True, text=True, check=True, timeout=10
             ).stdout
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            pass
         if f'/world/{data["world"]}/' in topics and any(
             model_path.search(topic) and '/sensor/imu_sensor/imu' in topic for topic in topics.splitlines()
         ):
@@ -33,9 +32,10 @@ def verify_sim(data, deadline):
     else:
         raise SystemExit(f'project world {data["world"]} or stock vehicle {model} is not ready')
     print(f'world {data["world"]} and vehicle {model} ready', flush=True)
-    if data['camera']['kind'] == 'none':
-        if any(model_path.search(topic) and '/sensor/' in topic and '/image' in topic for topic in topics.splitlines()):
-            raise SystemExit('base x500 unexpectedly exposes a camera image')
+    if data['camera']['kind'] == 'none' and any(
+        model_path.search(topic) and '/sensor/' in topic and '/image' in topic for topic in topics.splitlines()
+    ):
+        raise SystemExit('base x500 unexpectedly exposes a camera image')
 
 
 def verify_core(data, deadline):
@@ -78,10 +78,7 @@ def verify_core(data, deadline):
         timeout=verify_mission_timeout_s(data['mission']['parameters']),
         check=False,
     )
-    if probe is not None:
-        camera_code = probe.wait(timeout=40)
-    else:
-        camera_code = 0
+    camera_code = probe.wait(timeout=40) if probe is not None else 0
     if mission.returncode != 0 or camera_code != 0:
         raise SystemExit(1)
 

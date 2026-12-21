@@ -1,9 +1,10 @@
+import contextlib
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -345,10 +346,8 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_a)
     _mock_processes(monkeypatch, calls, sample_rc=1)
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_a)])
-    try:
+    with contextlib.suppress(subprocess.CalledProcessError):
         benchmark.main()
-    except subprocess.CalledProcessError:
-        pass
     assert not any(c[:2] in (['docker', 'logs'], ['docker', 'stop'], ['docker', 'rm']) for c in calls)
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
     assert 'refusing teardown' in capsys.readouterr().err

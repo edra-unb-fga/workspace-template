@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export REFERENCE_UID="$(id -u)" REFERENCE_GID="$(id -g)"
+REFERENCE_UID="$(id -u)"
+REFERENCE_GID="$(id -g)"
+export REFERENCE_UID REFERENCE_GID
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if (($#)); then shift; fi
@@ -218,7 +220,8 @@ case "$action" in
         exit 2
       fi
       render_node="$supported_render_node"
-      export REFERENCE_RENDER_GID="$(stat -c %g "$render_node")"
+      REFERENCE_RENDER_GID="$(stat -c %g "$render_node")"
+      export REFERENCE_RENDER_GID
       overlays+=(compose.dri.yaml)
     elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
     else overlays+=(compose.software.yaml); fi

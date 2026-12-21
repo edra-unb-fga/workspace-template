@@ -29,6 +29,7 @@ from camera_tools.perception import (
     stamp_ns,
 )
 from camera_tools.probe import calibration_error
+
 from .geometry import pose_candidates, quaternion_from_matrix
 
 

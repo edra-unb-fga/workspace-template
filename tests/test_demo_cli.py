@@ -3,9 +3,9 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -263,8 +263,8 @@ def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(la
 @pytest.mark.parametrize(
     'inspect_env',
     [
-        {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': f'edra-reference|proj|core|'},
-        {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': f'edra-reference|proj|core|/other/checkout'},
+        {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|'},
+        {'STUB_INSPECT_SET': '1', 'STUB_DOCKER_INSPECT': 'edra-reference|proj|core|/other/checkout'},
         {'STUB_INSPECT_RC': '1'},
     ],
 )
@@ -774,9 +774,7 @@ exit 0
 
     # 4. --dev adds compose.dev.yaml and targets /workspace/tests without forwarding --dev to pytest.
     (tmp_path / 'calls').unlink()
-    res_dev = subprocess.run(
-        [tools / 'demo', 'test', '--dev', '-m', 'core'], capture_output=True, text=True, check=True
-    )
+    subprocess.run([tools / 'demo', 'test', '--dev', '-m', 'core'], capture_output=True, text=True, check=True)
     dev_calls = (tmp_path / 'calls').read_text()
     assert '-f compose.dev.yaml' in dev_calls
     assert '/workspace/tests -m core' in dev_calls

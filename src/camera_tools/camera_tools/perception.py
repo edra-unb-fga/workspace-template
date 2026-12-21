@@ -126,12 +126,17 @@ def build_diagnostic_array(
     )
     state = snapshot.state
     silence = now_wall_s - snapshot.last_received_wall_s
-    if not 0 <= silence <= silence_timeout_s or freshness.sim_age_s < 0:
+    if (
+        not 0 <= silence <= silence_timeout_s
+        or freshness.sim_age_s < 0
+        or (
+            not freshness.is_fresh
+            and state != 'stale_result'
+            # Before the first accepted frame, keep the specific rejection visible.
+            and (freshness.reason != 'missing_stamp' or state in ok_states)
+        )
+    ):
         state = 'stale'
-    elif not freshness.is_fresh and state != 'stale_result':
-        # Before the first accepted frame, keep the specific rejection visible.
-        if freshness.reason != 'missing_stamp' or state in ok_states:
-            state = 'stale'
 
     values = (
         ('frame_age_s', str(freshness.sim_age_s)),

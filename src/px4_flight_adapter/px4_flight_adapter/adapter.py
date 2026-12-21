@@ -6,38 +6,38 @@ from dataclasses import dataclass
 from threading import Lock
 
 import rclpy
-from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
-from rclpy.task import Future
-from rclpy.clock import Clock, ClockType
+from flight_interfaces.action import GoTo, Land, Takeoff
+from flight_interfaces.msg import FlightState
+from flight_interfaces.srv import BeginExecution, FinishExecution
 from px4_msgs.msg import (
     OffboardControlMode,
     TrajectorySetpoint,
     VehicleCommand,
+    VehicleCommandAck,
+    VehicleLandDetected,
     VehicleLocalPosition,
     VehicleStatus,
-    VehicleLandDetected,
-    VehicleCommandAck,
 )
-from flight_interfaces.action import Takeoff, GoTo, Land
-from flight_interfaces.srv import BeginExecution, FinishExecution
-from flight_interfaces.msg import FlightState
-from .execution import ExecutionContext
-from .frames import enu_to_ned, ned_to_enu, distance_enu
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.clock import Clock, ClockType
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
+
 from .control_lease import (
     action_live,
     coherent_disarm,
-    source_fresh,
     handoff_live,
     landed_fresh,
     offboard_stream_ready,
+    source_fresh,
     telemetry_fresh,
 )
-from .goals import valid_takeoff, valid_goto, valid_land
-
+from .execution import ExecutionContext
+from .frames import ned_to_enu
+from .goals import valid_goto, valid_land, valid_takeoff
 
 PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_AUTO_LAND,
@@ -136,7 +136,11 @@ class FlightAdapter(Node):
         self.create_subscription(
             VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group
         )
-        common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback, callback_group=self.group)
+        common = {
+            'goal_callback': self.goal_callback,
+            'cancel_callback': self.cancel_callback,
+            'callback_group': self.group,
+        }
         self.takeoff_server = ActionServer(self, Takeoff, '/flight/takeoff', self.takeoff, **common)
         self.goto_server = ActionServer(self, GoTo, '/flight/go_to', self.goto, **common)
         self.land_server = ActionServer(self, Land, '/flight/land', self.land, **common)

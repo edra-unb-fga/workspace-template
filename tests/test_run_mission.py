@@ -7,8 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 import rclpy
-from action_msgs.srv import CancelGoal
 from action_msgs.msg import GoalStatus
+from action_msgs.srv import CancelGoal
 from rclpy.task import Future
 
 spec = importlib.util.spec_from_file_location(
@@ -542,8 +542,9 @@ def test_failsafe_resumes_before_cancellation_and_finish(monkeypatch):
 
 @pytest.mark.parametrize('evidence', ['typed', 'matching', 'wrong-owner', 'stale', 'contradictory'])
 def test_failsafe_finish_verifies_release_and_deadline(monkeypatch, evidence):
-    import failsafe
     from flight_interfaces.srv import FinishExecution
+
+    import failsafe
 
     node = Mock()
     client = node.create_client.return_value

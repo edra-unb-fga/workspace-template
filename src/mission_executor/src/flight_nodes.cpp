@@ -21,7 +21,9 @@ public:
   {
     auto id = this->template getInput<std::string>("execution_id");
     auto timeout = this->template getInput<double>("timeout_s");
-    if (!id || !timeout) return false;
+    if (!id || !timeout) {
+      return false;
+    }
     goal.execution_id = id.value();
     goal.timeout_s = timeout.value();
     return true;
@@ -40,7 +42,9 @@ public:
   bool setGoal(Goal & goal) override
   {
     auto altitude = getInput<double>("altitude_m");
-    if (!context(goal) || !altitude) return false;
+    if (!context(goal) || !altitude) {
+      return false;
+    }
     goal.altitude_m = altitude.value();
     return true;
   }
@@ -60,7 +64,9 @@ public:
   {
     auto x = getInput<double>("x"), y = getInput<double>("y"), z = getInput<double>("z"),
          tol = getInput<double>("tolerance_m"), hold = getInput<double>("hold_s");
-    if (!context(goal) || !x || !y || !z || !tol || !hold) return false;
+    if (!context(goal) || !x || !y || !z || !tol || !hold) {
+      return false;
+    }
     goal.position_enu_m.x = x.value();
     goal.position_enu_m.y = y.value();
     goal.position_enu_m.z = z.value();
@@ -91,7 +97,9 @@ public:
   bool setRequest(Request::SharedPtr & req) override
   {
     auto id = getInput<std::string>("execution_id");
-    if (!id) return false;
+    if (!id) {
+      return false;
+    }
     req->execution_id = id.value();
     return true;
   }

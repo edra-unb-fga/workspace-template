@@ -1,13 +1,14 @@
 """Observe actual frames and CameraInfo, not merely names in the ROS graph."""
 
 import argparse
-import time
 import math
+import time
 from collections import deque
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, CameraInfo
+from sensor_msgs.msg import CameraInfo, Image
 
 
 def image_error(msg, *, depth):

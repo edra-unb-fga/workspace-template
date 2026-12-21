@@ -16,7 +16,8 @@ if [[ -n "${LD_LIBRARY_PATH:-}" ]]; then
 fi
 
 if [[ ${#clean_ld[@]} -gt 0 ]]; then
-  export LD_LIBRARY_PATH="$(IFS=':'; printf '%s' "${clean_ld[*]}")"
+  LD_LIBRARY_PATH="$(IFS=':'; printf '%s' "${clean_ld[*]}")"
+  export LD_LIBRARY_PATH
 else
   unset LD_LIBRARY_PATH || true
 fi

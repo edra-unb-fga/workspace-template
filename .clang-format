@@ -15,7 +15,7 @@ ContinuationIndentWidth: 2
 DerivePointerAlignment: false
 PointerAlignment: Middle
 ReflowComments: false
-InsertBraces: false
+InsertBraces: true
 InsertNewlineAtEOF: true
 IncludeBlocks: Preserve
 SortIncludes: Never

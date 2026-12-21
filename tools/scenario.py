@@ -7,6 +7,7 @@ import json
 import math
 import warnings
 from pathlib import Path
+
 import yaml
 
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
@@ -113,9 +114,10 @@ def validate_perception_executables(nodes):
     if not nodes:
         return
     from ament_index_python.packages import PackageNotFoundError
-    from launch import LaunchContext
     from launch.substitutions import SubstitutionFailure
     from launch_ros.substitutions import ExecutableInPackage
+
+    from launch import LaunchContext
 
     context = LaunchContext()
     for node in nodes:
@@ -250,7 +252,7 @@ def load_scenario(
     data = copy.deepcopy(data)
     legacy = data['schema'] == 1
     if legacy:
-        warnings.warn('schema 1 migrated to schema 2; update your scenario', FutureWarning)
+        warnings.warn('schema 1 migrated to schema 2; update your scenario', FutureWarning, stacklevel=2)
         previous = data.get('mission', {})
         data['mission'] = {'name': 'waypoint', 'package': 'reference_missions', 'parameters': previous}
         data['schema'] = 2
@@ -449,6 +451,7 @@ def load_scenario(
         warnings.warn(
             f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
             UserWarning,
+            stacklevel=2,
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})

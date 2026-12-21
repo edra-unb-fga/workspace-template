@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 import rclpy
-from rclpy.parameter import Parameter
-from rclpy.executors import SingleThreadedExecutor
 from flight_interfaces.msg import FlightState
 from flight_interfaces.srv import BeginExecution, FinishExecution
-from px4_msgs.msg import VehicleCommandAck, VehicleLocalPosition, VehicleStatus, VehicleLandDetected
+from px4_msgs.msg import VehicleCommandAck, VehicleLandDetected, VehicleLocalPosition, VehicleStatus
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
-from px4_flight_adapter.adapter import ARM, SET_MODE, ENTRY_COMPONENT, FlightAdapter, VEHICLE_STATUS_TOPIC
+from px4_flight_adapter.adapter import ARM, ENTRY_COMPONENT, SET_MODE, VEHICLE_STATUS_TOPIC, FlightAdapter
 from px4_flight_adapter.control_lease import LANDED_MAX_AGE_S
 
 
@@ -97,6 +97,7 @@ def test_paused_simulation_keeps_safety_and_state_timers_alive(adapter):
 
 def test_timeout_and_unconfirmed_recovery_reject_new_flight(adapter):
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
     from rclpy.action import GoalResponse
 
@@ -169,6 +170,7 @@ def test_land_success_is_immediately_confirmable_with_fresh_telemetry(adapter):
 def test_reserved_goal_blocks_premature_finish_and_drains_cleanly(adapter):
     import asyncio
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
     from rclpy.action import GoalResponse
 
@@ -194,6 +196,7 @@ def test_reserved_goal_blocks_premature_finish_and_drains_cleanly(adapter):
 
 def test_invalidated_execution_rejects_new_goals_even_after_recovery(adapter):
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
     from rclpy.action import GoalResponse
 
@@ -298,8 +301,8 @@ def test_finish_during_takeoff_prestream_stops_arming_and_setpoints(adapter):
 def test_recovery_defers_release_while_goal_reserved(adapter):
     import asyncio
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
-    from rclpy.action import GoalResponse
 
     ready_ground(adapter)
     identifier = 'reserved-recovery-owner'
@@ -329,19 +332,19 @@ def arm_from_ground(adapter):
     ready_ground(adapter)
     identifier = 'post-cmd-safe-owner'
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
-    adapter.active = dict(
-        kind='takeoff',
-        start=time.monotonic(),
-        timeout=90.0,
-        done=None,
-        goal=Mock(is_cancel_requested=False),
-        target=(3.0, 4.0, -3.0),
-        px4_start_us=adapter.status.timestamp - 1_200_000,
-        ground_z=-1.0,
-        hold=None,
-        hold_s=1.0,
-        tolerance=0.1,
-    )
+    adapter.active = {
+        'kind': 'takeoff',
+        'start': time.monotonic(),
+        'timeout': 90.0,
+        'done': None,
+        'goal': Mock(is_cancel_requested=False),
+        'target': (3.0, 4.0, -3.0),
+        'px4_start_us': adapter.status.timestamp - 1_200_000,
+        'ground_z': -1.0,
+        'hold': None,
+        'hold_s': 1.0,
+        'tolerance': 0.1,
+    }
     adapter.publish_heartbeat = Mock()
     adapter.publish_setpoint = Mock()
     adapter.command = Mock()
@@ -454,25 +457,25 @@ def test_arm_and_mode_ack_loss_can_be_resolved_by_positive_status_and_rearm(adap
         adapter.control_tick()
         adapter.publish_setpoint.assert_called_once()
         assert adapter.entry.processed()
-        adapter.active = dict(kind='land', start=time.monotonic(), timeout=90.0, done=None)
+        adapter.active = {'kind': 'land', 'start': time.monotonic(), 'timeout': 90.0, 'done': None}
         ready_ground(adapter)
         adapter.control_tick()
         assert adapter.active['done'][0] and adapter.safe()
         if segment == 0:
             adapter.publish_setpoint.reset_mock()
-            adapter.active = dict(
-                kind='takeoff',
-                start=time.monotonic(),
-                timeout=90.0,
-                done=None,
-                goal=Mock(is_cancel_requested=False),
-                target=(3.0, 4.0, -3.0),
-                ground_z=-1.0,
-                px4_start_us=adapter.status.timestamp - 1_200_000,
-                hold=None,
-                hold_s=1.0,
-                tolerance=0.1,
-            )
+            adapter.active = {
+                'kind': 'takeoff',
+                'start': time.monotonic(),
+                'timeout': 90.0,
+                'done': None,
+                'goal': Mock(is_cancel_requested=False),
+                'target': (3.0, 4.0, -3.0),
+                'ground_z': -1.0,
+                'px4_start_us': adapter.status.timestamp - 1_200_000,
+                'hold': None,
+                'hold_s': 1.0,
+                'tolerance': 0.1,
+            }
             adapter.control_tick()
             assert adapter.entry.pending == ARM and not adapter.safe()
 
@@ -600,6 +603,7 @@ def test_blocked_pre_command_telemetry_callbacks_do_not_satisfy_safe(adapter):
 
 def test_takeoff_prestream_starts_at_first_published_heartbeat(adapter, monkeypatch):
     from unittest.mock import Mock
+
     from flight_interfaces.action import Takeoff
 
     now = 5_000_000
@@ -815,6 +819,7 @@ def test_takeoff_ignores_residual_disarmed_offboard_before_arming(adapter):
 
 def test_accepted_cancel_overrides_pending_success_and_recovers(adapter):
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
 
     ready_ground(adapter)
@@ -940,6 +945,7 @@ def test_takeoff_latches_transient_recovery_nav_state_between_ticks(adapter):
 
 def test_takeoff_recovery_latch_overrides_pending_success(adapter):
     from unittest.mock import Mock
+
     from flight_interfaces.action import Takeoff
 
     ready_ground(adapter)
@@ -1095,6 +1101,7 @@ def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
 
 def test_all_px4_endpoints_use_message_versions(adapter):
     from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand
+
     from px4_flight_adapter.adapter import versioned_px4_topic
 
     def topic(base, cls):
@@ -1126,17 +1133,17 @@ def start_hold(adapter):
     adapter.landed.landed = False
     adapter.publish_setpoint = Mock()
     adapter.command = Mock()
-    adapter.active = dict(
-        kind='goto',
-        start=time.monotonic(),
-        timeout=90.0,
-        done=None,
-        goal=Mock(is_cancel_requested=False),
-        target=(3.0, 4.0, -1.0),
-        hold=None,
-        hold_s=1.0,
-        tolerance=0.1,
-    )
+    adapter.active = {
+        'kind': 'goto',
+        'start': time.monotonic(),
+        'timeout': 90.0,
+        'done': None,
+        'goal': Mock(is_cancel_requested=False),
+        'target': (3.0, 4.0, -1.0),
+        'hold': None,
+        'hold_s': 1.0,
+        'tolerance': 0.1,
+    }
     adapter.control_tick()
     assert adapter.active['hold'] is not None
 
@@ -1233,6 +1240,7 @@ def test_goto_checks_authority_before_first_publication(adapter):
 @pytest.mark.parametrize('reset', ['counter', 'clock'])
 def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter, reset):
     from unittest.mock import Mock
+
     from flight_interfaces.action import GoTo
 
     adapter.set_parameters([Parameter('use_sim_time', value=True)])
@@ -1279,6 +1287,7 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
 
 def test_reset_at_finish_releases_grounded_execution_but_rejects_success(adapter):
     from unittest.mock import Mock
+
     from flight_interfaces.action import Takeoff
     from px4_msgs.msg import VehicleCommand
     from rclpy.action import GoalResponse
@@ -1315,6 +1324,7 @@ def test_reset_at_finish_releases_grounded_execution_but_rejects_success(adapter
 
 def test_on_ack_accepts_rejection_when_ros_clock_leads_px4_source_time(adapter):
     from px4_msgs.msg import VehicleCommand
+
     from px4_flight_adapter.adapter import EntryEvidence
 
     adapter.set_parameters([Parameter('use_sim_time', value=True)])

@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+
 import pytest
 
 spec = importlib.util.spec_from_file_location('scenario', Path(__file__).resolve().parents[1] / 'tools/scenario.py')
@@ -129,7 +130,7 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     bad_exec_id = yaml.safe_load(yaml.safe_dump(base))
     bad_exec_id['mission']['parameters']['execution_id'] = 'forged'
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_exec_id))
-    with pytest.raises(ValueError, match='unknown mission parameters|execution_id'):
+    with pytest.raises(ValueError, match=r'unknown mission parameters|execution_id'):
         scenario.load_scenario('x500_down', root=tmp_path)
 
 
@@ -157,9 +158,7 @@ def test_downstream_example_forwards_custom_inspection_label_to_executor():
 
     waypoint = scenario.load_scenario('x500_down')
     wp_params = demo_launch._executor_parameters(waypoint['mission'])
-    assert set(['x', 'y', 'z', 'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s']).issubset(
-        wp_params['mission_double_keys']
-    )
+    assert {'x', 'y', 'z', 'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s'}.issubset(wp_params['mission_double_keys'])
     assert 'route_x' not in wp_params['mission_double_keys']
     params_path = Path(demo_launch._write_executor_params_file(wp_params))
     try:
@@ -174,7 +173,6 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
 
     cfg_dir = tmp_path / 'config'
     cfg_dir.mkdir()
-    pkg_dir = tmp_path
     # Exercise scenario validation directly against custom parameters by monkeypatching mission_resource
     orig = scenario.mission_resource
 
@@ -323,9 +321,11 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
 @pytest.mark.parametrize('override,expected', [(None, True), ('false', False)])
 def test_application_launch_propagates_clock_without_gazebo(monkeypatch, override, expected):
     import json
-    import yaml
-    from launch import LaunchContext
     from unittest.mock import Mock
+
+    import yaml
+
+    from launch import LaunchContext
 
     spec = importlib.util.spec_from_file_location(
         'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
@@ -587,8 +587,9 @@ def test_top_level_world_package_rejected(tmp_path):
 @pytest.mark.parametrize('base', ['x500_down', 'x500'])
 def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, base):
     import json
-    from launch import LaunchContext
     from unittest.mock import Mock
+
+    from launch import LaunchContext
 
     spec = importlib.util.spec_from_file_location(
         'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
