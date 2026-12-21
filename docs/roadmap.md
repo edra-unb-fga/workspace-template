@@ -1,6 +1,9 @@
 # Roadmap and implementation status
 
-The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its scoped issues track delivery. Version headings describe milestones, not published releases. On merged `main` (`8eeca7afcc599cc41848593202cff70edeecc724`), reference foundations ([PR #46](https://github.com/edra-unb-fga/workspace-template/pull/46)), the Ubuntu 26.04 / ROS 2 Lyrical / Gazebo Jetty / PX4 `v1.18.0` migration ([PR #52](https://github.com/edra-unb-fga/workspace-template/pull/52)), and the split `core` + `sim` N2 container architecture ([PR #56](https://github.com/edra-unb-fga/workspace-template/pull/56) / [issue #24](https://github.com/edra-unb-fga/workspace-template/issues/24)) are complete. Local and CI qualification does not imply a published release.
+The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) tracks milestone progress.
+Wave 1.5 ([#59](https://github.com/edra-unb-fga/workspace-template/issues/59) and
+[#60](https://github.com/edra-unb-fga/workspace-template/issues/60)) has merged. Wave 1.6 is in progress.
+The next milestone is the Option A platform release candidate `v0.2.0-rc1`.
 
 ## Reference foundations (current work)
 
@@ -8,7 +11,7 @@ The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) and its sc
 - Split multi-arch `core` (`amd64` + `arm64`) and x86-64 `sim` N2 container architecture ([PR #56](https://github.com/edra-unb-fga/workspace-template/pull/56) / [issue #24](https://github.com/edra-unb-fga/workspace-template/issues/24), benchmarked in [performance](performance.md#interleaved-monolith-bf4d445-vs-split-n2-ec63762-headless-benchmark)) with fork-safe CI runner override variables (`CI_DESKTOP_RUNNER`, `CI_ARM64_RUNNER`).
 - Official BehaviorTree.ROS2 executor/plugins, selectable waypoint/route/hover missions, execution contexts, confirmed safe cancellation/recovery and land/rearm regression.
 - Source-mounted incremental colcon workflow and downstream mission/plugin example.
-- Canonical camera optical frames/calibration and ArUco optical/body observations with evaluation-only truth comparison (domain-specific 2-class landing-pad detection via LiteRT/NCNN tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- Canonical camera optical frames/calibration and ArUco optical/body observations with evaluation-only truth comparison (2-class synthetic reference-pad detection via LiteRT/NCNN tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 - Forkable template architecture and upstream compatibility conventions tracked under [Epic #1](https://github.com/edra-unb-fga/workspace-template/issues/1).
 - Deterministic benchmark yard, repeatable measurements and measured graphics profiles.
 - Compose-first walkthrough, Docker-only alternative, focused architecture/development/perception/diagnostic guides, issue/project workflow.
@@ -20,7 +23,7 @@ Current evidence and remaining gates belong in [verification](verification.md). 
 | Experiment | Boundary and prerequisite |
 |---|---|
 | Forkable template extension seams & ergonomics | Define clean mission/perception extension seams, guardrails, and upstream-compatibility conventions ([issue #47](https://github.com/edra-unb-fga/workspace-template/issues/47)) |
-| 2-class landing-pad world & LiteRT/NCNN detector | Add blue/yellow landing-pad fixture, optional vision layer, and manifest contract ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)) |
+| 2-class synthetic reference-pad world & LiteRT/NCNN detector | Add `ref_pad_target` and `ref_pad_base` fixtures, an optional vision layer and a manifest contract ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)) |
 | Tested release image consumption | Publish and verify fresh GHCR digest pull workflow alongside source builds ([issue #11](https://github.com/edra-unb-fga/workspace-template/issues/11)) |
 | Native PX4/ROS 2 Zenoh transport evaluation | Compare `rmw_zenoh_cpp` against the FastDDS baseline for single-drone sim and companion deployments ([issue #54](https://github.com/edra-unb-fga/workspace-template/issues/54)) |
 | World-frame ArUco search and landing | Qualify time-aligned body/world fusion and bounded missing/stale-target behavior before sending observation-derived position goals |

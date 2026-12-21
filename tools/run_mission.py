@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import sys
 import time
 import uuid
@@ -28,6 +29,8 @@ from scenario import (
 )
 
 MISSION_LATE_ACCEPT_WAIT_S = 2.0
+STATE_MAX_GAP_S = 1.0  # Adapter publishes at 5 Hz on a steady timer.
+STATE_WAIT_S = 3.0
 
 
 def wait(node, future, seconds):
@@ -69,6 +72,8 @@ def record_flight_state(state, msg):
     state['msg'] = msg
     state['at'] = time.monotonic()
     state['seq'] = state.get('seq', 0) + 1
+    if 'evidence' in state:
+        state['evidence'].observe(msg, state['at'])
 
 
 def released_by(msg, execution_id):
@@ -84,6 +89,116 @@ def released_by(msg, execution_id):
         and not msg.execution_id
         and msg.last_released_execution_id == execution_id
     )
+
+
+def execution_result(reply):
+    execution_id, _, detail = reply.result.return_message.partition(' ')
+    try:
+        run_id = uuid.UUID(execution_id.removeprefix('run-'))
+    except ValueError:
+        return None, None
+    if execution_id != f'run-{run_id}' or not detail:
+        return None, None
+    return execution_id, detail
+
+
+def state_stamp(msg):
+    return msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+
+
+class FlightEvidence:
+    """Accumulate evidence during dispatch. Only the terminal result identifies the owner."""
+
+    def __init__(self, state, params):
+        msg = state['msg']
+        if not (
+            msg.ready
+            and msg.safe
+            and msg.landed
+            and not msg.armed
+            and not msg.active
+            and not msg.recovering
+            and not msg.fault
+            and not msg.execution_id
+            and math.isfinite(msg.position_enu_m.z)
+            and state_stamp(msg) > 0
+            and 0 <= time.monotonic() - state['at'] <= STATE_MAX_GAP_S
+        ):
+            raise RuntimeError('missing fresh grounded /flight/state baseline')
+        self.baseline_z = msg.position_enu_m.z
+        self.threshold_m = min(0.5 * params['takeoff_m'], 1.0) if 'takeoff_m' in params else 0.5
+        self.at = state['at']
+        self.stamp = state_stamp(msg)
+        self.owner = None
+        self.since = None
+        self.longest_s = 0.0
+        self.error = None
+
+    def observe(self, msg, at):
+        # Do not interrupt an in-flight action on evidence failure. Let the
+        # executor finish safely, then reject the verification.
+        stamp = state_stamp(msg)
+        if not 0 < at - self.at <= STATE_MAX_GAP_S or stamp < self.stamp:
+            self.error = 'stale or non-monotonic /flight/state'
+        advancing = stamp > self.stamp
+        self.at, self.stamp = at, stamp
+        if msg.active:
+            if not msg.execution_id or (self.owner and msg.execution_id != self.owner):
+                self.error = 'inconsistent active execution ID'
+            self.owner = msg.execution_id
+        z = msg.position_enu_m.z
+        if (
+            advancing
+            and msg.active
+            and not msg.fault
+            and not msg.recovering
+            and msg.armed
+            and not msg.landed
+            and math.isfinite(z)
+            and z - self.baseline_z >= self.threshold_m
+        ):
+            if self.since is None:
+                self.since = at
+            self.longest_s = max(self.longest_s, at - self.since)
+        else:
+            self.since = None
+
+    def confirm(self, node, state, result):
+        run_id, _ = execution_result(result)
+        if self.error:
+            raise RuntimeError(self.error)
+        if not run_id or run_id != self.owner:
+            raise RuntimeError('no matching active execution observed on /flight/state')
+        if self.longest_s < 1.0:
+            raise RuntimeError(f'{run_id}: no continuous 1 s flight at least {self.threshold_m:g} m above baseline')
+
+        # finish_execution can publish release before the action result. Insist
+        # on a new publication after the result, including an advancing stamp.
+        seq = state['seq']
+        result_at = time.monotonic()
+        if not 0 <= result_at - self.at <= STATE_MAX_GAP_S:
+            raise RuntimeError('stale /flight/state at mission result')
+        deadline = result_at + STATE_WAIT_S
+        while rclpy.ok():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
+            now = time.monotonic()
+            if (
+                state['seq'] > seq
+                and result_at < state['at']
+                and 0 <= now - state['at'] <= STATE_MAX_GAP_S
+                and now <= deadline
+                and state_stamp(state['msg']) > self.stamp
+                and released_by(state['msg'], run_id)
+            ):
+                print(
+                    f'{run_id}: airborne for {self.longest_s:.1f} s above {self.threshold_m:g} m, safe release confirmed',
+                    flush=True,
+                )
+                return
+        raise RuntimeError(f'{run_id}: missing fresh safe release on /flight/state')
 
 
 def _unresolved_warning(uuid_hex):
@@ -104,12 +219,8 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
         GoalStatus.STATUS_SUCCEEDED,
     ):
         return False
-    execution_id, _, detail = reply.result.return_message.partition(' ')
-    try:
-        run_id = uuid.UUID(execution_id.removeprefix('run-'))
-    except ValueError:
-        return False
-    if execution_id != f'run-{run_id}' or not detail:
+    execution_id, detail = execution_result(reply)
+    if not execution_id:
         return False
     if detail == 'cancelled before BeginExecution; no reservation':
         return reply.status == GoalStatus.STATUS_CANCELED
@@ -180,6 +291,7 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cancel', action='store_true')
+    parser.add_argument('--verify-flight', action='store_true')
     args = parser.parse_args()
     data = json.loads(Path('/run/reference/scenario.json').read_text())
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -194,7 +306,9 @@ def main():
             print(f'cancel response={response.return_code}')
             return 0 if response.return_code == 0 else 1
         state = {'msg': None, 'seq': 0}
-        _sub = node.create_subscription(FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10)
+        _sub = node.create_subscription(
+            FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
+        )
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while (state['msg'] is None or not state['msg'].ready) and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.2)
@@ -207,9 +321,23 @@ def main():
             raise RuntimeError('mission executor unavailable')
         goal = ExecuteTree.Goal()
         goal.target_tree = data['mission']['tree']
-        result = execute_mission(node, client, goal, data['mission']['parameters'], state)
+        params = data['mission']['parameters']
+        if args.verify_flight:
+            # Server discovery may have consumed several publication periods.
+            previous_stamp = state_stamp(state['msg'])
+            deadline = time.monotonic() + STATE_WAIT_S
+            while state_stamp(state['msg']) <= previous_stamp:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('missing fresh grounded /flight/state after server discovery')
+                rclpy.spin_once(node, timeout_sec=0.1)
+            state['evidence'] = FlightEvidence(state, params)
+        result = execute_mission(node, client, goal, params, state)
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
-        return 0 if result.status == 4 else 1
+        if result.status != GoalStatus.STATUS_SUCCEEDED:
+            return 1
+        if args.verify_flight:
+            state.pop('evidence').confirm(node, state, result)
+        return 0
     finally:
         node.destroy_node()
         rclpy.shutdown()

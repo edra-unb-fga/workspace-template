@@ -635,3 +635,57 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, base):
         assert kwargs['parameters'] == [
             {'threshold': 0.4, 'use_sim_time': False, 'optical_frame': data['camera']['expected_frame']}
         ]
+
+
+@pytest.mark.parametrize('field', ['expected_frame', 'image_topic', 'info_topic', 'depth_topic', 'depth_info_topic'])
+@pytest.mark.parametrize('missing', [False, True])
+def test_camera_contract_rejects_missing_or_divergent_fields(tmp_path, field, missing):
+    import yaml
+
+    name = 'x500_depth' if field.startswith('depth_') else 'x500_down'
+    path = Path(__file__).resolve().parents[1] / 'scenarios' / f'{name}.yaml'
+    data = yamlio.load_unique(path.read_text())
+    if missing:
+        del data['camera'][field]
+    else:
+        data['camera'][field] = '/wrong'
+    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match=field):
+        scenario.load_scenario(name, root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    'config',
+    [
+        None,
+        {},
+        [],
+        {'reason': 'missing flag'},
+        {'expect_flight': 'false'},
+        {'expect_flight': 1},
+        {'expect_flight': True, 'unknown': 2},
+        {'expect_flight': False},
+        {'expect_flight': False, 'reason': '  '},
+        {'expect_flight': False, 'reason': 42},
+    ],
+)
+def test_invalid_verification_declarations(tmp_path, config):
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / 'scenarios/x500.yaml'
+    data = yamlio.load_unique(path.read_text())
+    data['verification'] = config
+    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match='verification'):
+        scenario.load_scenario('x500', root=tmp_path)
+
+
+def test_flight_verification_defaults_on_and_ground_scenarios_give_reason(tmp_path):
+    import yaml
+
+    assert scenario.load_scenario('x500')['verification'] == {'expect_flight': True}
+    path = Path(__file__).resolve().parents[1] / 'scenarios/x500.yaml'
+    data = yamlio.load_unique(path.read_text())
+    data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
+    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    assert scenario.load_scenario('x500', root=tmp_path)['verification'] == data['verification']

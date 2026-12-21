@@ -530,3 +530,34 @@ def test_destroy_during_inference_prevents_publication_after_join_timeout(observ
     assert not node.worker.is_alive()
     for publisher in (node.optical, node.body, node.markers, node.diagnostics):
         publisher.publish.assert_not_called()
+
+
+def test_bad_stride_cannot_replace_pending_mono8_or_reach_decoder(observer_frame):
+    node, image, info, _ = observer_frame
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_detection(frame):
+        entered.set()
+        assert release.wait(timeout=3)
+        return [], None, None
+
+    node.info(info)
+    node.detector.detectMarkers.side_effect = blocked_detection
+    node.image(image)
+    try:
+        assert entered.wait(timeout=1)  # The worker decoded the first mono8 image.
+        node.image(image)
+        bad = Image(header=image.header, width=40, height=40, encoding='rgb8', step=119, data=bytes(119 * 40))
+        node.image(bad)
+        assert node.latest.dropped_count == 0
+        assert node.latest.take(timeout_s=0)[0] is image
+        node.health()
+        status = node.diagnostics.publish.call_args.args[0].status[0]
+        assert status.message == 'rejected: invalid RGB dimensions or row stride'
+        assert status.level == DiagnosticStatus.WARN
+        node.bridge.imgmsg_to_cv2 = Mock()
+        node.process(bad, [info])
+        node.bridge.imgmsg_to_cv2.assert_not_called()
+        assert node.state == status.message
+    finally:
+        release.set()

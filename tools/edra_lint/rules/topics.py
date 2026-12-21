@@ -18,7 +18,7 @@ FIELDS = {
 BRIDGE = {'rgb': 'image_topic', 'info': 'info_topic', 'depth': 'depth_topic', 'depth_info': 'depth_info_topic'}
 MIRRORS = {
     'tools/bridge.py': set(FIELDS),
-    'tools/scenario.py': {'depth_info_topic', 'expected_frame'},
+    'tools/scenario.py': set(FIELDS),
     'tools/benchmark_sim_sample.py': {'image_topic'},
     'docker/entrypoint-sim.sh': set(FIELDS),
 }
@@ -27,6 +27,10 @@ MIRRORS = {
 def _python_mirrors(source):
     for node in source.nodes:
         if source.name == 'tools/scenario.py' and isinstance(node, ast.Assign):
+            if source.symbol(node.targets[0]) == 'CAMERA_FIELDS' and isinstance(node.value, ast.Dict):
+                for key, value in zip(node.value.keys, node.value.values, strict=True):
+                    if literal(key) in FIELDS:
+                        yield literal(key), value
             for target in node.targets:
                 if (
                     isinstance(target, ast.Subscript)

@@ -19,26 +19,32 @@ _checkout_project_name() {
   python3 -c 'import hashlib, os; print("edra-ref-" + hashlib.sha256(os.path.realpath(".").encode()).hexdigest()[:12])'
 }
 
-# Restore the exact project name, images, and overlays used at startup for exec, logs, and cleanup.
-if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build ]]; then
-  if [[ "$action" != up && "$action" != gui ]]; then
-    if [[ -z "${COMPOSE_PROJECT_NAME:-}" ]]; then
-      saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
-      if [[ -n "$saved_project" ]]; then
-        export COMPOSE_PROJECT_NAME="$saved_project"
-      fi
-    fi
-    export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("core_image","reference-core:local"))')}"
-    export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("sim_image","reference-sim:local"))')}"
-  fi
-  readarray -t overlays < <(python3 -c 'import json; print("\n".join(json.load(open(".runtime/launch.json"))["overlays"]))')
+_lock_runtime() {
+  exec {startup_lock}<.runtime
+  flock -n "$startup_lock" || { echo 'Another startup is in progress or teardown holds the checkout lock.' >&2; exit 2; }
+}
+
+_restore_launch_config() {
+  local overlay
+  local -a overlays
+  export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("core_image","reference-core:local"))')}"
+  export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("sim_image","reference-sim:local"))')}"
+  readarray -t overlays < <(python3 -c 'import json; print(*json.load(open(".runtime/launch.json"))["overlays"], sep="\n", end="")')
   for overlay in "${overlays[@]}"; do
     [[ "$overlay" =~ ^compose\.(gui|dri|nvidia|software|dev)\.yaml$ ]] || exit 2
     compose+=(-f "$overlay")
     if [[ "$overlay" == compose.dev.yaml ]]; then root=/workspace; fi
   done
+}
+
+# Lock before reading launch metadata so down cannot act on a superseded project.
+if [[ "$action" == down ]]; then _lock_runtime; fi
+saved_project=''
+if [[ -r .runtime/launch.json && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
+  saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
+  if [[ "$action" != test ]]; then _restore_launch_config; fi
 fi
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(_checkout_project_name)}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkout_project_name)}}"
 
 _check_foreign_edra_instances() {
   local checkout_real
@@ -238,8 +244,7 @@ case "$action" in
       exit 2
     fi
     # A second launch must not replace the candidate between preflight and startup.
-    exec {startup_lock}<.runtime
-    flock -n "$startup_lock" || { echo 'Another startup is in progress in this checkout.' >&2; exit 2; }
+    _lock_runtime
     if [[ "$action" == gui ]]; then
       command -v xauth >/dev/null || { echo 'GUI needs xauth; see docs/graphics.md' >&2; exit 2; }
       : "${DISPLAY:?GUI needs DISPLAY}"
@@ -470,12 +475,7 @@ PY
     "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe "${extra[@]}" "$@"
     ;;
   test)
-    export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
-    export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; dev_active=0; seen_dd=0
-    for f in "${compose[@]}"; do
-      if [[ "$f" == compose.dev.yaml ]]; then dev_active=1; fi
-    done
+    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; seen_dd=0
     for arg in "$@"; do
       if ((seen_dd)); then
         pytest_args+=("$arg")
@@ -516,12 +516,23 @@ PY
       echo 'tools/demo test: -m requires a marker expression' >&2
       exit 2
     fi
-    if ((dev_flag)); then
-      root=/workspace
-      if ((!dev_active)); then
-        compose+=(-f compose.dev.yaml)
-        DEMO_FORCE_RUN=1
+    # Probe with the base file before importing any previous images or mounts.
+    if [[ -r .runtime/launch.json ]]; then
+      if ! running_ids="$("${compose[@]}" ps -q sim core)"; then
+        echo 'Failed to list running containers; refusing test.' >&2
+        exit 2
       fi
+      if [[ -n "$running_ids" ]]; then
+        _verify_project_ownership test
+        _restore_launch_config
+      fi
+    fi
+    export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
+    export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
+    if ((dev_flag)) && [[ "$root" != /workspace ]]; then
+      root=/workspace
+      compose+=(-f compose.dev.yaml)
+      DEMO_FORCE_RUN=1
     fi
     if ((run_all && has_m)); then
       echo 'Cannot combine --all with -m; omit --all to filter one suite or drop -m to filter across all suites.' >&2
@@ -897,6 +908,13 @@ PY
     done
     _verify_project_ownership down
     "${compose[@]}" down "$@"
+    if ! remaining_ids="$("${compose[@]}" ps -a -q sim core)"; then
+      echo 'Failed to verify teardown; preserving launch metadata.' >&2
+      exit 2
+    fi
+    if [[ -z "$remaining_ids" && ( -z "$saved_project" || "$saved_project" == "$COMPOSE_PROJECT_NAME" ) ]]; then
+      rm -f .runtime/launch.json
+    fi
     ;;
   *) cat <<'HELP'
 Usage (from repository root):

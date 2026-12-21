@@ -35,6 +35,24 @@ new commands; use a full restart or explicitly re-establish safe state through t
 completion service. Holds use simulation time. Action/recovery/mission watchdogs use wall
 time. No tree or vision node sends stabilization or rate commands.
 
+## Clocks and blocking
+
+`RosActionNode` and `RosServiceNode` measure their request timeouts on the ROS node
+clock. With `use_sim_time`, a paused simulator stops those clocks. At a real-time
+factor of 0.25, one simulated second takes about four wall seconds. The adapter
+still enforces its own action and recovery deadlines in wall time.
+
+`TreeExecutionServer` schedules ticks on a steady clock. The executor checks
+`mission_timeout_s` on that clock between ticks. It cannot interrupt a blocked
+tick. Keep synchronous plugins brief and return `RUNNING` while asynchronous
+work is pending. Never sleep, spin or wait for a flight result in a tick or
+callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).
+
+The launch graph treats `camera_frames` as flight-critical alongside the adapter
+and mission runner. Each has a targeted exit handler that shuts down the graph.
+Perception observers respawn independently after two seconds. Keep observers
+outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fault-isolation)).
+
 ## Official BT integration
 
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally

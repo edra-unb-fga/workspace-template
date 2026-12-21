@@ -911,3 +911,119 @@ def test_gui_defers_xauth_until_after_help_and_startup_lock(tmp_path, monkeypatc
     assert not (tmp_path / 'xauth_calls').exists()
     assert xauth_file.read_text() == 'sentinel\n'
     assert not (tmp_path / 'calls').exists()
+
+
+@pytest.fixture
+def saved_stack(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env bash
+echo "$* | ${REFERENCE_CORE_IMAGE:-} ${REFERENCE_SIM_IMAGE:-}" >> calls
+case " $* " in
+  *" compose "*" down "*) touch teardown; exit "${DOWN_RC:-0}";;
+  *" compose "*" ps -a -q sim core "*)
+    if [[ -e teardown ]]; then
+      echo "${REMAINING:-}"
+      exit "${POST_PS_RC:-0}"
+    fi
+    echo "${RUNNING:-}"
+    ;;
+  *" compose "*" ps -q "*) echo "${RUNNING:-}"; exit "${LIVE_PS_RC:-0}";;
+  *" inspect "*) echo "edra-reference|${COMPOSE_PROJECT_NAME}|core|${OWNER:-$PWD}";;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    for variable in ('COMPOSE_PROJECT_NAME', 'REFERENCE_CORE_IMAGE', 'REFERENCE_SIM_IMAGE'):
+        monkeypatch.delenv(variable, raising=False)
+    metadata = tmp_path / '.runtime/launch.json'
+    metadata.parent.mkdir()
+    metadata.write_text(
+        json.dumps(
+            {
+                'project_name': 'recorded',
+                'core_image': 'saved-core:test',
+                'sim_image': 'saved-sim:test',
+                'overlays': ['compose.dev.yaml', 'compose.software.yaml'],
+            }
+        )
+    )
+
+    def run(*args, **env):
+        calls = tmp_path / 'calls'
+        calls.write_text('')
+        result = subprocess.run([tools / 'demo', *args], text=True, capture_output=True, env=os.environ | env)
+        return result, calls.read_text()
+
+    return metadata, run
+
+
+@pytest.mark.parametrize(
+    'env, expected_rc',
+    [
+        ({'DOWN_RC': '17'}, 17),
+        ({'POST_PS_RC': '1'}, 2),
+        ({'REMAINING': 'stopped-core'}, 0),
+        ({'COMPOSE_PROJECT_NAME': 'different-project'}, 0),
+    ],
+)
+def test_down_retains_metadata_unless_saved_stack_confirmed_removed(saved_stack, env, expected_rc):
+    metadata, run = saved_stack
+    saved = metadata.read_bytes()
+    result, calls = run('down', '--timeout', '5', **env)
+    assert result.returncode == expected_rc
+    assert metadata.read_bytes() == saved
+    assert ' down --timeout 5 ' in calls
+    assert calls.count(' ps -a -q sim core ') == (1 if 'DOWN_RC' in env else 2)
+
+
+def test_down_holds_startup_lock_before_reading_metadata(saved_stack):
+    import fcntl
+
+    metadata, run = saved_stack
+    fd = os.open(metadata.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result, calls = run('down')
+        assert result.returncode == 2 and 'Another startup' in result.stderr
+        assert not calls and metadata.exists()
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize('clean_down', [False, True])
+@pytest.mark.parametrize('override', [False, True])
+def test_stopped_plain_test_uses_installed_suite_and_caller_images(saved_stack, clean_down, override):
+    metadata, run = saved_stack
+    if clean_down:
+        result, calls = run('down', RUNNING='owned')
+        assert result.returncode == 0, result.stderr
+        assert calls.index('inspect ') < calls.index(' down ') < calls.rindex(' ps -a -q sim core ')
+        assert not metadata.exists()
+    env = {'REFERENCE_CORE_IMAGE': 'caller:core', 'REFERENCE_SIM_IMAGE': 'caller:sim'} if override else {}
+    for suite in ('core', 'sim'):
+        result, calls = run('test', '-m', suite, **env)
+        assert result.returncode == 0, result.stderr
+        assert '/workspace' not in calls and 'compose.dev.yaml' not in calls and 'compose.software.yaml' not in calls
+        assert 'saved-' not in calls and ' run ' in calls and '/opt/reference/tests' in calls
+        assert ('caller:core caller:sim' if override else 'reference-core:local reference-sim:local') in calls
+    result, calls = run('test', '--dev', '-m', 'core')
+    assert result.returncode == 0, result.stderr
+    assert 'compose.dev.yaml' in calls and '/workspace/tests' in calls
+    assert metadata.exists() == (not clean_down)
+
+
+def test_live_test_restores_overlay_and_checks_ownership(saved_stack):
+    _, run = saved_stack
+    result, calls = run('test', '-m', 'core', RUNNING='owned')
+    assert result.returncode == 0, result.stderr
+    assert calls.index('inspect ') < calls.index(' exec ')
+    assert 'compose.dev.yaml -f compose.software.yaml exec' in calls
+    assert '/workspace/tests -m core | saved-core:test saved-sim:test' in calls
+
+    for env in ({'RUNNING': 'foreign', 'OWNER': '/elsewhere'}, {'LIVE_PS_RC': '1'}):
+        result, calls = run('test', '-m', 'core', **env)
+        assert result.returncode == 2
+        assert ' exec ' not in calls and ' run ' not in calls

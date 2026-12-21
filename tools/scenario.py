@@ -13,6 +13,15 @@ import yamlio
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono', 'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
+# scenario.py also runs without the core packages. EDRA005 checks every
+# entry in this mirror against camera_tools.topics.
+CAMERA_FIELDS = {
+    'expected_frame': 'camera_optical_frame',
+    'image_topic': '/camera/image_raw',
+    'info_topic': '/camera/camera_info',
+    'depth_topic': '/camera/depth/image_raw',
+    'depth_info_topic': '/camera/depth/camera_info',
+}
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
@@ -183,6 +192,18 @@ def resolve_perception(config, marker):
     return {'kind': kind, **identity, 'nodes': nodes}
 
 
+def resolve_verification(config):
+    if not isinstance(config, dict) or set(config) - {'expect_flight', 'reason'}:
+        raise ValueError('invalid verification fields')
+    if not isinstance(config.get('expect_flight'), bool):
+        raise ValueError('verification.expect_flight must be a boolean')
+    if not config['expect_flight'] or 'reason' in config:
+        reason = config.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError('verification.reason must be a non-empty string')
+    return config
+
+
 def resolve_evaluation(config, aruco):
     if not isinstance(config, dict):
         raise ValueError('evaluation must be a mapping')
@@ -277,17 +298,18 @@ def load_scenario(
     if not isinstance(camera, dict) or camera.get('kind') != CAMERAS[data['vehicle']]:
         raise ValueError('camera contract does not match vehicle; choose another scenario')
     if camera['kind'] != 'none':
-        for field in ('expected_frame', 'image_topic', 'info_topic', 'gazebo_rgb_sensor'):
-            if not isinstance(camera.get(field), str) or not camera[field]:
-                raise ValueError(f'missing camera {field}')
-        if camera['kind'] == 'depth' and not camera.get('gazebo_depth_topic', '').startswith('/'):
-            raise ValueError('missing absolute gazebo_depth_topic')
+        for field, expected in CAMERA_FIELDS.items():
+            if field.startswith('depth_') and camera['kind'] != 'depth':
+                continue
+            if camera.get(field) != expected:
+                raise ValueError(f'camera {field} must be {expected}')
+        if not isinstance(camera.get('gazebo_rgb_sensor'), str) or not camera['gazebo_rgb_sensor']:
+            raise ValueError('missing camera gazebo_rgb_sensor')
         if camera['kind'] == 'depth':
-            if not camera.get('gazebo_depth_info_topic', '/camera_info').startswith('/'):
-                raise ValueError('missing absolute gazebo_depth_info_topic')
-            camera['depth_info_topic'] = '/camera/depth/camera_info'
-    if camera['kind'] != 'none':
-        camera['expected_frame'] = 'camera_optical_frame'
+            for field, default in (('gazebo_depth_topic', ''), ('gazebo_depth_info_topic', '/camera_info')):
+                topic = camera.get(field, default)
+                if not isinstance(topic, str) or not topic.startswith('/'):
+                    raise ValueError(f'missing absolute {field}')
         try:
             from ament_index_python.packages import get_package_share_directory
 
@@ -419,6 +441,7 @@ def load_scenario(
     if perception['nodes'] and camera['kind'] == 'none':
         raise ValueError('perception requires a camera')
     data['perception'] = perception
+    data['verification'] = resolve_verification(data.get('verification', {'expect_flight': True}))
     data['evaluation'] = resolve_evaluation(data.get('evaluation', {}), 'target_id' in perception)
     distractors = data.setdefault('distractors', [])
     if not isinstance(distractors, list):

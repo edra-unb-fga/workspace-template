@@ -58,7 +58,7 @@ with no unmatched observations. Empty frames include startup/landing and rejecte
 this is one simulation fixture, not a hardware accuracy guarantee. The starter gate
 requires 20 aligned poses, p95 position below 0.15 m and orientation below 15 degrees.
 
-## Depth camera contract and upcoming landing-pad detection
+## Depth camera contract and upcoming synthetic reference-pad detection
 
 The stock depth vehicle also publishes `/camera/depth/camera_info`. Its pinned Gazebo
 source is the global `/camera_info` topic (explicitly selected by the scenario), while RGB
@@ -72,10 +72,13 @@ finite intrinsics/distortion and advancing timestamps. It checks color encodings
 Rows may include padding. Each row must fit the encoded pixels and the buffer
 must contain exactly `step * height` bytes.
 
-The legacy stock-COCO YOLO example (`yolo_perception`) was removed during core
-stabilization; domain-specific 2-class blue/yellow landing-pad detection (`landing_base` /
-`takeoff_base`) with a unified LiteRT/NCNN runtime and manifest contract is scoped for
-the immediate follow-up tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31).
+The ArUco observer also accepts `mono8` at one byte per pixel. It checks layout
+before replacing the pending image and again before decoding. The RGB probe
+requires a color encoding.
+
+[Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31) tracks
+2-class synthetic reference-pad detection (`ref_pad_target` and `ref_pad_base`)
+and a shared LiteRT/NCNN manifest.
 
 Gazebo camera rendering may need a usable EGL/OpenGL implementation even when the simulator has no visible GUI. The headless profile enables Gazebo headless rendering. A missing ROS topic may mean the sensor never rendered, the bridge selected the wrong Gazebo topic, or DDS QoS did not match. Use `gz topic -l`, `ros2 topic list -t`, and `tools/demo camera` in that order.
 
@@ -138,4 +141,4 @@ focus includes the body and ground target. Image/pose transport tests alone had
 not exposed this display configuration bug.
 
 
-See [roadmap](roadmap.md) and [verification](verification.md) for active perception gates and upcoming landing-pad detection work.
+See [roadmap](roadmap.md) and [verification](verification.md) for active perception gates and upcoming synthetic reference-pad detection work.

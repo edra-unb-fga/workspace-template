@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(mission_executor)
+option(EDRA_WERROR "Treat warnings as errors" OFF)
 set(CMAKE_CXX_STANDARD 17)
 find_package(ament_cmake REQUIRED)
 find_package(Boost CONFIG REQUIRED)
@@ -10,6 +11,7 @@ find_package(behaviortree_ros2 REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 
 add_executable(mission_runner src/mission_runner.cpp)
+target_compile_options(mission_runner PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
 target_include_directories(mission_runner PRIVATE include)
 target_link_libraries(mission_runner
   Boost::headers
@@ -21,6 +23,7 @@ target_link_libraries(mission_runner
 )
 
 add_library(flight_nodes SHARED src/flight_nodes.cpp)
+target_compile_options(flight_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
 target_compile_definitions(flight_nodes PRIVATE BT_PLUGIN_EXPORT)
 target_link_libraries(flight_nodes
   rclcpp::rclcpp
@@ -33,6 +36,7 @@ target_link_libraries(flight_nodes
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_mission_executor test/test_mission_executor.cpp)
+  target_compile_options(test_mission_executor PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
   target_include_directories(test_mission_executor PRIVATE include)
   add_dependencies(test_mission_executor flight_nodes)
   target_compile_definitions(test_mission_executor PRIVATE FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>")
