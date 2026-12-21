@@ -15,6 +15,9 @@ def exemptions(files, report, findings, enabled):
             comment = raw.strip()
             if not comment.startswith('edra:'):
                 continue
+            if source.suffix in {'.xml', '.sdf', '.urdf', '.xacro'} and (line, col) in source.xml.invalid_comments:
+                report(source, (line, col), 'XML comments cannot contain "--"; use "- -"')
+                continue
             match = re.fullmatch(r'edra: allow (\S+)(?: -- (.*))?', comment)
             if not match or match[1] not in REGISTRY or match[1] == 'EDRA000':
                 report(source, (line, col), f'Invalid exemption or unknown rule: {comment}')

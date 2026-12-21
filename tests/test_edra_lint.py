@@ -191,9 +191,94 @@ def test_xml_directives_do_not_hide_invalid_tree_syntax(tmp_path):
 """,
     )
     findings, used = lint(tmp_path, {'EDRA000', 'EDRA002', 'EDRA006'})
+    assert used == 0
+    assert [f.rule for f in findings] == ['EDRA000', 'EDRA002', 'EDRA006']
+    assert '"--"' in findings[0].message
+    assert 'Invalid tree XML' in findings[2].message
+
+
+def test_xml_double_hyphen_rejected_in_non_tree_xml_and_valid_form_passes(tmp_path):
+    write(
+        tmp_path,
+        'src/sim/bad.sdf',
+        """
+<sdf version="1.9">
+  <!-- edra: allow EDRA002 -- invalid raw double hyphen -->
+  <param name="topic">/evaluation/pose</param>
+</sdf>
+""",
+    )
+    write(
+        tmp_path,
+        'src/sim/good.sdf',
+        """
+<sdf version="1.9">
+  <!-- edra: allow EDRA002 - - valid XML directive form -->
+  <param name="topic">/evaluation/pose</param>
+</sdf>
+""",
+    )
+    findings, used = lint(tmp_path, {'EDRA000', 'EDRA002'})
     assert used == 1
-    assert [f.rule for f in findings] == ['EDRA006']
-    assert 'Invalid tree XML' in findings[0].message
+    assert [(f.path, f.rule) for f in findings] == [
+        ('src/sim/bad.sdf', 'EDRA000'),
+        ('src/sim/bad.sdf', 'EDRA002'),
+    ]
+
+
+def test_xml_script_content_buffered_across_newlines_and_entities(tmp_path):
+    write(
+        tmp_path,
+        'src/pkg/trees/multiline.xml',
+        """
+<root BTCPP_format="4">
+  <BehaviorTree ID="Multiline">
+    <Script>
+      execution_id
+      = 'bad'
+    </Script>
+  </BehaviorTree>
+</root>
+""",
+    )
+    write(
+        tmp_path,
+        'src/pkg/trees/entity.xml',
+        """
+<root BTCPP_format="4">
+  <BehaviorTree ID="Entity">
+    <Script>execution_id &#x3d; 'bad'</Script>
+  </BehaviorTree>
+</root>
+""",
+    )
+    findings, _ = lint(tmp_path, {'EDRA006'})
+    assert [(f.path, f.rule) for f in findings] == [
+        ('src/pkg/trees/entity.xml', 'EDRA006'),
+        ('src/pkg/trees/multiline.xml', 'EDRA006'),
+    ]
+
+
+def test_px4_boundary_catches_combined_remap_strings(tmp_path):
+    write(tmp_path, 'src/nav/launch.yaml', 'remap: cmd:=/fmu/in/vehicle_command\n')
+    findings, _ = lint(tmp_path, {'EDRA001'})
+    assert [(f.path, f.rule) for f in findings] == [('src/nav/launch.yaml', 'EDRA001')]
+
+
+def test_observer_accepts_referenced_module_import_and_rejects_unused_module_import(tmp_path):
+    original = (FIXTURES / 'EDRA003/good.py').read_text()
+    base = original.replace(
+        'from camera_tools.perception import LatestSlot as Slot, evaluate_freshness as fresh',
+        'import camera_tools.perception as perception',
+    )
+    assert base != original
+    write(tmp_path, 'src/used/node.py', base + '\n_slot = perception.LatestSlot\n_fn = perception.evaluate_freshness\n')
+    write(tmp_path, 'src/unused/node.py', base)
+    findings, _ = lint(tmp_path, {'EDRA003'})
+    assert [(f.path, f.rule) for f in findings] == [
+        ('src/unused/node.py', 'EDRA003'),
+        ('src/unused/node.py', 'EDRA003'),
+    ]
 
 
 def test_cpp_callbacks_and_test_exclusions(tmp_path):

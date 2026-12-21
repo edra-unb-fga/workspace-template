@@ -57,8 +57,12 @@ def observers(files, report):
                     fn = source.symbol(node.func)
                     if fn.startswith('cv2.') or fn.split('.')[-1] == 'imgmsg_to_cv2':
                         report(source, node, 'Move OpenCV work out of the image callback')
+        referenced_symbols = {
+            source.symbol(node) for node in source.nodes if isinstance(node, ast.Name | ast.Attribute)
+        }
         for name in ('LatestSlot', 'evaluate_freshness'):
-            if f'camera_tools.perception.{name}' not in source.imports.values():
+            qualified = f'camera_tools.perception.{name}'
+            if qualified not in source.imports.values() and qualified not in referenced_symbols:
                 report(source, subscriptions[0], f'Import {name} from camera_tools.perception')
         for node in source.nodes:
             if isinstance(node, ast.Import | ast.ImportFrom):

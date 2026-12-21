@@ -77,6 +77,7 @@ class Xml:
     elements: list = field(default_factory=list)
     comments: list = field(default_factory=list)
     content: list = field(default_factory=list)
+    invalid_comments: set = field(default_factory=set)
     error: expat.ExpatError | None = None
 
 
@@ -172,20 +173,48 @@ class Source:
             return parser.CurrentLineNumber, parser.CurrentColumnNumber + 1
 
         def start(tag, attrs):
-            stack.append(tag)
+            stack.append([tag, None, []])
             xml.elements.append((tag, attrs, position()))
 
         def content(text):
-            if text.strip() and stack:
-                xml.content.append((stack[-1], text.strip(), position()))
+            if not stack:
+                return
+            frame = stack[-1]
+            if frame[1] is None and text.strip():
+                lead = len(text) - len(text.lstrip())
+                line, col = position()
+                prefix = text[:lead]
+                if '\n' in prefix:
+                    line += prefix.count('\n')
+                    col = len(prefix.rsplit('\n', 1)[1]) + 1
+                else:
+                    col += lead
+                frame[1] = (line, col)
+            frame[2].append(text)
+
+        def end(_tag):
+            tag, pos, chunks = stack.pop()
+            joined = ''.join(chunks).strip()
+            if joined and pos is not None:
+                xml.content.append((tag, joined, pos))
 
         parser.StartElementHandler = start
-        parser.EndElementHandler = lambda tag: stack.pop()
+        parser.EndElementHandler = end
         parser.CharacterDataHandler = content
         parser.CommentHandler = lambda text: xml.comments.append((*position(), text.replace(' - - ', ' -- ', 1)))
-        # XML forbids a double hyphen inside a comment. Recognize the common
-        # directive spelling for metadata, but still validate the original XML.
-        text = re.sub(r'(<!--\s*edra: allow \S+) -- ', r'\1 - - ', self.text)
+        # XML forbids a double hyphen inside a comment. Rewrite temporarily so
+        # element/attribute checks still run, while recording raw `--` positions
+        # for EDRA000 and preserving the original Expat validation error.
+        line_shifts = {}
+
+        def rewrite(match):
+            line, col = self.location(match.start())
+            end_line = line + match[1].count('\n')
+            xml.invalid_comments.add((line, col + line_shifts.get(line, 0)))
+            line_shifts[end_line] = line_shifts.get(end_line, 0) + 1
+            return f'{match[1]} - - '
+
+        text = re.sub(r'(<!--\s*edra: allow \S+) -- ', rewrite, self.text)
         try:
             parser.Parse(text, True)
             if text != self.text:

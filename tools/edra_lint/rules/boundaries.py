@@ -56,7 +56,7 @@ def px4(files, report):
         for value, pos in source.strings():
             if pos in command_subscriptions and re.fullmatch(r'^/fmu/in/vehicle_command(?:_v\d+)?', value):
                 continue
-            if re.match(r'^/fmu/in/', value):
+            if re.search(r'(?:^|:=|\s)/fmu/in/', value):
                 report(source, pos, 'PX4 input topic outside the adapter')
 
 
