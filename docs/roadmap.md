@@ -2,7 +2,10 @@
 
 The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) tracks milestone progress.
 Wave 1.5 ([#59](https://github.com/edra-unb-fga/workspace-template/issues/59) and
-[#60](https://github.com/edra-unb-fga/workspace-template/issues/60)) has merged. Wave 1.6 is in progress.
+[#60](https://github.com/edra-unb-fga/workspace-template/issues/60)) has merged.
+Wave 1.6 ([#61](https://github.com/edra-unb-fga/workspace-template/issues/61),
+[#63](https://github.com/edra-unb-fga/workspace-template/issues/63), and
+[#64](https://github.com/edra-unb-fga/workspace-template/issues/64)) has merged.
 The next milestone is the Option A platform release candidate `v0.2.0-rc1`.
 
 ## Reference foundations (current work)

@@ -62,6 +62,17 @@ through its read-only mount.
 
 ## Recorded qualification
 
+### Wave 1.6 closing qualification (2026-12-21, PR #73 / Issue #63)
+
+Wave 1.6 completed with squash-merge `d4bcc4b698a95f23ab3e8e730d7f18e31430a9b4` ([PR #73](https://github.com/edra-unb-fga/workspace-template/pull/73), closing [#63](https://github.com/edra-unb-fga/workspace-template/issues/63)) after Codex Astra R4 `PASS` on `bcfc23a`. Hosted Tier 1 CI [Run 50762141504](https://github.com/edra-unb-fga/workspace-template/actions/runs/50762141504) passed `7/7` jobs plus `ci-gate`:
+
+- `mission_multi_flight` (`360p`): `image=772 info=880 depth=0 depth_info=0 fps=26.4 errors=[]`, `airborne for 9.2 s above 1 m, safe release confirmed`.
+- `aruco_inspection` (`360p`): `visible_target_recall=0.7387` (`294/398`), `pos p95=0.0395 m`, `ori p95=9.14 deg`, `aligned_observer_frames=1393/1615`, `truth_coverage=1.0`, `decoded_marker_counts={"7": 370, "8": 354}`, `raw_target_decode_frames=370`, `errors=[]`.
+- `aruco_absent` (`360p`): `aligned_observer_frames=1476/1567`, `target_detection_frames=0`, `raw_target_decode_frames=0`, `false_positive_frames=0`, `decoded_marker_counts={"8": 389}`, `errors=[]`.
+- Hosted `reference-core:ci`: `sha256:8c25f356289cf1f0ce4ee5a17784530043a4fd80f349dad6ad60a045edf571ee` (fingerprint `sha256:5c6e9754aa065cb98a534256dbfeaf90976ea5981c9c6d14e360a477195dc025`).
+- Hosted `reference-sim:ci`: `sha256:616cbbbb9a511527ba0635ac993bae397df38f3c166afa8e9331970549ffc7b8` (fingerprint `sha256:bb37d59a12f651c2cd40bd871cbd2e3bbff357dcd2fba11488518db6dda850cd`).
+- Local `reference-tools:61e5ae1de329`: `sha256:4af47b6aa42530133afb498c68a1d22a356a274ca6657667250fee0b1809f15b`.
+
 ### ArUco visible-target recall & absent-target negative control (2026-12-21, Issue #64)
 
 Live headless `--dev` 360p qualification on split `core` + `sim` overlays (`evaluate-aruco --seconds 60` + `mission`):
