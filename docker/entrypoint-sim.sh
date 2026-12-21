@@ -56,11 +56,12 @@ world_file=$(python3 "$root/tools/prepare_sim.py" "$scenario_file")
 resource_paths=$(python3 -c 'import json; print(":".join(json.load(open("/tmp/reference-assets/resolved.json"))["resource_paths"]))')
 export PX4_GZ_MODELS=/tmp/reference-assets/models
 export GZ_SIM_RESOURCE_PATH="/tmp/reference-assets/models:/tmp/reference-assets/worlds:${resource_paths:+$resource_paths:}$GZ_SIM_RESOURCE_PATH"
-export PX4_GZ_MODEL_POSE="$(python3 - "$scenario_file" <<'PYPOSE'
+PX4_GZ_MODEL_POSE="$(python3 - "$scenario_file" <<'PYPOSE'
 import json, sys
 print(','.join(map(str, json.load(open(sys.argv[1])).get('spawn_pose_enu', [0, 0, 0, 0, 0, 0]))))
 PYPOSE
 )"
+export PX4_GZ_MODEL_POSE
 test -r "$world_file"
 export PX4_GZ_SIM_RENDER_ENGINE=ogre2
 if [[ "${REFERENCE_HEADLESS:-1}" == 1 ]]; then
@@ -116,7 +117,7 @@ cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
 cd /tmp/reference-px4
 "$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4 -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & pids+=("$!")
 connected=0
-for attempt in {1..90}; do
+for _ in {1..90}; do
   for pid in "${pids[@]}"; do
     if ! kill -0 "$pid" 2>/dev/null; then echo "startup component $pid stopped" >&2; exit 1; fi
   done

@@ -8,7 +8,59 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned check tools
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 -m venv --without-pip ci
+          python3 -m pip --python ci install pytest==9.0.2 PyYAML==6.0.3 ruff==0.14.10 shellcheck-py==0.11.0.1
+          curl -fsSL --retry 3 -o actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar -xzf actionlint.tar.gz -C ci/bin actionlint
+          echo "$RUNNER_TEMP/ci/bin" >> "$GITHUB_PATH"
+      - name: Lint workflows and composite actions
+        run: |
+          actionlint .github/workflows/*.yaml
+          # actionlint accepts workflows only. Check each composite's steps inside a job.
+          python3 - .github/actions/*/action.yaml <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+          import yaml
+
+          for path in sys.argv[1:]:
+              steps = yaml.safe_load(Path(path).read_text())['runs']['steps']
+              job = {'runs-on': 'ubuntu-24.04', 'steps': steps}
+              workflow = {'on': 'workflow_dispatch', 'jobs': {'composite': job}}
+              subprocess.run(['actionlint', '-stdin-filename', path, '-'],
+                             input=yaml.safe_dump(workflow), text=True, check=True)
+          PY
+      - name: Check shell scripts
+        run: |
+          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh tools/bin/gz docker/*.sh
+          # Wave 1.6 (#63) will split existing SC2155 exports in tools/demo and tools/bin/gz-env.
+          shellcheck -S warning -e SC2155 tools/demo tools/bin/gz-env
+      - name: Check Python
+        run: |
+          # Wave 1.6 (#63) tracks the existing violations. Keep other rules active in these files.
+          ruff check --select E9,F,B . \
+            --extend-per-file-ignores src/aruco_perception/aruco_perception/geometry.py:B905 \
+            --extend-per-file-ignores src/px4_flight_adapter/px4_flight_adapter/adapter.py:F401 \
+            --extend-per-file-ignores tests/test_adapter_ros.py:F401,tests/test_demo_cli.py:F541,tests/test_demo_cli.py:F841 \
+            --extend-per-file-ignores tests/test_scenario.py:F841 \
+            --extend-per-file-ignores tools/benchmark_sample.py:B905,tools/benchmark_sim_sample.py:B905 \
+            --extend-per-file-ignores tools/failsafe.py:B023,tools/image_fingerprint.py:B904 \
+            --extend-per-file-ignores tools/run_mission.py:F841,tools/run_mission.py:B904,tools/scenario.py:B028
+      - name: Test repository without ROS
+        run: pytest -q -m repo tests
+
   desktop-build:
+    needs: static-checks
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     outputs:
@@ -32,8 +84,9 @@ jobs:
       - name: Record core image digest and reclaim disk
         id: core-id
         run: |
-          echo "image_id=$(docker image inspect reference-core:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
-          echo "fingerprint=$(python3 tools/image_fingerprint.py local reference-core:ci)" >> "$GITHUB_OUTPUT"
+          image_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
+          fingerprint="$(python3 tools/image_fingerprint.py local reference-core:ci)"
+          printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
           docker rmi reference-core:ci
       - name: Build pinned sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -49,8 +102,9 @@ jobs:
       - name: Record sim image digest
         id: sim-id
         run: |
-          echo "image_id=$(docker image inspect reference-sim:ci --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
-          echo "fingerprint=$(python3 tools/image_fingerprint.py local reference-sim:ci)" >> "$GITHUB_OUTPUT"
+          image_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
+          fingerprint="$(python3 tools/image_fingerprint.py local reference-sim:ci)"
+          printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
   desktop-core:
     needs: [desktop-build]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
@@ -89,40 +143,10 @@ jobs:
           printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
             "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
             "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
-          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh bash -c '
-            set -euo pipefail
-            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
-              if [[ -e "$forbidden_path" ]]; then
-                echo "forbidden simulator path present in core: $forbidden_path" >&2
-                exit 1
-              fi
-            done
-            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
-              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
-                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
-                exit 1
-              fi
-            done
-            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              pkg_out=""
-              pkg_rc=0
-              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
-              if ((pkg_rc == 0)); then
-                if [[ "$pkg_out" != "not-installed" ]]; then
-                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
-                  exit 1
-                fi
-              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
-                continue
-              else
-                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
-                exit 1
-              fi
-            done
-          '
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
+            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
       - name: Unit tests
         run: |
-          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
           docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
           docker run --rm --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
@@ -138,7 +162,7 @@ jobs:
         run: |
           mkdir -p artifacts
           tools/demo logs --no-follow --no-color > artifacts/container.log || true
-          tools/demo down || docker compose down || true
+          tools/demo down
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -195,7 +219,7 @@ jobs:
         run: |
           mkdir -p artifacts
           tools/demo logs --no-follow --no-color > artifacts/container.log || true
-          tools/demo down || docker compose down || true
+          tools/demo down
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -260,16 +284,24 @@ jobs:
         run: |
           mkdir -p artifacts
           tools/demo logs --no-follow --no-color > artifacts/container.log || true
-          tools/demo down || docker compose down || true
+          tools/demo down
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: desktop-aruco-logs
           path: artifacts/
   arm64:
+    needs: static-checks
     runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
     steps:
+      - name: Require a native ARM64 runner
+        run: |
+          arch="$(uname -m)"
+          if [[ "$arch" != aarch64 && "$arch" != arm64 ]]; then
+            echo "Expected a native ARM64 runner, got $arch" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and load ARM64 core image
@@ -278,48 +310,26 @@ jobs:
           context: .
           file: docker/Dockerfile
           target: core
+          platforms: linux/arm64
           tags: reference-core:ci
           load: true
           provenance: false
           cache-from: type=gha,scope=core-arm64
           cache-to: type=gha,scope=core-arm64,mode=min
+      - name: Verify loaded core image platform
+        run: |
+          platform="$(docker image inspect reference-core:ci --format '{{.Os}}/{{.Architecture}}')"
+          if [[ "$platform" != linux/arm64 ]]; then
+            echo "Expected linux/arm64, got $platform" >&2
+            exit 1
+          fi
       - name: Verify ARM64 core isolation and unit tests
         run: |
           mkdir -p artifacts
-          docker image inspect reference-core:ci --format '{{.Id}}' | tee artifacts/arm64-image-id.txt
+          docker image inspect reference-core:ci --format '{{.Id}}' > artifacts/arm64-image-id.txt
           cat artifacts/arm64-image-id.txt >> "$GITHUB_STEP_SUMMARY"
-          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh bash -c '
-            set -euo pipefail
-            for forbidden_path in /opt/px4 /opt/microxrce-install /opt/reference/src/reference_sim /opt/reference/src/reference_bringup; do
-              if [[ -e "$forbidden_path" ]]; then
-                echo "forbidden simulator path present in core: $forbidden_path" >&2
-                exit 1
-              fi
-            done
-            for forbidden_cmd in gz rviz2 MicroXRCEAgent; do
-              if command -v "$forbidden_cmd" >/dev/null 2>&1; then
-                echo "forbidden simulator executable present in core: $forbidden_cmd" >&2
-                exit 1
-              fi
-            done
-            for forbidden_pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
-              pkg_out=""
-              pkg_rc=0
-              pkg_out="$(dpkg-query -W -f="\${db:Status-Status}" "$forbidden_pkg" 2>&1)" || pkg_rc=$?
-              if ((pkg_rc == 0)); then
-                if [[ "$pkg_out" != "not-installed" ]]; then
-                  echo "forbidden simulator package present in core: $forbidden_pkg (status: $pkg_out)" >&2
-                  exit 1
-                fi
-              elif ((pkg_rc == 1)) && [[ "$pkg_out" == *"no packages found matching ${forbidden_pkg}" ]]; then
-                continue
-              else
-                echo "failed to query package status for $forbidden_pkg (rc=$pkg_rc): $pkg_out" >&2
-                exit 1
-              fi
-            done
-          '
-          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh /opt/reference/build/mission_executor/test_mission_executor
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
+            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
           docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
