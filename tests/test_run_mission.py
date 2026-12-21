@@ -598,3 +598,167 @@ def test_uuid_result_service_uses_assigned_goal_id():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def _sample(stamp_s, *, active=False, owner=RUN, height=0.0, airborne=False, **changes):
+    msg = _safe_msg('' if active else owner)
+    msg.header = SimpleNamespace(stamp=rclpy.time.Time(seconds=stamp_s).to_msg())
+    msg.position_enu_m = SimpleNamespace(z=12.0 + height)
+    msg.active = active
+    msg.execution_id = owner if active else ''
+    msg.safe = not airborne
+    msg.ready = not active
+    msg.armed = airborne
+    msg.landed = not airborne
+    vars(msg).update(changes)
+    return msg
+
+
+@pytest.fixture
+def verify_execution(monkeypatch):
+    """Drive the real CLI subscription before dispatch, during the action and after its result."""
+    import json
+    import sys
+
+    def run(samples, *, params=None, baseline=None, release=None, result_id=RUN, verify=True, result_delay=0.0):
+        now = [10.0]
+        monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+        monkeypatch.setattr(sys, 'argv', ['run_mission.py'] + (['--verify-flight'] if verify else []))
+        data = {'mission': {'parameters': params if params is not None else {'takeoff_m': 2.0}, 'tree': 'Test'}}
+        path = Mock()
+        path.return_value.read_text.return_value = json.dumps(data)
+        monkeypatch.setattr(run_mission, 'Path', path)
+        ros = Mock()
+        monkeypatch.setattr(run_mission, 'rclpy', ros)
+        monkeypatch.setattr(run_mission, 'ActionClient', Mock())
+        node = ros.create_node.return_value
+        delivered = []
+        dispatched = False
+
+        def publish(msg):
+            assert node.create_subscription.call_args.args[1] == '/flight/state'
+            node.create_subscription.call_args.args[2](msg)
+            delivered.append(msg)
+
+        def spin(_node, timeout_sec):
+            now[0] += timeout_sec
+            if not dispatched:
+                publish(baseline if delivered and baseline is not None else _sample(now[0], owner=''))
+            elif release is not False:
+                publish(release or _sample(now[0]))
+
+        def dispatch(_node, _client, _goal, _params, state):
+            nonlocal dispatched
+            dispatched = True
+            assert delivered and state['msg'] is delivered[-1]
+            for at, msg in samples:
+                now[0] = at
+                publish(msg)
+            now[0] += result_delay
+            return SimpleNamespace(
+                status=GoalStatus.STATUS_SUCCEEDED,
+                result=SimpleNamespace(return_message=f'{result_id} landed and disarmed confirmed'),
+            )
+
+        ros.spin_once.side_effect = spin
+        monkeypatch.setattr(run_mission, 'execute_mission', dispatch)
+        return run_mission.main()
+
+    return run
+
+
+def _flight(height=1.0, owner=RUN):
+    return [
+        (at, _sample(at, active=True, airborne=True, height=height, owner=owner))
+        for at in (10.5, 10.75, 11, 11.25, 11.5)
+    ]
+
+
+@pytest.mark.parametrize('tree', ['BeginOnly', 'AlwaysSuccess', 'BetweenTicks'])
+def test_immediate_success_cannot_replace_airborne_evidence(verify_execution, tree):
+    samples = {
+        'BeginOnly': [(10.4, _sample(10.4, active=True))],
+        'AlwaysSuccess': [],
+        # begin_execution does not publish immediately. The only notification
+        # may be the release publication, even with the right execution ID.
+        'BetweenTicks': [(10.35, _sample(10.35))],
+    }
+    with pytest.raises(RuntimeError, match=r'no matching active|no continuous'):
+        verify_execution(samples[tree])
+
+
+@pytest.mark.parametrize('params, threshold', [({'takeoff_m': 4}, 1.0), ({'takeoff_m': 0.5}, 0.25), ({}, 0.5)])
+def test_one_second_above_grounded_baseline_and_safe_release(verify_execution, params, threshold):
+    assert verify_execution(_flight(threshold), params=params) == 0
+    for height in (0, threshold - 0.01):
+        with pytest.raises(RuntimeError, match='no continuous'):
+            verify_execution(_flight(height), params=params)
+
+
+@pytest.mark.parametrize('change', [{'armed': False}, {'landed': True}, {'fault': True}, {'active': False}])
+def test_airborne_duration_does_not_bridge_grounded_or_inactive_samples(verify_execution, change):
+    samples = _flight()
+    vars(samples[2][1]).update(change)
+    with pytest.raises(RuntimeError, match='no continuous'):
+        verify_execution(samples)
+
+
+@pytest.mark.parametrize('result_id', [RUN[4:], 'run-not-a-uuid', 'run-32eeac55-e18f-4b2d-b7c1-9b3933093763'])
+def test_execution_id_must_be_canonical_and_match_active_owner(verify_execution, result_id):
+    with pytest.raises(RuntimeError, match='no matching active'):
+        verify_execution(_flight(), result_id=result_id)
+
+
+@pytest.mark.parametrize('bad_sample', ['gap', 'rewind', 'stamp', 'frozen', 'owner', 'late-result'])
+def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
+    samples = _flight()
+    if bad_sample == 'gap':
+        samples.append((13, _sample(13)))
+    elif bad_sample == 'rewind':
+        samples[2] = (10.7, samples[2][1])
+    elif bad_sample == 'stamp':
+        samples[2][1].header = _sample(1).header
+    elif bad_sample == 'frozen':
+        samples[2][1].header = samples[1][1].header
+    elif bad_sample == 'owner':
+        samples[2][1].execution_id = 'another-run'
+    with pytest.raises(RuntimeError, match=r'non-monotonic|no continuous|inconsistent|stale'):
+        verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
+
+
+@pytest.mark.parametrize(
+    'baseline', [_sample(10.3, armed=True), _sample(10.3, landed=False), _sample(0), _sample(10.2)]
+)
+def test_verification_refuses_unusable_baseline_before_dispatch(verify_execution, baseline):
+    with pytest.raises(RuntimeError, match='grounded'):
+        verify_execution(_flight(), baseline=baseline)
+
+
+@pytest.mark.parametrize('release', [False, _sample(11), _sample(12, owner='other'), _sample(12, recovering=True)])
+def test_cached_release_is_insufficient_after_success(verify_execution, release):
+    with pytest.raises(RuntimeError, match='missing fresh safe release'):
+        verify_execution([*_flight(), (11.75, _sample(11.75))], release=release)
+
+
+def test_standard_mission_retains_success_output_without_verification(verify_execution, capsys):
+    assert verify_execution([], verify=False) == 0
+    assert capsys.readouterr().out == f'mission status=4: {RUN} landed and disarmed confirmed\n'
+
+
+@pytest.mark.parametrize('ground_only', [False, True])
+def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch, ground_only):
+    import verify
+
+    data = {'camera': {'kind': 'none'}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
+    if ground_only:
+        data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
+    run = Mock(
+        side_effect=[
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/clock\n'),
+            SimpleNamespace(returncode=0),
+        ]
+    )
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    verify.verify_core(data, verify.time.monotonic() + 2)
+    assert ('--verify-flight' in run.call_args.args[0]) is not ground_only

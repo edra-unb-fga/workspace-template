@@ -1,7 +1,6 @@
 """Observe actual frames and CameraInfo, not merely names in the ROS graph."""
 
 import argparse
-import math
 import time
 from collections import deque
 
@@ -17,36 +16,7 @@ from camera_tools.topics import (
     DEPTH_INFO_TOPIC,
     OPTICAL_FRAME,
 )
-
-
-def image_error(msg, *, depth):
-    stream = 'depth' if depth else 'RGB'
-    encodings = {'32FC1': 4, '16UC1': 2} if depth else {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}
-    if msg.encoding not in encodings:
-        return f'unexpected {stream} encoding {msg.encoding}'
-    if msg.width <= 0 or msg.height <= 0 or msg.step < msg.width * encodings[msg.encoding]:
-        return f'invalid {stream} dimensions or row stride'
-    if len(msg.data) != msg.step * msg.height:
-        return f'invalid {stream} buffer length'
-    return None
-
-
-def calibration_error(msg):
-    if (
-        msg.width <= 0
-        or msg.height <= 0
-        or len(msg.k) != 9
-        or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
-        or msg.k[0] <= 0
-        or msg.k[4] <= 0
-        or not 0 <= msg.k[2] <= msg.width
-        or not 0 <= msg.k[5] <= msg.height
-        or msg.k[6] != 0
-        or msg.k[7] != 0
-        or msg.k[8] != 1
-    ):
-        return 'invalid camera calibration'
-    return None
+from camera_tools.validation import calibration_error, image_error
 
 
 def unmatched_frames(images, calibrations):
@@ -65,10 +35,8 @@ class Probe(Node):
         self.errors = []
         self.images, self.calibrations = deque(maxlen=4096), deque(maxlen=4096)
         self.depth_images, self.depth_calibrations = deque(maxlen=4096), deque(maxlen=4096)
-        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
         if depth:
-            self.create_subscription(Image, DEPTH_IMAGE_TOPIC, self.depth, qos_profile_sensor_data)
             self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, qos_profile_sensor_data)
         self.depth_required = depth
 
@@ -117,6 +85,39 @@ class Probe(Node):
         self.depth_calibrations.append((stamp, msg.width, msg.height))
 
 
+def observe(node, seconds):
+    # Image and CameraInfo have independent DDS discovery and delivery. Wait for
+    # calibration, give it a brief lead-in to buffer lagged leading frames, then
+    # freeze the image window before draining trailing calibration messages.
+    def ready():
+        return node.calibrations and (not node.depth_required or node.depth_calibrations)
+
+    def caught_up(images, infos):
+        return not images or (infos and infos[-1][0] >= images[-1][0])
+
+    def spin_until(done, duration):
+        deadline = time.monotonic() + duration
+        while rclpy.ok() and not done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
+
+    spin_until(ready, 2.0)
+    if ready():
+        spin_until(lambda: False, 0.5)
+    subscriptions = [node.create_subscription(Image, CAMERA_IMAGE_TOPIC, node.image, qos_profile_sensor_data)]
+    if node.depth_required:
+        subscriptions.append(node.create_subscription(Image, DEPTH_IMAGE_TOPIC, node.depth, qos_profile_sensor_data))
+    spin_until(lambda: False, seconds)
+    for subscription in subscriptions:
+        node.destroy_subscription(subscription)
+    spin_until(
+        lambda: caught_up(node.images, node.calibrations) and caught_up(node.depth_images, node.depth_calibrations),
+        1.0,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--frame', default=OPTICAL_FRAME)
@@ -125,9 +126,7 @@ def main():
     args = parser.parse_args()
     rclpy.init()
     node = Probe(args.frame, args.depth)
-    end = time.monotonic() + args.seconds
-    while rclpy.ok() and time.monotonic() < end:
-        rclpy.spin_once(node, timeout_sec=0.2)
+    observe(node, args.seconds)
     if unmatched_frames(node.images, node.calibrations):
         node.errors.append('RGB image/calibration dimensions or timestamps do not associate')
     if args.depth and unmatched_frames(node.depth_images, node.depth_calibrations):

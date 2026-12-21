@@ -128,7 +128,7 @@ for _ in {1..90}; do
   sleep 1
 done
 if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
-# The x500 airframe changes this default after rcS applies environment overrides.
+# rcS sources the airframe before applying PX4_PARAM_* overrides; set NAV_DLL_ACT explicitly after startup so the value does not depend on that order or on airframe changes across PX4 upgrades.
 "$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
 if [[ "${settings[5]}" != 1.0 ]]; then
   physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \

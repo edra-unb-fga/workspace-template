@@ -1,5 +1,62 @@
 # Verification and evidence
 
+## What a headless run verifies
+
+Run `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
+Verification checks the selected world, vehicle, flight actions and camera
+streams. The base `x500` must have no camera. The verifier also requires a
+successful mission and, by default, evidence of flight for that execution.
+
+1. The mission client subscribes to `/flight/state` before dispatch. It records
+   a fresh, ready, landed and disarmed ENU altitude after server discovery.
+2. The client times samples with a monotonic clock. The adapter publishes at
+   5 Hz. A gap over one wall second, a clock rewind or a change of active owner
+   fails verification. Active samples must show an armed, unlanded vehicle at
+   least `min(0.5 * takeoff_m, 1.0)` metres above the baseline for one continuous
+   wall second, with advancing simulation stamps. Custom missions without
+   `takeoff_m` use 0.5 m.
+3. The active owner must match the executor's `run-<uuid>` in the action result.
+   The action goal UUID is separate. A tree that finishes on the ground between
+   state publications cannot pass. Within three wall seconds after success,
+   a new state with an advancing stamp must name that run in
+   `last_released_execution_id` and confirm safe, landed, disarmed, fault-free
+   release with no active owner or recovery.
+
+For an intentionally ground-only scenario, declare
+`verification: {expect_flight: false, reason: "Ground-only diagnostics"}`.
+Only the flight evidence check is optional. The reason must be a non-empty
+string. `tools/demo mission` retains its normal action status and exit code.
+
+### Camera association on software rendering
+
+The hosted `mission_multi_flight` failure on 2026-12-20 reported 152 images,
+524 CameraInfo messages and 7.6 fps. The bridge delivers the two streams
+independently over sensor-data QoS. A stock-resolution image can lag the much
+smaller calibration message, and the subscriptions can discover publishers at
+different times. A single image without a matching sample at either window edge
+failed the whole probe. Aggregate counts alone cannot locate the missing pair.
+
+The software-rendered CI job now requests `--camera-resolution 360p` for this
+mission, as it does for ArUco. The probe waits up to two wall seconds for initial
+calibration, buffers calibration for half a second before subscribing to images,
+and gives calibration up to one second to catch up after closing the image
+window. Every measured RGB and depth frame must still match
+its own calibration dimensions and timestamp within 50 ms. The four-vehicle
+matrix retains stock resolution.
+
+### Teardown and test isolation
+
+`tools/demo down` shares the checkout lock with startup and verifies ownership.
+It removes `.runtime/launch.json` only after successful teardown and a successful,
+empty `docker compose ps -a -q sim core`. Failed or partial cleanup preserves the
+record for retry. With no running service, plain core and sim tests use
+`/opt/reference` and the local image defaults or caller-supplied image names.
+`tools/demo test --dev` mounts `/workspace`. Live tests retain the verified
+stack's overlays and images. The repository suite always reads the checkout
+through its read-only mount.
+
+## Recorded qualification
+
 Latest status (2026-12-19, merged `main` at `8eeca7afcc599cc41848593202cff70edeecc724`, [PR #56](https://github.com/edra-unb-fga/workspace-template/pull/56) / [issue #24](https://github.com/edra-unb-fga/workspace-template/issues/24)): hosted GitHub Actions CI passed across PR #56 final [Run 50406944327](https://github.com/edra-unb-fga/workspace-template/actions/runs/50406944327) (`43d62da`, `5/5`: `17/17` C++ gtests, `195/195` split pytests, `x500_down`, `downstream_example`, `mission_route`, `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p`, native `arm64`), push-to-`main` [Run 50431945930](https://github.com/edra-unb-fga/workspace-template/actions/runs/50431945930) (`8eeca7a`, `5/5`), and manual `matrix.yaml` [Run 50439963529](https://github.com/edra-unb-fga/workspace-template/actions/runs/50439963529) (`8eeca7a`, `13m 50s`: `x500`, `x500_front`, `x500_down`, `x500_depth`, and `x500` failsafe with `gateway_mode_ipv4: isolated`). Prior local status (2026-12-18, PR 24b post-Astra Review v6 remediations): on the clean `52f5757` split images `reference-core:local` (`sha256:319318e7d5de005b7d4e111c54fa673324d23012ea1986db52e1c5614edad466`, `900,323,198` bytes content / `4.22 GB` disk) and `reference-sim:local` (`sha256:d44d4f3ee0978fff534019097fc24acf6b25185c4165db3c7f0cf8a2396e24af`, `3,761,406,192` bytes content / `12.3 GB` disk; identical `src/`, `docker/`, `scenarios/`, `profiles/`, and runtime stack), the post-v6 changes passed `tools/demo dev-build`, **`tools/demo test --dev` 182/182** (`96` `-m core` including `/workspace/build-core/mission_executor/test_mission_executor`, `44` `-m sim` against `/workspace/tests` and `/workspace/tools/benchmark_sim_sample.py`, `42` `-m repo` against `/workspace:ro`), clean `x500_down` (`29.5 fps`, `status=4`) plus standalone `bash tools/measure.sh` (`sim 180.63% / 852.6MiB`, `core 66.61% / 218.8MiB`, `RTF=0.998–1.000`) and `tools/demo logs` with shared ownership checks, and the live `--dev` 5s benchmark smoke exercising full-precision coverage fields (`RTF p10=0.999`, `camera=29.8 wall Hz`, `elapsed_s=4.9748s`, `rtf span=4.9071s / max_gap=0.1041s`, `gazebo_wall_hz span=4.3969s / max_gap=0.4096s`, `goal_status=5`). The clean `52f5757` build also passed fail-closed `dpkg-query -W` core isolation (`CORE_ISOLATION_OK`), `13/13` gtests, `x500_down --dev`, and independent `tools/demo restart-core`; the preceding `ec63762` images (identical `src/`, `scenarios/`, `profiles/`, and `compose*.yaml` runtime) passed the full 4-vehicle headless matrix, `x500` failsafe, calibrated `aruco_inspection --camera-resolution 360p`, and the clean-commit (`dirty: false`) 8-trial interleaved monolith-vs-split `benchmark_yard` comparison ([performance](performance.md#interleaved-monolith-bf4d445-vs-split-n2-ec63762-headless-benchmark)).
 
 ## Core + Sim Split Qualification (2026-12-18, PR 24b)
@@ -32,7 +89,7 @@ Latest status (2026-12-19, merged `main` at `8eeca7afcc599cc41848593202cff70edee
   - PR #56 final CI [Run 50406944327](https://github.com/edra-unb-fga/workspace-template/actions/runs/50406944327) (`43d62da`, `5/5` passed): `desktop-build` (`9m 17s`), `arm64` (`3m 58s`: `17/17` gtests, `96` `-m core`), `desktop-core` (`10m 36s`: `17/17` gtests, `96` `-m core`, `44` `-m sim`, `55` `-m repo` = `195/195` split pytests, `x500_down` `image=160 info=185 fps=25.8 errors=[]`, `status=4`), `desktop-missions` (`11m 58s`: `downstream_example`, `mission_route`), and `desktop-aruco` (`11m 07s`: `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p`, `status=4`).
   - Push-to-`main` CI [Run 50431945930](https://github.com/edra-unb-fga/workspace-template/actions/runs/50431945930) (`8eeca7a`, `5/5` passed): `desktop-build` (`51m 21s`, cold `main` split cache), `arm64` (`13m 25s`), `desktop-core` (`12m 57s`), `desktop-missions` (`10m 35s`), and `desktop-aruco` (`12m 08s`).
   - Manual `matrix.yaml` [Run 50439963529](https://github.com/edra-unb-fga/workspace-template/actions/runs/50439963529) (`8eeca7a`, `13m 50s` job duration): `x500` (`status=4`), `x500_front` (`image=47 info=237 fps=6.0 errors=[]`, `status=4`), `x500_down` (`image=37 info=219 fps=5.2 errors=[]`, `status=4`), `x500_depth` (`image=22 info=163 depth=50 depth_info=163 fps=4.1 errors=[]`, `status=4`), and `x500` failsafe (`PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True`).
-- **Remaining unverified paths:** release tag publication (`release.yaml`) and live `tools/image_fingerprint.py verify-registry` / fresh GHCR digest consumption ([issue #11](https://github.com/edra-unb-fga/workspace-template/issues/11)), GUI/DRI/RViz visual inspection on the split `core` + `sim` containers, physical Raspberry Pi / ARM64 hardware deployment, AMD and NVIDIA GPU host paths, and 2-class landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- **Remaining unverified paths:** release tag publication (`release.yaml`) and live `tools/image_fingerprint.py verify-registry` / fresh GHCR digest consumption ([issue #11](https://github.com/edra-unb-fga/workspace-template/issues/11)), GUI/DRI/RViz visual inspection on the split `core` + `sim` containers, physical Raspberry Pi / ARM64 hardware deployment, AMD and NVIDIA GPU host paths, and 2-class synthetic reference-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Historical single-container qualification (2026-12-17, Issue #48 migration)
 
@@ -80,7 +137,7 @@ Latest clean local image `reference-starter:local` (`sha256:830d73b29ef04cfdbf96
 | `aruco_inspection --camera-resolution 360p` (`evaluate-aruco --seconds 60` + `mission`) | `269` aligned poses, `pos p95=0.0443 m`, `ori p95=9.22 deg`, `received_frames=978`, `empty_frames=709`, `detection_coverage=0.2751`, `unmatched_observations=0`, `errors=[]` | `status=4: landed and disarmed confirmed` |
 | `x500` (`failsafe`) | N/A | `PX4 heartbeat loss observed nav_state=18; landed=True, armed=False, adapter_released=True` |
 
-- **Remaining unverified paths:** physical Raspberry Pi / ARM64 hardware deployment (camera / flight-controller hardware), AMD and NVIDIA GPU host paths, and 2-class landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- **Remaining unverified paths:** physical Raspberry Pi / ARM64 hardware deployment (camera / flight-controller hardware), AMD and NVIDIA GPU host paths, and 2-class synthetic reference-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Pre-merge audit hardening qualification (2026-12-16)
 
@@ -107,7 +164,7 @@ Latest clean local image `reference-starter:local` (`sha256:e5cee197d6ad60fb82db
 ### Prior stabilization baseline (`b0df5e2`, `sha256:08a6a820a256…`)
 
 The immediately preceding stabilization image (`sha256:08a6a820a25608f4d1c74785040c2d8ccf74dea9a642d285b70a7654fea9ec5c`, committed at `b0df5e2`) also verified `mission_route` (`status=4`), `mission_hover` (`status=4`), `x500_down --mission hover` (`status=4`), `downstream_example` (`status=4`, log `Downstream example execution ... (downstream-scenario)`), `x500_down --dev` (`dev-build` + `62 passed` + `verify`), and the `--software` `apt-drift-probe` (`libgz-sim8`/`gz-sim8-cli` `8.16.0-1~noble`, `libgz-transport13`/`gz-transport13-cli` `13.7.1-1~noble`, `ros-jazzy-ros-gz-bridge=1.0.25-1noble.20261105.093704`, Mesa `25.2.8-0ubuntu0.24.04.5`).
-- **Remaining unverified paths:** refreshed GitHub Actions desktop + native ARM64 runs on the final hardening commit, AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, GPU inference, and 2-class landing-pad detection (deferred from this PR to [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+- **Remaining unverified paths:** refreshed GitHub Actions desktop + native ARM64 runs on the final hardening commit, AMD and NVIDIA GPU host paths, Raspberry Pi camera / flight-controller hardware, GPU inference, and 2-class synthetic reference-pad detection (deferred from this PR to [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Historical Jazzy clean-image qualification (2026-10-01)
 
@@ -133,7 +190,7 @@ Subsequent changes centered the RViz view, kept the BT transition publisher
 available between executions, isolated Gazebo CLI/`px4` runtime environments from ROS
 `gz_*_vendor` drift, fixed adapter/executor completion ownership, added mission-owned
 blackboard parameter forwarding, and removed the broken stock-COCO YOLO example in favor of
-domain-specific landing-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+synthetic reference-pad detection ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 Camera mappings, transforms and stock models
 are unchanged. Camera probes check their actual dimensions, calibration,
 frame IDs and advancing timestamps; topic names alone do not qualify a camera.
@@ -195,12 +252,12 @@ Its 45-wall-second bag was finalized after SIGINT; an earlier per-execution
 publisher had caused the recorder to miss the first two transitions. This checks
 a pre-discovered recorder, not replay for late volatile subscribers.
 
-## Landing-pad detection follow-up
+## Synthetic reference-pad detection follow-up
 
 The legacy stock-COCO YOLO example (`yolo_perception`) was removed before merging so
 unqualified general-object detection artifacts do not ship with the core baseline.
-Domain-specific 2-class blue/yellow landing-pad detection and its unified LiteRT/NCNN
-manifest contract are tracked separately in
+2-class synthetic reference-pad detection (`ref_pad_target` and `ref_pad_base`)
+and its shared LiteRT/NCNN manifest are tracked separately in
 [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31).
 
 ## CI and reproducibility

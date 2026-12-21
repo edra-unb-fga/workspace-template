@@ -73,8 +73,14 @@ def verify_core(data, deadline):
         if camera['kind'] == 'depth':
             args.append('--depth')
         probe = subprocess.Popen(args)
+    command = [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')]
+    verification = data.get('verification', {'expect_flight': True})
+    if verification['expect_flight']:
+        command.append('--verify-flight')
+    else:
+        print(f'ground-only verification: {verification["reason"]}', flush=True)
     mission = subprocess.run(
-        [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')],
+        command,
         timeout=verify_mission_timeout_s(data['mission']['parameters']),
         check=False,
     )

@@ -304,6 +304,7 @@ rclcpp::spin_until_future_complete(node, future);
         ('scenarios/x500_down.yaml', '/camera/image_raw', '/camera/camera_info'),
         ('scenarios/x500_depth.yaml', '/camera/depth/image_raw', '/camera/depth/camera_info'),
         ('tools/scenario.py', 'camera_optical_frame', 'wrong_frame'),
+        ('tools/scenario.py', '/camera/image_raw', '/camera/camera_info'),
         ('tools/scenario.py', '/camera/depth/camera_info', '/camera/depth/image_raw'),
         ('tools/bridge.py', '/camera/image_raw', '/camera/camera_info'),
         ('tools/bridge.py', '/camera/depth/image_raw', '/camera/depth/camera_info'),

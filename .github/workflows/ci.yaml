@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned check tools
         run: |
-          cd "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" || exit 1
           python3 -m venv --without-pip ci
           python3 -m pip --python ci install pytest==9.0.2 PyYAML==6.0.3 ruff==0.14.10 shellcheck-py==0.11.0.1
           curl -fsSL --retry 3 -o actionlint.tar.gz \
@@ -258,7 +258,7 @@ jobs:
             "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
-          tools/demo up mission_multi_flight
+          tools/demo up mission_multi_flight --camera-resolution 360p
           tools/demo verify > artifacts/mission_multi_flight.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/mission_multi_flight-container.log || true
           tools/demo down

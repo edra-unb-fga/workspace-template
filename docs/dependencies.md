@@ -74,7 +74,7 @@ Color (`rgb8`/`bgr8`), compressed PNG, floating-point depth (`32FC1`), and `cv2.
 image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility for
 `ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` (both package imports and actual tensor inference) alongside distro OpenCV 4.10 and
 `ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for
-follow-up landing-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+synthetic reference-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 ## Gazebo vendor isolation
 

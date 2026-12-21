@@ -709,7 +709,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = _runs(jobs['desktop-aruco'])
-    assert 'mission_multi_flight' in aruco_runs
+    assert 'tools/demo up mission_multi_flight --camera-resolution 360p' in aruco_runs
     assert 'mission_multi_flight-container.log' in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'aruco_inspection-container.log' in aruco_runs
@@ -940,3 +940,21 @@ def test_workflows_use_fork_safe_runner_variables():
     for workflow in sorted((ROOT / '.github' / 'workflows').glob('*.yaml')):
         text = workflow.read_text(encoding='utf-8')
         assert 'blacksmith-' not in text, f'{workflow.name} must not hardcode Blacksmith runner labels'
+
+
+def test_cpp_warnings_are_private_to_owned_targets_and_werror_is_opt_in():
+    for package, targets in (
+        ('mission_executor', ('mission_runner', 'flight_nodes', 'test_mission_executor')),
+        ('downstream_example', ('example_nodes',)),
+    ):
+        cmake = (ROOT / 'src' / package / 'CMakeLists.txt').read_text()
+        assert 'option(EDRA_WERROR "Treat warnings as errors" OFF)' in cmake
+        assert 'add_compile_options(' not in cmake
+        for target in targets:
+            assert (
+                f'target_compile_options({target} PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${{EDRA_WERROR}}>:-Werror>)'
+            ) in cmake
+    interfaces = (ROOT / 'src/flight_interfaces/CMakeLists.txt').read_text()
+    for flag in ('EDRA_WERROR', '-Wall', '-Wextra', '-Wpedantic', '-Werror'):
+        assert flag not in interfaces
+    assert '-DEDRA_WERROR=ON' not in (ROOT / 'docker/Dockerfile').read_text()

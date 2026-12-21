@@ -28,8 +28,8 @@ from camera_tools.perception import (
     evaluate_freshness,
     stamp_ns,
 )
-from camera_tools.probe import calibration_error
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
+from camera_tools.validation import calibration_error, image_error
 
 from .geometry import pose_candidates, quaternion_from_matrix
 
@@ -121,10 +121,17 @@ class ArucoNode(Node):
         with self._state_lock:
             self._snapshot = replace(self._snapshot, last_received_wall_s=value)
 
+    def _valid_image(self, msg, received):
+        error = image_error(msg, depth=False, allow_mono8=True)
+        if error:
+            self._commit('rejected: ' + error, received)
+            return False
+        return True
+
     def image(self, msg):
         received = time.monotonic()
         with self._state_lock:
-            if self._stopped:
+            if self._stopped or not self._valid_image(msg, received):
                 return
             self.latest.put(msg, received)
             self._snapshot = replace(
@@ -236,6 +243,8 @@ class ArucoNode(Node):
             self._commit('unsupported_distortion', received)
             return
 
+        if not self._valid_image(image, received):
+            return
         frame = self.bridge.imgmsg_to_cv2(image, desired_encoding='mono8')
         corners, ids, _ = self.detector.detectMarkers(frame)
         visible_ids = list(map(int, ids.flatten())) if ids is not None else []
