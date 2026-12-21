@@ -60,6 +60,7 @@ def _executor_parameters(mission, use_sim_time=True):
         'use_sim_time': use_sim_time,
         'action_name': '/mission/execute',
         'tick_frequency': 20,
+        'ros_plugins_timeout': 5000,
         'plugins': ['mission_executor/plugins', *mission.get('plugins', [])],
         'behavior_trees': [mission['package'] + '/trees'],
         'mission': mission['tree'],

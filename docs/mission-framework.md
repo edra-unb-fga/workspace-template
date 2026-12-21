@@ -62,6 +62,17 @@ corrects action-handle initialization/assignment. The official action/service wr
 plugin loader remain in use. `mission_executor/plugins` holds flight task plugins; XML uses
 explicit ROS action/service names. `/mission/execute` is the upstream ExecuteTree action.
 The active scenario permits only its selected tree and an empty payload; it rejects overlap.
+The launch file sets `ros_plugins_timeout: 5000` (milliseconds) for ROS action and service
+plugins, covering server discovery and request timeouts.
+
+Tree registration is asynchronous. The executor rejects a goal immediately if the selected
+tree has yet to register, so the registration callback can run. Once registered, direct
+action callers can wait up to `ready_wait_s` (4.5 wall seconds by default, maximum 5)
+for fresh flight readiness. This allows for a three-second Fast DDS discovery resend.
+The CLI discovers the action server and subscribes to both state topics in parallel.
+It requires a matching mission in `ready` or a terminal state and a ready `/flight/state`
+received within three wall seconds. An active, recovering or faulted adapter blocks dispatch
+even when the executor retains a terminal state.
 
 Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transition messages
 carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.

@@ -661,10 +661,11 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
 
     from diagnostic_msgs.msg import DiagnosticArray, KeyValue
     from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import Image
+    from sensor_msgs.msg import CameraInfo, Image
     from vision_msgs.msg import Detection3DArray
 
     import evaluate_aruco
+    from camera_tools.probe import CAMERA_INFO_QOS
 
     scenario = {
         'evaluation': {'ground_truth': True},
@@ -713,6 +714,9 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     ros.create_node.return_value.create_subscription.side_effect = subscribe
     ros.spin_once.side_effect = deliver
     assert evaluate_aruco.main() == 1  # No aligned poses.
+    subscriptions = ros.create_node.return_value.create_subscription.call_args_list
+    assert [call.args[3] for call in subscriptions if call.args[0] is CameraInfo] == [CAMERA_INFO_QOS]
+    assert CAMERA_INFO_QOS.depth == 128
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['camera_frames'] == 3
     assert report['raw_camera_frames'] == 3

@@ -7,8 +7,12 @@ Verification checks the selected world, vehicle, flight actions and camera
 streams. The base `x500` must have no camera. The verifier also requires a
 successful mission and, by default, evidence of flight for that execution.
 
-1. The mission client subscribes to `/flight/state` before dispatch. It records
-   a fresh, ready, landed and disarmed ENU altitude after server discovery.
+1. The mission client waits for a fresh, ready `/flight/state`, the action server
+   and a matching idle `/mission/state` within a single deadline. The executor
+   announces `ready` once after tree registration and flight readiness. Later
+   runs can use the retained terminal state. Verification then requires an
+   advancing flight timestamp and records a fresh, ready, landed and disarmed
+   ENU altitude before dispatch.
 2. The client times samples with a monotonic clock. The adapter publishes at
    5 Hz. A gap over one wall second, a clock rewind or a change of active owner
    fails verification. Active samples must show an armed, unlanded vehicle at
@@ -39,11 +43,12 @@ failed the whole probe. Aggregate counts alone cannot locate the missing pair.
 The software-rendered CI job now requests `--camera-resolution 360p` for this
 mission, as it does for ArUco. The probe uses integer-nanosecond timestamps and
 subscribes to `CameraInfo` with a dedicated best-effort, volatile, depth-128 QoS
-profile so small calibration messages are not evicted by bursty scheduling. It
-waits up to two wall seconds for initial calibration (failing with a distinct
-readiness timeout without opening image subscriptions if missing), buffers
-calibration for half a second before subscribing to images, and gives
-calibration up to one second to catch up after closing the image window. Every
+profile so small calibration messages are not evicted by bursty scheduling. The
+ArUco evaluator uses the same profile. The probe waits up to five wall seconds
+for initial calibration. If calibration is missing, the probe reports a readiness
+timeout without opening image subscriptions. Otherwise, it buffers calibration
+for half a second before subscribing to images and allows one second for
+calibration to catch up after closing the image window. Every
 measured RGB and depth frame must still match its own calibration dimensions and
 timestamp within `50_000_000` ns (inclusive); any failure emits bounded
 per-stream diagnostics (`rgb_association_diag` / `depth_association_diag`). The

@@ -17,6 +17,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 from vision_msgs.msg import Detection3DArray
 
+from camera_tools.probe import CAMERA_INFO_QOS
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 
 DEFAULT_MIN_POSITIONS = 20
@@ -764,7 +765,7 @@ def main():
     image_topic = camera_cfg.get('image_topic', CAMERA_IMAGE_TOPIC)
     info_topic = camera_cfg.get('info_topic', CAMERA_INFO_TOPIC)
     node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
-    node.create_subscription(CameraInfo, info_topic, camera_info_cb, qos_profile_sensor_data)
+    node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
     deadline = time.monotonic() + args.seconds
     now = time.monotonic()
     try:

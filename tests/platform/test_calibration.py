@@ -174,6 +174,7 @@ def test_probe_reports_readiness_and_drain_timeouts(monkeypatch):
     # Missing calibration aborts before opening Image subscriptions.
     missing = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[], errors=[])
     probe.observe(missing, 0.5)
+    assert now[0] == probe.CALIBRATION_READY_TIMEOUT_S == 5.0
     missing.create_subscription.assert_not_called()
     assert missing.errors == ['RGB calibration readiness timed out', 'depth calibration readiness timed out']
 

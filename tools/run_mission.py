@@ -14,8 +14,9 @@ import rclpy
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import FlightState
+from flight_interfaces.msg import FlightState, MissionState
 from rclpy.action import ActionClient
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
@@ -23,11 +24,19 @@ from scenario import (
     MISSION_CANCEL_TIMEOUT_S,
     MISSION_GOAL_ACCEPT_TIMEOUT_S,
     MISSION_READY_TIMEOUT_S,
-    MISSION_SERVER_WAIT_TIMEOUT_S,
     mission_result_timeout_s,
     recovery_timeout_s,
 )
 
+MISSION_STATE_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+IDLE_MISSION_STATES = frozenset({'ready', 'succeeded', 'failed', 'cancelled', 'recovery_unconfirmed'})
+FLIGHT_READY_MAX_AGE_S = 3.0
+SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = 2.0
 STATE_MAX_GAP_S = 1.0  # Adapter publishes at 5 Hz on a steady timer.
 STATE_WAIT_S = 3.0
@@ -46,7 +55,7 @@ def action_request(node, service, name, request, timeout_s):
     deadline = time.monotonic() + timeout_s
     client = node.create_client(service, name)
     try:
-        if not client.wait_for_service(timeout_sec=min(3.0, timeout_s)):
+        if not client.wait_for_service(timeout_sec=min(SERVICE_WAIT_TIMEOUT_S, timeout_s)):
             return None
         return wait(node, client.call_async(request), max(0.0, deadline - time.monotonic()))
     except (TimeoutError, RuntimeError):
@@ -300,28 +309,52 @@ def main():
         if args.cancel:
             # This server admits at most one mission; explicit CLI cancellation targets it.
             client = node.create_client(CancelGoal, '/mission/execute/_action/cancel_goal')
-            if not client.wait_for_service(timeout_sec=3):
+            if not client.wait_for_service(timeout_sec=SERVICE_WAIT_TIMEOUT_S):
                 raise RuntimeError('mission cancellation service unavailable')
             response = wait(node, client.call_async(CancelGoal.Request()), 5)
             print(f'cancel response={response.return_code}')
             return 0 if response.return_code == 0 else 1
+        target_tree = data['mission']['tree']
+        params = data['mission']['parameters']
         state = {'msg': None, 'seq': 0}
-        _sub = node.create_subscription(
+        mission_state = {'msg': None}
+        # Discover all three endpoints in parallel within one readiness budget.
+        node.create_subscription(
             FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
         )
-        deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
-        while (state['msg'] is None or not state['msg'].ready) and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=0.2)
-            if state['msg'] and (state['msg'].active or state['msg'].recovering or state['msg'].fault):
-                raise RuntimeError('flight unavailable: ' + state['msg'].detail)
-        if state['msg'] is None or not state['msg'].ready:
-            raise RuntimeError('flight adapter not ready; inspect /flight/state or restart')
+        node.create_subscription(
+            MissionState, '/mission/state', lambda msg: mission_state.update(msg=msg), MISSION_STATE_QOS
+        )
         client = ActionClient(node, ExecuteTree, '/mission/execute')
-        if not client.wait_for_server(timeout_sec=MISSION_SERVER_WAIT_TIMEOUT_S):
+        flight_ready = server_ready = mission_ready = False
+        deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.2)
+            flight = state['msg']
+            mission = mission_state['msg']
+            if flight is not None and (flight.active or flight.recovering or flight.fault):
+                raise RuntimeError('flight unavailable: ' + flight.detail)
+            if mission is not None and mission.mission != target_tree:
+                raise RuntimeError(
+                    f'mission executor scenario mismatch: expected {target_tree}, running {mission.mission}'
+                )
+            flight_ready = (
+                flight is not None
+                and time.monotonic() - state.get('at', 0.0) <= FLIGHT_READY_MAX_AGE_S
+                and flight.ready
+            )
+            server_ready = client.server_is_ready()
+            mission_ready = mission is not None and mission.state in IDLE_MISSION_STATES
+            if flight_ready and server_ready and mission_ready:
+                break
+        if not flight_ready:
+            raise RuntimeError('flight adapter not ready; inspect /flight/state or restart')
+        if not server_ready:
             raise RuntimeError('mission executor unavailable')
+        if not mission_ready:
+            raise RuntimeError('mission executor not ready for flight state; inspect /mission/state or restart')
         goal = ExecuteTree.Goal()
-        goal.target_tree = data['mission']['tree']
-        params = data['mission']['parameters']
+        goal.target_tree = target_tree
         if args.verify_flight:
             # Server discovery may have consumed several publication periods.
             previous_stamp = state_stamp(state['msg'])
