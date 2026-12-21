@@ -15,6 +15,7 @@ import yamlio
 from edra_lint import actionlint_all, blame_revs
 from edra_lint.__main__ import main
 from edra_lint.core import lint
+from edra_lint.files import repository_files
 from edra_lint.rules import REGISTRY
 from edra_lint.rules.resources import VALID_SERVICES
 from edra_lint.rules.topics import CAMERA, PX4
@@ -374,6 +375,13 @@ BT::BidirectionalPort<int>(
 """,
     )
     assert [f.line for f in lint(tmp_path, {'EDRA006'})[0]] == [4, 5]
+
+
+def test_repository_files_skips_edra_directory(tmp_path):
+    write(tmp_path, '.edra/platform/tools/demo', '')
+    write(tmp_path, '.edra/compose.yaml', '')
+    write(tmp_path, 'compose.yaml', '')
+    assert list(repository_files(tmp_path)) == [Path('compose.yaml')]
 
 
 def test_duplicate_keys_and_excluded_trees(tmp_path):

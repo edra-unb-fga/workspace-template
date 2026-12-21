@@ -20,7 +20,18 @@ YAML = {'.yaml', '.yml', '.rviz'}
 CPP = {'.h', '.hh', '.hpp', '.hxx', '.c', '.cc', '.cpp', '.cxx', '.ipp'}
 XML = {'.xml', '.sdf', '.urdf', '.xacro'}
 SUFFIXES = YAML | CPP | XML | {'.py', '.md', '.sh', '.cmake', '.launch', '.msg', '.srv', '.action'}
-SKIP = {'.git', '.runtime', '.venv', 'venv', '.pytest_cache', '.ruff_cache', '__pycache__', 'artifacts', 'node_modules'}
+SKIP = {
+    '.git',
+    '.edra',
+    '.runtime',
+    '.venv',
+    'venv',
+    '.pytest_cache',
+    '.ruff_cache',
+    '__pycache__',
+    'artifacts',
+    'node_modules',
+}
 # Keep strings separate from code and comments, including multiline raw strings.
 C_TOKENS = re.compile(
     r'(?P<raw>R"(?P<delim>[^\s()\\]{0,16})\((?P<body>.*?)\)(?P=delim)")'
