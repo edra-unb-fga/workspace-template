@@ -355,6 +355,21 @@ def evaluate_report_pass(
 
     received_frames = report.get('received_frames')
     target_detection_frames = report.get('target_detection_frames')
+    observed_ids = report.get('observed_visible_marker_ids')
+    expected_distractors = report.get('expected_distractor_ids', [])
+    target_id = report.get('target_id')
+    if (
+        not isinstance(observed_ids, list)
+        or not all(_nonneg_int(item) for item in observed_ids)
+        or not isinstance(expected_distractors, list)
+        or not all(_nonneg_int(item) for item in expected_distractors)
+        or not _nonneg_int(target_id)
+    ):
+        return False
+    if expected_distractors and not set(expected_distractors) <= set(observed_ids):
+        return False
+    if max_false_positive_frames == 0 and target_id in observed_ids:
+        return False
     return (
         camera_frames >= min_camera_frames
         and observer_frame_ratio >= min_observer_frame_ratio
@@ -451,7 +466,16 @@ def main():
     if not isinstance(expect_target, bool):
         raise SystemExit('evaluation.expect_target must be a boolean')
 
-    target_id = str(data['perception']['target_id'])
+    target_id_int = int(data['perception']['target_id'])
+    target_id = str(target_id_int)
+    target_dict = data['perception'].get('dictionary')
+    expected_distractor_ids = sorted(
+        {
+            int(item['id'])
+            for item in data.get('distractors', [])
+            if target_dict is None or item.get('dictionary') == target_dict
+        }
+    )
     marker = data.get('marker', {})
     world_marker = None
     world_marker_rotation = None
@@ -506,7 +530,7 @@ def main():
                     elif value.key == 'visible_marker_ids' and value.value:
                         for raw_token in value.value.split(','):
                             token = raw_token.strip()
-                            if token.isdecimal():
+                            if token.isdecimal() and len(token) <= 10:
                                 observed_visible_marker_ids.add(int(token))
 
     def camera_frame(msg):
@@ -673,6 +697,8 @@ def main():
         target_detection_frames = len(seen_target_stamps) + unstamped_target_observations
         report = {
             'expect_target': expect_target,
+            'target_id': target_id_int,
+            'expected_distractor_ids': expected_distractor_ids,
             'position_error_m': distribution(positions) if expect_target else None,
             'orientation_error_deg': distribution(angles) if expect_target else None,
             'received_frames': frames,

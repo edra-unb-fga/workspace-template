@@ -74,6 +74,16 @@ def validate_targets(world, targets, source, resource_paths, upstream):
         ET.parse(path)
 
 
+def _contains_reference_marker(world):
+    # Guard descendant includes (by name or model URI) and inline models.
+    for item in world.findall('.//include'):
+        name = (item.findtext('name') or '').strip()
+        uri = (item.findtext('uri') or '').strip()
+        if name == 'reference_marker' or uri == 'model://reference_marker':
+            return True
+    return any(model.get('name') == 'reference_marker' for model in world.findall('.//model'))
+
+
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
     source, resource_paths = resolve_world(data, upstream)
     validate_rviz(data['rviz_config'])
@@ -83,13 +93,13 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     if world is None:
         raise ValueError(f'missing world element in {source}')
     evaluation = data.get('evaluation', {})
-    reference_include = next(
-        (item for item in world.findall('.//include') if item.findtext('name') == 'reference_marker'), None
-    )
-    if evaluation.get('ground_truth') and not evaluation.get('expect_target') and reference_include is not None:
+    if evaluation.get('ground_truth') and not evaluation.get('expect_target') and _contains_reference_marker(world):
         raise ValueError(
             f'negative-control world {source} must not include reference_marker when expect_target is false'
         )
+    reference_include = next(
+        (item for item in world.findall('include') if item.findtext('name') == 'reference_marker'), None
+    )
     perception = data.get('perception', {})
     target_id = perception.get('target_id')
     target_dict = perception.get('dictionary')

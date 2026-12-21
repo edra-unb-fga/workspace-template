@@ -110,13 +110,23 @@ def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path
     assert included == ['pad', 'reference_distractor_0']
 
 
-def test_negative_control_rejects_reference_marker_and_target_distractor_collision(tmp_path):
-    sim = module('prepare_sim')
+def test_negative_control_rejects_reference_marker_and_target_distractor_collision(custom_scene, tmp_path):
+    sim, data, share = custom_scene
     # Marker world contains reference_marker -> must be rejected when expect_target is false.
     marker_neg = _sim_scenario('aruco_inspection')
     marker_neg['evaluation'] = {'ground_truth': True, 'expect_target': False, 'targets': []}
     with pytest.raises(ValueError, match='must not include reference_marker'):
         sim.prepare(marker_neg, tmp_path / 'bad_world')
+
+    # Unnamed model://reference_marker include and inline <model name="reference_marker"> must also be rejected.
+    for variant, snippet in (
+        ('unnamed_uri', '<include><uri>model://reference_marker</uri></include>'),
+        ('inline_model', '<model name="reference_marker"/>'),
+    ):
+        (share / 'gz/worlds/yard.sdf').write_text(f'<sdf version="1.9"><world name="yard">{snippet}</world></sdf>')
+        bad = dict(data, evaluation={'ground_truth': True, 'expect_target': False, 'targets': []})
+        with pytest.raises(ValueError, match='must not include reference_marker'):
+            sim.prepare(bad, tmp_path / variant)
 
     # Absent scenario uses stock marker-free default world with only distractor ID 8.
     absent = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())

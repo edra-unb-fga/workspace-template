@@ -23,8 +23,10 @@ live under `src/reference_sim/gz/worlds` and `src/reference_sim/gz/models`.
 Mission configurations live in `reference_missions/config`, with XML trees in `trees`.
 A scenario selects a package/name pair and may override validated parameters. Named
 examples `mission_route`, `mission_hover` and `mission_multi_flight` demonstrate composition.
-`aruco_inspection` selects hover plus calibrated fiducial observations. It does not pass
-perception targets to the flight adapter.
+`aruco_inspection` selects hover plus calibrated fiducial observations. `aruco_absent` runs
+the same downward observer in the marker-free stock `default` world with a non-target
+distractor for negative-control evaluation. Neither passes perception targets to the flight
+adapter.
 
 `spawn_pose_enu` is a six-element world pose `[x,y,z,roll,pitch,yaw]`, in metres/radians.
 `marker.offset_enu_m` is added to the spawn position along **world ENU axes**, independent

@@ -200,6 +200,9 @@ def test_selective_reporting_counterexample_fails_recall_gate():
 def test_negative_control_gate_checks_stream_health_and_zero_false_positives():
     report = {
         'expect_target': False,
+        'target_id': 7,
+        'expected_distractor_ids': [8],
+        'observed_visible_marker_ids': [8],
         'camera_frames': 100,
         'received_frames': 50,
         'empty_frames': 50,
@@ -220,6 +223,15 @@ def test_negative_control_gate_checks_stream_health_and_zero_false_positives():
     assert not evaluate_report_pass(dict(report, received_frames=19))
     assert not evaluate_report_pass(dict(report, observer_frame_ratio=0.24))
     assert not evaluate_report_pass(dict(report, errors=['observation body frame invalid']))
+    # P2-1: configured same-dictionary distractors must be observed (dead/black camera fails).
+    assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[]))
+    assert evaluate_report_pass(dict(report, expected_distractor_ids=[], observed_visible_marker_ids=[]))
+    # P2-2: raw target ID decode in diagnostics fails even when pose estimation rejected the frame.
+    assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[7, 8]))
+    assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[True]))
+    assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=None))
+    missing_target = {k: v for k, v in report.items() if k != 'target_id'}
+    assert not evaluate_report_pass(missing_target)
     missing_fp = {k: v for k, v in report.items() if k != 'target_detection_frames'}
     assert not evaluate_report_pass(missing_fp)
 
@@ -443,12 +455,13 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     neg_scenario = {
         'world': 'default',
         'evaluation': {'ground_truth': True, 'expect_target': False},
-        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'perception': {'kind': 'aruco', 'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5},
+        'distractors': [{'id': 8, 'dictionary': 'DICT_4X4_50'}],
         'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'},
         'spawn_pose_enu': [0.0, 0.0, 0.0],
     }
 
-    def deliver_negative(cb, *, inject_fp=False):
+    def deliver_negative(cb, *, inject_fp=False, visible_ids='8'):
         for idx in range(25):
             t_ns = (idx + 1) * 50_000_000
             hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
@@ -462,7 +475,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
                 status=[
                     DiagnosticStatus(
                         name='aruco_observer',
-                        values=[KeyValue(key='visible_marker_ids', value='8')],
+                        values=[KeyValue(key='visible_marker_ids', value=visible_ids)],
                     )
                 ]
             )
@@ -471,6 +484,8 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     rc_ok, neg_ok = run_case(neg_scenario, lambda cb: deliver_negative(cb, inject_fp=False))
     assert rc_ok == 0
     assert neg_ok['expect_target'] is False
+    assert neg_ok['target_id'] == 7
+    assert neg_ok['expected_distractor_ids'] == [8]
     assert neg_ok['false_positive_frames'] == 0
     assert neg_ok['target_detection_frames'] == 0
     assert neg_ok['observed_visible_marker_ids'] == [8]
@@ -480,6 +495,16 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     assert rc_fp == 1
     assert neg_fp['false_positive_frames'] == 1
     assert neg_fp['target_detection_frames'] == 1
+
+    # Distractor never decoded -> negative control fails.
+    rc_unseen, _ = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids=''))
+    assert rc_unseen == 1
+
+    # Target ID falsely decoded even with pose rejected (zero body detections) -> fails.
+    rc_raw_fp, raw_fp = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids='7,8'))
+    assert rc_raw_fp == 1
+    assert raw_fp['target_detection_frames'] == 0
+    assert raw_fp['observed_visible_marker_ids'] == [7, 8]
 
 
 @pytest.mark.parametrize(

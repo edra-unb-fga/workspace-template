@@ -76,19 +76,25 @@ compute `visible_target_recall = matched_eligible_frames / eligible_frames`. The
 positive-control gate requires `truth_coverage >= 0.8`, `observer_frame_ratio >= 0.25`,
 `eligible_frames >= 20`, `visible_target_recall >= 0.60`, at least 20 unique aligned poses,
 p95 position error `< 0.15 m`, and p95 orientation error `< 15` degrees. The `0.60` default
-was qualified empirically on live 360p `aruco_inspection` flights (`0.8665` recall on
-software rendering with 383/442 eligible frames; `0.8941` on DRI with 397/444 eligible
-frames), leaving margin for hosted-CI CPU jitter and planar IPPE ambiguity while rejecting
-selective reporting.
+was qualified empirically on live 360p `aruco_inspection` flights (`0.8665`–`0.9018` recall
+on software rendering, `383/442` initial and `395/438` final; `0.8941`–`0.9093` on DRI,
+`397/444` initial and `401/441` final), leaving margin for hosted-CI CPU jitter and planar
+IPPE ambiguity while rejecting selective reporting.
 
 Negative-control verification uses `scenarios/aruco_absent.yaml`, which runs the downward
 ArUco observer (`target_id: 7`) in the marker-free stock `default` world with a visible
 non-target distractor (`id: 8`, `DICT_4X4_50`) centered under the hover point and
-`evaluation: {ground_truth: true, expect_target: false}`. `tools/prepare_sim.py` rejects any
-`expect_target: false` world containing `reference_marker` and rejects distractor
+`evaluation: {ground_truth: true, expect_target: false}`. `aruco_absent` relies on the
+marker-free stock `default` world, while `tools/prepare_sim.py` guards against
+`reference_marker` includes (by `<name>` or `<uri>model://reference_marker</uri>`) and
+inline `reference_marker` models when `expect_target: false` and rejects distractor
 `(dictionary, id)` collisions with `perception` (enforced in `tools/scenario.py` as well).
 In negative-control mode, the evaluator gates on healthy camera/observer streams
-(`camera_frames >= 20`, `observer_frame_ratio >= 0.25`, `received_frames >= 20`) and
+(`camera_frames >= 20`, `observer_frame_ratio >= 0.25`, `received_frames >= 20`),
+requires all configured same-dictionary `expected_distractor_ids` to appear in
+`observed_visible_marker_ids` (so a black camera or dead detector cannot pass), requires
+`target_id` to stay absent from `observed_visible_marker_ids` when
+`max_false_positive_frames == 0` (catching pose-rejected false decodes), and requires
 `false_positive_frames == 0` (`target_detection_frames <= max_false_positive_frames`),
 without requiring pose accuracy or `eligible_frames`. Downstream [Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)
 evaluators inherit this same visible-target recall and absent-target negative-control contract.
