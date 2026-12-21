@@ -1,9 +1,9 @@
 """Compare each suite's real collection with the same ROS-free source inventory."""
 
 import ast
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 

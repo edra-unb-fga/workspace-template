@@ -6,24 +6,25 @@ import signal
 import sys
 import time
 import uuid
+from pathlib import Path
 
 import rclpy
+from flight_interfaces.action import Takeoff
+from flight_interfaces.msg import FlightState
+from flight_interfaces.srv import BeginExecution, FinishExecution
+from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
-from rclpy.qos import qos_profile_sensor_data
-from flight_interfaces.action import Takeoff
-from flight_interfaces.srv import BeginExecution, FinishExecution
-from flight_interfaces.msg import FlightState
+
 from px4_flight_adapter.adapter import (
     VEHICLE_LAND_DETECTED_TOPIC,
     VEHICLE_LOCAL_POSITION_TOPIC,
     VEHICLE_STATUS_TOPIC,
 )
-from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 from run_mission import cancel_goal_by_uuid, released_by
-
 
 CLEANUP_TIMEOUT_S = 20.0
 
@@ -32,7 +33,7 @@ def adapter_pid():
     for item in os.listdir('/proc'):
         if item.isdigit() and int(item) != os.getpid():
             try:
-                cmd = open(f'/proc/{item}/cmdline', 'rb').read().replace(b'\0', b' ')
+                cmd = Path(f'/proc/{item}/cmdline').read_bytes().replace(b'\0', b' ')
                 if b'/px4_flight_adapter/flight_adapter' in cmd:
                     return int(item)
             except (OSError, PermissionError):
@@ -71,7 +72,7 @@ def finish_reservation(node, execution_id, adapter_state, success, deadline):
                 return True
             continue
         future = finish.call_async(request)
-        if spin_until(node, lambda: future.done() or released(), min(3.0, remaining())):
+        if spin_until(node, lambda fut=future: fut.done() or released(), min(3.0, remaining())):
             if released():
                 return True
             reply = future.result()

@@ -24,7 +24,7 @@ def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0):
         obj, np.asarray(corners, dtype=np.float64).reshape(4, 2), matrix, distortion, flags=cv2.SOLVEPNP_IPPE_SQUARE
     )
     candidates = []
-    for rotation, translation in zip(result[1], result[2]):
+    for rotation, translation in zip(result[1], result[2], strict=True):
         r = cv2.Rodrigues(rotation)[0]
         t = translation.reshape(3)
         if not np.isfinite(t).all() or np.any((r @ obj.T + t[:, None])[2] <= 0):

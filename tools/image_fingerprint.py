@@ -227,19 +227,19 @@ def fetch_registry_blob(
         exc.close()
         challenge_origin = urllib.parse.urlsplit(challenge_url)
         if (challenge_origin.scheme.lower(), challenge_origin.netloc.lower()) != ('https', registry.lower()):
-            raise RuntimeError(f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}')
+            raise RuntimeError(f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}') from exc
         params = parse_bearer_challenge(challenge_header, registry=registry)
         token_url = _build_token_url(params)
         token_headers: dict[str, str] = {}
         if username and password:
-            creds = base64.b64encode(f'{username}:{password}'.encode('utf-8')).decode('ascii')
+            creds = base64.b64encode(f'{username}:{password}'.encode()).decode('ascii')
             token_headers['Authorization'] = f'Basic {creds}'
         token_req = urllib.request.Request(token_url, headers=token_headers)
         with active_opener.open(token_req, timeout=timeout) as token_resp:
             token_doc = json.loads(token_resp.read().decode('utf-8'))
         token = token_doc.get('token') or token_doc.get('access_token')
         if not isinstance(token, str) or not token:
-            raise RuntimeError(f'Registry token response from {token_url} did not contain a token')
+            raise RuntimeError(f'Registry token response from {token_url} did not contain a token') from None
         auth_req = urllib.request.Request(
             blob_url,
             headers={'Accept': ACCEPT_CONFIG_HEADER, 'Authorization': f'Bearer {token}'},

@@ -26,3 +26,15 @@ indent-style = "space"
 line-ending = "lf"
 skip-magic-trailing-comma = false
 docstring-code-format = true
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "C4", "SIM", "PIE", "RUF", "PGH", "EXE", "ISC", "T10", "PLE", "PLW", "LOG"]
+ignore = ["E501", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLW1510"]
+"src/*/setup.py" = ["EXE"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["px4_flight_adapter", "camera_tools", "aruco_perception"]
+combine-as-imports = true

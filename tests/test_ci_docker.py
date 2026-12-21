@@ -410,10 +410,26 @@ def test_static_checks_gate_both_builds_without_docker():
     assert checks['runs-on'] == 'ubuntu-24.04'
     assert not _build_steps(checks)
     runs = _runs(checks)
-    for command in ('actionlint', 'shellcheck', 'ruff check', 'pytest -q -m repo tests'):
+    for command in (
+        'actionlint',
+        'shellcheck',
+        'ruff format --check --diff .',
+        'ruff check .',
+        'pytest -q -m repo tests',
+    ):
         assert command in runs
+    assert '-e SC2155' not in runs
+    assert '--extend-per-file-ignores' not in runs
     for name in ('desktop-build', 'arm64'):
         assert 'static-checks' in _needs(jobs[name])
+
+
+def test_blame_ignore_revs_contains_full_commit_ids():
+    lines = (ROOT / '.git-blame-ignore-revs').read_text().splitlines()
+    revisions = [line for line in lines if line.strip() and not line.startswith('#')]
+    assert revisions
+    for revision in revisions:
+        assert re.fullmatch(r'[0-9a-f]{40}', revision)
 
 
 def test_image_metadata_failures_stop_the_step(tmp_path):

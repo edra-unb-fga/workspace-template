@@ -2,13 +2,14 @@
 """Collect flight, camera and cgroup v2 evidence inside the core container during a bounded hover."""
 
 import argparse
+import json
+import math
+import time
 from bisect import bisect_left
 from collections import defaultdict, deque
 from contextlib import ExitStack
-import json
-import math
+from itertools import pairwise
 from pathlib import Path
-import time
 
 
 def distribution(values):
@@ -172,8 +173,8 @@ class Sample:
             'out_of_order_stamps': self.out_of_order_stamps,
             'invalid_payload_frames': self.invalid_payload_frames,
             'latency_wall_s': distribution(self.wall_latencies),
-            'inter_frame_wall_s': distribution(b - a for a, b in zip(self.arrivals, self.arrivals[1:])),
-            'inter_frame_sim_s': distribution(b - a for a, b in zip(self.images, self.images[1:])),
+            'inter_frame_wall_s': distribution(b - a for a, b in pairwise(self.arrivals)),
+            'inter_frame_sim_s': distribution(b - a for a, b in pairwise(self.images)),
         }
         if source_rates is not None:
             report['gazebo_wall_hz'] = distribution(source_rates)

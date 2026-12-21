@@ -929,7 +929,9 @@ static void checkSurvivingAdapter(bool shutdown)
     baseParams("TestMission"), xml,
     [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
       std::lock_guard<std::mutex> lock(mu);
-      if (req->execution_id != st.execution_id || req->success) return;
+      if (req->execution_id != st.execution_id || req->success) {
+        return;
+      }
       res->accepted = true;
       res->safe = true;
       res->status = FinishExecution::Response::STATUS_RELEASED;
@@ -975,7 +977,9 @@ static void checkSurvivingAdapter(bool shutdown)
     EXPECT_TRUE(h.mock_state.execution_id.empty());
     EXPECT_FALSE(h.mock_state.active);
   }
-  if (shutdown) EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+  if (shutdown) {
+    EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+  }
 }
 
 TEST(MissionExecutorLifecycleTest, LiveShutdownReleasesSurvivingAdapterAndStopsAdmissions)
@@ -1076,7 +1080,9 @@ TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
     </root>)");
   ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (!rejected && std::chrono::steady_clock::now() < deadline) executor.spin_once(10ms);
+  while (!rejected && std::chrono::steady_clock::now() < deadline) {
+    executor.spin_once(10ms);
+  }
   ASSERT_TRUE(rejected);
   // No second tick. halt() itself must take the pending null goal response.
   tree.haltTree();
@@ -1099,7 +1105,9 @@ TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
   auto spin_until = [&](auto ready) {
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (!ready()) {
-      if (std::chrono::steady_clock::now() >= deadline) return false;
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
       executor.spin_once(10ms);
     }
     return true;

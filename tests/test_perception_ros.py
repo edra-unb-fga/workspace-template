@@ -7,12 +7,11 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
-
 import pytest
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus
-from rclpy.executors import SingleThreadedExecutor
 from geometry_msgs.msg import TransformStamped
+from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import TransformException
 
@@ -56,10 +55,11 @@ def test_diagnostics_serialize_and_stale_input_is_rejected():
 
 
 def test_duplicate_target_identity_publishes_no_pose():
+    from unittest.mock import Mock
+
     import cv2
     import numpy as np
     from sensor_msgs.msg import CameraInfo
-    from unittest.mock import Mock
 
     rclpy.init(domain_id=172)
     node = ArucoNode()
@@ -87,11 +87,12 @@ def test_duplicate_target_identity_publishes_no_pose():
 
 
 def test_stale_result_before_publish_is_dropped():
+    from unittest.mock import Mock
+
     import cv2
     import numpy as np
     from geometry_msgs.msg import TransformStamped
     from sensor_msgs.msg import CameraInfo
-    from unittest.mock import Mock
 
     rclpy.init(domain_id=174)
     node = ArucoNode()
@@ -133,16 +134,17 @@ def test_stale_result_before_publish_is_dropped():
         node.health()
         diag = node.diagnostics.publish.call_args.args[0].status[0]
         assert diag.message == 'stale_result'
-        assert dict((kv.key, kv.value) for kv in diag.values)['stale_results'] == '1'
+        assert {kv.key: kv.value for kv in diag.values}['stale_results'] == '1'
     finally:
         node.destroy_node()
         rclpy.shutdown()
 
 
 def test_wrong_optical_frame_is_rejected_even_when_info_matches():
+    from unittest.mock import Mock
+
     import numpy as np
     from sensor_msgs.msg import CameraInfo
-    from unittest.mock import Mock
 
     rclpy.init(domain_id=178)
     node = ArucoNode()
@@ -180,9 +182,10 @@ def test_wrong_optical_frame_is_rejected_even_when_info_matches():
     ],
 )
 def test_malformed_calibration_is_rejected(k_vals):
+    from unittest.mock import Mock
+
     import numpy as np
     from sensor_msgs.msg import CameraInfo
-    from unittest.mock import Mock
 
     rclpy.init(domain_id=179)
     node = ArucoNode()
@@ -205,12 +208,14 @@ def test_malformed_calibration_is_rejected(k_vals):
 
 
 def test_nonidentity_mount_transform_publishes_expected_body_pose():
+    from unittest.mock import Mock
+
     import cv2
     import numpy as np
     import yaml
     from geometry_msgs.msg import TransformStamped
     from sensor_msgs.msg import CameraInfo
-    from unittest.mock import Mock
+
     from aruco_perception.geometry import object_corners
 
     cameras = yaml.safe_load(
@@ -368,7 +373,7 @@ def test_rejected_frame_does_not_refresh_accepted_stamp(observer_frame, rejectio
     node.health()
     status = node.diagnostics.publish.call_args.args[0].status[0]
     assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
-    assert float(dict((v.key, v.value) for v in status.values)['frame_age_s']) >= 1.0
+    assert float({v.key: v.value for v in status.values}['frame_age_s']) >= 1.0
 
 
 @pytest.mark.parametrize('clock', ['sim', 'wall'])
@@ -428,7 +433,7 @@ def test_pending_images_do_not_refresh_an_accepted_pose_while_clock_paused(obser
         node.health()
         status = node.diagnostics.publish.call_args.args[0].status[0]
         assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
-        assert float(dict((v.key, v.value) for v in status.values)['wall_age_s']) == pytest.approx(0.75)
+        assert float({v.key: v.value for v in status.values}['wall_age_s']) == pytest.approx(0.75)
         markers = node.markers.publish.call_args.args[0].markers
         assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
     finally:

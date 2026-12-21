@@ -1,17 +1,20 @@
 """Scenario owns the persistent ROS graph; missions are explicit action requests."""
 
 import atexit
+import contextlib
 import json
 import os
 import tempfile
 from pathlib import Path
+
 import yaml
-from launch import LaunchDescription
-from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+from launch import LaunchDescription
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -57,7 +60,7 @@ def _executor_parameters(mission, use_sim_time=True):
         'use_sim_time': use_sim_time,
         'action_name': '/mission/execute',
         'tick_frequency': 20,
-        'plugins': ['mission_executor/plugins'] + mission.get('plugins', []),
+        'plugins': ['mission_executor/plugins', *mission.get('plugins', [])],
         'behavior_trees': [mission['package'] + '/trees'],
         'mission': mission['tree'],
         'mission_timeout_s': float(params['mission_timeout_s']),
@@ -88,10 +91,8 @@ def _write_executor_params_file(executor):
 
 
 def _cleanup_file(path):
-    try:
+    with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 def generate_launch_description():

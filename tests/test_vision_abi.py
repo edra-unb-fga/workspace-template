@@ -1,8 +1,8 @@
 """Verify distro OpenCV 4.10, NumPy 2, ArUco, and ROS 2 Lyrical cv_bridge ABI compatibility."""
 
+import cv2
 import numpy as np
 from cv_bridge import CvBridge
-import cv2
 
 
 def test_opencv_numpy_bridge_color_and_depth():

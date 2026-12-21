@@ -8,7 +8,6 @@ import http.client
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import re
 import socket
@@ -17,12 +16,13 @@ import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / 'tools') not in sys.path:
-    sys.path.insert(0, str(ROOT / 'tools'))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_sample import distribution
 
+ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ('sim', 'core')
 STACK_LABEL = 'edra-reference'
 
@@ -255,8 +255,8 @@ def read_containers_stats_cli(services):
         timeout=8,
     )
     rows = []
-    for line in output.splitlines():
-        line = line.strip()
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
         if not line:
             continue
         data = json.loads(line)
@@ -618,7 +618,7 @@ def main():
         or args.seconds + args.warmup > 180
     ):
         parser.error('use positive repeats/seconds and a total warmup+measurement <=180 seconds')
-    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    timestamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
     directory = Path(args.output or ROOT / 'artifacts' / f'benchmark-{timestamp}').resolve()
     if not directory.is_relative_to(ROOT / 'artifacts'):
         parser.error("output must be under this checkout's artifacts directory")
@@ -839,13 +839,14 @@ def main():
                                 with (trial / f'{svc}.log').open('w') as container_log:
                                     subprocess.run(
                                         ['docker', 'logs', cid],
+                                        check=False,
                                         cwd=ROOT,
                                         env=env,
                                         stdout=container_log,
                                         stderr=subprocess.STDOUT,
                                     )
-                                subprocess.run(['docker', 'stop', '-t', '10', cid], cwd=ROOT, env=env)
-                                subprocess.run(['docker', 'rm', '-f', cid], cwd=ROOT, env=env)
+                                subprocess.run(['docker', 'stop', '-t', '10', cid], check=False, cwd=ROOT, env=env)
+                                subprocess.run(['docker', 'rm', '-f', cid], check=False, cwd=ROOT, env=env)
                             if set(discovered) != set(SERVICES):
                                 print(
                                     'partial startup: cleaned verified trial container(s), refusing teardown of missing/unverified service',
@@ -879,13 +880,14 @@ def main():
                                 with (trial / f'{svc}.log').open('w') as container_log:
                                     subprocess.run(
                                         ['docker', 'logs', cid],
+                                        check=False,
                                         cwd=ROOT,
                                         env=env,
                                         stdout=container_log,
                                         stderr=subprocess.STDOUT,
                                     )
-                                subprocess.run(['docker', 'stop', '-t', '10', cid], cwd=ROOT, env=env)
-                                subprocess.run(['docker', 'rm', '-f', cid], cwd=ROOT, env=env)
+                                subprocess.run(['docker', 'stop', '-t', '10', cid], check=False, cwd=ROOT, env=env)
+                                subprocess.run(['docker', 'rm', '-f', cid], check=False, cwd=ROOT, env=env)
                             else:
                                 print(
                                     f'{svc} container changed outside benchmark; refusing teardown',

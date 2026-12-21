@@ -2,15 +2,17 @@
 """Collect Gazebo RTF and camera source rate evidence inside the sim container."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
 import json
 import math
-from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack, contextmanager
+from itertools import pairwise
+from pathlib import Path
+
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -131,7 +133,9 @@ def _is_finite_number(value):
 def _filter_to_window(values, timestamps, start, end):
     if start is None or end is None or len(values) != len(timestamps):
         return values, timestamps
-    kept = [(v, t) for v, t in zip(values, timestamps) if (not _is_finite_number(t)) or (start <= t <= end)]
+    kept = [
+        (v, t) for v, t in zip(values, timestamps, strict=True) if (not _is_finite_number(t)) or (start <= t <= end)
+    ]
     return [v for v, _ in kept], [t for _, t in kept]
 
 
@@ -159,16 +163,15 @@ def validate_stream_coverage(label, timestamps, seconds, window_started, window_
     if any(not _is_finite_number(t) for t in timestamps):
         raise RuntimeError(f'nonfinite or nonnumeric {label} timestamp(s)')
     ordered = sorted(timestamps)
-    if seconds is not None:
-        if ordered[0] < window_started or ordered[-1] > window_ended:
-            raise RuntimeError(
-                f'{label} timestamps [{ordered[0]:.2f}, {ordered[-1]:.2f}] outside '
-                f'measurement window [{window_started:.2f}, {window_ended:.2f}]'
-            )
+    if seconds is not None and (ordered[0] < window_started or ordered[-1] > window_ended):
+        raise RuntimeError(
+            f'{label} timestamps [{ordered[0]:.2f}, {ordered[-1]:.2f}] outside '
+            f'measurement window [{window_started:.2f}, {window_ended:.2f}]'
+        )
     start = window_started if _is_finite_number(window_started) else ordered[0]
     end = window_ended if _is_finite_number(window_ended) else ordered[-1]
     points = [start, *ordered, end]
-    gaps = [b - a for a, b in zip(points, points[1:])]
+    gaps = [b - a for a, b in pairwise(points)]
     max_gap_s = max(gaps) if gaps else 0.0
     last_gap_s = end - ordered[-1]
     span_s = ordered[-1] - ordered[0]

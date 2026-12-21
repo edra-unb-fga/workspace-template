@@ -42,20 +42,11 @@ jobs:
           PY
       - name: Check shell scripts
         run: |
-          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh tools/bin/gz docker/*.sh
-          # Wave 1.6 (#63) will split existing SC2155 exports in tools/demo and tools/bin/gz-env.
-          shellcheck -S warning -e SC2155 tools/demo tools/bin/gz-env
+          shellcheck -S warning tools/check_core_isolation.sh tools/inside.sh tools/measure.sh tools/bin/gz tools/bin/gz-env tools/demo docker/*.sh
       - name: Check Python
         run: |
-          # Wave 1.6 (#63) tracks the existing violations. Keep other rules active in these files.
-          ruff check --select E9,F,B . \
-            --extend-per-file-ignores src/aruco_perception/aruco_perception/geometry.py:B905 \
-            --extend-per-file-ignores src/px4_flight_adapter/px4_flight_adapter/adapter.py:F401 \
-            --extend-per-file-ignores tests/test_adapter_ros.py:F401,tests/test_demo_cli.py:F541,tests/test_demo_cli.py:F841 \
-            --extend-per-file-ignores tests/test_scenario.py:F841 \
-            --extend-per-file-ignores tools/benchmark_sample.py:B905,tools/benchmark_sim_sample.py:B905 \
-            --extend-per-file-ignores tools/failsafe.py:B023,tools/image_fingerprint.py:B904 \
-            --extend-per-file-ignores tools/run_mission.py:F841,tools/run_mission.py:B904,tools/scenario.py:B028
+          ruff format --check --diff .
+          ruff check .
       - name: Test repository without ROS
         run: pytest -q -m repo tests
 

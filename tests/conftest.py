@@ -30,9 +30,13 @@ def _file_suite_markers(path):
         if isinstance(stmt, ast.Assign):
             if any(isinstance(t, ast.Name) and t.id == 'pytestmark' for t in stmt.targets):
                 module_marks.update(_marker_names(stmt.value))
-        elif isinstance(stmt, ast.AnnAssign):
-            if isinstance(stmt.target, ast.Name) and stmt.target.id == 'pytestmark' and stmt.value is not None:
-                module_marks.update(_marker_names(stmt.value))
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == 'pytestmark'
+            and stmt.value is not None
+        ):
+            module_marks.update(_marker_names(stmt.value))
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             for dec in node.decorator_list:
@@ -48,7 +52,7 @@ def _file_suite_markers(path):
 def pytest_sessionstart(session):
     # Tests publish mock telemetry and flight commands on dedicated DDS domains.
     if 171 <= int(os.environ.get('ROS_DOMAIN_ID', '0') or 0) <= 180:
-        raise pytest.UsageError('Domains 171–180 are reserved for mock ROS tests. Use a separate domain for SITL.')
+        raise pytest.UsageError('Domains 171-180 are reserved for mock ROS tests. Use a separate domain for SITL.')
 
 
 def _satisfiable_suites(markexpr):

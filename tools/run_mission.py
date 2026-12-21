@@ -3,12 +3,21 @@
 
 import argparse
 import json
-import time
 import sys
+import time
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rclpy
+from action_msgs.msg import GoalInfo, GoalStatus
+from action_msgs.srv import CancelGoal
+from btcpp_ros2_interfaces.action import ExecuteTree
+from flight_interfaces.msg import FlightState
+from rclpy.action import ActionClient
+from rclpy.signals import SignalHandlerOptions
+from unique_identifier_msgs.msg import UUID
+
 from scenario import (
     MISSION_CANCEL_TIMEOUT_S,
     MISSION_GOAL_ACCEPT_TIMEOUT_S,
@@ -17,14 +26,6 @@ from scenario import (
     mission_result_timeout_s,
     recovery_timeout_s,
 )
-import rclpy
-from rclpy.action import ActionClient
-from action_msgs.msg import GoalInfo, GoalStatus
-from action_msgs.srv import CancelGoal
-from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import FlightState
-from rclpy.signals import SignalHandlerOptions
-from unique_identifier_msgs.msg import UUID
 
 MISSION_LATE_ACCEPT_WAIT_S = 2.0
 
@@ -193,7 +194,7 @@ def main():
             print(f'cancel response={response.return_code}')
             return 0 if response.return_code == 0 else 1
         state = {'msg': None, 'seq': 0}
-        sub = node.create_subscription(FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10)
+        _sub = node.create_subscription(FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 10)
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while (state['msg'] is None or not state['msg'].ready) and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.2)
@@ -219,6 +220,6 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except (RuntimeError, TimeoutError) as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
-        raise SystemExit(130)
+        raise SystemExit(130) from None

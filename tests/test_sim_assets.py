@@ -1,7 +1,8 @@
 import importlib.util
 import json
-from pathlib import Path
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -68,7 +69,7 @@ def test_custom_resources_and_explicit_targets(custom_scene, tmp_path):
 def test_world_cannot_shadow_stock_vehicle_dependencies(custom_scene, tmp_path):
     sim, data, share = custom_scene
     (share / 'gz/models/x500_base').mkdir()
-    with pytest.raises(ValueError, match='shadows stock PX4 model: .*x500_base'):
+    with pytest.raises(ValueError, match=r'shadows stock PX4 model: .*x500_base'):
         sim.resolve_world(data, Path('/opt/px4/Tools/simulation/gz'))
 
 
@@ -111,7 +112,7 @@ def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path
 def test_only_stock_packages_can_fall_back_to_px4(custom_scene, tmp_path):
     sim, data, _ = custom_scene
     data.update(world='default', evaluation={'ground_truth': False})
-    with pytest.raises(FileNotFoundError, match='training/gz/worlds/default.sdf'):
+    with pytest.raises(FileNotFoundError, match=r'training/gz/worlds/default\.sdf'):
         sim.prepare(data, tmp_path / 'output')
     for package in (None, 'reference_sim'):
         data['world_package'] = package
@@ -131,7 +132,7 @@ def test_missing_upstream_world_reports_resolved_path(tmp_path, package):
 def test_rviz_requires_a_mapping(custom_scene, content):
     sim, data, share = custom_scene
     (share / 'config/pad.rviz').write_text(content)
-    with pytest.raises(ValueError, match='pad.rviz: expected a mapping'):
+    with pytest.raises(ValueError, match=r'pad\.rviz: expected a mapping'):
         sim.validate_rviz(data['rviz_config'])
 
 

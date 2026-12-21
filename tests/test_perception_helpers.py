@@ -10,9 +10,8 @@ from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticStatus
 from std_msgs.msg import Header
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src/camera_tools'))
-sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,
@@ -90,7 +89,7 @@ def test_diagnostics_use_one_immutable_snapshot_and_observer_specific_ok_states(
     with pytest.raises(FrozenInstanceError):
         snapshot.count = 4
     now = Time(sec=1)
-    kwargs = dict(now_sim_ns=10**9, now_msg=now, now_wall_s=1.0, max_age_s=0.5)
+    kwargs = {'now_sim_ns': 10**9, 'now_msg': now, 'now_wall_s': 1.0, 'max_age_s': 0.5}
     array, state = build_diagnostic_array('pad', 'camera', snapshot, **kwargs, ok_states=('observed', 'missing'))
     assert state == 'missing' and array.status[0].level == DiagnosticStatus.OK
     assert array.header.stamp == now
@@ -134,14 +133,14 @@ def test_diagnostics_reject_stale_or_rewound_clocks(state, sim_ns, wall, expecte
 
 
 def test_report_requires_camera_frames_and_observer_coverage_even_with_perfect_poses():
-    report = dict(
-        camera_frames=100,
-        received_frames=25,
-        observer_frame_ratio=0.25,
-        errors=[],
-        position_error_m=dict(count=25, p95=0.0),
-        orientation_error_deg=dict(count=25, p95=0.0),
-    )
+    report = {
+        'camera_frames': 100,
+        'received_frames': 25,
+        'observer_frame_ratio': 0.25,
+        'errors': [],
+        'position_error_m': {'count': 25, 'p95': 0.0},
+        'orientation_error_deg': {'count': 25, 'p95': 0.0},
+    }
     assert evaluate_report_pass(report)
     assert not evaluate_report_pass(
         dict(report, camera_frames=0, observer_frame_ratio=0.0), min_observer_frame_ratio=0.0
@@ -167,19 +166,20 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     import json
     from unittest.mock import Mock
 
-    import evaluate_aruco
     from diagnostic_msgs.msg import DiagnosticArray, KeyValue
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
     from vision_msgs.msg import Detection3DArray
 
-    scenario = dict(
-        evaluation={'ground_truth': True},
-        perception={'kind': 'custom', 'target_id': 7},
-        camera=camera,
-        spawn_pose_enu=[0, 0, 0],
-        marker={'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
-    )
+    import evaluate_aruco
+
+    scenario = {
+        'evaluation': {'ground_truth': True},
+        'perception': {'kind': 'custom', 'target_id': 7},
+        'camera': camera,
+        'spawn_pose_enu': [0, 0, 0],
+        'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
+    }
     paths = Mock()
     paths.return_value.read_text.return_value = json.dumps(scenario)
     monkeypatch.setattr(evaluate_aruco, 'Path', paths)
