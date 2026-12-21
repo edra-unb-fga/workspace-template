@@ -787,9 +787,16 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'mission_multi_flight-container.log' in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'aruco_inspection-container.log' in aruco_runs
-    assert 'evaluate-aruco --seconds 60' in aruco_runs
-    assert 'tools/demo mission' in aruco_runs
-    assert 'wait "$evaluation_pid"' in aruco_runs
+    assert '--output /artifacts/aruco-evaluation.json' in aruco_runs
+    assert 'aruco_absent --camera-resolution 360p' in aruco_runs
+    assert 'aruco_absent-container.log' in aruco_runs
+    assert '--output /artifacts/aruco-absent-evaluation.json' in aruco_runs
+    assert aruco_runs.count('evaluate-aruco --seconds 60') == 2
+    assert aruco_runs.count('tools/demo mission') == 2
+    assert aruco_runs.count('wait "$evaluation_pid"') == 2
+    inspection_idx = aruco_runs.index('aruco_inspection --camera-resolution 360p')
+    absent_idx = aruco_runs.index('aruco_absent --camera-resolution 360p')
+    assert 'tools/demo down' in aruco_runs[inspection_idx:absent_idx]
 
     # Matrix & release workflows read caches only (single-writer invariant) and keep tested provenance.
     matrix = _workflow('matrix')

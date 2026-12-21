@@ -50,13 +50,54 @@ these observations remain separate work items.
 
 Run `tools/demo evaluate-aruco` concurrently with `tools/demo mission` in
 `aruco_inspection` to compare body observations with the evaluation-only Gazebo
-PosePublisher. The evaluator interpolates stamped truth with gaps no larger than 50 ms;
-it never substitutes estimator position for truth, and reports `detection_coverage`
-alongside error quantiles and frame counts. A local 2 m hover comparison aligned
-196 observations: position error p95 was 0.021 m and orientation error p95 was 6.53 degrees,
-with no unmatched observations. Empty frames include startup/landing and rejected poses;
-this is one simulation fixture, not a hardware accuracy guarantee. The starter gate
-requires 20 aligned poses, p95 position below 0.15 m and orientation below 15 degrees.
+PosePublisher. The evaluator subscribes to `/evaluation/vehicle_pose`, `/flight/state`,
+`/camera/image_raw`, `/camera/camera_info`, `/perception/aruco/body`, and `/diagnostics`.
+It interpolates stamped truth with gaps no larger than 50 ms (never substituting estimator
+position for truth) and computes timestamp-aligned visible-target eligibility independently
+from the observer.
+
+For each received camera frame timestamp `t_img` in positive-control mode
+(`evaluation.expect_target: true`), the evaluator associates a valid calibrated
+`CameraInfo` (matching dimensions/frame within 50 ms) and interpolated vehicle truth,
+projects the 4 world-ENU coded square corners through `base_link` (`z = +0.24 m` above the
+root-model origin) and `camera.extrinsics` into `camera_optical_frame`, and marks `t_img`
+eligible iff all five conditions hold:
+
+1. All 4 corners lie in front of the camera at stand-off depth `z >= 0.4 m`.
+2. Marker normal faces the camera within `<= 60` degrees incidence.
+3. All 4 projected corners fall inside `[0, width] x [0, height]` with an explicit margin of
+   `max(12 px, 4% of min(width, height))`.
+4. Minimum projected marker edge length is `>= 24 px` (resolvable at 360p).
+5. `/flight/state` verifies the vehicle is airborne (`armed and not landed`) at `t_img`.
+
+Target observations and pose error samples are deduplicated by observation header timestamp
+(zero duplicate credit) and matched 1-to-1 against eligible timestamps within `<= 1 ms` to
+compute `visible_target_recall = matched_eligible_frames / eligible_frames`. The starter
+positive-control gate requires `truth_coverage >= 0.8`, `observer_frame_ratio >= 0.25`,
+`eligible_frames >= 20`, `visible_target_recall >= 0.60`, at least 20 unique aligned poses,
+p95 position error `< 0.15 m`, and p95 orientation error `< 15` degrees. The `0.60` default
+was qualified empirically on live 360p `aruco_inspection` flights (`0.8665`–`0.9018` recall
+on software rendering, `383/442` initial and `395/438` final; `0.8941`–`0.9093` on DRI,
+`397/444` initial and `401/441` final), leaving margin for hosted-CI CPU jitter and planar
+IPPE ambiguity while rejecting selective reporting.
+
+Negative-control verification uses `scenarios/aruco_absent.yaml`, which runs the downward
+ArUco observer (`target_id: 7`) in the marker-free stock `default` world with a visible
+non-target distractor (`id: 8`, `DICT_4X4_50`) centered under the hover point and
+`evaluation: {ground_truth: true, expect_target: false}`. `aruco_absent` relies on the
+marker-free stock `default` world, while `tools/prepare_sim.py` guards against
+`reference_marker` includes (by `<name>` or `<uri>model://reference_marker</uri>`) and
+inline `reference_marker` models when `expect_target: false` and rejects distractor
+`(dictionary, id)` collisions with `perception` (enforced in `tools/scenario.py` as well).
+In negative-control mode, the evaluator gates on healthy camera/observer streams
+(`camera_frames >= 20`, `observer_frame_ratio >= 0.25`, `received_frames >= 20`),
+requires all configured same-dictionary `expected_distractor_ids` to appear in
+`observed_visible_marker_ids` (so a black camera or dead detector cannot pass), requires
+`target_id` to stay absent from `observed_visible_marker_ids` when
+`max_false_positive_frames == 0` (catching pose-rejected false decodes), and requires
+`false_positive_frames == 0` (`target_detection_frames <= max_false_positive_frames`),
+without requiring pose accuracy or `eligible_frames`. Downstream [Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)
+evaluators inherit this same visible-target recall and absent-target negative-control contract.
 
 ## Depth camera contract and upcoming synthetic reference-pad detection
 

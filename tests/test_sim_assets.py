@@ -110,6 +110,44 @@ def test_missing_aruco_target_rejected_before_distractors(custom_scene, tmp_path
     assert included == ['pad', 'reference_distractor_0']
 
 
+def test_negative_control_rejects_reference_marker_and_target_distractor_collision(custom_scene, tmp_path):
+    sim, data, share = custom_scene
+    # Marker world contains reference_marker -> must be rejected when expect_target is false.
+    marker_neg = _sim_scenario('aruco_inspection')
+    marker_neg['evaluation'] = {'ground_truth': True, 'expect_target': False, 'targets': []}
+    with pytest.raises(ValueError, match='must not include reference_marker'):
+        sim.prepare(marker_neg, tmp_path / 'bad_world')
+
+    # Unnamed model://reference_marker include and inline <model name="reference_marker"> must also be rejected.
+    for variant, snippet in (
+        ('unnamed_uri', '<include><uri>model://reference_marker</uri></include>'),
+        ('inline_model', '<model name="reference_marker"/>'),
+    ):
+        (share / 'gz/worlds/yard.sdf').write_text(f'<sdf version="1.9"><world name="yard">{snippet}</world></sdf>')
+        bad = dict(data, evaluation={'ground_truth': True, 'expect_target': False, 'targets': []})
+        with pytest.raises(ValueError, match='must not include reference_marker'):
+            sim.prepare(bad, tmp_path / variant)
+
+    # Absent scenario uses stock marker-free default world with only distractor ID 8.
+    absent = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
+    absent['world_package'] = None
+    absent['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    absent['evaluation'] = module('scenario').resolve_evaluation(absent['evaluation'], aruco=True)
+    world = sim.prepare(absent, tmp_path / 'absent_ok')
+    included = [item.findtext('name') for item in ET.parse(world).findall('world/include')]
+    assert included == ['reference_distractor_0']
+    assert 'reference_marker' not in included
+
+    # Distractor colliding with perception (dictionary, target_id) must be rejected.
+    colliding = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
+    colliding['world_package'] = None
+    colliding['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    colliding['evaluation'] = module('scenario').resolve_evaluation(colliding['evaluation'], aruco=True)
+    colliding['distractors'][0]['id'] = colliding['perception']['target_id']
+    with pytest.raises(ValueError, match='must not match perception target identity'):
+        sim.prepare(colliding, tmp_path / 'bad_distractor')
+
+
 def test_only_stock_packages_can_fall_back_to_px4(custom_scene, tmp_path):
     sim, data, _ = custom_scene
     data.update(world='default', evaluation={'ground_truth': False})

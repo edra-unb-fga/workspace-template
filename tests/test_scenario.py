@@ -380,6 +380,31 @@ def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
     assert len(data['distractors']) == expected_distractor_count
 
 
+def test_aruco_absent_scenario_and_distractor_collision_rejection(tmp_path):
+    data = scenario.load_scenario('aruco_absent', camera_resolution='360p')
+    assert data['schema'] == 2
+    assert data['vehicle'] == 'gz_x500_mono_cam_down'
+    assert data['world'] == 'default'
+    assert data['world_package'] is None
+    assert data['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
+    assert data['perception']['kind'] == 'aruco'
+    assert data['perception']['target_id'] == 7
+    assert data['perception']['dictionary'] == 'DICT_4X4_50'
+    assert len(data['distractors']) == 1
+    assert data['distractors'][0]['id'] == 8
+    assert data['distractors'][0]['dictionary'] == 'DICT_4X4_50'
+
+    # Distractor colliding with perception (dictionary, target_id) must be rejected.
+    with pytest.raises(ValueError, match='perception target identity'):
+        _variant(
+            tmp_path,
+            base='aruco_absent',
+            distractors=[
+                {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5, 'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0}
+            ],
+        )
+
+
 def _variant(tmp_path, base='x500_down', **fields):
     import yaml
 

@@ -237,6 +237,14 @@ jobs:
           evaluation_pid=""
           tools/demo logs --no-follow --no-color > artifacts/aruco_inspection-container.log || true
           tools/demo down
+          tools/demo up aruco_absent --camera-resolution 360p
+          tools/demo evaluate-aruco --seconds 60 --output /artifacts/aruco-absent-evaluation.json > artifacts/aruco-absent-evaluation.log 2>&1 &
+          evaluation_pid=$!
+          tools/demo mission
+          wait "$evaluation_pid"
+          evaluation_pid=""
+          tools/demo logs --no-follow --no-color > artifacts/aruco_absent-container.log || true
+          tools/demo down
       - name: Logs and cleanup
         if: always()
         run: |
