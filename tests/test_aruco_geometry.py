@@ -49,13 +49,13 @@ def _rotation_from_xyzw(q):
 def test_camera_mount_basis_directions_and_body_pose_transforms(
     vehicle, expected_optical_z_body, expected_marker_body_z
 ):
-    import yaml
     from geometry_msgs.msg import Pose, TransformStamped
     from tf2_geometry_msgs import do_transform_pose
 
+    import yamlio
     from aruco_perception.geometry import quaternion_from_matrix
 
-    cameras = yaml.safe_load(
+    cameras = yamlio.load_unique(
         (Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text()
     )
     extrinsics = cameras[vehicle]

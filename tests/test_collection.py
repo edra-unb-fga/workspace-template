@@ -83,6 +83,8 @@ def test_sim_collection_matches_inventory():
 
 def test_no_duplicate_module_test_names():
     for path in Path(__file__).parent.rglob('test_*.py'):
+        if 'fixtures' in path.parts:
+            continue
         names = {}
         for node in ast.parse(path.read_text()).body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):

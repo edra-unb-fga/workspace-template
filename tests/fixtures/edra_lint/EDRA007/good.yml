@@ -1,0 +1,2 @@
+base: &base {valid: 1}
+override: {<<: *base, valid: 2}

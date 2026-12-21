@@ -322,6 +322,7 @@ private:
         return {FinishCallResult::Kind::kNotSent, std::nullopt};
       }
       const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(srv_deadline - now);
+      // edra: allow EDRA004 -- runs on TreeExecutionServer completion thread, bounded by srv_deadline and shutting_down_
       std::this_thread::sleep_for(
         std::min<std::chrono::milliseconds>(50ms, std::max<std::chrono::milliseconds>(1ms, rem)));
     }

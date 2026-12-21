@@ -43,7 +43,7 @@ COPY tests /opt/reference/tests
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/entrypoint-core.sh /opt/reference/docker/
-COPY tools/inside.sh tools/scenario.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py tools/benchmark_sample.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/scenario.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py tools/benchmark_sample.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]
@@ -109,7 +109,7 @@ COPY profiles /opt/reference/profiles
 COPY tests /opt/reference/tests
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/entrypoint-sim.sh /opt/reference/docker/
-COPY tools/inside.sh tools/prepare_sim.py tools/bridge.py tools/verify.py tools/scenario.py tools/benchmark.py tools/benchmark_sample.py tools/benchmark_sim_sample.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/prepare_sim.py tools/bridge.py tools/verify.py tools/scenario.py tools/benchmark.py tools/benchmark_sample.py tools/benchmark_sim_sample.py /opt/reference/tools/
 COPY tools/bin /opt/reference/tools/bin
 RUN chmod +x /opt/reference/docker/entrypoint-sim.sh /opt/reference/tools/inside.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 WORKDIR /opt/reference

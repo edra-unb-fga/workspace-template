@@ -5,13 +5,15 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
 from tf2_ros import StaticTransformBroadcaster
 
+from camera_tools.topics import OPTICAL_FRAME
+
 
 def main():
     rclpy.init()
     node = Node('camera_frames')
     position = node.declare_parameter('translation', [0.0, 0.0, 0.0]).value
     quaternion = node.declare_parameter('rotation_xyzw', [-0.5, 0.5, -0.5, 0.5]).value
-    frame = node.declare_parameter('optical_frame', 'camera_optical_frame').value
+    frame = node.declare_parameter('optical_frame', OPTICAL_FRAME).value
     tf = TransformStamped()
     tf.header.stamp = node.get_clock().now().to_msg()
     tf.header.frame_id = 'base_link'

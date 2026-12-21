@@ -1,0 +1,351 @@
+"""Exercise checks on isolated sources without importing ROS or compiling trees."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from edra_lint.__main__ import main
+from edra_lint.core import lint
+from edra_lint.rules import REGISTRY
+from edra_lint.rules.topics import CAMERA, PX4
+
+pytestmark = pytest.mark.repo
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / 'tests/fixtures/edra_lint'
+
+
+def write(root, name, body):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding='utf-8')
+
+
+@pytest.mark.parametrize(
+    ('rule', 'name', 'count'),
+    [
+        ('EDRA000', 'src/demo.py', 4),
+        ('EDRA001', 'tools/benchmark_sample.py', 3),
+        ('EDRA002', 'src/config/demo.yaml', 2),
+        ('EDRA003', 'src/observer/node.py', 9),
+        ('EDRA004', 'src/demo.py', 6),
+        ('EDRA005', 'tools/consumer.py', 4),
+        ('EDRA006', 'src/mission/trees/flight.xml', 9),
+        ('EDRA007', 'settings.yml', 1),
+        ('EDRA009', 'src/bringup/flight.launch.py', 3),
+        ('EDRA014', 'README.md', 3),
+    ],
+)
+def test_rule_fixtures(tmp_path, rule, name, count):
+    enabled = {rule, 'EDRA002'} if rule == 'EDRA000' else {rule}
+    if rule == 'EDRA014':
+        write(tmp_path, 'docs/linting.md', ' '.join(REGISTRY))
+    for variant, expected in [('bad', count), ('good', 0)]:
+        fixture = next((FIXTURES / rule).glob(f'{variant}.*'))
+        write(tmp_path, name, fixture.read_text())
+        findings, used = lint(tmp_path, enabled)
+        assert len(findings) == expected, findings
+        assert all(f.rule == rule and f.path == name and f.line > 0 and f.col > 0 for f in findings)
+        assert used == int(rule == 'EDRA000' and variant == 'good')
+
+
+def test_generated_catalogue_and_clean_checkout(capsys):
+    assert main(['--list-rules', '--format', 'md']) == 0
+    catalogue = capsys.readouterr().out
+    assert catalogue == (ROOT / 'docs/linting.md').read_text()
+    assert set(REGISTRY) == {p.name for p in FIXTURES.iterdir() if p.is_dir()}
+    assert all(f'### {key} — {rule.name}' in catalogue for key, rule in REGISTRY.items())
+    assert lint(ROOT) == ([], 1)
+    assert lint(ROOT, {'EDRA004'}) == ([], 1)
+
+
+def test_only_real_language_comments_can_exempt_the_matching_line(tmp_path):
+    write(tmp_path, 'README.md', '<!-- edra: allow EDRA999 -->')
+    write(tmp_path, 'tools/example.sh', "cat <<'EOF'\n# edra: allow EDRA999\nEOF\n")
+    write(tmp_path, 'src/CMakeLists.txt', 'message([=[\n# edra: allow EDRA999\n]=])')
+    write(tmp_path, 'src/demo.yaml', 'a: "# edra: allow EDRA999"\nb: |\n  # edra: allow EDRA999\n')
+    write(tmp_path, 'src/ignored.py', 's = "# edra: allow EDRA002 -- in a string literal"\nt = "/evaluation"')
+    write(
+        tmp_path,
+        'src/task.cpp',
+        """
+const char *s = R"(// edra: allow EDRA999)";
+/* // edra: allow EDRA999 */
+std::this_thread::sleep_for(1ms); // edra: allow EDRA004 -- only in this test
+std::this_thread::sleep_until(deadline);
+""",
+    )
+    write(
+        tmp_path,
+        'src/mission/trees/task.xml',
+        """
+<root BTCPP_format="4">
+  <!-- edra: allow EDRA006 - - intentional fixture -->
+  <Task execution_id="literal"/>
+  <Task execution_id="literal"/>
+</root>
+""",
+    )
+    findings, used = lint(tmp_path, {'EDRA000', 'EDRA002', 'EDRA004', 'EDRA006'})
+    assert used == 2
+    assert [(f.rule, f.line) for f in findings] == [('EDRA002', 2), ('EDRA004', 5), ('EDRA006', 5)]
+    assert lint(tmp_path, {'EDRA000'}) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    ('path', 'content'),
+    [
+        ('src/nav/controller.py', 'import px4_msgs.msg as messages'),
+        ('tools/watch.py', 'from px4_msgs import msg'),
+        ('tools/failsafe.py', 'from px4_msgs.msg import VehicleStatus'),
+        ('tools/failsafe.py', 'node.create_publisher(Status, topic, 10)'),
+        ('tools/benchmark_sample.py', 'node.publish(data)'),
+        ('src/nav/package.xml', '<package><exec_depend>px4_msgs</exec_depend></package>'),
+        ('src/nav/CMakeLists.txt', 'find_package(\n  px4_msgs REQUIRED)'),
+        ('src/nav/flight.hpp', '#include <px4_msgs/msg/vehicle_command.hpp>'),
+        ('src/nav/flight.cpp', 'auto topic = "/fmu/in/commands";'),
+        ('tools/commands.py', 'topic = "/fmu/in/vehicle_command"'),
+    ],
+)
+def test_px4_boundary(tmp_path, path, content):
+    write(tmp_path, path, content)
+    write(tmp_path, 'src/px4_flight_adapter/adapter.py', "import px4_msgs\ncmd = '/fmu/in/vehicle_command'")
+    write(tmp_path, 'src/demo/CMakeLists.txt', '# find_package(px4_msgs)')
+    findings, _ = lint(tmp_path, {'EDRA001'})
+    assert [f.path for f in findings] == [path]
+
+
+def test_benchmark_boundary_exception_never_waives_topic_single_source(tmp_path):
+    write(
+        tmp_path,
+        'tools/benchmark_sample.py',
+        """
+from px4_msgs.msg import VehicleCommand
+node.create_subscription(VehicleCommand, '/fmu/in/vehicle_command', observe, qos)
+other = '/fmu/in/vehicle_command'
+""",
+    )
+    findings, _ = lint(tmp_path, {'EDRA001', 'EDRA005'})
+    assert [(f.rule, f.line) for f in findings] == [('EDRA001', 4), ('EDRA005', 3), ('EDRA005', 4)]
+
+
+def test_qos_assignment_alias_and_nested_callback_scope(tmp_path):
+    body = (
+        (FIXTURES / 'EDRA003/good.py')
+        .read_text()
+        .replace('class Observer', 'sensor_alias = sensor\nclass Observer')
+        .replace('qos_profile=sensor', 'qos_profile=sensor_alias')
+    )
+    write(tmp_path, 'src/observer.py', body)
+    write(
+        tmp_path,
+        'src/main.py',
+        """
+from time import sleep
+def main():
+    def callback():
+        def deeper():
+            sleep(1)
+""",
+    )
+    findings, _ = lint(tmp_path, {'EDRA003', 'EDRA004'})
+    assert [(f.rule, f.line) for f in findings] == [('EDRA004', 6)]
+
+
+@pytest.mark.parametrize(
+    ('ext', 'content'),
+    [
+        ('py', 'remappings = [("foo", "/evaluation/pose")]'),
+        ('cpp', 'auto topic = "/evaluation";'),
+        ('xml', '<remap from="topic" to="/evaluation/pose"/>'),
+        ('rviz', 'Value: /evaluation/pose'),
+    ],
+)
+def test_ground_truth_isolation(tmp_path, ext, content):
+    write(tmp_path, f'src/pkg/node.{ext}', content)
+    write(tmp_path, f'tools/probe.{ext}', content)
+    assert len(lint(tmp_path, {'EDRA002'})[0]) == 1
+
+
+def test_observer_keyword_qos_and_inline_callback(tmp_path):
+    body = (FIXTURES / 'EDRA003/good.py').read_text().replace('qos_profile=sensor', 'qos_profile=10')
+    body = body.replace('self.image, sensor', 'lambda img: cv2.resize(img), sensor')
+    write(tmp_path, 'src/observer/node.py', body)
+    write(tmp_path, 'src/camera_tools/node.py', body)
+    findings, _ = lint(tmp_path, {'EDRA003'})
+    assert len(findings) == 2
+    assert any('qos_profile_sensor_data' in f.message for f in findings)
+    assert any('OpenCV' in f.message for f in findings)
+
+
+def test_xml_directives_do_not_hide_invalid_tree_syntax(tmp_path):
+    write(
+        tmp_path,
+        'src/pkg/trees/tree.xml',
+        """
+<root BTCPP_format="4">
+  <!-- edra: allow EDRA002 -- only in the fixture -->
+  <Task topic="/evaluation"/>
+</root>
+""",
+    )
+    findings, used = lint(tmp_path, {'EDRA000', 'EDRA002', 'EDRA006'})
+    assert used == 1
+    assert [f.rule for f in findings] == ['EDRA006']
+    assert 'Invalid tree XML' in findings[0].message
+
+
+def test_cpp_callbacks_and_test_exclusions(tmp_path):
+    body = """
+// std::this_thread::sleep_for(5ms);
+const auto example = "rclcpp::spin_until_future_complete()";
+future.wait_for(1s);
+condition.wait_for(lock, 5ms);
+std::this_thread::sleep_for(1s);
+std::this_thread::sleep_until(deadline);
+rclcpp::spin_until_future_complete(node, future);
+"""
+    for folder in ('src/pkg/test', 'src/pkg/tests', 'src/pkg/include'):
+        write(tmp_path, f'{folder}/task.hpp', body)
+    findings, _ = lint(tmp_path, {'EDRA004'})
+    assert [f.line for f in findings] == [6, 7, 8]
+
+
+@pytest.mark.parametrize(
+    ('path', 'old', 'new'),
+    [
+        (CAMERA, '/camera/image_raw', '/camera/camera_info'),
+        ('scenarios/x500_down.yaml', '/camera/image_raw', '/camera/camera_info'),
+        ('scenarios/x500_depth.yaml', '/camera/depth/image_raw', '/camera/depth/camera_info'),
+        ('tools/scenario.py', 'camera_optical_frame', 'wrong_frame'),
+        ('tools/scenario.py', '/camera/depth/camera_info', '/camera/depth/image_raw'),
+        ('tools/bridge.py', '/camera/image_raw', '/camera/camera_info'),
+        ('tools/bridge.py', '/camera/depth/image_raw', '/camera/depth/camera_info'),
+        ('tools/benchmark_sim_sample.py', '/camera/image_raw', '/camera/camera_info'),
+        ('docker/entrypoint-sim.sh', '/camera/image_raw', '/camera/camera_info'),
+        ('docker/entrypoint-sim.sh', 'camera_optical_frame', 'wrong_frame'),
+    ],
+)
+def test_exact_topic_mirrors_reject_swaps(tmp_path, path, old, new):
+    for name in {path, CAMERA, 'scenarios/x500_down.yaml'}:
+        write(tmp_path, name, (ROOT / name).read_text())
+    assert lint(tmp_path, {'EDRA005'}) == ([], 0)
+    original = (tmp_path / path).read_text()
+    write(tmp_path, path, original.replace(old, 'TEMP').replace(new, old).replace('TEMP', new))
+    findings, _ = lint(tmp_path, {'EDRA005'})
+    assert findings and all('must match' in f.message for f in findings)
+
+
+def test_only_versioned_px4_literals_are_allowed(tmp_path):
+    write(
+        tmp_path,
+        PX4,
+        """
+TOPIC = versioned_px4_topic('/fmu/in/control', Control)
+OTHER = '/fmu/out/status'
+""",
+    )
+    assert [f.line for f in lint(tmp_path, {'EDRA005'})[0]] == [3]
+
+
+def test_mission_ids_are_local_and_unique_across_files(tmp_path):
+    tree = (FIXTURES / 'EDRA006/good.xml').read_text()
+    write(tmp_path, 'src/one/trees/a.xml', tree)
+    write(tmp_path, 'src/one/trees/b.xml', tree)
+    write(tmp_path, 'src/two/trees/a.xml', tree)
+    write(tmp_path, 'src/two/config/mission.yaml', 'tree: Fly')
+    write(tmp_path, 'src/three/config/mission.yaml', 'tree: Fly')
+    write(tmp_path, 'src/three/config/cameras.yaml', 'camera: optical')
+    write(tmp_path, 'src/three/trees/broken.xml', '<root>')
+    findings, _ = lint(tmp_path, {'EDRA006'})
+    assert [f.path for f in findings] == [
+        'src/one/trees/b.xml',
+        'src/three/config/mission.yaml',
+        'src/three/trees/broken.xml',
+    ]
+
+
+def test_execution_id_ports(tmp_path):
+    write(
+        tmp_path,
+        'src/plugin/include/ports.hpp',
+        """
+BT::InputPort<std::string>("execution_id");
+// BT::OutputPort<std::string>("execution_id");
+BT::OutputPort<std::string>("execution_id");
+BT::BidirectionalPort<int>(
+    "execution_id");
+""",
+    )
+    assert [f.line for f in lint(tmp_path, {'EDRA006'})[0]] == [4, 5]
+
+
+def test_duplicate_keys_and_excluded_trees(tmp_path):
+    for folder in (
+        'build-core',
+        'install',
+        'log-sim',
+        '.runtime',
+        'artifacts',
+        'src/px4_msgs',
+        'tests/fixtures',
+        'docs/benchmarks',
+        '.github',
+    ):
+        for ext in ('.yaml', '.yml', '.rviz'):
+            write(tmp_path, f'{folder}/data{ext}', 'a: 1\na: 2')
+    findings, _ = lint(tmp_path, {'EDRA007'})
+    assert len(findings) == 3 and all(f.line == 2 and f.path.startswith('.github/') for f in findings)
+
+
+def test_orientation_links_and_missing_catalogue_rule(tmp_path):
+    write(tmp_path, 'docs/linting.md', ' '.join(set(REGISTRY) - {'EDRA004'}))
+    write(tmp_path, 'docs/guide.md', '[Local](../AGENTS.md#title)\n[Broken](not-here.md)')
+    write(tmp_path, 'AGENTS.md', 'Long line ' * 200 + '\n[Guide](docs/guide.md)')
+    findings, _ = lint(tmp_path, {'EDRA014'})
+    assert [f.path for f in findings] == ['docs/guide.md', 'docs/linting.md']
+    assert 'EDRA004' in findings[-1].message
+
+
+def test_cli_formats_and_selection(tmp_path, capsys):
+    write(tmp_path, 'src/demo.py', 'topic = "/evaluation"')
+    args = ['--root', str(tmp_path), '--rules', 'EDRA002,EDRA004']
+    assert main([*args, '--format', 'json']) == 1
+    first = capsys.readouterr().out
+    assert main([*args, '--format', 'json']) == 1
+    assert capsys.readouterr().out == first
+    (finding,) = json.loads(first)
+    assert set(finding) == {'rule', 'path', 'line', 'col', 'message', 'hint'}
+    assert finding['line'] == 1 and finding['col'] == 9
+    for mode, expected in [('text', 'src/demo.py:1:9'), ('github', '::error file=src/demo.py'), ('md', '**EDRA002**')]:
+        assert main([*args, '--format', mode]) == 1
+        assert expected in capsys.readouterr().out
+    assert main(['--root', str(tmp_path), '--rules', 'EDRA004']) == 0
+    for invalid in (['--rules', 'unknown'], ['--root', str(tmp_path / 'missing')], ['--format', 'unknown']):
+        with pytest.raises(SystemExit) as error:
+            main(invalid)
+        assert error.value.code == 2
+
+
+def test_camera_constants_and_benchmark_helpers_import_without_ros():
+    import subprocess
+
+    subprocess.run(
+        [
+            sys.executable,
+            '-S',
+            '-c',
+            """
+import sys
+sys.path.insert(0, 'tools')
+import benchmark_sample
+assert 'px4_flight_adapter' not in sys.modules and 'camera_tools' not in sys.modules
+sys.path.insert(0, 'src/camera_tools')
+import camera_tools.topics
+assert 'rclpy' not in sys.modules
+""",
+        ],
+        cwd=ROOT,
+        check=True,
+    )

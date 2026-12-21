@@ -1,0 +1,248 @@
+"""Discover repository sources and retain locations while parsing them."""
+
+import ast
+import contextlib
+import io
+import os
+import re
+import tokenize
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+from xml.parsers import expat
+
+import yaml
+
+import yamlio
+
+YAML = {'.yaml', '.yml', '.rviz'}
+CPP = {'.h', '.hh', '.hpp', '.hxx', '.c', '.cc', '.cpp', '.cxx', '.ipp'}
+XML = {'.xml', '.sdf', '.urdf', '.xacro'}
+SUFFIXES = YAML | CPP | XML | {'.py', '.md', '.sh', '.cmake', '.launch', '.msg', '.srv', '.action'}
+SKIP = {'.git', '.runtime', '.venv', 'venv', '.pytest_cache', '.ruff_cache', '__pycache__', 'artifacts', 'node_modules'}
+# Keep strings separate from code and comments, including multiline raw strings.
+C_TOKENS = re.compile(
+    r'(?P<raw>R"(?P<delim>[^\s()\\]{0,16})\((?P<body>.*?)\)(?P=delim)")'
+    r"""|(?P<quoted>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+    r'|(?P<comment>//[^\n]*|/\*.*?\*/)',
+    re.S,
+)
+# Shell here-documents and CMake bracket arguments can contain whole lines
+# that look like directives. Consume them before looking for hash comments.
+HASH_TOKENS = re.compile(
+    r"""<<-?\s*["']?(?P<end>\w+)["']?[^\n]*\n.*?^\t*(?P=end)$"""
+    r'|\[(?P<eq>=*)\[.*?\](?P=eq)\]'
+    r"""|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)#(?P<comment>[^\n]*)""",
+    re.M | re.S,
+)
+
+
+def sources(root):
+    files = {}
+    for directory, dirs, names in os.walk(root):
+        folder = Path(directory).relative_to(root)
+        dirs[:] = [
+            d
+            for d in dirs
+            if d not in SKIP
+            and not re.fullmatch(r'(build|install|log)(-.*)?', d)
+            and (folder / d).as_posix() not in {'src/px4_msgs', 'docs/benchmarks'}
+            and not (folder.parts[:1] == ('tests',) and d == 'fixtures')
+        ]
+        for name in names:
+            path = folder / name
+            if path.suffix not in SUFFIXES and name not in {'CMakeLists.txt', 'demo', 'Dockerfile'}:
+                continue
+            if not (root / path).is_symlink():
+                files[path.as_posix()] = Source(path, (root / path).read_text(encoding='utf-8'))
+    return dict(sorted(files.items()))
+
+
+def argument(call, index, keyword):
+    if index < len(call.args):
+        return call.args[index]
+    return next((kw.value for kw in call.keywords if kw.arg == keyword), None)
+
+
+def literal(node):
+    return node.value if isinstance(node, ast.Constant) else None
+
+
+def blank(match):
+    return re.sub(r'[^\n]', ' ', match[0])
+
+
+@dataclass
+class Xml:
+    elements: list = field(default_factory=list)
+    comments: list = field(default_factory=list)
+    content: list = field(default_factory=list)
+    error: expat.ExpatError | None = None
+
+
+@dataclass
+class Source:
+    path: Path
+    text: str
+
+    @property
+    def name(self):
+        return self.path.as_posix()
+
+    @property
+    def suffix(self):
+        return self.path.suffix
+
+    def location(self, offset):
+        return self.text.count('\n', 0, offset) + 1, offset - self.text.rfind('\n', 0, offset)
+
+    @cached_property
+    def tree(self):
+        return ast.parse(self.text, filename=self.name)
+
+    @cached_property
+    def nodes(self):
+        return list(ast.walk(self.tree))
+
+    @cached_property
+    def parents(self):
+        return {child: parent for parent in self.nodes for child in ast.iter_child_nodes(parent)}
+
+    @cached_property
+    def imports(self):
+        bindings = {}
+        for node in self.nodes:
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    if item.asname:
+                        bindings[item.asname] = item.name
+                    else:
+                        name = item.name.split('.')[0]
+                        bindings[name] = name
+            elif isinstance(node, ast.ImportFrom):
+                for item in node.names:
+                    bindings[item.asname or item.name] = f'{node.module}.{item.name}'
+        return bindings
+
+    @cached_property
+    def aliases(self):
+        # A simple assignment can bind a shorter name to an imported symbol.
+        bindings = self.imports.copy()
+        for node in self.nodes:
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name | ast.Attribute):
+                base, dot, suffix = ast.unparse(node.value).partition('.')
+                if base in bindings:
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            bindings[target.id] = bindings[base] + dot + suffix
+        return bindings
+
+    def symbol(self, node):
+        if isinstance(node, ast.Name):
+            return self.aliases.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return f'{self.symbol(node.value)}.{node.attr}'
+        return ''
+
+    @cached_property
+    def yaml_result(self):
+        try:
+            return list(yamlio.load_unique_all(self.text)), None
+        except yaml.YAMLError as error:
+            return [], error
+
+    @property
+    def documents(self):
+        return self.yaml_result[0]
+
+    @cached_property
+    def yaml_scalars(self):
+        tokens = []
+        with contextlib.suppress(yaml.YAMLError):
+            tokens.extend(t for t in yaml.scan(self.text) if isinstance(t, yaml.ScalarToken))
+        return tokens
+
+    @cached_property
+    def xml(self):
+        parser = expat.ParserCreate()
+        xml = Xml()
+        stack = []
+
+        def position():
+            return parser.CurrentLineNumber, parser.CurrentColumnNumber + 1
+
+        def start(tag, attrs):
+            stack.append(tag)
+            xml.elements.append((tag, attrs, position()))
+
+        def content(text):
+            if text.strip() and stack:
+                xml.content.append((stack[-1], text.strip(), position()))
+
+        parser.StartElementHandler = start
+        parser.EndElementHandler = lambda tag: stack.pop()
+        parser.CharacterDataHandler = content
+        parser.CommentHandler = lambda text: xml.comments.append((*position(), text.replace(' - - ', ' -- ', 1)))
+        # XML forbids a double hyphen inside a comment. Recognize the common
+        # directive spelling for metadata, but still validate the original XML.
+        text = re.sub(r'(<!--\s*edra: allow \S+) -- ', r'\1 - - ', self.text)
+        try:
+            parser.Parse(text, True)
+            if text != self.text:
+                expat.ParserCreate().Parse(self.text, True)
+        except expat.ExpatError as error:
+            xml.error = error
+        return xml
+
+    @cached_property
+    def cpp_code(self):
+        return C_TOKENS.sub(blank, self.text)
+
+    @cached_property
+    def cpp_no_comments(self):
+        return C_TOKENS.sub(lambda m: blank(m) if m['comment'] else m[0], self.text)
+
+    def strings(self):
+        if self.suffix == '.py':
+            for node in self.nodes:
+                if isinstance(literal(node), str):
+                    yield node.value, node
+        elif self.suffix in CPP:
+            for match in C_TOKENS.finditer(self.text):
+                if match['raw'] or match['quoted']:
+                    yield match['body'] if match['raw'] else match[0][1:-1], self.location(match.start())
+        elif self.suffix in YAML:
+            for token in self.yaml_scalars:
+                yield token.value, (token.start_mark.line + 1, token.start_mark.column + 1)
+        elif self.suffix in XML:
+            for _, attrs, pos in self.xml.elements:
+                for value in attrs.values():
+                    yield value, pos
+            for _, value, pos in self.xml.content:
+                yield value, pos
+        elif self.suffix != '.md':
+            for number, line in enumerate(self.text.splitlines(), 1):
+                for match in re.finditer(r"""[^\s"'()]+""", line.partition('#')[0]):
+                    yield match[0], (number, match.start() + 1)
+
+    def comments(self):
+        if 'edra:' not in self.text:
+            return
+        if self.suffix == '.py':
+            for token in tokenize.generate_tokens(io.StringIO(self.text).readline):
+                if token.type == tokenize.COMMENT:
+                    yield token.start[0], token.start[1] + 1, token.string[1:]
+        elif self.suffix in CPP:
+            for match in C_TOKENS.finditer(self.text):
+                if match['comment'] and match[0].startswith('//'):
+                    yield *self.location(match.start()), match[0][2:]
+        elif self.suffix in XML:
+            yield from self.xml.comments
+        elif self.suffix in YAML:
+            for match in re.finditer(r'(?<!\S)#([^\n]*)', self.text):
+                if not any(t.start_mark.index <= match.start() < t.end_mark.index for t in self.yaml_scalars):
+                    yield *self.location(match.start()), match[1]
+        elif self.suffix != '.md':
+            for match in HASH_TOKENS.finditer(self.text):
+                if match['comment']:
+                    yield *self.location(match.start()), match['comment']

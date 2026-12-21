@@ -6,7 +6,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
-import yaml
+
+import yamlio
 
 pytestmark = pytest.mark.sim
 
@@ -21,7 +22,7 @@ def module(name):
 
 
 def _sim_scenario(name, camera_resolution=None):
-    data = yaml.safe_load((ROOT / 'scenarios' / f'{name}.yaml').read_text())
+    data = yamlio.load_unique((ROOT / 'scenarios' / f'{name}.yaml').read_text())
     # The sim image has no core mission resources. Supply the resolved fields
     # used by these fixtures without loading the mission or camera packages.
     data['world_package'] = 'reference_sim'

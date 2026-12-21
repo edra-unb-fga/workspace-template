@@ -29,6 +29,7 @@ from camera_tools.perception import (
     stamp_ns,
 )
 from camera_tools.probe import calibration_error
+from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 
 from .geometry import pose_candidates, quaternion_from_matrix
 
@@ -51,7 +52,7 @@ class ArucoNode(Node):
         self.dictionary_name = self.declare_parameter('dictionary', 'DICT_4X4_50').value
         self.target = int(self.declare_parameter('target_id', 7).value)
         self.max_age = float(self.declare_parameter('max_age_s', 0.5).value)
-        self.optical_frame = self.declare_parameter('optical_frame', 'camera_optical_frame').value
+        self.optical_frame = self.declare_parameter('optical_frame', OPTICAL_FRAME).value
         self.body_frame = self.declare_parameter('body_frame', 'base_link').value
         dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary_name))
         self.detector = cv2.aruco.ArucoDetector(dictionary)
@@ -78,8 +79,8 @@ class ArucoNode(Node):
         self.body = self.create_publisher(Detection3DArray, '/perception/aruco/body', 10)
         self.markers = self.create_publisher(MarkerArray, '/perception/aruco/markers', 10)
         self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
-        self.create_subscription(Image, '/camera/image_raw', self.image, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, '/camera/camera_info', self.info, qos_profile_sensor_data)
+        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self.health, clock=self.wall_clock)
         self.worker = threading.Thread(target=self.work, daemon=True)

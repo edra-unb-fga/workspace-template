@@ -12,6 +12,8 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from vision_msgs.msg import Detection3DArray
 
+from camera_tools.topics import OPTICAL_FRAME
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -28,7 +30,7 @@ def main():
     errors, states, visible_ids = [], set(), set()
 
     def observe(kind, msg):
-        expected = 'camera_optical_frame' if kind == 'optical' else 'base_link'
+        expected = OPTICAL_FRAME if kind == 'optical' else 'base_link'
         if msg.header.frame_id != expected:
             errors.append(f'{kind}: unexpected frame {msg.header.frame_id}')
         for detection in msg.detections:

@@ -14,6 +14,8 @@ import numpy as np
 import yaml
 from ament_index_python.packages import get_package_share_directory
 
+import yamlio
+
 
 def resolve_world(data, upstream):
     package = data.get('world_package')
@@ -40,7 +42,7 @@ def resolve_world(data, upstream):
 def validate_rviz(config):
     path = Path(get_package_share_directory(config['package'])) / 'config' / f'{config["name"]}.rviz'
     try:
-        view = yaml.safe_load(path.read_text())
+        view = yamlio.load_unique(path.read_text())
     except yaml.YAMLError as exc:
         raise ValueError(f'invalid RViz configuration {path}: {exc}') from exc
     if not isinstance(view, dict):
