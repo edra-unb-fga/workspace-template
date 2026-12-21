@@ -328,7 +328,7 @@ def main():
         client = ActionClient(node, ExecuteTree, '/mission/execute')
         flight_ready = server_ready = mission_ready = False
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
-        while time.monotonic() < deadline:
+        while rclpy.ok() and time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.2)
             flight = state['msg']
             mission = mission_state['msg']

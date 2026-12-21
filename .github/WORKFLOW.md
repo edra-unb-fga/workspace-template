@@ -19,7 +19,7 @@ Before a PR, follow [AGENTS.md](../AGENTS.md) and the relevant guides in `docs/`
 Keep a single always-green `main` branch with short-lived feature, stacked, or wave branches merged via squash merge (no permanent `dev` branch).
 
 - **Tier 0 ([static-checks.yaml](workflows/static-checks.yaml)):** runs on GitHub `ubuntu-24.04` (~25–30 s, zero Blacksmith minutes) for every PR event (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, `release.yaml`, and `matrix.yaml`. It installs the locked Python wheels from `docker/tools/requirements.txt` (`--only-binary=:all: --require-hashes` + `pip check`) and upstream binaries from `docker/tools/binaries.json`, then runs `bash tools/check.sh`, `edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs`, `pytest -q -m repo tests`, and `tools/ci_changes.py`.
-- **Tier 1 (Blacksmith jobs in [ci.yaml](workflows/ci.yaml)):** `desktop-build`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`.
+- **Tier 1 (Blacksmith jobs in [ci.yaml](workflows/ci.yaml)):** `build-core`, `build-sim`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`.
 - **Tier 2 ([matrix.yaml](workflows/matrix.yaml), [release.yaml](workflows/release.yaml)):** manual 4-scenario matrix plus failsafe (`matrix.yaml`, gated by `static-checks`) and `v*` tag release (`release.yaml`, gated by `static-checks` and `verify-release-ref`, which explicitly fetches `origin/main` and requires `GITHUB_SHA` to be reachable from `refs/remotes/origin/main`).
 
 ### Draft vs Ready gate (`ci-draft` vs `ci-gate`)
@@ -64,5 +64,5 @@ git rebase S             # resolve any remaining conflicts normally
 After this workflow merges, confirm three canary PRs before switching `main` branch protection to require `ci-gate` only:
 
 1. **Draft code PR:** emits `ci-draft` green with no `ci-gate` check-run and zero Blacksmith jobs run.
-2. **Draft → Ready transition (same SHA):** marking that PR ready triggers `ready_for_review`, runs Tier 1 Blacksmith jobs, and emits `ci-gate` green only after all 5 heavy jobs pass.
+2. **Draft → Ready transition (same SHA):** marking that PR ready triggers `ready_for_review`, runs Tier 1 Blacksmith jobs, and emits `ci-gate` green only after all 6 heavy jobs pass.
 3. **Ready docs-only PR:** skips Docker jobs and emits `ci-gate` green after `static-checks` passes.

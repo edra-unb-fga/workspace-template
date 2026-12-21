@@ -287,7 +287,7 @@ PY
         exit 2
       fi
       if [[ -n "$local_running_core" ]]; then
-        timeout 10 "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$restart_root/tools/run_mission.py" --cancel || true
+        timeout 15 "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$restart_root/tools/run_mission.py" --cancel || true
       fi
       "${compose[@]}" down --timeout 10
     else
