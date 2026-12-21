@@ -80,6 +80,10 @@ Parse every YAML, YML and RViz document safely. Reject duplicate keys before exp
 
 Scope OnProcessExit, OnProcessStart and OnProcessIO handlers to a non-None target_action so an observer failure cannot shut down unrelated nodes.
 
+### EDRA012 — package-service-tag
+
+Declare exactly one valid <edra_service> (core, sim, or core-vision) inside <export> in every src/ package.xml.
+
 ### EDRA014 — orientation
 
-Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. A short AGENTS.md is advisory.
+Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package in docs/architecture.md. A short AGENTS.md is advisory.

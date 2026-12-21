@@ -10,11 +10,13 @@ from unittest.mock import Mock
 
 import pytest
 
+import edra_pytest
+
 pytestmark = pytest.mark.sim
 
 
 def _load_sample():
-    path = Path(__file__).resolve().parents[1] / 'tools/benchmark_sample.py'
+    path = edra_pytest.repo_root() / 'tools/benchmark_sample.py'
     spec = importlib.util.spec_from_file_location('benchmark_sample', path)
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
@@ -22,7 +24,7 @@ def _load_sample():
 
 
 def _load_sim_sample():
-    path = Path(__file__).resolve().parents[1] / 'tools/benchmark_sim_sample.py'
+    path = edra_pytest.repo_root() / 'tools/benchmark_sim_sample.py'
     spec = importlib.util.spec_from_file_location('benchmark_sim_sample', path)
     sim_sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sim_sample)
@@ -53,7 +55,7 @@ def test_distribution_uses_interpolated_quantiles_and_ignores_nonfinite():
 def _load_benchmark(tmp_path, monkeypatch):
     import sys
 
-    tools = Path(__file__).resolve().parents[1] / 'tools'
+    tools = edra_pytest.repo_root() / 'tools'
     bench_spec = importlib.util.spec_from_file_location('benchmark', tools / 'benchmark.py')
     benchmark = importlib.util.module_from_spec(bench_spec)
     bench_spec.loader.exec_module(benchmark)

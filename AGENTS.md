@@ -1,7 +1,33 @@
 # Agent entrypoints
 
-Read `README.md` and the relevant guide in `docs/` before changing interfaces, scenarios, control behavior, camera topics, or graphics profiles. The source of truth for selected assets and missions is `scenarios/*.yaml`; keep this file short.
+## Purpose
 
-Run `tools/demo check` for static checks or `tools/demo check --fix` to apply fixes and recheck. See [workflow](.github/WORKFLOW.md) for CI tiers.
+Two-container PX4–ROS 2 starter: `sim` (`reference-sim:local`, `amd64`) runs PX4 SITL, Gazebo Jetty, XRCE Agent, `ros_gz_bridge`, and RViz2; `core` (`reference-core:local`, `amd64`/`arm64`) runs the ROS 2 Lyrical application graph, flight adapter, BT executor, and perception. `scenarios/*.yaml` is the source of truth for assets and missions.
 
-Use `tools/demo` for build, headless or GUI startup, mission, camera probe, tests, measurement, and cleanup; its usage output lists the commands. Complete changes with unit tests and the default headless flight/camera test; run the four-scenario matrix when touching models or camera mappings, and the failsafe test when touching Offboard ownership. See [verification](docs/verification.md) for flight evidence, ground-only scenarios and cleanup. Record the image digest and remaining unverified paths when preparing a PR.
+## Read first
+
+- [README.md](README.md) — quick start and package overview.
+- [docs/architecture.md](docs/architecture.md) — container split and Package & Service Module Map.
+- [docs/linting.md](docs/linting.md) — active static checks (`EDRA000`–`EDRA014`) and exemptions.
+- Topic guides in `docs/` (`control-boundary.md`, `camera.md`, `scenarios.md`, `building.md`, `verification.md`) and [.github/WORKFLOW.md](.github/WORKFLOW.md).
+
+## Commands
+
+- `tools/demo check` / `tools/demo check --fix` — offline static checks (Ruff, clang-format, ShellCheck, actionlint, `edra_lint`).
+- `tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev]` — unit and contract tests.
+- `tools/demo dev-build [--core|--sim]` / `tools/demo build [--core|--sim]` — source overlays or clean images.
+- `tools/demo up x500_down [--dev]`, `tools/demo verify`, `tools/demo down` — headless flight/camera check and cleanup.
+
+## Definition of done
+
+- `tools/demo check` passes (`0 findings, 1 exemption`) and `git diff --check` is clean.
+- Affected unit tests pass (including `--platform-only` when touching shared platform contracts) and default headless `up` + `verify` + `down` passes for runtime changes.
+- Run the four-scenario matrix for model/camera changes and `tools/demo failsafe` for Offboard ownership changes.
+- Record image digest/ID and remaining unverified paths in the PR.
+
+## Never
+
+- Do not import `px4_msgs` or publish `/fmu/in/*` outside `src/px4_flight_adapter` (`EDRA001`).
+- Do not reference `/evaluation` inside `src/` (`EDRA002`).
+- Do not use raw `yaml.load`/`safe_load` or `os.system` (`TID251`); use `tools/yamlio.py` and `subprocess.run`.
+- Do not block ROS callbacks/ticks with sleeps or spins (`EDRA004`), hardcode camera topics (`EDRA005`), or leave EDRA containers running.

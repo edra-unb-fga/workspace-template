@@ -98,7 +98,7 @@ Scenarios select `mission.package` and `mission.name`; `--mission` selects anoth
 configuration within that same package. A new composition of existing nodes needs only
 new YAML/XML resources. Use a new package for a coherent reusable mission/plugin or a
 different launch graph with dependencies of its own. Register any new package under `src/`
-in `docker/packages.json` and the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
+with `<export><edra_service>` (`EDRA012`), document it in `docs/architecture.md` (`EDRA014`), and add it to the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
 the adapter.
 
 The example plugin logs the execution ID and returns immediately. Synchronous tree nodes

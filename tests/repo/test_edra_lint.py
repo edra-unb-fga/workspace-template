@@ -9,16 +9,19 @@ from pathlib import Path
 import pytest
 from yaml.constructor import ConstructorError
 
+import edra_pytest
+import packages
 import yamlio
 from edra_lint import actionlint_all, blame_revs
 from edra_lint.__main__ import main
 from edra_lint.core import lint
 from edra_lint.rules import REGISTRY
+from edra_lint.rules.resources import VALID_SERVICES
 from edra_lint.rules.topics import CAMERA, PX4
 
 pytestmark = pytest.mark.repo
-ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / 'tests/fixtures/edra_lint'
+ROOT = edra_pytest.repo_root()
+FIXTURES = ROOT / 'tests/repo/fixtures/edra_lint'
 
 
 def write(root, name, body):
@@ -39,6 +42,7 @@ def write(root, name, body):
         ('EDRA006', 'src/mission/trees/flight.xml', 9),
         ('EDRA007', 'settings.yml', 1),
         ('EDRA009', 'src/bringup/flight.launch.py', 3),
+        ('EDRA012', 'src/example_pkg/package.xml', 3),
         ('EDRA014', 'README.md', 3),
     ],
 )
@@ -381,6 +385,7 @@ def test_duplicate_keys_and_excluded_trees(tmp_path):
         'artifacts',
         'src/px4_msgs',
         'tests/fixtures',
+        'tests/repo/fixtures',
         'docs/benchmarks',
         '.github',
     ):
@@ -394,9 +399,62 @@ def test_orientation_links_and_missing_catalogue_rule(tmp_path):
     write(tmp_path, 'docs/linting.md', ' '.join(set(REGISTRY) - {'EDRA004'}))
     write(tmp_path, 'docs/guide.md', '[Local](../AGENTS.md#title)\n[Broken](not-here.md)')
     write(tmp_path, 'AGENTS.md', 'Long line ' * 200 + '\n[Guide](docs/guide.md)')
+    write(tmp_path, 'src/pkg/AGENTS.md', '[Missing](absent.md)')
+    write(
+        tmp_path,
+        'src/pkg/package.xml',
+        '<package format="3"><name>alpha_pkg</name><export><edra_service>core</edra_service></export></package>',
+    )
+    write(
+        tmp_path,
+        'src/ignored/package.xml',
+        '<package format="3"><name>ignored_pkg</name><export><edra_service>sim</edra_service></export></package>',
+    )
+    write(tmp_path, 'src/ignored/COLCON_IGNORE', '')
     findings, _ = lint(tmp_path, {'EDRA014'})
-    assert [f.path for f in findings] == ['docs/guide.md', 'docs/linting.md']
-    assert 'EDRA004' in findings[-1].message
+    assert [(f.path, 'Missing package' in f.message) for f in findings] == [
+        ('docs/architecture.md', True),
+        ('docs/guide.md', False),
+        ('docs/linting.md', False),
+        ('src/pkg/AGENTS.md', False),
+    ]
+    assert 'EDRA004' in findings[2].message
+    write(tmp_path, 'docs/architecture.md', 'Not alpha_pkg_extra.\n')
+    assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
+        'docs/architecture.md'
+    ]
+    write(tmp_path, 'docs/architecture.md', '| alpha_pkg | core |\n')
+    assert [f for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == []
+
+
+def test_package_service_tag_matches_discovery_contract(tmp_path):
+    assert set(VALID_SERVICES) == packages.ALLOWED_SERVICES
+    for idx, service in enumerate(VALID_SERVICES):
+        subdir = 'src/nested' if idx == 1 else 'src'
+        write(
+            tmp_path,
+            f'{subdir}/pkg_{idx}/package.xml',
+            f'<package format="3"><name>pkg_{idx}</name><export><edra_service>{service}</edra_service></export></package>',
+        )
+    # Ignored directory with missing tag is skipped cleanly.
+    write(tmp_path, 'src/ignored/package.xml', '<package format="3"><name>ignored</name><export/></package>')
+    write(tmp_path, 'src/ignored/COLCON_IGNORE', '')
+    assert lint(tmp_path, {'EDRA012'}) == ([], 0)
+
+    # Missing tag, duplicate package name, and malformed XML each fail EDRA012.
+    write(tmp_path, 'src/missing/package.xml', '<package format="3"><name>missing_svc</name><export/></package>')
+    write(
+        tmp_path,
+        'src/dup/package.xml',
+        '<package format="3"><name>pkg_0</name><export><edra_service>core</edra_service></export></package>',
+    )
+    write(tmp_path, 'src/broken/package.xml', '<package><name>broken</name>')
+    findings, _ = lint(tmp_path, {'EDRA012'})
+    assert [(f.path, f.message.split(':')[0]) for f in findings] == [
+        ('src/broken/package.xml', 'Invalid package manifest'),
+        ('src/missing/package.xml', 'Missing <export><edra_service> tag'),
+        ('src/pkg_0/package.xml', "Duplicate package name 'pkg_0' (also in src/dup/package.xml)"),
+    ]
 
 
 def test_cli_formats_and_selection(tmp_path, capsys):

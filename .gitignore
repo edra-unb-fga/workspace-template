@@ -11,4 +11,5 @@ install-sim/
 log-sim/
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 *.pyc

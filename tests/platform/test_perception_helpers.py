@@ -3,15 +3,16 @@
 import sys
 import threading
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 
 import pytest
 from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticStatus
 from std_msgs.msg import Header
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
+sys.path.insert(0, str(edra_pytest.repo_root() / 'tools'))
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,

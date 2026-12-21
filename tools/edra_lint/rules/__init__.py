@@ -49,5 +49,6 @@ REGISTRY = {
     'EDRA006': Rule('bt-xml-contract', resources.trees),
     'EDRA007': Rule('yaml-duplicate-keys', resources.unique_yaml),
     'EDRA009': Rule('launch-fault-isolation', python.launch),
+    'EDRA012': Rule('package-service-tag', resources.package_service_tag),
     'EDRA014': Rule('orientation', resources.orientation),
 }

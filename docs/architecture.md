@@ -46,4 +46,20 @@ The Python adapter can be replaced by a tested C++ implementation behind the sam
 PX4's [ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface)
 is a further path requiring a separate compatibility experiment.
 
+## Package & Service Module Map
+
+Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or `core-vision`), discovered by `tools/packages.py` and enforced by `EDRA012` and `EDRA014`.
+
+| Package | Service (`edra_service`) | Owner | Purpose | Notes |
+| --- | --- | --- | --- | --- |
+| `flight_interfaces` | `core` | `platform` | Cancellable Takeoff/GoTo/Land actions, execution services, and `FlightState` | C++ interface package |
+| `px4_flight_adapter` | `core` | `platform` | Sole PX4 Offboard owner, ENU/NED conversion, heartbeat, and recovery | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
+| `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, transition logging | C++ executor + gtests |
+| `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe` | Single source for camera topics |
+| `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`), camera extrinsics | `ament_cmake` in late core layer |
+| `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
+| `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations; no flight control | Non-critical respawned observer |
+| `reference_sim` | `sim` | `template` | Project Gazebo worlds and marker model templates | `sim` sidecar only |
+| `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
+
 This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).

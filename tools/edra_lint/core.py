@@ -41,7 +41,12 @@ def lint(root, rules=None):
 
     for rule, entry in REGISTRY.items():
         if rule in enabled and rule != 'EDRA000':
-            extra = (root, REGISTRY) if rule == 'EDRA014' else ()
+            if rule == 'EDRA012':
+                extra = (root,)
+            elif rule == 'EDRA014':
+                extra = (root, REGISTRY)
+            else:
+                extra = ()
             entry.check(files, reporter(rule), *extra)
     used = REGISTRY['EDRA000'].check(files, reporter('EDRA000'), {f.key for f in findings}, enabled)
     return sorted(f for f in findings if f.key not in used), len(used)

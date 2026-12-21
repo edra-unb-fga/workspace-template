@@ -2,8 +2,10 @@ import os
 import subprocess
 from pathlib import Path
 
+import edra_pytest
+
 ROOT = Path(os.environ.get('REFERENCE_ROOT', '/opt/reference'))
-FALLBACK_ROOT = Path(__file__).resolve().parents[1]
+FALLBACK_ROOT = edra_pytest.repo_root()
 
 
 def _gtest_binary() -> Path:

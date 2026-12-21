@@ -3,7 +3,6 @@
 import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 import rclpy
@@ -13,7 +12,9 @@ from px4_msgs.msg import VehicleCommandAck, VehicleLandDetected, VehicleLocalPos
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
 from px4_flight_adapter.adapter import ARM, ENTRY_COMPONENT, SET_MODE, VEHICLE_STATUS_TOPIC, FlightAdapter
 from px4_flight_adapter.control_lease import LANDED_MAX_AGE_S
 

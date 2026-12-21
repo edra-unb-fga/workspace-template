@@ -1,25 +1,96 @@
+"""Core scenario resolver contract tests independent of named template scenarios."""
+
+import copy
 import importlib.util
-from pathlib import Path
+import sys
 
 import pytest
+import yaml
 
+import edra_pytest
 import yamlio
 
-spec = importlib.util.spec_from_file_location('scenario', Path(__file__).resolve().parents[1] / 'tools/scenario.py')
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
+from camera_tools.topics import (
+    CAMERA_IMAGE_TOPIC,
+    CAMERA_INFO_TOPIC,
+    DEPTH_IMAGE_TOPIC,
+    DEPTH_INFO_TOPIC,
+    OPTICAL_FRAME,
+)
+
+ROOT = edra_pytest.repo_root()
+spec = importlib.util.spec_from_file_location('scenario', ROOT / 'tools/scenario.py')
 scenario = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scenario)
 
 
-@pytest.mark.parametrize('name', ['x500', 'x500_front', 'x500_down', 'x500_depth'])
-def test_stock_scenarios(name):
-    data = scenario.load_scenario(name)
-    assert data['schema'] == 2
-    assert data['vehicle'] in scenario.VEHICLES
+def _base_scenario(kind='mono', name=None):
+    if kind == 'none':
+        vehicle = 'gz_x500'
+        camera = {'kind': 'none'}
+        default_name = 'no_cam'
+    elif kind == 'depth':
+        vehicle = 'gz_x500_depth'
+        camera = {
+            'kind': 'depth',
+            'gazebo_rgb_sensor': 'IMX214',
+            'gazebo_depth_topic': '/depth_camera',
+            'gazebo_depth_info_topic': '/camera_info',
+            'expected_frame': OPTICAL_FRAME,
+            'image_topic': CAMERA_IMAGE_TOPIC,
+            'info_topic': CAMERA_INFO_TOPIC,
+            'depth_topic': DEPTH_IMAGE_TOPIC,
+            'depth_info_topic': DEPTH_INFO_TOPIC,
+        }
+        default_name = 'depth_cam'
+    else:
+        vehicle = 'gz_x500_mono_cam_down'
+        camera = {
+            'kind': 'mono',
+            'gazebo_rgb_sensor': 'camera',
+            'expected_frame': OPTICAL_FRAME,
+            'image_topic': CAMERA_IMAGE_TOPIC,
+            'info_topic': CAMERA_INFO_TOPIC,
+        }
+        default_name = 'mono_cam'
+    return {
+        'schema': 2,
+        'name': name or default_name,
+        'vehicle': vehicle,
+        'world': 'marker',
+        'camera': camera,
+        'mission': {
+            'name': 'waypoint',
+            'package': 'reference_missions',
+            'parameters': {
+                'takeoff_m': 2.0,
+                'waypoint_enu_m': [2.0, 0.0, 2.0],
+                'tolerance_m': 0.35,
+                'hold_s': 2.0,
+                'timeout_s': 90.0,
+            },
+        },
+    }
 
 
-def test_override_cannot_silently_change_sensor_contract():
+def _write_scenario(tmp_path, data):
+    path = tmp_path / f'{data["name"]}.yaml'
+    path.write_text(yaml.safe_dump(data))
+    return path
+
+
+def _variant(tmp_path, kind='mono', **fields):
+    data = _base_scenario(kind=kind) | fields
+    _write_scenario(tmp_path, data)
+    return scenario.load_scenario(data['name'], root=tmp_path)
+
+
+def test_override_cannot_silently_change_sensor_contract(tmp_path):
+    data = _base_scenario(kind='none')
+    _write_scenario(tmp_path, data)
     with pytest.raises(ValueError, match='camera contract'):
-        scenario.load_scenario('x500', vehicle='gz_x500_depth')
+        scenario.load_scenario(data['name'], vehicle='gz_x500_depth', root=tmp_path)
 
 
 def test_path_traversal_rejected():
@@ -27,155 +98,96 @@ def test_path_traversal_rejected():
         scenario.load_scenario('../secrets')
 
 
-def test_optional_real_time_factor_cap():
-    assert scenario.load_scenario('x500_down', max_rtf=0.5)['max_rtf'] == 0.5
+def test_optional_real_time_factor_cap(tmp_path):
+    assert _variant(tmp_path, max_rtf=0.5)['max_rtf'] == 0.5
+    data = _base_scenario(kind='mono')
+    _write_scenario(tmp_path, data)
     for cap in (0, 0.1, 1.1, float('nan'), float('inf')):
         with pytest.raises(ValueError, match='max_rtf'):
-            scenario.load_scenario('x500_down', max_rtf=cap)
+            scenario.load_scenario(data['name'], max_rtf=cap, root=tmp_path)
 
 
 def test_legacy_scenario_migrates_without_changing_parameters(tmp_path):
-    import yaml
-
-    data = yamlio.load_unique((Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml').read_text())
+    data = _base_scenario(kind='mono')
     data['schema'] = 1
     data['mission'] = data['mission']['parameters']
     data['world'] = 'edra_marker'
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(data))
+    _write_scenario(tmp_path, data)
     with pytest.warns(FutureWarning, match='migrated'):
-        result = scenario.load_scenario('x500_down', root=tmp_path)
+        result = scenario.load_scenario(data['name'], root=tmp_path)
     assert result['schema'] == 2
     assert result['world'] == 'marker'
     assert result['mission']['tree'] == 'Waypoint'
     assert result['mission']['parameters']['waypoint_enu_m'] == [2, 0, 2]
 
 
-def test_mission_selection_and_resource_validation():
-    assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
+def test_mission_path_traversal_rejected(tmp_path):
+    data = _base_scenario(kind='mono')
+    _write_scenario(tmp_path, data)
     with pytest.raises(ValueError):
-        scenario.load_scenario('x500_down', mission='../bad')
+        scenario.load_scenario(data['name'], mission='../bad', root=tmp_path)
 
 
-def test_graphics_profiles_and_overrides():
-    assert scenario.load_scenario('benchmark')['world'] == 'benchmark_yard'
-    normal = scenario.load_scenario('x500_down')['graphics']
+def test_graphics_profiles_and_overrides(tmp_path):
+    data = _base_scenario(kind='mono')
+    _write_scenario(tmp_path, data)
+    normal = scenario.load_scenario(data['name'], root=tmp_path)['graphics']
     assert normal['camera_resolution'] == 'stock' and normal['shadows']
-    fast = scenario.load_scenario('x500_down', profile='fast')['graphics']
+    fast = scenario.load_scenario(data['name'], profile='fast', root=tmp_path)['graphics']
     assert fast['camera_resolution'] == '360p' and not fast['shadows']
-    changed = scenario.load_scenario('x500_down', profile='fast', camera_resolution='720p', rviz=False)['graphics']
+    changed = scenario.load_scenario(data['name'], profile='fast', camera_resolution='720p', rviz=False, root=tmp_path)[
+        'graphics'
+    ]
     assert changed['camera_resolution'] == '720p' and not changed['rviz']
     for kwargs in ({'camera_resolution': '1080p'}, {'shadows': 'false'}, {'gui_size': [0, 0]}):
         with pytest.raises(ValueError):
-            scenario.load_scenario('x500_down', **kwargs)
-
-
-def test_downstream_resources_register_package_local_plugin():
-    data = scenario.load_scenario('downstream_example')
-    assert data['mission']['tree'] == 'ExampleInspection'
-    assert data['mission']['plugins'] == ['downstream_example/plugins']
+            scenario.load_scenario(data['name'], root=tmp_path, **kwargs)
 
 
 def test_explicit_profile_replaces_scenario_settings_and_rejects_typos(tmp_path):
-    import yaml
-
-    path = Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml'
-    data = yamlio.load_unique(path.read_text())
+    data = _base_scenario(kind='mono')
     data['graphics'] = {'camera_resolution': '360p', 'shadows': False}
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(data))
-    assert scenario.load_scenario('x500_down', root=tmp_path)['graphics']['camera_resolution'] == '360p'
+    _write_scenario(tmp_path, data)
+    assert scenario.load_scenario(data['name'], root=tmp_path)['graphics']['camera_resolution'] == '360p'
     assert (
-        scenario.load_scenario('x500_down', root=tmp_path, profile='normal')['graphics']['camera_resolution'] == 'stock'
+        scenario.load_scenario(data['name'], root=tmp_path, profile='normal')['graphics']['camera_resolution']
+        == 'stock'
     )
     data['graphics']['shadow'] = False
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(data))
+    _write_scenario(tmp_path, data)
     with pytest.raises(ValueError, match='graphics fields'):
-        scenario.load_scenario('x500_down', root=tmp_path)
-
-
-def test_mission_switch_replaces_scenario_mission_parameters():
-    switched = scenario.load_scenario('x500_down', mission='hover')
-    assert switched['mission']['tree'] == 'Hover'
-    assert 'waypoint_enu_m' not in switched['mission']['parameters']
-    assert switched['mission']['parameters']['takeoff_m'] == 2.0
-    assert switched['mission']['parameters']['hold_s'] == 8.0
-
-    bench_switched = scenario.load_scenario('benchmark', mission='waypoint')
-    assert bench_switched['mission']['tree'] == 'Waypoint'
-    assert bench_switched['mission']['parameters']['hold_s'] == 2.0
-    assert bench_switched['mission']['parameters']['timeout_s'] == 90.0
+        scenario.load_scenario(data['name'], root=tmp_path)
 
 
 def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
-    import yaml
+    base = _base_scenario(kind='mono')
 
-    path = Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml'
-    base = yamlio.load_unique(path.read_text())
-
-    bad_unknown = yamlio.load_unique(yaml.safe_dump(base))
+    bad_unknown = copy.deepcopy(base)
     bad_unknown['mission']['parameters']['route_waypoint_enu_m'] = [0.0, 2.0, 2.0]
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_unknown))
+    _write_scenario(tmp_path, bad_unknown)
     with pytest.raises(ValueError, match='unknown mission parameters'):
-        scenario.load_scenario('x500_down', root=tmp_path)
+        scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_timeout = yamlio.load_unique(yaml.safe_dump(base))
+    bad_timeout = copy.deepcopy(base)
     bad_timeout['mission']['parameters']['timeout_s'] = 601.0
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_timeout))
+    _write_scenario(tmp_path, bad_timeout)
     with pytest.raises(ValueError, match='600'):
-        scenario.load_scenario('x500_down', root=tmp_path)
+        scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_yolo = yamlio.load_unique(yaml.safe_dump(base))
+    bad_yolo = copy.deepcopy(base)
     bad_yolo['perception'] = {'kind': 'yolo'}
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_yolo))
+    _write_scenario(tmp_path, bad_yolo)
     with pytest.raises(ValueError, match='unknown perception kind'):
-        scenario.load_scenario('x500_down', root=tmp_path)
+        scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_exec_id = yamlio.load_unique(yaml.safe_dump(base))
+    bad_exec_id = copy.deepcopy(base)
     bad_exec_id['mission']['parameters']['execution_id'] = 'forged'
-    (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_exec_id))
+    _write_scenario(tmp_path, bad_exec_id)
     with pytest.raises(ValueError, match=r'unknown mission parameters|execution_id'):
-        scenario.load_scenario('x500_down', root=tmp_path)
-
-
-def test_hold_duration_vs_max_rtf_warns_and_benchmark_timeout_fits_contract():
-    bench = scenario.load_scenario('benchmark')
-    assert bench['mission']['parameters']['timeout_s'] == 500.0
-    with pytest.warns(UserWarning, match='max_rtf'):
-        scenario.load_scenario('benchmark', max_rtf=0.25)
-
-
-def test_downstream_example_forwards_custom_inspection_label_to_executor():
-    launch_spec = importlib.util.spec_from_file_location(
-        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
-    )
-    demo_launch = importlib.util.module_from_spec(launch_spec)
-    launch_spec.loader.exec_module(demo_launch)
-
-    down = scenario.load_scenario('downstream_example')
-    assert down['mission']['parameters']['inspection_label'] == 'downstream-scenario'
-    exec_params = demo_launch._executor_parameters(down['mission'])
-    assert exec_params['mission_string_keys'] == ['inspection_label']
-    assert exec_params['mission_string_values'] == ['downstream-scenario']
-    assert 'mission_bool_keys' not in exec_params
-    assert 'x' not in exec_params['mission_double_keys']
-
-    waypoint = scenario.load_scenario('x500_down')
-    wp_params = demo_launch._executor_parameters(waypoint['mission'])
-    assert {'x', 'y', 'z', 'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s'}.issubset(wp_params['mission_double_keys'])
-    assert 'route_x' not in wp_params['mission_double_keys']
-    params_path = Path(demo_launch._write_executor_params_file(wp_params))
-    try:
-        rendered = params_path.read_text()
-        assert '- "y"' in rendered
-    finally:
-        params_path.unlink(missing_ok=True)
+        scenario.load_scenario(base['name'], root=tmp_path)
 
 
 def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwards_recovery_timeout(tmp_path):
-    import yaml
-
-    cfg_dir = tmp_path / 'config'
-    cfg_dir.mkdir()
-    # Exercise scenario validation directly against custom parameters by monkeypatching mission_resource
     orig = scenario.mission_resource
 
     try:
@@ -197,7 +209,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
             'camera': {'kind': 'none'},
             'mission': {'package': 'reference_missions', 'name': 'hover'},
         }
-        (tmp_path / 'bad_list.yaml').write_text(yaml.safe_dump(base))
+        _write_scenario(tmp_path, base)
         with pytest.raises(ValueError, match='unsupported list'):
             scenario.load_scenario('bad_list', root=tmp_path)
 
@@ -228,7 +240,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
         scenario.mission_resource = orig
 
     launch_spec = importlib.util.spec_from_file_location(
-        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
     )
     demo_launch = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(demo_launch)
@@ -238,21 +250,18 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
 
 
 def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(tmp_path):
-    import yaml
-
     orig = scenario.mission_resource
     try:
-        (tmp_path / 'bad_core.yaml').write_text(
-            yaml.safe_dump(
-                {
-                    'schema': 2,
-                    'name': 'bad_core',
-                    'vehicle': 'gz_x500',
-                    'world': 'marker',
-                    'camera': {'kind': 'none'},
-                    'mission': {'package': 'reference_missions', 'name': 'waypoint'},
-                }
-            )
+        _write_scenario(
+            tmp_path,
+            {
+                'schema': 2,
+                'name': 'bad_core',
+                'vehicle': 'gz_x500',
+                'world': 'marker',
+                'camera': {'kind': 'none'},
+                'mission': {'package': 'reference_missions', 'name': 'waypoint'},
+            },
         )
 
         scenario.mission_resource = lambda _pkg, _name: {
@@ -320,100 +329,6 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
     )
 
 
-@pytest.mark.parametrize('override,expected', [(None, True), ('false', False)])
-def test_application_launch_propagates_clock_without_gazebo(monkeypatch, override, expected):
-    import json
-    from unittest.mock import Mock
-
-    from launch import LaunchContext
-
-    spec = importlib.util.spec_from_file_location(
-        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
-    )
-    app = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(app)
-    data = scenario.load_scenario('aruco_inspection')
-    scenario_file = Mock()
-    scenario_file.read_text.return_value = json.dumps(data)
-    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
-    params = {}
-    real_node = app.Node
-
-    def record_node(**kwargs):
-        (value,) = kwargs['parameters']
-        if isinstance(value, str):
-            path = Path(value)
-            value = yamlio.load_unique(path.read_text())['/**']['ros__parameters']
-            path.unlink()
-        params[kwargs['executable']] = value['use_sim_time']
-        return real_node(**kwargs)
-
-    monkeypatch.setattr(app, 'Node', record_node)
-    context = LaunchContext()
-    if override is not None:
-        context.launch_configurations['use_sim_time'] = override
-    for action in app.generate_launch_description().entities:
-        action.execute(context)
-    assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
-
-
-@pytest.mark.parametrize(
-    'name,vehicle,expected_target,expected_distractor_count',
-    [
-        ('aruco_inspection', 'gz_x500_mono_cam_down', 7, 1),
-        ('aruco_front_inspection', 'gz_x500_mono_cam', 7, 1),
-    ],
-)
-def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
-    name, vehicle, expected_target, expected_distractor_count
-):
-    data = scenario.load_scenario(name, camera_resolution='360p')
-    assert data['schema'] == 2
-    assert data['vehicle'] == vehicle
-    assert data['world'] == 'marker'
-    assert data['camera']['kind'] == 'mono'
-    assert data['graphics']['camera_resolution'] == '360p'
-    assert data['evaluation']['ground_truth'] is True
-    assert data['perception']['kind'] == 'aruco'
-    assert data['perception']['target_id'] == expected_target
-    assert data['marker']['id'] == expected_target
-    assert len(data['distractors']) == expected_distractor_count
-
-
-def test_aruco_absent_scenario_and_distractor_collision_rejection(tmp_path):
-    data = scenario.load_scenario('aruco_absent', camera_resolution='360p')
-    assert data['schema'] == 2
-    assert data['vehicle'] == 'gz_x500_mono_cam_down'
-    assert data['world'] == 'default'
-    assert data['world_package'] is None
-    assert data['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
-    assert data['perception']['kind'] == 'aruco'
-    assert data['perception']['target_id'] == 7
-    assert data['perception']['dictionary'] == 'DICT_4X4_50'
-    assert len(data['distractors']) == 1
-    assert data['distractors'][0]['id'] == 8
-    assert data['distractors'][0]['dictionary'] == 'DICT_4X4_50'
-
-    # Distractor colliding with perception (dictionary, target_id) must be rejected.
-    with pytest.raises(ValueError, match='perception target identity'):
-        _variant(
-            tmp_path,
-            base='aruco_absent',
-            distractors=[
-                {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5, 'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0}
-            ],
-        )
-
-
-def _variant(tmp_path, base='x500_down', **fields):
-    import yaml
-
-    path = Path(__file__).resolve().parents[1] / 'scenarios' / f'{base}.yaml'
-    data = yamlio.load_unique(path.read_text()) | fields
-    (tmp_path / path.name).write_text(yaml.safe_dump(data))
-    return scenario.load_scenario(base, root=tmp_path)
-
-
 def test_package_resources_resolve_without_sim_packages(tmp_path):
     world = {'package': 'training_worlds', 'name': 'yard'}
     rviz = {'package': 'training_views', 'name': 'front'}
@@ -423,10 +338,10 @@ def test_package_resources_resolve_without_sim_packages(tmp_path):
     assert 'rviz_config' not in data['graphics']
     assert data['perception'] == {'kind': 'none', 'nodes': []}
     for name in scenario.WORLDS:
-        stock = scenario.load_scenario('x500_down', world=name, root=tmp_path)
+        stock = scenario.load_scenario(data['name'], world=name, root=tmp_path)
         assert stock['world'] == name
         assert stock['world_package'] == (None if name == 'default' else 'reference_sim')
-    assert scenario.load_scenario('x500')['rviz_config'] == {'package': 'reference_bringup', 'name': 'camera'}
+    assert _variant(tmp_path, kind='none')['rviz_config'] == {'package': 'reference_bringup', 'name': 'camera'}
 
 
 @pytest.mark.parametrize('field', ['world', 'rviz_config'])
@@ -467,11 +382,11 @@ def test_custom_perception_normalizes_shorthand_and_multiple_nodes(tmp_path):
     data = _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, second]})
     assert data['perception']['nodes'] == [node, second | {'parameters': {}}]
     with pytest.raises(ValueError, match='requires a camera'):
-        _variant(tmp_path, base='x500', perception=node)
+        _variant(tmp_path, kind='none', perception=node)
 
 
 def test_perception_preflight_resolves_installed_executables():
-    node = scenario.load_scenario('aruco_inspection')['perception']['nodes'][0]
+    node = {'package': 'camera_tools', 'executable': 'camera_probe', 'parameters': {}}
     scenario.validate_perception_executables([node])
     for invalid in (node | {'package': 'missing_observer'}, node | {'executable': 'missing_node'}):
         with pytest.raises(ValueError, match='perception executable unavailable'):
@@ -609,28 +524,28 @@ def test_top_level_world_package_rejected(tmp_path):
         _variant(tmp_path, world_package='training')
 
 
-@pytest.mark.parametrize('base', ['x500_down', 'x500'])
-def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, base):
+@pytest.mark.parametrize('kind', ['mono', 'none'])
+def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
     import json
     from unittest.mock import Mock
 
     from launch import LaunchContext
 
-    spec = importlib.util.spec_from_file_location(
-        'demo_launch', Path(__file__).resolve().parents[1] / 'src/reference_missions/launch/demo.launch.py'
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
     )
-    app = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(app)
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
     critical = {'flight_adapter', 'mission_runner'}
     observers = []
-    if base == 'x500_down':
+    if kind == 'mono':
         critical.add('camera_frames')
         observers = [
             {'package': 'observers', 'executable': name, 'parameters': {'threshold': 0.4}}
             for name in ('detect', 'track')
         ]
     config = {'kind': 'custom', 'nodes': observers} if observers else {'kind': 'none'}
-    data = _variant(tmp_path, base=base, perception=config)
+    data = _variant(tmp_path, kind=kind, perception=config)
     scenario_file = tmp_path / 'scenario.json'
     scenario_file.write_text(json.dumps(data))
     monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
@@ -665,18 +580,15 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, base):
 @pytest.mark.parametrize('field', ['expected_frame', 'image_topic', 'info_topic', 'depth_topic', 'depth_info_topic'])
 @pytest.mark.parametrize('missing', [False, True])
 def test_camera_contract_rejects_missing_or_divergent_fields(tmp_path, field, missing):
-    import yaml
-
-    name = 'x500_depth' if field.startswith('depth_') else 'x500_down'
-    path = Path(__file__).resolve().parents[1] / 'scenarios' / f'{name}.yaml'
-    data = yamlio.load_unique(path.read_text())
+    kind = 'depth' if field.startswith('depth_') else 'mono'
+    data = _base_scenario(kind=kind)
     if missing:
         del data['camera'][field]
     else:
         data['camera'][field] = '/wrong'
-    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    _write_scenario(tmp_path, data)
     with pytest.raises(ValueError, match=field):
-        scenario.load_scenario(name, root=tmp_path)
+        scenario.load_scenario(data['name'], root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -695,22 +607,18 @@ def test_camera_contract_rejects_missing_or_divergent_fields(tmp_path, field, mi
     ],
 )
 def test_invalid_verification_declarations(tmp_path, config):
-    import yaml
-
-    path = Path(__file__).resolve().parents[1] / 'scenarios/x500.yaml'
-    data = yamlio.load_unique(path.read_text())
+    data = _base_scenario(kind='none')
     data['verification'] = config
-    (tmp_path / path.name).write_text(yaml.safe_dump(data))
+    _write_scenario(tmp_path, data)
     with pytest.raises(ValueError, match='verification'):
-        scenario.load_scenario('x500', root=tmp_path)
+        scenario.load_scenario(data['name'], root=tmp_path)
 
 
 def test_flight_verification_defaults_on_and_ground_scenarios_give_reason(tmp_path):
-    import yaml
-
-    assert scenario.load_scenario('x500')['verification'] == {'expect_flight': True}
-    path = Path(__file__).resolve().parents[1] / 'scenarios/x500.yaml'
-    data = yamlio.load_unique(path.read_text())
+    data = _base_scenario(kind='none')
+    _write_scenario(tmp_path, data)
+    assert scenario.load_scenario(data['name'], root=tmp_path)['verification'] == {'expect_flight': True}
     data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
-    (tmp_path / path.name).write_text(yaml.safe_dump(data))
-    assert scenario.load_scenario('x500', root=tmp_path)['verification'] == data['verification']
+    _write_scenario(tmp_path, data)
+    assert yamlio.load_unique((tmp_path / f'{data["name"]}.yaml').read_text())['verification'] == data['verification']
+    assert scenario.load_scenario(data['name'], root=tmp_path)['verification'] == data['verification']

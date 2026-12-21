@@ -80,7 +80,7 @@ and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). The legacy Jazzy OpenC
 and `cv_bridge` source rebuild scripts and patches have been removed.
 
 Color (`rgb8`/`bgr8`), compressed PNG, floating-point depth (`32FC1`), and `cv2.aruco`
-(`DICT_4X4_50` marker generate, `CvBridge` round trip, and `ArucoDetector.detectMarkers`) are enforced by `tests/test_vision_abi.py`. On the desktop
+(`DICT_4X4_50` marker generate, `CvBridge` round trip, and `ArucoDetector.detectMarkers`) are enforced by `tests/platform/test_vision_abi.py`. On the desktop
 image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility for
 `ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` (both package imports and actual tensor inference) alongside distro OpenCV 4.10 and
 `ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for

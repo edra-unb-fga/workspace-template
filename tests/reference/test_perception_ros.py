@@ -3,7 +3,6 @@
 import sys
 import threading
 import time
-from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,8 +14,10 @@ from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import TransformException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/aruco_perception'))
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
 from aruco_perception.node import ArucoNode
 
 
@@ -218,9 +219,7 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
     import yamlio
     from aruco_perception.geometry import object_corners
 
-    cameras = yamlio.load_unique(
-        (Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text()
-    )
+    cameras = yamlio.load_unique((edra_pytest.repo_root() / 'src/reference_missions/config/cameras.yaml').read_text())
     mount = cameras['gz_x500_mono_cam_down']
 
     rclpy.init(domain_id=180)
@@ -293,7 +292,7 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
 def test_evaluate_aruco_does_not_spawn_ros_gz_bridge():
     import ast
 
-    evaluator = Path(__file__).resolve().parents[1] / 'tools' / 'evaluate_aruco.py'
+    evaluator = edra_pytest.repo_root() / 'tools' / 'evaluate_aruco.py'
     text = evaluator.read_text(encoding='utf-8')
     tree = ast.parse(text)
     imported = set()

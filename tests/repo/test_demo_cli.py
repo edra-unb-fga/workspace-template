@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+import edra_pytest
+
 pytestmark = pytest.mark.repo
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = edra_pytest.repo_root()
 VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')))
 
 
@@ -526,15 +528,34 @@ def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
         assert (tmp_path / 'calls').read_text().strip() == expected
 
 
+def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str) -> None:
+    manifest = root / rel_path / 'package.xml'
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>'
+        f'<export><build_type>ament_cmake</build_type><edra_service>{service}</edra_service></export></package>\n',
+        encoding='utf-8',
+    )
+
+
 def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
     shutil.copy2(ROOT / 'tools/demo', tools)
-    (tmp_path / 'docker').mkdir()
-    manifest = tmp_path / 'docker/packages.json'
-    packages = json.loads((ROOT / 'docker/packages.json').read_text())
-    packages['sim_packages'].append('extra_worlds')
-    manifest.write_text(json.dumps(packages))
+    shutil.copy2(ROOT / 'tools/packages.py', tools)
+    for name in (
+        'flight_interfaces',
+        'mission_executor',
+        'downstream_example',
+        'px4_flight_adapter',
+        'reference_missions',
+        'camera_tools',
+        'aruco_perception',
+    ):
+        _write_pkg_stub(tmp_path, f'src/{name}', name, 'core')
+    for name in ('reference_sim', 'reference_bringup'):
+        _write_pkg_stub(tmp_path, f'src/{name}', name, 'sim')
+    _write_pkg_stub(tmp_path, 'src/sim/extra_worlds', 'extra_worlds', 'sim')
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
@@ -545,15 +566,19 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(calls) == 2
     assert 'run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh' in calls[0]
-    assert '--log-base log-core build --base-paths src/flight_interfaces ' in calls[0]
+    assert '--log-base log-core build --base-paths ' in calls[0]
+    assert 'src/flight_interfaces' in calls[0]
     assert 'src/reference_sim' not in calls[0]
     assert '--install-base install-core' in calls[0] and 'px4_flight_adapter' in calls[0]
     assert 'reference_sim' not in calls[0]
     assert 'run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh' in calls[1]
-    assert '--log-base log-sim build --base-paths src/reference_sim src/reference_bringup src/extra_worlds ' in calls[1]
-    assert '--packages-select reference_sim reference_bringup extra_worlds' in calls[1]
+    assert (
+        '--log-base log-sim build --base-paths src/sim/extra_worlds src/reference_bringup src/reference_sim '
+        in calls[1]
+    )
+    assert '--packages-select extra_worlds reference_bringup reference_sim' in calls[1]
     assert 'src/px4_flight_adapter' not in calls[1]
-    assert '--install-base install-sim' in calls[1] and 'reference_sim reference_bringup' in calls[1]
+    assert '--install-base install-sim' in calls[1]
     assert 'px4_flight_adapter' not in calls[1]
     assert (tmp_path / 'install-core').is_dir() and (tmp_path / 'install-sim').is_dir()
 
@@ -568,11 +593,12 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     assert skip_res.returncode == 0
     skip_calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(skip_calls) == 1
-    assert '--log-base log-core build --base-paths src/flight_interfaces ' in skip_calls[0]
+    assert '--log-base log-core build --base-paths ' in skip_calls[0]
+    assert 'src/flight_interfaces' in skip_calls[0]
     assert 'src/reference_sim' not in skip_calls[0]
     assert '--packages-skip camera_tools' in skip_calls[0]
 
-    # Even a new manifest entry infers sim only.
+    # Even a new nested <edra_service>sim</edra_service> package infers sim only.
     (tmp_path / 'calls').unlink()
     sim_res = subprocess.run(
         [tools / 'demo', 'dev-build', '--packages-select=extra_worlds'], capture_output=True, text=True, check=True
@@ -582,7 +608,7 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     assert len(sim_calls) == 1
     assert 'bash sim /opt/reference/tools/inside.sh' in sim_calls[0]
     assert (
-        '--log-base log-sim build --base-paths src/reference_sim src/reference_bringup src/extra_worlds '
+        '--log-base log-sim build --base-paths src/sim/extra_worlds src/reference_bringup src/reference_sim '
         in sim_calls[0]
     )
     assert '--packages-select=extra_worlds' in sim_calls[0]
@@ -659,7 +685,7 @@ exit 0
         assert res_missing.returncode == 5, f'unfiltered {base_args} should fail on missing suite'
 
     # 2c. Filtered --lf and positional path tolerate exit 5 on non-matching suites.
-    for filter_args in (['--lf'], ['tests/test_demo_cli.py']):
+    for filter_args in (['--lf'], ['tests/repo/test_demo_cli.py']):
         res_filt = subprocess.run(
             [tools / 'demo', 'test', *filter_args],
             capture_output=True,
@@ -707,15 +733,15 @@ exit 0
     #     -- preserves delimiter before -k; -m=repo works cleanly.
     (tmp_path / 'calls').unlink()
     res_rewrite = subprocess.run(
-        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/test_benchmark.py'],
+        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/platform/test_benchmark.py'],
         capture_output=True,
         text=True,
         env=os.environ | {'CORE_RC': '5', 'SIM_RC': '0', 'REPO_RC': '5'},
     )
     assert res_rewrite.returncode == 0, res_rewrite.stderr
     rw_calls = (tmp_path / 'calls').read_text()
-    assert '/workspace/tests/test_benchmark.py' in rw_calls
-    assert '/opt/reference/tests/test_benchmark.py' not in rw_calls
+    assert '/workspace/tests/platform/test_benchmark.py' in rw_calls
+    assert '/opt/reference/tests/platform/test_benchmark.py' not in rw_calls
 
     (tmp_path / 'calls').unlink()
     res_dd = subprocess.run(
@@ -729,7 +755,7 @@ exit 0
 
     # 2g. Positional node ID rewrites to container root and omits bare tests directory;
     #     verify actual pytest collection returns exactly 1 test (not 39).
-    selector = 'tests/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
+    selector = 'tests/repo/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
     rewritten_repo = f'/workspace/{selector}'
     for cmd_args in (['test', selector], ['test', '-m', 'repo', selector], ['test', '-m=repo', selector]):
         (tmp_path / 'calls').unlink()
@@ -780,6 +806,60 @@ exit 0
     assert '-f compose.dev.yaml' in dev_calls
     assert '/workspace/tests -m core' in dev_calls
     assert '--dev' not in dev_calls
+
+
+def test_test_routing_supports_platform_only_and_rejects_non_platform_selectors(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+
+    # Cross-suite --platform-only selects tests/platform explicitly, never `-m "... and not reference"`.
+    subprocess.run([tools / 'demo', 'test', '--platform-only'], capture_output=True, text=True, check=True)
+    calls = (tmp_path / 'calls').read_text()
+    assert 'not reference' not in calls
+    assert '--platform-only' not in calls
+    assert '-m core /opt/reference/tests/platform' in calls
+    assert '-m sim /opt/reference/tests/platform' in calls
+    assert '-m repo /workspace/tests/platform' in calls
+
+    # --dev --platform-only with explicit suite targets /workspace/tests/platform.
+    for suite in ('core', 'sim', 'repo'):
+        (tmp_path / 'calls').unlink()
+        subprocess.run(
+            [tools / 'demo', 'test', '--dev', '--platform-only', '-m', suite],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        suite_calls = (tmp_path / 'calls').read_text()
+        assert 'not reference' not in suite_calls
+        assert f'/workspace/tests/platform -m {suite}' in suite_calls
+
+    # Allowed selector inside tests/platform succeeds.
+    (tmp_path / 'calls').unlink()
+    subprocess.run(
+        [tools / 'demo', 'test', '--platform-only', '-m', 'core', 'tests/platform/test_goals.py'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert '/opt/reference/tests/platform/test_goals.py' in (tmp_path / 'calls').read_text()
+
+    # Selectors outside tests/platform fail closed with exit 2.
+    for bad_sel in ('tests/reference/test_aruco_geometry.py', 'tests/repo/test_demo_cli.py', 'tests'):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        bad = subprocess.run(
+            [tools / 'demo', 'test', '--platform-only', bad_sel],
+            capture_output=True,
+            text=True,
+        )
+        assert bad.returncode == 2, (bad_sel, bad.stdout, bad.stderr)
+        assert '--platform-only cannot be combined' in bad.stderr
+        assert not (tmp_path / 'calls').exists()
 
 
 def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch):

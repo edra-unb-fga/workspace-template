@@ -1,14 +1,15 @@
 import os
 import stat
 import subprocess
-from pathlib import Path
 
 import pytest
+
+import edra_pytest
 
 pytestmark = pytest.mark.sim
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = edra_pytest.repo_root()
 GZ_WRAPPER = ROOT / 'tools' / 'bin' / 'gz'
 GZ_ENV = ROOT / 'tools' / 'bin' / 'gz-env'
 

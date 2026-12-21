@@ -7,8 +7,11 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+import edra_pytest
+
+ROOT = edra_pytest.repo_root()
 SUITES = {'repo', 'core', 'sim'}
+OWNERSHIP_DIRS = {'platform', 'reference', 'repo'}
 
 
 def _suite_marks(expressions):
@@ -26,6 +29,7 @@ def _suite_marks(expressions):
 def _inventory():
     # Count each definition once, independently of pytest's import filtering and parametrization.
     expected = {suite: set() for suite in SUITES}
+    seen_basenames: dict[str, str] = {}
 
     def add_tests(body, prefix, marks):
         for node in body:
@@ -39,7 +43,19 @@ def _inventory():
                 assert nodeid not in expected[suite], f'duplicate test name: {nodeid}'
                 expected[suite].add(nodeid)
 
-    for path in sorted((ROOT / 'tests').glob('test_*.py')):
+    test_files = [
+        path for path in sorted((ROOT / 'tests').rglob('test_*.py'), key=Path.as_posix) if 'fixtures' not in path.parts
+    ]
+    for path in test_files:
+        rel = path.relative_to(ROOT / 'tests')
+        assert len(rel.parts) == 2 and rel.parts[0] in OWNERSHIP_DIRS, (
+            f'Test module must live directly under tests/{{platform,reference,repo}}/: {rel}'
+        )
+        assert path.name not in seen_basenames, (
+            f'Duplicate test module basename {path.name}: {seen_basenames[path.name]} and {rel.as_posix()}'
+        )
+        seen_basenames[path.name] = rel.as_posix()
+
         body = ast.parse(path.read_text(encoding='utf-8')).body
         marks = set()
         for stmt in body:
@@ -52,21 +68,34 @@ def _inventory():
             if any(isinstance(target, ast.Name) and target.id == 'pytestmark' for target in targets):
                 marks.update(_suite_marks([stmt.value]))
         add_tests(body, path.relative_to(ROOT).as_posix(), marks)
+
     repo_modules = {nodeid.split('::')[0] for nodeid in expected['repo']}
-    assert {'tests/test_ci_changes.py', 'tests/test_ci_gate.py'} <= repo_modules
+    core_modules = {nodeid.split('::')[0] for nodeid in expected['core']}
+    sim_modules = {nodeid.split('::')[0] for nodeid in expected['sim']}
+    assert {'tests/repo/test_ci_changes.py', 'tests/repo/test_ci_gate.py'} <= repo_modules
+    assert 'tests/reference/test_reference_scenarios.py' in core_modules
+    assert 'tests/reference/test_reference_assets.py' in sim_modules
     assert all(expected.values()), 'Every suite must have tests'
     return expected
 
 
-def _check_collection(suite):
-    # Only import the suite supported by the current host or image.
+def _collect(markexpr):
     out = subprocess.check_output(
-        [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', '-m', suite, 'tests'],
+        [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', '-m', markexpr, 'tests'],
         cwd=ROOT,
         text=True,
     )
-    collected = {line.split('[', 1)[0] for line in out.splitlines() if line.startswith('tests/') and '::' in line}
-    assert collected == _inventory()[suite]
+    return {line.split('[', 1)[0] for line in out.splitlines() if line.startswith('tests/') and '::' in line}
+
+
+def _check_collection(suite):
+    # Only import the suite supported by the current host or image.
+    expected = _inventory()[suite]
+    assert _collect(suite) == expected
+    for owner in ('platform', 'reference'):
+        owner_expected = {nodeid for nodeid in expected if nodeid.startswith(f'tests/{owner}/')}
+        if owner_expected:
+            assert _collect(f'{suite} and {owner}') == owner_expected
 
 
 @pytest.mark.repo
@@ -84,7 +113,7 @@ def test_sim_collection_matches_inventory():
 
 
 def test_no_duplicate_module_test_names():
-    for path in Path(__file__).parent.rglob('test_*.py'):
+    for path in sorted((ROOT / 'tests').rglob('test_*.py'), key=Path.as_posix):
         if 'fixtures' in path.parts:
             continue
         names = {}
