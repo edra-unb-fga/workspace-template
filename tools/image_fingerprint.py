@@ -26,9 +26,7 @@ from typing import Any
 SHA256_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
 BEARER_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))')
 ACCEPT_CONFIG_HEADER = (
-    'application/vnd.oci.image.config.v1+json, '
-    'application/vnd.docker.container.image.v1+json, '
-    'application/octet-stream'
+    'application/vnd.oci.image.config.v1+json, application/vnd.docker.container.image.v1+json, application/octet-stream'
 )
 
 
@@ -142,7 +140,9 @@ def local_fingerprint(image_ref: str) -> str:
     raw = subprocess.check_output(['docker', 'image', 'inspect', image_ref], text=True)
     docs = json.loads(raw)
     if not isinstance(docs, list) or len(docs) != 1:
-        raise ValueError(f'Expected exactly one docker inspect entry for {image_ref}, got {len(docs) if isinstance(docs, list) else type(docs).__name__}')
+        raise ValueError(
+            f'Expected exactly one docker inspect entry for {image_ref}, got {len(docs) if isinstance(docs, list) else type(docs).__name__}'
+        )
     return fingerprint_from_docker_inspect(docs[0])
 
 
@@ -185,9 +185,7 @@ def parse_bearer_challenge(header: str, *, registry: str) -> dict[str, str]:
         if parsed.netloc.lower() != 'ghcr.io' or parsed.path != '/token':
             raise RuntimeError(f'Untrusted GHCR bearer challenge realm: {realm!r}')
     elif parsed.netloc.lower() != reg_host:
-        raise RuntimeError(
-            f'Untrusted bearer challenge realm {realm!r} for registry {registry!r}'
-        )
+        raise RuntimeError(f'Untrusted bearer challenge realm {realm!r} for registry {registry!r}')
     return params
 
 
@@ -229,9 +227,7 @@ def fetch_registry_blob(
         exc.close()
         challenge_origin = urllib.parse.urlsplit(challenge_url)
         if (challenge_origin.scheme.lower(), challenge_origin.netloc.lower()) != ('https', registry.lower()):
-            raise RuntimeError(
-                f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}'
-            )
+            raise RuntimeError(f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}')
         params = parse_bearer_challenge(challenge_header, registry=registry)
         token_url = _build_token_url(params)
         token_headers: dict[str, str] = {}
@@ -317,9 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         expected = _require_expected_fingerprint(args[2])
         actual = local_fingerprint(args[1])
         if actual != expected:
-            raise SystemExit(
-                f'Image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}'
-            )
+            raise SystemExit(f'Image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}')
         return 0
     if len(args) == 3 and args[0] == 'verify-registry':
         expected = _require_expected_fingerprint(args[2])

@@ -30,11 +30,12 @@ def _load_sim_sample():
 
 def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
     sample = _load_sample()
-    state = SimpleNamespace(armed=True, landed=False, fault=False, recovering=False,
-                            position_enu_m=SimpleNamespace(z=1.25))
-    node = SimpleNamespace(flight=state, flight_at=time.monotonic(), ground_z=-.75)
+    state = SimpleNamespace(
+        armed=True, landed=False, fault=False, recovering=False, position_enu_m=SimpleNamespace(z=1.25)
+    )
+    node = SimpleNamespace(flight=state, flight_at=time.monotonic(), ground_z=-0.75)
     assert sample.Sample.hovering(node)
-    node.ground_z = 0.
+    node.ground_z = 0.0
     assert not sample.Sample.hovering(node)
 
 
@@ -59,12 +60,16 @@ def _load_benchmark(tmp_path, monkeypatch):
     (tmp_path / 'artifacts').mkdir(parents=True, exist_ok=True)
     runtime_dir = tmp_path / '.runtime'
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    (runtime_dir / 'launch.json').write_text(json.dumps({
-        'project_name': benchmark._checkout_project_name(),
-        'core_image': 'reference-core:local',
-        'sim_image': 'reference-sim:local',
-        'overlays': [],
-    }))
+    (runtime_dir / 'launch.json').write_text(
+        json.dumps(
+            {
+                'project_name': benchmark._checkout_project_name(),
+                'core_image': 'reference-core:local',
+                'sim_image': 'reference-sim:local',
+                'overlays': [],
+            }
+        )
+    )
     return benchmark, runtime_dir, sys
 
 
@@ -160,7 +165,9 @@ def test_benchmark_skips_teardown_when_startup_fails(tmp_path, monkeypatch):
         pass
     else:
         raise AssertionError('expected CalledProcessError when startup fails')
-    assert not any(c[:2] == ['docker', 'logs'] or c[:2] == ['docker', 'stop'] or c[:2] == ['docker', 'rm'] for c in calls)
+    assert not any(
+        c[:2] == ['docker', 'logs'] or c[:2] == ['docker', 'stop'] or c[:2] == ['docker', 'rm'] for c in calls
+    )
     assert not any(len(c) >= 2 and Path(c[0]).name == 'demo' and c[1] == 'down' for c in calls)
 
 
@@ -222,13 +229,24 @@ def test_benchmark_cleans_verified_partial_startup_and_refuses_foreign(tmp_path,
             return 'cid-sim\ncid-foreign-core\n'
         if cmd[:2] == ['docker', 'inspect']:
             if cmd[2] == 'cid-sim':
-                return json.dumps([{'Image': 'sha256:sim', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], 'sim')}}])
-            return json.dumps([{'Image': 'sha256:other', 'Config': {'Labels': {
-                'reference.trial_id': trial_ids[-1],
-                'reference.stack': benchmark.STACK_LABEL,
-                'com.docker.compose.project': 'other-project',
-                'com.docker.compose.service': 'core',
-            }}}])
+                return json.dumps(
+                    [{'Image': 'sha256:sim', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], 'sim')}}]
+                )
+            return json.dumps(
+                [
+                    {
+                        'Image': 'sha256:other',
+                        'Config': {
+                            'Labels': {
+                                'reference.trial_id': trial_ids[-1],
+                                'reference.stack': benchmark.STACK_LABEL,
+                                'com.docker.compose.project': 'other-project',
+                                'com.docker.compose.service': 'core',
+                            }
+                        },
+                    }
+                ]
+            )
         return ''
 
     monkeypatch.setattr(subprocess, 'run', fake_run)
@@ -260,7 +278,9 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
         if cmd[:2] == ['docker', 'inspect']:
             svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
             img = f'sha256:{svc}'
-            return json.dumps([{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, captured_trial_ids[-1], svc)}}])
+            return json.dumps(
+                [{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, captured_trial_ids[-1], svc)}}]
+            )
         svc = cmd[-1]
         return f'cid-{svc}\n'
 
@@ -276,7 +296,16 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
         raise AssertionError('expected CalledProcessError from sample failure')
 
     assert len(captured_trial_ids) == 1 and len(captured_trial_ids[0]) == 32
-    assert ['docker', 'exec', 'cid-core', 'bash', '/opt/reference/tools/inside.sh', 'python3', '/opt/reference/tools/run_mission.py', '--cancel'] in calls
+    assert [
+        'docker',
+        'exec',
+        'cid-core',
+        'bash',
+        '/opt/reference/tools/inside.sh',
+        'python3',
+        '/opt/reference/tools/run_mission.py',
+        '--cancel',
+    ] in calls
     assert ['docker', 'logs', 'cid-core'] in calls
     assert ['docker', 'logs', 'cid-sim'] in calls
     assert ['docker', 'stop', '-t', '10', 'cid-core'] in calls
@@ -307,7 +336,9 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     def fake_check_output_a(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
             svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}])
+            return json.dumps(
+                [{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}]
+            )
         return next(ps_core) if cmd[-1] == 'core' else next(ps_sim)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_fail_sample)
@@ -338,14 +369,24 @@ def test_benchmark_refuses_replacement_during_cleanup_and_before_normal_cancel(t
     def fake_check_output_b(cmd, **_kw):
         if cmd[:2] == ['docker', 'inspect']:
             svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
-            return json.dumps([{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}])
+            return json.dumps(
+                [{'Image': 'sha256:test', 'Config': {'Labels': _owned_labels(benchmark, trial_ids[-1], svc)}}]
+            )
         return next(ps_core_b) if cmd[-1] == 'core' else next(ps_sim_b)
 
     monkeypatch.setattr(subprocess, 'run', fake_run_b)
     monkeypatch.setattr(subprocess, 'check_output', fake_check_output_b)
     _mock_processes(monkeypatch, calls)
-    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
-        'complete_ticks': 100, 'fallback_ticks': 0, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 100}})
+    monkeypatch.setattr(
+        benchmark.ResourceSampler,
+        'summary',
+        lambda self: {
+            'complete_ticks': 100,
+            'fallback_ticks': 0,
+            'docker_stats_fallback_samples': 0,
+            'cpu_percent': {'count': 100},
+        },
+    )
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(out_b)])
     try:
         benchmark.main()
@@ -403,7 +444,7 @@ def test_reject_nonfinite_durations(tmp_path, monkeypatch, flag, value):
     if flag != '--freshness-threshold-s':
         modules.append(benchmark)
     for module in modules:
-        monkeypatch.setattr(sys, 'argv', ['cli', f'{flag}={value}', '--output', str(tmp_path/'artifacts')])
+        monkeypatch.setattr(sys, 'argv', ['cli', f'{flag}={value}', '--output', str(tmp_path / 'artifacts')])
         with pytest.raises(SystemExit) as exc:
             module.main()
         assert exc.value.code == 2
@@ -423,21 +464,29 @@ def test_cancel_requires_last_status_and_confirmation_in_same_message(tmp_path, 
     success = 'mission status=5: canceled, landed and disarmed confirmed'
     aborted = 'mission status=6: aborted, landed and disarmed confirmed'
     assert benchmark.verify_cancellation(1, aborted + '\n' + success + '\ninfo', 4) == {
-        'exit_code': 1, 'goal_status': 5, 'goal_status_name': 'CANCELED',
-        'message': 'canceled, landed and disarmed confirmed', 'cancel_to_landed_wall_s': 4}
-    for rc, log in [(1, success + '\n' + aborted), (1, 'landed and disarmed confirmed'),
-                    (1, success + '\nmission status=5: canceled'), (0, success)]:
+        'exit_code': 1,
+        'goal_status': 5,
+        'goal_status_name': 'CANCELED',
+        'message': 'canceled, landed and disarmed confirmed',
+        'cancel_to_landed_wall_s': 4,
+    }
+    for rc, log in [
+        (1, success + '\n' + aborted),
+        (1, 'landed and disarmed confirmed'),
+        (1, success + '\nmission status=5: canceled'),
+        (0, success),
+    ]:
         with pytest.raises(RuntimeError):
             benchmark.verify_cancellation(rc, log, 4)
 
 
 def test_ready_file_wait_fails_immediately_on_sampler_exit(tmp_path, monkeypatch):
     benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
-    (tmp_path/'sample.log').write_text('error in sampler')
+    (tmp_path / 'sample.log').write_text('error in sampler')
     with pytest.raises(RuntimeError, match='error in sampler'):
-        benchmark.wait_for_ready_file(tmp_path/'sampler-ready.json', Mock(poll=lambda: 1))
+        benchmark.wait_for_ready_file(tmp_path / 'sampler-ready.json', Mock(poll=lambda: 1))
     with pytest.raises(RuntimeError, match='timed out'):
-        benchmark.wait_for_ready_file(tmp_path/'sampler-ready.json', Mock(poll=lambda: None), timeout=0)
+        benchmark.wait_for_ready_file(tmp_path / 'sampler-ready.json', Mock(poll=lambda: None), timeout=0)
 
 
 def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monkeypatch):
@@ -451,58 +500,93 @@ def test_synchronized_trial_reports_host_totals_and_cancellation(tmp_path, monke
         if len(cmd) >= 2 and cmd[1] == 'up':
             labels['reference.trial_id'] = kwargs['env']['REFERENCE_TRIAL_ID']
         if '--cancel' in cmd:
-            (trial/'sample.json').write_text(json.dumps({
-                'schema': 2, 'cpu_percent': {'median': 7},
-                'memory_mib': {'max': 8},
-                'camera': {'wall_hz': 30, 'fresh_wall_hz': 29, 'latency_wall_s': {'p95': .012}},
-                'timing': {'first_armed_epoch_s': time.time() + 1, 'hover_ready_epoch_s': time.time() + 9}}))
-            (trial/'sim-sample.json').write_text(json.dumps({
-                'world': 'benchmark_yard',
-                'gazebo_topic': '/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/camera/image',
-                'rtf': {'count': 60, 'p10': .9, 'median': 1, 'p95': 1, 'max': 1},
-                'gazebo_wall_hz': {'count': 60, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
-                'coverage': {
-                    'elapsed_s': 120.0,
-                    'rtf': {'count': 60, 'span_s': 118.0, 'max_gap_s': 2.0, 'last_gap_s': 1.0, 'elapsed_s': 120.0},
-                    'gazebo_wall_hz': {'count': 60, 'span_s': 118.0, 'max_gap_s': 2.0, 'last_gap_s': 1.0, 'elapsed_s': 120.0},
-                },
-            }))
+            (trial / 'sample.json').write_text(
+                json.dumps(
+                    {
+                        'schema': 2,
+                        'cpu_percent': {'median': 7},
+                        'memory_mib': {'max': 8},
+                        'camera': {'wall_hz': 30, 'fresh_wall_hz': 29, 'latency_wall_s': {'p95': 0.012}},
+                        'timing': {'first_armed_epoch_s': time.time() + 1, 'hover_ready_epoch_s': time.time() + 9},
+                    }
+                )
+            )
+            (trial / 'sim-sample.json').write_text(
+                json.dumps(
+                    {
+                        'world': 'benchmark_yard',
+                        'gazebo_topic': '/world/benchmark_yard/model/x500_mono_cam_down_0/link/camera_link/sensor/camera/image',
+                        'rtf': {'count': 60, 'p10': 0.9, 'median': 1, 'p95': 1, 'max': 1},
+                        'gazebo_wall_hz': {'count': 60, 'p10': 29.5, 'median': 30.0, 'p95': 30.1, 'max': 30.2},
+                        'coverage': {
+                            'elapsed_s': 120.0,
+                            'rtf': {
+                                'count': 60,
+                                'span_s': 118.0,
+                                'max_gap_s': 2.0,
+                                'last_gap_s': 1.0,
+                                'elapsed_s': 120.0,
+                            },
+                            'gazebo_wall_hz': {
+                                'count': 60,
+                                'span_s': 118.0,
+                                'max_gap_s': 2.0,
+                                'last_gap_s': 1.0,
+                                'elapsed_s': 120.0,
+                            },
+                        },
+                    }
+                )
+            )
         return subprocess.CompletedProcess(cmd, 0)
 
     def check_output(cmd, **kwargs):
         if cmd[:2] == ['docker', 'inspect']:
             svc = 'sim' if cmd[2] == 'cid-sim' else 'core'
             img = f'sha256:{svc}-img'
-            return json.dumps([{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, labels['reference.trial_id'], svc)}}])
+            return json.dumps(
+                [{'Image': img, 'Config': {'Labels': _owned_labels(benchmark, labels['reference.trial_id'], svc)}}]
+            )
         return f'cid-{cmd[-1]}\n'
 
     monkeypatch.setattr(subprocess, 'run', run)
     monkeypatch.setattr(subprocess, 'check_output', check_output)
     monkeypatch.setattr(benchmark.platform, 'platform', lambda: 'test')
     _mock_processes(monkeypatch, calls)
-    monkeypatch.setattr(benchmark.ResourceSampler, 'summary', lambda self: {
-        'complete_ticks': 100, 'docker_stats_fallback_samples': 0,
-        'cpu_percent': {'median': 60, 'count': 100}, 'memory_mib': {'max': 70},
-        'per_service': {
-            'core': {'container_id': 'cid-core', 'cpu_percent': {'median': 15}, 'memory_mib': {'max': 25}},
-            'sim': {'container_id': 'cid-sim', 'cpu_percent': {'median': 45}, 'memory_mib': {'max': 45}},
-        }})
+    monkeypatch.setattr(
+        benchmark.ResourceSampler,
+        'summary',
+        lambda self: {
+            'complete_ticks': 100,
+            'docker_stats_fallback_samples': 0,
+            'cpu_percent': {'median': 60, 'count': 100},
+            'memory_mib': {'max': 70},
+            'per_service': {
+                'core': {'container_id': 'cid-core', 'cpu_percent': {'median': 15}, 'memory_mib': {'max': 25}},
+                'sim': {'container_id': 'cid-sim', 'cpu_percent': {'median': 45}, 'memory_mib': {'max': 45}},
+            },
+        },
+    )
     monkeypatch.setattr(sys, 'argv', ['benchmark.py', '--headless', '--repeats', '1', '--output', str(output)])
     benchmark.main()
     assert [cmd[6].split('/')[-1] for cmd in calls if cmd[:2] == ['docker', 'exec']] == [
-        'benchmark_sim_sample.py', 'benchmark_sample.py', 'run_mission.py', 'run_mission.py']
-    report = json.loads((trial/'sample.json').read_text())
+        'benchmark_sim_sample.py',
+        'benchmark_sample.py',
+        'run_mission.py',
+        'run_mission.py',
+    ]
+    report = json.loads((trial / 'sample.json').read_text())
     assert report['safe_landing'] and report['cancellation']['goal_status'] == 5
     assert report['startup']['mission_launch_to_hover_ready_wall_s'] >= 9
     assert report['sample_container_resources'] == {'cpu_percent': {'median': 7}, 'memory_mib': {'max': 8}}
     assert report['cpu_percent']['median'] == 60 and report['memory_mib']['max'] == 70
-    assert report['rtf']['p10'] == .9 and report['rtf']['median'] == 1
+    assert report['rtf']['p10'] == 0.9 and report['rtf']['median'] == 1
     assert report['camera']['gazebo_wall_hz']['median'] == 30.0
     assert report['image_ids'] == {'core': 'sha256:core-img', 'sim': 'sha256:sim-img'}
     assert report['resource_accounting']['per_service']['core']['cpu_percent']['median'] == 15
     assert report['resource_accounting']['per_service']['sim']['cpu_percent']['median'] == 45
-    assert json.loads((output/'summary.json').read_text()) == {'schema': 2, 'trials': [report]}
-    assert '| 29.0 | 12.0 |' in (output/'summary.md').read_text()
+    assert json.loads((output / 'summary.json').read_text()) == {'schema': 2, 'trials': [report]}
+    assert '| 29.0 | 12.0 |' in (output / 'summary.md').read_text()
 
 
 def test_contemporaneous_sums_exclude_incomplete_ticks_and_counter_resets(tmp_path, monkeypatch):
@@ -556,7 +640,8 @@ def test_contemporaneous_missing_service_never_mismatches_intervals(tmp_path, mo
         (4, {'core': stat(300), 'sim': stat(200)}),
     ]
     assert benchmark.compute_contemporaneous_series(ticks_uniform) == {
-        'cpu_percent': [100, 200], 'memory_mib': [20, 20],
+        'cpu_percent': [100, 200],
+        'memory_mib': [20, 20],
     }
 
 
@@ -568,20 +653,32 @@ def test_docker_stats_cli_fallback(tmp_path, monkeypatch):
     stats = benchmark.read_container_stat('cid')
     assert cli.call_args.args[0] == ['docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', 'cid']
     assert benchmark.compute_contemporaneous_series([(1, {'reference': stats})]) == {
-        'cpu_percent': [136.4], 'memory_mib': [1536]}
+        'cpu_percent': [136.4],
+        'memory_mib': [1536],
+    }
 
     # Two-service CLI fallback issues a single multi-container docker stats call.
-    cli_multi = Mock(return_value=(
-        '{"ID":"cid-sim","CPUPerc":"80.0%","MemUsage":"512MiB / 32GiB"}\n'
-        '{"ID":"cid-core","CPUPerc":"40.0%","MemUsage":"256MiB / 32GiB"}\n'
-    ))
+    cli_multi = Mock(
+        return_value=(
+            '{"ID":"cid-sim","CPUPerc":"80.0%","MemUsage":"512MiB / 32GiB"}\n'
+            '{"ID":"cid-core","CPUPerc":"40.0%","MemUsage":"256MiB / 32GiB"}\n'
+        )
+    )
     monkeypatch.setattr(subprocess, 'check_output', cli_multi)
     multi = benchmark.read_services_stats({'sim': 'cid-sim', 'core': 'cid-core'})
     assert cli_multi.call_args.args[0] == [
-        'docker', 'stats', '--no-stream', '--no-trunc', '--format', '{{json .}}', 'cid-sim', 'cid-core',
+        'docker',
+        'stats',
+        '--no-stream',
+        '--no-trunc',
+        '--format',
+        '{{json .}}',
+        'cid-sim',
+        'cid-core',
     ]
     assert benchmark.compute_contemporaneous_series([(1, multi)]) == {
-        'cpu_percent': [120.0], 'memory_mib': [768.0],
+        'cpu_percent': [120.0],
+        'memory_mib': [768.0],
     }
 
 
@@ -596,12 +693,12 @@ def test_sim_stamp_interpolation_clamping_and_extrapolation():
 
 
 def test_camera_freshness_requires_new_high_water_mark_payload_and_recent_clock():
-    node = _load_sample().Sample(.25)
+    node = _load_sample().Sample(0.25)
     node.measuring = True
     msg = SimpleNamespace(header=SimpleNamespace(), width=2, height=1, step=2)
 
     def frame(stamp, arrival, data=b'12'):
-        msg.header.stamp = SimpleNamespace(sec=int(stamp), nanosec=round((stamp-int(stamp))*1e9))
+        msg.header.stamp = SimpleNamespace(sec=int(stamp), nanosec=round((stamp - int(stamp)) * 1e9))
         msg.data = data
         node.image(msg, arrival, arrival)
 
@@ -616,12 +713,12 @@ def test_camera_freshness_requires_new_high_water_mark_payload_and_recent_clock(
     assert node.fresh_frames == 2
     assert node.duplicate_stamps == node.out_of_order_stamps == node.invalid_payload_frames == 1
     assert len(node.wall_latencies) == 6
-    assert node.camera_report(4, '/image', [30], 3)['fresh_wall_hz'] == .5
+    assert node.camera_report(4, '/image', [30], 3)['fresh_wall_hz'] == 0.5
 
 
 def test_command_ack_tracker_matches_fifo_per_id_and_expires_old_commands():
     sample = _load_sample()
-    node = sample.Sample(.25)
+    node = sample.Sample(0.25)
     assert not node.measuring
     tracker = node.commands
     for sent in [1, 2, 11]:
@@ -630,16 +727,19 @@ def test_command_ack_tracker_matches_fifo_per_id_and_expires_old_commands():
     tracker.ack(400, 1, 12)
     tracker.ack(400, 0, 12.5)
     tracker.ack(400, 0, 13)
-    assert tracker.pairs == [{'command': 400, 'result': 1, 'latency_wall_s': 10},
-                             {'command': 400, 'result': 0, 'latency_wall_s': 1.5}]
+    assert tracker.pairs == [
+        {'command': 400, 'result': 1, 'latency_wall_s': 10},
+        {'command': 400, 'result': 0, 'latency_wall_s': 1.5},
+    ]
     assert sample.versioned_px4_topic('/command', SimpleNamespace(MESSAGE_VERSION=3)) == '/command_v3'
     assert sample.versioned_px4_topic('/ack', SimpleNamespace()) == '/ack'
 
 
 def test_ground_capture_and_readiness_precede_arming():
-    node = _load_sample().Sample(.25)
-    msg = SimpleNamespace(landed=True, armed=False, fault=False, recovering=False, ready=True,
-                          position_enu_m=SimpleNamespace(z=-.75))
+    node = _load_sample().Sample(0.25)
+    msg = SimpleNamespace(
+        landed=True, armed=False, fault=False, recovering=False, ready=True, position_enu_m=SimpleNamespace(z=-0.75)
+    )
     assert not node.ready_to_fly()
     node.state(msg)
     assert node.ready_to_fly()
@@ -653,22 +753,24 @@ def test_ground_capture_and_readiness_precede_arming():
     msg.armed = True
     msg.position_enu_m.z = 1.25
     node.state(msg)
-    assert node.first_armed_epoch_s and node.ground_z == -.75 and not node.ready_to_fly()
+    assert node.first_armed_epoch_s and node.ground_z == -0.75 and not node.ready_to_fly()
 
 
 def test_docker_stats_unix_request_and_counters(tmp_path, monkeypatch):
     from io import BytesIO
+
     benchmark, _, _ = _load_benchmark(tmp_path, monkeypatch)
     sock = Mock()
     sock.makefile.return_value = BytesIO(
         b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n'
-        b'{"cpu_stats":{"cpu_usage":{"total_usage":1234}},"memory_stats":{"usage":5678}}')
+        b'{"cpu_stats":{"cpu_usage":{"total_usage":1234}},"memory_stats":{"usage":5678}}'
+    )
     monkeypatch.setattr(benchmark.socket, 'socket', Mock(return_value=sock))
-    assert benchmark.read_container_stat_unix('cid', 'fake.sock') == {
-        'cpu_ns': 1234, 'memory_bytes': 5678}
+    assert benchmark.read_container_stat_unix('cid', 'fake.sock') == {'cpu_ns': 1234, 'memory_bytes': 5678}
     sock.connect.assert_called_once_with('fake.sock')
     assert sock.sendall.call_args.args[0].startswith(
-        b'GET /containers/cid/stats?stream=false&one-shot=true HTTP/1.1\r\n')
+        b'GET /containers/cid/stats?stream=false&one-shot=true HTTP/1.1\r\n'
+    )
 
 
 def test_resources_only_poll_inside_window(tmp_path, monkeypatch):
@@ -693,13 +795,14 @@ def test_resources_only_poll_inside_window(tmp_path, monkeypatch):
 @pytest.mark.parametrize('lost_hover', [False, True])
 def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, monkeypatch, lost_hover):
     sample = _load_sample()
-    node = sample.Sample(.25)
-    args = SimpleNamespace(ready_file=tmp_path/'ready.json', window_file=tmp_path/'window.json',
-                           warmup=0, seconds=2)
+    node = sample.Sample(0.25)
+    args = SimpleNamespace(
+        ready_file=tmp_path / 'ready.json', window_file=tmp_path / 'window.json', warmup=0, seconds=2
+    )
     now = 0
     monkeypatch.setattr(sample, 'time', SimpleNamespace(monotonic=lambda: now, time=lambda: 100 + now))
-    (tmp_path/'cpu.stat').write_text('usage_usec 50')
-    (tmp_path/'memory.current').write_text('1234')
+    (tmp_path / 'cpu.stat').write_text('usage_usec 50')
+    (tmp_path / 'memory.current').write_text('1234')
     monkeypatch.setattr(sample, 'Path', lambda _: tmp_path)
 
     def spin():
@@ -707,10 +810,17 @@ def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, mon
         now += 1
         armed = now > 1
         if armed:
-            assert json.loads(args.ready_file.read_text())['ground_z_m'] == .5
-        node.state(SimpleNamespace(ready=True, armed=armed, landed=not armed,
-                                   fault=node.measuring and lost_hover, recovering=False,
-                                   position_enu_m=SimpleNamespace(z=2.5 if armed else .5)))
+            assert json.loads(args.ready_file.read_text())['ground_z_m'] == 0.5
+        node.state(
+            SimpleNamespace(
+                ready=True,
+                armed=armed,
+                landed=not armed,
+                fault=node.measuring and lost_hover,
+                recovering=False,
+                position_enu_m=SimpleNamespace(z=2.5 if armed else 0.5),
+            )
+        )
         if node.measuring:
             assert json.loads(args.window_file.read_text())['state'] == 'measuring'
             node.images.append(now)
@@ -731,7 +841,10 @@ def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, mon
         assert report['camera']['frames'] == 2
     assert not node.measuring and not list(tmp_path.glob('*.tmp'))
     assert json.loads(args.window_file.read_text()) == {
-        'state': 'done', 'started_epoch_s': 107, 'ended_epoch_s': 100 + now}
+        'state': 'done',
+        'started_epoch_s': 107,
+        'ended_epoch_s': 100 + now,
+    }
 
 
 def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkeypatch):
@@ -750,23 +863,39 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
         with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
             benchmark.validate_resource_coverage(summary, seconds)
 
-    assert benchmark.validate_resource_coverage(
-        {'complete_ticks': 24, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 24}},
-        30,
-    ) == 24
+    assert (
+        benchmark.validate_resource_coverage(
+            {'complete_ticks': 24, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 24}},
+            30,
+        )
+        == 24
+    )
     with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
         benchmark.validate_resource_coverage(
             {'complete_ticks': 23, 'docker_stats_fallback_samples': 0, 'cpu_percent': {'count': 23}},
             30,
         )
 
-    assert benchmark.validate_resource_coverage(
-        {'complete_ticks': 8, 'docker_stats_fallback_samples': 8, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 8}},
-        30,
-    ) == 8
+    assert (
+        benchmark.validate_resource_coverage(
+            {
+                'complete_ticks': 8,
+                'docker_stats_fallback_samples': 8,
+                'services': {'reference': 'cid'},
+                'cpu_percent': {'count': 8},
+            },
+            30,
+        )
+        == 8
+    )
     with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
         benchmark.validate_resource_coverage(
-            {'complete_ticks': 2, 'docker_stats_fallback_samples': 2, 'services': {'reference': 'cid'}, 'cpu_percent': {'count': 2}},
+            {
+                'complete_ticks': 2,
+                'docker_stats_fallback_samples': 2,
+                'services': {'reference': 'cid'},
+                'cpu_percent': {'count': 2},
+            },
             30,
         )
     with pytest.raises(RuntimeError, match='no contemporaneous host resource samples'):
@@ -778,15 +907,28 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
     # A single fallback sample over 30s does not drop the Unix coverage floor from 24 down to 4.
     with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
         benchmark.validate_resource_coverage(
-            {'complete_ticks': 4, 'fallback_ticks': 1, 'docker_stats_fallback_samples': 2,
-             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 4}},
+            {
+                'complete_ticks': 4,
+                'fallback_ticks': 1,
+                'docker_stats_fallback_samples': 2,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 4},
+            },
             30,
         )
-    assert benchmark.validate_resource_coverage(
-        {'complete_ticks': 22, 'fallback_ticks': 1, 'docker_stats_fallback_samples': 2,
-         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 22}},
-        30,
-    ) == 22
+    assert (
+        benchmark.validate_resource_coverage(
+            {
+                'complete_ticks': 22,
+                'fallback_ticks': 1,
+                'docker_stats_fallback_samples': 2,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 22},
+            },
+            30,
+        )
+        == 22
+    )
 
     # Mixed Unix -> CLI -> Unix must clear Unix baselines after a valid CLI tick (no double-counting).
     mixed_ticks = [
@@ -801,30 +943,56 @@ def test_host_resource_coverage_floor_rejects_sparse_error_runs(tmp_path, monkey
     assert mixed['unix_segments'] == 2
 
     # Two-service 100%-CLI run requires 8 complete ticks (not 4).
-    assert benchmark.validate_resource_coverage(
-        {'complete_ticks': 8, 'fallback_ticks': 8, 'docker_stats_fallback_samples': 16,
-         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 8}},
-        30,
-    ) == 8
+    assert (
+        benchmark.validate_resource_coverage(
+            {
+                'complete_ticks': 8,
+                'fallback_ticks': 8,
+                'docker_stats_fallback_samples': 16,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 8},
+            },
+            30,
+        )
+        == 8
+    )
     with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
         benchmark.validate_resource_coverage(
-            {'complete_ticks': 4, 'fallback_ticks': 4, 'docker_stats_fallback_samples': 8,
-             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 4}},
+            {
+                'complete_ticks': 4,
+                'fallback_ticks': 4,
+                'docker_stats_fallback_samples': 8,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 4},
+            },
             30,
         )
 
     # Rebaselining after a CLI fallback reduces expected Unix rate ticks by one per extra segment.
-    assert benchmark.validate_resource_coverage(
-        {'complete_ticks': 21, 'fallback_ticks': 1, 'unix_segments': 2,
-         'docker_stats_fallback_samples': 2,
-         'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 21}},
-        30,
-    ) == 21
+    assert (
+        benchmark.validate_resource_coverage(
+            {
+                'complete_ticks': 21,
+                'fallback_ticks': 1,
+                'unix_segments': 2,
+                'docker_stats_fallback_samples': 2,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 21},
+            },
+            30,
+        )
+        == 21
+    )
     with pytest.raises(RuntimeError, match='insufficient contemporaneous host resource samples'):
         benchmark.validate_resource_coverage(
-            {'complete_ticks': 20, 'fallback_ticks': 1, 'unix_segments': 2,
-             'docker_stats_fallback_samples': 2,
-             'services': {'core': 'cid-a', 'sim': 'cid-b'}, 'cpu_percent': {'count': 20}},
+            {
+                'complete_ticks': 20,
+                'fallback_ticks': 1,
+                'unix_segments': 2,
+                'docker_stats_fallback_samples': 2,
+                'services': {'core': 'cid-a', 'sim': 'cid-b'},
+                'cpu_percent': {'count': 20},
+            },
             30,
         )
 
@@ -871,7 +1039,11 @@ def test_benchmark_sim_sample_waits_for_bridge_and_tracks_window(tmp_path):
     with pytest.raises(RuntimeError, match='missing Gazebo RTF'):
         sim_sample.collect_sim_metrics(
             SimpleNamespace(ready_file=None, window_file=window_file, timeout=5.0),
-            'benchmark_yard', '/world/yard/camera/image', measuring_event, [], [30.0],
+            'benchmark_yard',
+            '/world/yard/camera/image',
+            measuring_event,
+            [],
+            [30.0],
         )
 
     # Stream readiness gating refuses to proceed when a reader has no samples or exits early.
@@ -881,13 +1053,21 @@ def test_benchmark_sim_sample_waits_for_bridge_and_tracks_window(tmp_path):
     with pytest.raises(RuntimeError, match='exited unexpectedly'):
         sim_sample.collect_sim_metrics(
             SimpleNamespace(ready_file=None, window_file=window_file, timeout=0.5),
-            'benchmark_yard', '/world/yard/camera/image', measuring_event, dead_stream, live_stream,
+            'benchmark_yard',
+            '/world/yard/camera/image',
+            measuring_event,
+            dead_stream,
+            live_stream,
         )
     unseen_stream = sim_sample.GazeboStream(Mock(poll=lambda: None))
     with pytest.raises(RuntimeError, match='timed out waiting for initial'):
         sim_sample.collect_sim_metrics(
             SimpleNamespace(ready_file=None, window_file=window_file, timeout=0.1),
-            'benchmark_yard', '/world/yard/camera/image', measuring_event, unseen_stream, live_stream,
+            'benchmark_yard',
+            '/world/yard/camera/image',
+            measuring_event,
+            unseen_stream,
+            live_stream,
         )
 
 
@@ -941,7 +1121,13 @@ def test_benchmark_detects_early_sim_sampler_failure_and_sparse_sim_report(tmp_p
                 'coverage': {
                     'elapsed_s': 30.0,
                     'rtf': {'count': 20, 'span_s': 5.7, 'max_gap_s': 24.0, 'last_gap_s': 24.0, 'elapsed_s': 30.0},
-                    'gazebo_wall_hz': {'count': 20, 'span_s': 5.7, 'max_gap_s': 24.0, 'last_gap_s': 24.0, 'elapsed_s': 30.0},
+                    'gazebo_wall_hz': {
+                        'count': 20,
+                        'span_s': 5.7,
+                        'max_gap_s': 24.0,
+                        'last_gap_s': 24.0,
+                        'elapsed_s': 30.0,
+                    },
                 },
             },
             seconds=30,

@@ -1,4 +1,5 @@
 """Exercise execution admission and wall-clock safety with a real ROS node."""
+
 import sys
 import threading
 import time
@@ -40,7 +41,7 @@ def ready_ground(node):
     status.pre_flight_checks_pass = True
     position = VehicleLocalPosition()
     position.xy_valid = position.z_valid = True
-    position.x, position.y, position.z = 3., 4., -1.
+    position.x, position.y, position.z = 3.0, 4.0, -1.0
     landed = VehicleLandDetected()
     landed.landed = True
     status.timestamp = landed.timestamp = node.stamp_us()
@@ -85,7 +86,7 @@ def test_paused_simulation_keeps_safety_and_state_timers_alive(adapter):
     try:
         deadline = time.monotonic() + 3
         while len(received) < 2 and time.monotonic() < deadline:
-            executor.spin_once(timeout_sec=.1)
+            executor.spin_once(timeout_sec=0.1)
         assert len(received) >= 2
         assert all(msg.header.stamp.sec == 0 and msg.header.stamp.nanosec == 0 for msg in received)
         assert not any(msg.ready for msg in received)
@@ -98,14 +99,14 @@ def test_timeout_and_unconfirmed_recovery_reject_new_flight(adapter):
     from unittest.mock import Mock
     from flight_interfaces.action import GoTo
     from rclpy.action import GoalResponse
+
     ready_ground(adapter)
     request = BeginExecution.Request(execution_id='timeout-owner')
     assert adapter.begin_execution(request, BeginExecution.Response()).accepted
     adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
     adapter.landed.landed = False
     adapter.publish_setpoint = Mock()
-    adapter.active = {'kind': 'goto', 'start': time.monotonic()-2,
-                      'timeout': 1., 'done': None}
+    adapter.active = {'kind': 'goto', 'start': time.monotonic() - 2, 'timeout': 1.0, 'done': None}
     adapter.control_tick()
     assert adapter.recovery is not None
     adapter.publish_setpoint.assert_not_called()
@@ -124,14 +125,19 @@ def test_timeout_and_unconfirmed_recovery_reject_new_flight(adapter):
     # and the execution completion boundary after the old action has returned.
     adapter.active = None
     ready_ground(adapter)
-    assert adapter.finish_execution(FinishExecution.Request(execution_id='timeout-owner'), FinishExecution.Response()).safe
+    assert adapter.finish_execution(
+        FinishExecution.Request(execution_id='timeout-owner'), FinishExecution.Response()
+    ).safe
     assert adapter.begin_execution(BeginExecution.Request(execution_id='next'), BeginExecution.Response()).accepted
 
 
 def test_estimator_reset_requests_recovery_and_stops_setpoints(adapter):
     from unittest.mock import Mock
+
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='reset-owner'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='reset-owner'), BeginExecution.Response()
+    ).accepted
     adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
     adapter.landed.landed = False
     adapter.position.xy_reset_counter += 1
@@ -146,7 +152,7 @@ def test_land_success_is_immediately_confirmable_with_fresh_telemetry(adapter):
     ready_ground(adapter)
     identifier = 'landing-confirmation'
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
-    operation = {'kind': 'land', 'start': time.monotonic(), 'timeout': 90., 'done': None}
+    operation = {'kind': 'land', 'start': time.monotonic(), 'timeout': 90.0, 'done': None}
     adapter.active = operation
     adapter.landed_at = time.monotonic() - (LANDED_MAX_AGE_S + 1.0)
     adapter.control_tick()
@@ -196,7 +202,7 @@ def test_invalidated_execution_rejects_new_goals_even_after_recovery(adapter):
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
     adapter.status.arming_state = VehicleStatus.ARMING_STATE_ARMED
     adapter.landed.landed = False
-    adapter.active = {'kind': 'goto', 'start': time.monotonic(), 'timeout': 10., 'done': None}
+    adapter.active = {'kind': 'goto', 'start': time.monotonic(), 'timeout': 10.0, 'done': None}
     adapter.position.xy_reset_counter += 1
     adapter.send_land = Mock()
     adapter.control_tick()
@@ -250,6 +256,7 @@ def test_fault_latches_status_unconfirmed_without_resetting_recovery(adapter):
 
 def test_finish_during_takeoff_prestream_stops_arming_and_setpoints(adapter):
     from unittest.mock import Mock
+
     ready_ground(adapter)
     identifier = 'prestream-owner'
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
@@ -318,35 +325,56 @@ def test_recovery_defers_release_while_goal_reserved(adapter):
 
 def arm_from_ground(adapter):
     from unittest.mock import Mock
+
     ready_ground(adapter)
     identifier = 'post-cmd-safe-owner'
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
-    adapter.active = dict(kind='takeoff', start=time.monotonic(), timeout=90., done=None,
-                          goal=Mock(is_cancel_requested=False), target=(3., 4., -3.),
-                          px4_start_us=adapter.status.timestamp - 1_200_000, ground_z=-1.,
-                          hold=None, hold_s=1., tolerance=.1)
+    adapter.active = dict(
+        kind='takeoff',
+        start=time.monotonic(),
+        timeout=90.0,
+        done=None,
+        goal=Mock(is_cancel_requested=False),
+        target=(3.0, 4.0, -3.0),
+        px4_start_us=adapter.status.timestamp - 1_200_000,
+        ground_z=-1.0,
+        hold=None,
+        hold_s=1.0,
+        tolerance=0.1,
+    )
     adapter.publish_heartbeat = Mock()
     adapter.publish_setpoint = Mock()
     adapter.command = Mock()
     adapter.control_tick()
-    assert adapter.entry.sent_at > 0.
+    assert adapter.entry.sent_at > 0.0
     adapter.command.assert_called_once_with(ARM, 1, source_component=ENTRY_COMPONENT)
     adapter.publish_setpoint.assert_not_called()
     assert not adapter.safe()
 
 
-def ack(adapter, command=ARM, result=VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED,
-        component=ENTRY_COMPONENT, stamp=None):
-    adapter.on_ack(VehicleCommandAck(
-        timestamp=adapter.stamp_us() if stamp is None else stamp, command=command,
-        target_system=1, target_component=component, result=result))
+def ack(
+    adapter, command=ARM, result=VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED, component=ENTRY_COMPONENT, stamp=None
+):
+    adapter.on_ack(
+        VehicleCommandAck(
+            timestamp=adapter.stamp_us() if stamp is None else stamp,
+            command=command,
+            target_system=1,
+            target_component=component,
+            result=result,
+        )
+    )
 
 
 def status_sample(adapter, *, armed=False, nav=VehicleStatus.NAVIGATION_STATE_AUTO_LOITER, stamp=None):
-    adapter.on_status(VehicleStatus(
-        timestamp=adapter.stamp_us() if stamp is None else stamp, nav_state=nav,
-        arming_state=VehicleStatus.ARMING_STATE_ARMED if armed else VehicleStatus.ARMING_STATE_DISARMED,
-        pre_flight_checks_pass=True))
+    adapter.on_status(
+        VehicleStatus(
+            timestamp=adapter.stamp_us() if stamp is None else stamp,
+            nav_state=nav,
+            arming_state=VehicleStatus.ARMING_STATE_ARMED if armed else VehicleStatus.ARMING_STATE_DISARMED,
+            pre_flight_checks_pass=True,
+        )
+    )
 
 
 def test_arm_rejection_requires_both_post_ack_sources_but_no_armed_transition(adapter):
@@ -415,6 +443,7 @@ def test_serialized_mode_requires_matching_ack_or_observed_offboard(adapter):
 
 def test_arm_and_mode_ack_loss_can_be_resolved_by_positive_status_and_rearm(adapter):
     from unittest.mock import Mock
+
     arm_from_ground(adapter)
     for segment in range(2):
         status_sample(adapter, armed=True)
@@ -425,16 +454,25 @@ def test_arm_and_mode_ack_loss_can_be_resolved_by_positive_status_and_rearm(adap
         adapter.control_tick()
         adapter.publish_setpoint.assert_called_once()
         assert adapter.entry.processed()
-        adapter.active = dict(kind='land', start=time.monotonic(), timeout=90., done=None)
+        adapter.active = dict(kind='land', start=time.monotonic(), timeout=90.0, done=None)
         ready_ground(adapter)
         adapter.control_tick()
         assert adapter.active['done'][0] and adapter.safe()
         if segment == 0:
             adapter.publish_setpoint.reset_mock()
-            adapter.active = dict(kind='takeoff', start=time.monotonic(), timeout=90., done=None,
-                                  goal=Mock(is_cancel_requested=False), target=(3., 4., -3.), ground_z=-1.,
-                                  px4_start_us=adapter.status.timestamp - 1_200_000,
-                                  hold=None, hold_s=1., tolerance=.1)
+            adapter.active = dict(
+                kind='takeoff',
+                start=time.monotonic(),
+                timeout=90.0,
+                done=None,
+                goal=Mock(is_cancel_requested=False),
+                target=(3.0, 4.0, -3.0),
+                ground_z=-1.0,
+                px4_start_us=adapter.status.timestamp - 1_200_000,
+                hold=None,
+                hold_s=1.0,
+                tolerance=0.1,
+            )
             adapter.control_tick()
             assert adapter.entry.pending == ARM and not adapter.safe()
 
@@ -442,8 +480,13 @@ def test_arm_and_mode_ack_loss_can_be_resolved_by_positive_status_and_rearm(adap
 def test_replayed_regressing_zero_and_future_source_do_not_refresh_receipt(adapter):
     ready_ground(adapter)
     before = (adapter.status_at, adapter.landed_at)
-    for stamp in (0, adapter.status.timestamp, adapter.status.timestamp - 1,
-                  adapter.stamp_us() + 1_000_000, adapter.stamp_us() - 4_000_000):
+    for stamp in (
+        0,
+        adapter.status.timestamp,
+        adapter.status.timestamp - 1,
+        adapter.stamp_us() + 1_000_000,
+        adapter.stamp_us() - 4_000_000,
+    ):
         status_sample(adapter, stamp=stamp)
         adapter.on_landed(VehicleLandDetected(timestamp=stamp, landed=True))
         assert before == (adapter.status_at, adapter.landed_at)
@@ -560,7 +603,7 @@ def test_takeoff_prestream_starts_at_first_published_heartbeat(adapter, monkeypa
     from flight_interfaces.action import Takeoff
 
     now = 5_000_000
-    monkeypatch.setattr(adapter, "stamp_us", lambda: now)
+    monkeypatch.setattr(adapter, 'stamp_us', lambda: now)
     ready_ground(adapter)
     identifier = 'prestream-heartbeat-owner'
     assert adapter.begin_execution(BeginExecution.Request(execution_id=identifier), BeginExecution.Response()).accepted
@@ -641,7 +684,9 @@ def test_takeoff_does_not_reclaim_offboard_after_px4_recovery(adapter):
 
     # Case A: Offboard was established, then PX4 enters AUTO_LAND within 30 s.
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='offboard-lost'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='offboard-lost'), BeginExecution.Response()
+    ).accepted
     adapter.active = {
         'kind': 'takeoff',
         'goal': Mock(is_cancel_requested=False),
@@ -686,7 +731,9 @@ def test_takeoff_does_not_reclaim_offboard_after_px4_recovery(adapter):
     adapter.active = None
     adapter.execution = None
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='failsafe-before-offboard'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='failsafe-before-offboard'), BeginExecution.Response()
+    ).accepted
     adapter.active = {
         'kind': 'takeoff',
         'goal': Mock(is_cancel_requested=False),
@@ -727,7 +774,9 @@ def test_takeoff_ignores_residual_disarmed_offboard_before_arming(adapter):
 
     # Segment 2 after Land can see brief disarmed OFFBOARD before PX4 applies AUTO_LOITER.
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='multiflight-seg2'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='multiflight-seg2'), BeginExecution.Response()
+    ).accepted
     adapter.active = {
         'kind': 'takeoff',
         'goal': Mock(is_cancel_requested=False),
@@ -838,7 +887,9 @@ def test_takeoff_latches_transient_recovery_nav_state_between_ticks(adapter):
     from unittest.mock import Mock
 
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='transient-recovery'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='transient-recovery'), BeginExecution.Response()
+    ).accepted
     adapter.active = {
         'kind': 'takeoff',
         'goal': Mock(is_cancel_requested=False),
@@ -950,7 +1001,9 @@ def test_takeoff_recovery_latch_overrides_pending_success(adapter):
     adapter.active = None
     adapter.execution = None
     ready_ground(adapter)
-    assert adapter.begin_execution(BeginExecution.Request(execution_id='on-status-over-done'), BeginExecution.Response()).accepted
+    assert adapter.begin_execution(
+        BeginExecution.Request(execution_id='on-status-over-done'), BeginExecution.Response()
+    ).accepted
     adapter.send_land = Mock()
     adapter.hover_target = (0.0, 0.0, -2.0)
     adapter.active = {
@@ -1073,19 +1126,27 @@ def start_hold(adapter):
     adapter.landed.landed = False
     adapter.publish_setpoint = Mock()
     adapter.command = Mock()
-    adapter.active = dict(kind='goto', start=time.monotonic(), timeout=90., done=None,
-                          goal=Mock(is_cancel_requested=False), target=(3., 4., -1.),
-                          hold=None, hold_s=1., tolerance=.1)
+    adapter.active = dict(
+        kind='goto',
+        start=time.monotonic(),
+        timeout=90.0,
+        done=None,
+        goal=Mock(is_cancel_requested=False),
+        target=(3.0, 4.0, -1.0),
+        hold=None,
+        hold_s=1.0,
+        tolerance=0.1,
+    )
     adapter.control_tick()
     assert adapter.active['hold'] is not None
 
 
 def test_system_time_steps_do_not_invalidate_or_complete_monotonic_hold(adapter, monkeypatch):
-    wall, steady = 100., 1_000_000_000
+    wall, steady = 100.0, 1_000_000_000
     monkeypatch.setattr(adapter.get_clock(), 'now', lambda: rclpy.time.Time(seconds=wall))
     monkeypatch.setattr(time, 'monotonic_ns', lambda: steady)
     start_hold(adapter)
-    for wall in (5., 86400.):
+    for wall in (5.0, 86400.0):
         steady += 250_000_000
         adapter.control_tick()
         assert adapter.stamp_us() == int(wall * 1e6)
@@ -1128,20 +1189,24 @@ def test_simulated_hold_requires_sim_clock_and_recovers_on_reset(adapter, monkey
     adapter.publish_setpoint.assert_not_called()
 
 
-@pytest.mark.parametrize('nav,armed', [
-    (VehicleStatus.NAVIGATION_STATE_AUTO_LAND, True),
-    (VehicleStatus.NAVIGATION_STATE_AUTO_LOITER, True),
-    (VehicleStatus.NAVIGATION_STATE_OFFBOARD, False),
-])
+@pytest.mark.parametrize(
+    'nav,armed',
+    [
+        (VehicleStatus.NAVIGATION_STATE_AUTO_LAND, True),
+        (VehicleStatus.NAVIGATION_STATE_AUTO_LOITER, True),
+        (VehicleStatus.NAVIGATION_STATE_OFFBOARD, False),
+    ],
+)
 @pytest.mark.parametrize('phase', ['handoff', 'goto', 'pending_success'])
 def test_loss_between_ticks_revokes_authority_even_if_offboard_returns(adapter, nav, armed, phase):
     from unittest.mock import Mock
+
     start_hold(adapter)
     adapter.publish_setpoint.reset_mock()
     adapter.publish_heartbeat = Mock()
     if phase != 'goto':
         adapter.hover_target = adapter.active['target']
-        adapter.hover_until = time.monotonic() + 5.
+        adapter.hover_until = time.monotonic() + 5.0
         adapter.active['done'] = (True, 'target held')
     if phase == 'handoff':
         adapter.active = None
@@ -1169,6 +1234,7 @@ def test_goto_checks_authority_before_first_publication(adapter):
 def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter, reset):
     from unittest.mock import Mock
     from flight_interfaces.action import GoTo
+
     adapter.set_parameters([Parameter('use_sim_time', value=True)])
     clock = adapter.get_clock()
     clock.set_ros_time_override(rclpy.time.Time(seconds=10))
@@ -1178,7 +1244,7 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
     adapter.status.nav_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
     adapter.landed.landed = False
     goal = Mock(is_cancel_requested=False)
-    goal.request = GoTo.Goal(execution_id='delivery', tolerance_m=.1, hold_s=.1, timeout_s=60.)
+    goal.request = GoTo.Goal(execution_id='delivery', tolerance_m=0.1, hold_s=0.1, timeout_s=60.0)
     executor = SingleThreadedExecutor()
     executor.add_node(adapter)
     # Drive both timers manually to exclude an intervening control tick.
@@ -1186,7 +1252,7 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
         timer.cancel()
     task = executor.create_task(adapter.execute, goal, 'goto', GoTo)
     try:
-        executor.spin_once(timeout_sec=.1)
+        executor.spin_once(timeout_sec=0.1)
         adapter.control_tick()
         clock.set_ros_time_override(rclpy.time.Time(seconds=11))
         adapter.control_tick()
@@ -1196,7 +1262,7 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
         else:
             clock.set_ros_time_override(rclpy.time.Time(seconds=10))
         adapter.wake_actions()
-        executor.spin_once(timeout_sec=.1)
+        executor.spin_once(timeout_sec=0.1)
         assert adapter.execution_invalid and adapter.recovery
         assert adapter.active['done'] is None and adapter.hover_target is None
         goal.succeed.assert_not_called()
@@ -1204,7 +1270,7 @@ def test_reset_between_hold_decision_and_action_delivery_revokes_success(adapter
         ready_ground(adapter)
         adapter.control_tick()
         adapter.wake_actions()
-        executor.spin_until_future_complete(task, timeout_sec=1.)
+        executor.spin_until_future_complete(task, timeout_sec=1.0)
         assert task.done() and not task.result().success
         goal.abort.assert_called_once()
     finally:
@@ -1228,15 +1294,23 @@ def test_reset_at_finish_releases_grounded_execution_but_rejects_success(adapter
     adapter.control_tick()
     assert adapter.execution_invalid and adapter.recovery is None
     assert adapter.execution is not None and adapter.execution.execution_id == 'finish'
-    assert adapter.goal_callback(Takeoff.Goal(execution_id='finish', altitude_m=2.0, timeout_s=30.0)) == GoalResponse.REJECT
-    assert not any(call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
-                   for call in adapter.command_pub.publish.call_args_list)
+    assert (
+        adapter.goal_callback(Takeoff.Goal(execution_id='finish', altitude_m=2.0, timeout_s=30.0))
+        == GoalResponse.REJECT
+    )
+    assert not any(
+        call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
+        for call in adapter.command_pub.publish.call_args_list
+    )
     reply = adapter.finish_execution(
-        FinishExecution.Request(execution_id='finish', success=True), FinishExecution.Response())
+        FinishExecution.Request(execution_id='finish', success=True), FinishExecution.Response()
+    )
     assert not reply.accepted and reply.safe and reply.status == FinishExecution.Response.STATUS_RELEASED
     assert adapter.execution is None and adapter.last_released_execution_id == 'finish'
-    assert not any(call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
-                   for call in adapter.command_pub.publish.call_args_list)
+    assert not any(
+        call.args[0].command == VehicleCommand.VEHICLE_CMD_NAV_LAND
+        for call in adapter.command_pub.publish.call_args_list
+    )
 
 
 def test_on_ack_accepts_rejection_when_ros_clock_leads_px4_source_time(adapter):

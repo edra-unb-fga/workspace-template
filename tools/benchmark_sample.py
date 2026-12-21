@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Collect flight, camera and cgroup v2 evidence inside the core container during a bounded hover."""
+
 import argparse
 from bisect import bisect_left
 from collections import defaultdict, deque
@@ -16,13 +17,18 @@ def distribution(values):
         return {'count': 0, 'p10': None, 'median': None, 'p95': None, 'max': None}
 
     def quantile(q):
-        index = (len(values)-1)*q
+        index = (len(values) - 1) * q
         lo = int(index)
-        hi = min(lo+1, len(values)-1)
-        return values[lo] + (values[hi]-values[lo])*(index-lo)
+        hi = min(lo + 1, len(values) - 1)
+        return values[lo] + (values[hi] - values[lo]) * (index - lo)
 
-    return {'count': len(values), 'p10': quantile(.1), 'median': quantile(.5),
-            'p95': quantile(.95), 'max': values[-1]}
+    return {
+        'count': len(values),
+        'p10': quantile(0.1),
+        'median': quantile(0.5),
+        'p95': quantile(0.95),
+        'max': values[-1],
+    }
 
 
 def versioned_px4_topic(base_topic, msg_cls):
@@ -40,7 +46,7 @@ def estimate_wall_time_for_sim_stamp(clock_history, stamp_s):
     sim, wall = clock_history[i]
     if i == 0 or sim == stamp_s:
         return wall - (sim - stamp_s)
-    prev_sim, prev_wall = clock_history[i-1]
+    prev_sim, prev_wall = clock_history[i - 1]
     return prev_wall + (stamp_s - prev_sim) * (wall - prev_wall) / (sim - prev_sim)
 
 
@@ -57,8 +63,9 @@ class CommandAckTracker:
         while queue and now_wall - queue[0] > 10:
             queue.popleft()
         if queue:
-            self.pairs.append({'command': int(cmd_id), 'result': int(result),
-                               'latency_wall_s': max(0., now_wall - queue.popleft())})
+            self.pairs.append(
+                {'command': int(cmd_id), 'result': int(result), 'latency_wall_s': max(0.0, now_wall - queue.popleft())}
+            )
 
 
 class Sample:
@@ -91,17 +98,28 @@ class Sample:
             self.first_armed_epoch_s = time.time()
 
     def ready_to_fly(self):
-        return (self.flight is not None and time.monotonic() - self.flight_at < 3
-                and self.flight.ready and self.flight.landed and not self.flight.armed
-                and not self.flight.fault and not self.flight.recovering
-                and self.ground_z is not None)
+        return (
+            self.flight is not None
+            and time.monotonic() - self.flight_at < 3
+            and self.flight.ready
+            and self.flight.landed
+            and not self.flight.armed
+            and not self.flight.fault
+            and not self.flight.recovering
+            and self.ground_z is not None
+        )
 
     def hovering(self):
-        return (self.flight is not None and time.monotonic()-self.flight_at < 3
-                and self.flight.armed and not self.flight.landed
-                and self.ground_z is not None
-                and abs(self.flight.position_enu_m.z-self.ground_z-2.) < .5
-                and not self.flight.fault and not self.flight.recovering)
+        return (
+            self.flight is not None
+            and time.monotonic() - self.flight_at < 3
+            and self.flight.armed
+            and not self.flight.landed
+            and self.ground_z is not None
+            and abs(self.flight.position_enu_m.z - self.ground_z - 2.0) < 0.5
+            and not self.flight.fault
+            and not self.flight.recovering
+        )
 
     def clock(self, msg):
         sim = msg.clock.sec + msg.clock.nanosec / 1e9
@@ -127,13 +145,12 @@ class Sample:
             self.duplicate_stamps += 1
         else:
             self.out_of_order_stamps += 1
-        valid = (msg.width > 0 and msg.height > 0 and msg.step > 0
-                 and len(msg.data) == msg.step * msg.height)
+        valid = msg.width > 0 and msg.height > 0 and msg.step > 0 and len(msg.data) == msg.step * msg.height
         if not valid:
             self.invalid_payload_frames += 1
         estimated = estimate_wall_time_for_sim_stamp(self.clock_history, stamp)
         if estimated is not None:
-            latency = max(0., arrival_wall_s - estimated)
+            latency = max(0.0, arrival_wall_s - estimated)
             self.wall_latencies.append(latency)
             if advancing and valid and latency <= self.freshness_threshold_s:
                 self.fresh_frames += 1
@@ -142,17 +159,21 @@ class Sample:
         if span is None:
             span = self.images[-1] - self.images[0]
         report = {
-            'frames': len(self.images), 'wall_hz': len(self.images) / elapsed,
+            'frames': len(self.images),
+            'wall_hz': len(self.images) / elapsed,
             'simulation_hz': (len(self.images) - 1) / span,
-            'age_sim_s': distribution(self.ages), 'dimensions': sorted(self.dimensions),
+            'age_sim_s': distribution(self.ages),
+            'dimensions': sorted(self.dimensions),
             'freshness_threshold_s': self.freshness_threshold_s,
-            'fresh_frames': self.fresh_frames, 'fresh_wall_hz': self.fresh_frames / elapsed,
+            'fresh_frames': self.fresh_frames,
+            'fresh_wall_hz': self.fresh_frames / elapsed,
             'fresh_fraction': self.fresh_frames / len(self.images) if self.images else 0.0,
-            'duplicate_stamps': self.duplicate_stamps, 'out_of_order_stamps': self.out_of_order_stamps,
+            'duplicate_stamps': self.duplicate_stamps,
+            'out_of_order_stamps': self.out_of_order_stamps,
             'invalid_payload_frames': self.invalid_payload_frames,
             'latency_wall_s': distribution(self.wall_latencies),
-            'inter_frame_wall_s': distribution(b-a for a, b in zip(self.arrivals, self.arrivals[1:])),
-            'inter_frame_sim_s': distribution(b-a for a, b in zip(self.images, self.images[1:])),
+            'inter_frame_wall_s': distribution(b - a for a, b in zip(self.arrivals, self.arrivals[1:])),
+            'inter_frame_sim_s': distribution(b - a for a, b in zip(self.images, self.images[1:])),
         }
         if source_rates is not None:
             report['gazebo_wall_hz'] = distribution(source_rates)
@@ -163,23 +184,36 @@ class Sample:
 def subscribe(node, sample):
     from flight_interfaces.msg import FlightState
     from px4_msgs.msg import VehicleCommand, VehicleCommandAck
-    from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy,
-                           qos_profile_sensor_data)
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Image
 
-    out_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=10,
-                         reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
+    out_qos = QoSProfile(
+        history=HistoryPolicy.KEEP_LAST,
+        depth=10,
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+        durability=DurabilityPolicy.VOLATILE,
+    )
     node.create_subscription(FlightState, '/flight/state', sample.state, 10)
     node.create_subscription(Clock, '/clock', sample.clock, out_qos)
-    node.create_subscription(Image, '/camera/image_raw', lambda msg: sample.image(
-        msg, time.monotonic(), node.get_clock().now().nanoseconds / 1e9), qos_profile_sensor_data)
     node.create_subscription(
-        VehicleCommand, versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand),
-        lambda msg: sample.commands.sent(msg.command, time.monotonic()), out_qos)
+        Image,
+        '/camera/image_raw',
+        lambda msg: sample.image(msg, time.monotonic(), node.get_clock().now().nanoseconds / 1e9),
+        qos_profile_sensor_data,
+    )
     node.create_subscription(
-        VehicleCommandAck, versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck),
-        lambda msg: sample.commands.ack(msg.command, msg.result, time.monotonic()), out_qos)
+        VehicleCommand,
+        versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand),
+        lambda msg: sample.commands.sent(msg.command, time.monotonic()),
+        out_qos,
+    )
+    node.create_subscription(
+        VehicleCommandAck,
+        versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck),
+        lambda msg: sample.commands.ack(msg.command, msg.result, time.monotonic()),
+        out_qos,
+    )
 
 
 def write_signal(path, data):
@@ -235,7 +269,7 @@ def collect(args, sample, spin, sim_now, scenario):
     cgroup = Path('/sys/fs/cgroup')
 
     def usage():
-        return int(dict(line.split() for line in (cgroup/'cpu.stat').read_text().splitlines())['usage_usec'])
+        return int(dict(line.split() for line in (cgroup / 'cpu.stat').read_text().splitlines())['usage_usec'])
 
     previous_cpu = usage()
     start = previous_at = time.monotonic()
@@ -250,7 +284,7 @@ def collect(args, sample, spin, sim_now, scenario):
             if now - previous_at >= 1:
                 current = usage()
                 cpu.append((current - previous_cpu) / 1e6 / (now - previous_at) * 100)
-                memory.append(int((cgroup/'memory.current').read_text()) / 1024**2)
+                memory.append(int((cgroup / 'memory.current').read_text()) / 1024**2)
                 previous_at, previous_cpu = now, current
             if not sample.hovering():
                 raise RuntimeError(f'hover lost during measurement: {sample.flight}')
@@ -264,14 +298,22 @@ def collect(args, sample, spin, sim_now, scenario):
     span = validate_core_samples(cpu, sample.images, elapsed)
     pairs = sample.commands.pairs
     return {
-        'schema': 2, 'scenario': scenario, 'warmup_s': args.warmup,
-        'elapsed_wall_s': elapsed, 'elapsed_sim_s': sim_elapsed,
+        'schema': 2,
+        'scenario': scenario,
+        'warmup_s': args.warmup,
+        'elapsed_wall_s': elapsed,
+        'elapsed_sim_s': sim_elapsed,
         'clock_rtf': sim_elapsed / elapsed,
-        'cpu_percent': distribution(cpu), 'memory_mib': distribution(memory),
+        'cpu_percent': distribution(cpu),
+        'memory_mib': distribution(memory),
         'camera': sample.camera_report(elapsed, span=span),
         'command_ack': {'pairs': pairs, 'latency_wall_s': distribution(p['latency_wall_s'] for p in pairs)},
-        'timing': {**ready, 'first_armed_epoch_s': sample.first_armed_epoch_s,
-                   'hover_ready_epoch_s': hover_ready, 'measurement_window': window},
+        'timing': {
+            **ready,
+            'first_armed_epoch_s': sample.first_armed_epoch_s,
+            'hover_ready_epoch_s': hover_ready,
+            'measurement_window': window,
+        },
     }
 
 
@@ -279,13 +321,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--warmup', type=float, default=30)
     parser.add_argument('--seconds', type=float, default=120)
-    parser.add_argument('--freshness-threshold-s', type=float, default=.25)
+    parser.add_argument('--freshness-threshold-s', type=float, default=0.25)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--ready-file', type=Path)
     parser.add_argument('--window-file', type=Path)
     args = parser.parse_args()
-    if (not all(map(math.isfinite, (args.warmup, args.seconds, args.freshness_threshold_s)))
-            or args.warmup < 0 or args.seconds <= 0 or args.freshness_threshold_s <= 0):
+    if (
+        not all(map(math.isfinite, (args.warmup, args.seconds, args.freshness_threshold_s)))
+        or args.warmup < 0
+        or args.seconds <= 0
+        or args.freshness_threshold_s <= 0
+    ):
         parser.error('use finite nonnegative warmup and finite positive seconds and freshness threshold')
 
     import rclpy
@@ -303,8 +349,13 @@ def main():
         executor.add_node(node)
         stack.callback(executor.shutdown)
         subscribe(node, sample)
-        report = collect(args, sample, lambda: executor.spin_once(timeout_sec=.1),
-                         lambda: node.get_clock().now().nanoseconds / 1e9, scenario)
+        report = collect(
+            args,
+            sample,
+            lambda: executor.spin_once(timeout_sec=0.1),
+            lambda: node.get_clock().now().nanoseconds / 1e9,
+            scenario,
+        )
         write_signal(args.output, report)
         print(json.dumps(report), flush=True)
 

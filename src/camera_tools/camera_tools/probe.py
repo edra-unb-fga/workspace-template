@@ -1,4 +1,5 @@
 """Observe actual frames and CameraInfo, not merely names in the ROS graph."""
+
 import argparse
 import time
 import math
@@ -22,19 +23,28 @@ def image_error(msg, *, depth):
 
 
 def calibration_error(msg):
-    if (msg.width <= 0 or msg.height <= 0 or len(msg.k) != 9
+    if (
+        msg.width <= 0
+        or msg.height <= 0
+        or len(msg.k) != 9
         or not all(math.isfinite(x) for x in (*msg.k, *msg.d))
-        or msg.k[0] <= 0 or msg.k[4] <= 0 or not 0 <= msg.k[2] <= msg.width
+        or msg.k[0] <= 0
+        or msg.k[4] <= 0
+        or not 0 <= msg.k[2] <= msg.width
         or not 0 <= msg.k[5] <= msg.height
-        or msg.k[6] != 0 or msg.k[7] != 0 or msg.k[8] != 1):
+        or msg.k[6] != 0
+        or msg.k[7] != 0
+        or msg.k[8] != 1
+    ):
         return 'invalid camera calibration'
     return None
 
 
 def unmatched_frames(images, calibrations):
-    return sum(not any(abs(stamp-info_stamp) <= .05 and width == iw and height == ih
-                       for info_stamp, iw, ih in calibrations)
-               for stamp, width, height in images)
+    return sum(
+        not any(abs(stamp - info_stamp) <= 0.05 and width == iw and height == ih for info_stamp, iw, ih in calibrations)
+        for stamp, width, height in images
+    )
 
 
 class Probe(Node):
@@ -75,7 +85,8 @@ class Probe(Node):
     def info(self, msg):
         stamp = self.check(msg)
         error = calibration_error(msg)
-        if error: self.errors.append(error)
+        if error:
+            self.errors.append(error)
         self.info_count += 1
         self.calibrations.append((stamp, msg.width, msg.height))
 
@@ -92,7 +103,8 @@ class Probe(Node):
     def depth_info(self, msg):
         stamp = self.check(msg)
         error = calibration_error(msg)
-        if error: self.errors.append('depth '+error)
+        if error:
+            self.errors.append('depth ' + error)
         self.depth_calibrations.append((stamp, msg.width, msg.height))
 
 
@@ -111,13 +123,19 @@ def main():
         node.errors.append('RGB image/calibration dimensions or timestamps do not associate')
     if args.depth and unmatched_frames(node.depth_images, node.depth_calibrations):
         node.errors.append('depth image/calibration dimensions or timestamps do not associate')
-    ok = (node.image_count >= 2 and node.info_count >= 1
-          and (not args.depth or node.depth_count >= 2)
-          and node.first_image_stamp is not None and node.last_image_stamp > node.first_image_stamp
-          and not node.errors)
+    ok = (
+        node.image_count >= 2
+        and node.info_count >= 1
+        and (not args.depth or node.depth_count >= 2)
+        and node.first_image_stamp is not None
+        and node.last_image_stamp > node.first_image_stamp
+        and not node.errors
+    )
     duration = (node.last_image_stamp - node.first_image_stamp) if node.first_image_stamp is not None else 0
     fps = (node.image_count - 1) / duration if duration > 0 else 0
-    print(f'image={node.image_count} info={node.info_count} depth={node.depth_count} depth_info={len(node.depth_calibrations)} fps={fps:.1f} errors={sorted(set(node.errors))}')
+    print(
+        f'image={node.image_count} info={node.info_count} depth={node.depth_count} depth_info={len(node.depth_calibrations)} fps={fps:.1f} errors={sorted(set(node.errors))}'
+    )
     node.destroy_node()
     rclpy.shutdown()
     raise SystemExit(0 if ok else 1)

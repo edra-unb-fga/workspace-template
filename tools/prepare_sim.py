@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate run-local scene/camera variants; stock physics is never modified."""
+
 import argparse
 import json
 import re
@@ -15,7 +16,7 @@ from ament_index_python.packages import get_package_share_directory
 
 def resolve_world(data, upstream):
     package = data.get('world_package')
-    filename = f"{data['world']}.sdf"
+    filename = f'{data["world"]}.sdf'
     source = upstream / 'worlds' / filename
     resource_paths = []
     if package is not None:
@@ -36,7 +37,7 @@ def resolve_world(data, upstream):
 
 
 def validate_rviz(config):
-    path = Path(get_package_share_directory(config['package'])) / 'config' / f"{config['name']}.rviz"
+    path = Path(get_package_share_directory(config['package'])) / 'config' / f'{config["name"]}.rviz'
     try:
         view = yaml.safe_load(path.read_text())
     except yaml.YAMLError as exc:
@@ -84,121 +85,163 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         if not targets:
             raise ValueError('evaluation expects a target but no targets were specified')
         validate_targets(world, targets, source, resource_paths, upstream)
-    output=Path(output);models=output/'models';worlds=output/'worlds'
-    models.mkdir(parents=True,exist_ok=True);worlds.mkdir(parents=True,exist_ok=True)
-    world.set('name',name)
+    output = Path(output)
+    models = output / 'models'
+    worlds = output / 'worlds'
+    models.mkdir(parents=True, exist_ok=True)
+    worlds.mkdir(parents=True, exist_ok=True)
+    world.set('name', name)
     if data.get('world_package') == 'reference_sim' and name == 'benchmark_yard':
-        target=models/'benchmark_mower'
-        shutil.copytree(upstream/'models/lawnmower', target, dirs_exist_ok=True)
-        mower=ET.parse(target/'model.sdf');model=mower.getroot().find('model')
-        model.set('name','benchmark_mower')
-        static=model.find('static')
-        if static is None:static=ET.SubElement(model,'static')
-        static.text='true'
+        target = models / 'benchmark_mower'
+        shutil.copytree(upstream / 'models/lawnmower', target, dirs_exist_ok=True)
+        mower = ET.parse(target / 'model.sdf')
+        model = mower.getroot().find('model')
+        model.set('name', 'benchmark_mower')
+        static = model.find('static')
+        if static is None:
+            static = ET.SubElement(model, 'static')
+        static.text = 'true'
         # Parked scenery retains visuals/collisions; no drive plugins or sensors.
         for parent in model.iter():
             for child in list(parent):
-                if child.tag in ('plugin','sensor'):parent.remove(child)
-                if child.tag=='uri' and child.text:child.text=child.text.replace('model://lawnmower/','model://benchmark_mower/')
-        mower.write(target/'model.sdf')
-    graphics=data.get('graphics',{})
-    gui_configs=sorted(
+                if child.tag in ('plugin', 'sensor'):
+                    parent.remove(child)
+                if child.tag == 'uri' and child.text:
+                    child.text = child.text.replace('model://lawnmower/', 'model://benchmark_mower/')
+        mower.write(target / 'model.sdf')
+    graphics = data.get('graphics', {})
+    gui_configs = sorted(
         Path('/usr/share/gz').glob('gz-sim*/gui/gui.config'),
         key=lambda path: int(m.group(1)) if (m := re.search(r'gz-sim(\d+)', str(path))) else -1,
     )
     if not gui_configs:
         raise FileNotFoundError('Gazebo gui.config not found under /usr/share/gz/gz-sim*/gui/gui.config')
-    gui=gui_configs[-1].read_text()
-    width,height=graphics.get('gui_size',[1280,720])
-    gui=re.sub(r'<width>\d+</width>',f'<width>{width}</width>',gui,count=1)
-    gui=re.sub(r'<height>\d+</height>',f'<height>{height}</height>',gui,count=1)
-    gui=gui.replace('show_again="true"','show_again="false"')
-    (output/'gui.config').write_text(gui)
-    shadows=graphics.get('shadows',True)
-    scene=world.find('scene')
+    gui = gui_configs[-1].read_text()
+    width, height = graphics.get('gui_size', [1280, 720])
+    gui = re.sub(r'<width>\d+</width>', f'<width>{width}</width>', gui, count=1)
+    gui = re.sub(r'<height>\d+</height>', f'<height>{height}</height>', gui, count=1)
+    gui = gui.replace('show_again="true"', 'show_again="false"')
+    (output / 'gui.config').write_text(gui)
+    shadows = graphics.get('shadows', True)
+    scene = world.find('scene')
     if scene is not None:
-        element=scene.find('shadows')
-        if element is None:element=ET.SubElement(scene,'shadows')
-        element.text=str(shadows).lower()
+        element = scene.find('shadows')
+        if element is None:
+            element = ET.SubElement(scene, 'shadows')
+        element.text = str(shadows).lower()
     for light in world.findall('light'):
-        element=light.find('cast_shadows')
-        if element is not None:element.text=str(shadows).lower()
-    physics=world.find('physics')
+        element = light.find('cast_shadows')
+        if element is not None:
+            element.text = str(shadows).lower()
+    physics = world.find('physics')
     if physics is not None:
-        element=physics.find('real_time_factor')
-        if element is None:element=ET.SubElement(physics,'real_time_factor')
-        element.text=str(data.get('max_rtf',1.0))
-    spawn=data.get('spawn_pose_enu',[0,0,0,0,0,0])
-    reference_include=next((item for item in world.findall('include') if item.findtext('name')=='reference_marker'),None)
+        element = physics.find('real_time_factor')
+        if element is None:
+            element = ET.SubElement(physics, 'real_time_factor')
+        element.text = str(data.get('max_rtf', 1.0))
+    spawn = data.get('spawn_pose_enu', [0, 0, 0, 0, 0, 0])
+    reference_include = next(
+        (item for item in world.findall('include') if item.findtext('name') == 'reference_marker'), None
+    )
     if reference_include is not None or data.get('distractors'):
         marker_model = Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker'
     if reference_include is not None:
-        marker=data['marker']
-        model=models/'reference_marker';shutil.copytree(marker_model,model,dirs_exist_ok=True)
-        dictionary=cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,marker['dictionary']))
-        code=cv2.aruco.generateImageMarker(dictionary,int(marker['id']),800)
-        paper=np.full((1000,1000),255,dtype=np.uint8);paper[100:900,100:900]=code
-        cv2.imwrite(str(model/'materials/textures/marker.png'),paper)
-        model_tree=ET.parse(model/'model.sdf')
-        model_tree.getroot().find('.//plane/size').text=f"{marker['size_m']*1.25} {marker['size_m']*1.25}"
-        model_tree.write(model/'model.sdf')
-        offset=marker['offset_enu_m'];pose=[spawn[i]+offset[i] for i in range(3)]+[0,0,marker['yaw_rad']]
-        element=reference_include.find('pose')
-        if element is None:element=ET.SubElement(reference_include,'pose')
-        element.text=' '.join(map(str,pose))
+        marker = data['marker']
+        model = models / 'reference_marker'
+        shutil.copytree(marker_model, model, dirs_exist_ok=True)
+        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, marker['dictionary']))
+        code = cv2.aruco.generateImageMarker(dictionary, int(marker['id']), 800)
+        paper = np.full((1000, 1000), 255, dtype=np.uint8)
+        paper[100:900, 100:900] = code
+        cv2.imwrite(str(model / 'materials/textures/marker.png'), paper)
+        model_tree = ET.parse(model / 'model.sdf')
+        model_tree.getroot().find('.//plane/size').text = f'{marker["size_m"] * 1.25} {marker["size_m"] * 1.25}'
+        model_tree.write(model / 'model.sdf')
+        offset = marker['offset_enu_m']
+        pose = [spawn[i] + offset[i] for i in range(3)] + [0, 0, marker['yaw_rad']]
+        element = reference_include.find('pose')
+        if element is None:
+            element = ET.SubElement(reference_include, 'pose')
+        element.text = ' '.join(map(str, pose))
     for index, distractor in enumerate(data.get('distractors', [])):
         model_name = f'reference_distractor_{index}'
-        target = models/model_name
+        target = models / model_name
         shutil.copytree(marker_model, target, dirs_exist_ok=True)
-        model_tree = ET.parse(target/'model.sdf')
+        model_tree = ET.parse(target / 'model.sdf')
         model_tree.getroot().find('model').set('name', model_name)
-        model_tree.getroot().find('.//plane/size').text = f"{distractor['size_m']*1.25} {distractor['size_m']*1.25}"
+        model_tree.getroot().find('.//plane/size').text = f'{distractor["size_m"] * 1.25} {distractor["size_m"] * 1.25}'
         # Ogre texture resources can alias identical basenames across model paths.
         texture_name = f'{model_name}.png'
         for uri in model_tree.getroot().iter('albedo_map'):
             uri.text = f'model://{model_name}/materials/textures/{texture_name}'
-        model_tree.write(target/'model.sdf')
-        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco,distractor['dictionary']))
-        paper = np.full((1000,1000),255,dtype=np.uint8)
-        paper[100:900,100:900] = cv2.aruco.generateImageMarker(dictionary,distractor['id'],800)
-        cv2.imwrite(str(target/'materials/textures'/texture_name),paper)
-        include = ET.SubElement(world,'include')
-        ET.SubElement(include,'uri').text = f'model://{model_name}'
-        ET.SubElement(include,'name').text = model_name
-        ET.SubElement(include,'pose').text = ' '.join(map(str,[spawn[i]+distractor['offset_enu_m'][i] for i in range(3)]+[0,0,distractor.get('yaw_rad',0.)]))
-    resolution=graphics.get('camera_resolution','stock')
-    if resolution!='stock':
-        width,height={'720p':(1280,720),'360p':(640,360)}[resolution]
-        model_name='OakD-Lite' if data['camera']['kind']=='depth' else 'mono_cam'
-        if data['camera']['kind']!='none':
-            target=models/model_name;shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
-            model_tree=ET.parse(target/'model.sdf')
-            target_sensors={'imager','camera','IMX214'}
-            rgb_sensor=data['camera'].get('gazebo_rgb_sensor')
-            if rgb_sensor:target_sensors.add(rgb_sensor)
+        model_tree.write(target / 'model.sdf')
+        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, distractor['dictionary']))
+        paper = np.full((1000, 1000), 255, dtype=np.uint8)
+        paper[100:900, 100:900] = cv2.aruco.generateImageMarker(dictionary, distractor['id'], 800)
+        cv2.imwrite(str(target / 'materials/textures' / texture_name), paper)
+        include = ET.SubElement(world, 'include')
+        ET.SubElement(include, 'uri').text = f'model://{model_name}'
+        ET.SubElement(include, 'name').text = model_name
+        ET.SubElement(include, 'pose').text = ' '.join(
+            map(
+                str,
+                [spawn[i] + distractor['offset_enu_m'][i] for i in range(3)] + [0, 0, distractor.get('yaw_rad', 0.0)],
+            )
+        )
+    resolution = graphics.get('camera_resolution', 'stock')
+    if resolution != 'stock':
+        width, height = {'720p': (1280, 720), '360p': (640, 360)}[resolution]
+        model_name = 'OakD-Lite' if data['camera']['kind'] == 'depth' else 'mono_cam'
+        if data['camera']['kind'] != 'none':
+            target = models / model_name
+            shutil.copytree(upstream / 'models' / model_name, target, dirs_exist_ok=True)
+            model_tree = ET.parse(target / 'model.sdf')
+            target_sensors = {'imager', 'camera', 'IMX214'}
+            rgb_sensor = data['camera'].get('gazebo_rgb_sensor')
+            if rgb_sensor:
+                target_sensors.add(rgb_sensor)
             for sensor in model_tree.getroot().findall('.//sensor'):
-                if sensor.get('name') not in target_sensors:continue
-                sensor.find('camera/image/width').text=str(width)
-                sensor.find('camera/image/height').text=str(height)
-            model_tree.write(target/'model.sdf')
+                if sensor.get('name') not in target_sensors:
+                    continue
+                sensor.find('camera/image/width').text = str(width)
+                sensor.find('camera/image/height').text = str(height)
+            model_tree.write(target / 'model.sdf')
     # PX4 spawns the top model through an absolute file URI, so resource-path
     # precedence alone only overrides included child models.
-    model_name=data['vehicle'].removeprefix('gz_')
-    target=models/model_name
-    shutil.copytree(upstream/'models'/model_name,target,dirs_exist_ok=True)
+    model_name = data['vehicle'].removeprefix('gz_')
+    target = models / model_name
+    shutil.copytree(upstream / 'models' / model_name, target, dirs_exist_ok=True)
     if evaluation.get('ground_truth'):
-        model_tree=ET.parse(target/'model.sdf')
-        plugin=ET.SubElement(model_tree.getroot().find('model'),'plugin',
-                             filename='gz-sim-pose-publisher-system',name='gz::sim::systems::PosePublisher')
-        for key,value in {'publish_model_pose':'true','publish_link_pose':'false',
-                          'publish_nested_model_pose':'false','use_pose_vector_msg':'false',
-                          'update_frequency':'60','topic':'/evaluation/vehicle_pose'}.items():
-            ET.SubElement(plugin,key).text=value
-        model_tree.write(target/'model.sdf')
-    destination=worlds/f'{name}.sdf';tree.write(destination,encoding='unicode')
-    (output/'resolved.json').write_text(json.dumps({
-        'world': str(destination), 'models': str(models), 'resource_paths': resource_paths, 'scenario': data,
-    }, indent=2))
+        model_tree = ET.parse(target / 'model.sdf')
+        plugin = ET.SubElement(
+            model_tree.getroot().find('model'),
+            'plugin',
+            filename='gz-sim-pose-publisher-system',
+            name='gz::sim::systems::PosePublisher',
+        )
+        for key, value in {
+            'publish_model_pose': 'true',
+            'publish_link_pose': 'false',
+            'publish_nested_model_pose': 'false',
+            'use_pose_vector_msg': 'false',
+            'update_frequency': '60',
+            'topic': '/evaluation/vehicle_pose',
+        }.items():
+            ET.SubElement(plugin, key).text = value
+        model_tree.write(target / 'model.sdf')
+    destination = worlds / f'{name}.sdf'
+    tree.write(destination, encoding='unicode')
+    (output / 'resolved.json').write_text(
+        json.dumps(
+            {
+                'world': str(destination),
+                'models': str(models),
+                'resource_paths': resource_paths,
+                'scenario': data,
+            },
+            indent=2,
+        )
+    )
     return destination
 
 

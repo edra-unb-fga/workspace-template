@@ -1,0 +1,28 @@
+# Tooling configuration only. ROS packages keep setup.py/setup.cfg/package.xml.
+[tool.ruff]
+required-version = "==0.14.10"
+target-version = "py312"
+line-length = 120
+src = ["src/*", "tools", "tests"]
+respect-gitignore = true
+force-exclude = true
+extend-exclude = [
+  "build",
+  "install",
+  "log",
+  "build-*",
+  "install-*",
+  "log-*",
+  ".runtime",
+  "artifacts",
+  "src/px4_msgs",
+  "docs/benchmarks",
+  "tests/**/fixtures/**",
+]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+line-ending = "lf"
+skip-magic-trailing-comma = false
+docstring-code-format = true

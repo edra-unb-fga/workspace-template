@@ -1,4 +1,5 @@
 """Verify distro OpenCV 4.10, NumPy 2, ArUco, and ROS 2 Lyrical cv_bridge ABI compatibility."""
+
 import numpy as np
 from cv_bridge import CvBridge
 import cv2

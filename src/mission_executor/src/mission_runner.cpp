@@ -4,7 +4,8 @@
 
 #include "mission_executor/mission_executor.hpp"
 
-int main(int argc, char** argv) {
+int main(int argc, char ** argv)
+{
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>("mission_executor");
   auto server = std::make_shared<MissionExecutor>(node);

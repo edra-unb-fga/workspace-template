@@ -1,4 +1,5 @@
 """The single owner of PX4 Offboard messages and the bounded flight actions."""
+
 import math
 import time
 from dataclasses import dataclass
@@ -12,8 +13,15 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
 from rclpy.task import Future
 from rclpy.clock import Clock, ClockType
-from px4_msgs.msg import (OffboardControlMode, TrajectorySetpoint, VehicleCommand,
-                          VehicleLocalPosition, VehicleStatus, VehicleLandDetected, VehicleCommandAck)
+from px4_msgs.msg import (
+    OffboardControlMode,
+    TrajectorySetpoint,
+    VehicleCommand,
+    VehicleLocalPosition,
+    VehicleStatus,
+    VehicleLandDetected,
+    VehicleCommandAck,
+)
 from flight_interfaces.action import Takeoff, GoTo, Land
 from flight_interfaces.srv import BeginExecution, FinishExecution
 from flight_interfaces.msg import FlightState
@@ -67,8 +75,9 @@ REJECTED = (
 @dataclass
 class EntryEvidence:
     """One outstanding entry command. Retain its evidence through recovery."""
+
     pending: int = ARM
-    sent_at: float = 0.
+    sent_at: float = 0.0
     ack_boundary_us: int = 0
     boundary_us: int = 0
     arm_seen: bool = False
@@ -84,9 +93,12 @@ class FlightAdapter(Node):
         super().__init__('flight_adapter')
         self.lock = Lock()
         self.group = ReentrantCallbackGroup()
-        out_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=5,
-                             reliability=ReliabilityPolicy.BEST_EFFORT,
-                             durability=DurabilityPolicy.VOLATILE)
+        out_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=5,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
         self.status = self.position = self.landed = None
         self.status_at = self.position_at = self.landed_at = 0.0
         self.execution = None
@@ -99,7 +111,9 @@ class FlightAdapter(Node):
         self.recovery_timeout = self.declare_parameter('recovery_timeout_s', 60.0).value
         self.state_pub = self.create_publisher(FlightState, '/flight/state', 10)
         self.create_service(BeginExecution, '/flight/begin_execution', self.begin_execution, callback_group=self.group)
-        self.create_service(FinishExecution, '/flight/finish_execution', self.finish_execution, callback_group=self.group)
+        self.create_service(
+            FinishExecution, '/flight/finish_execution', self.finish_execution, callback_group=self.group
+        )
         self.active = None
         self.reserved = False
         self.hover_target = None
@@ -110,13 +124,19 @@ class FlightAdapter(Node):
         self.mode_pub = self.create_publisher(OffboardControlMode, OFFBOARD_CONTROL_MODE_TOPIC, 10)
         self.setpoint_pub = self.create_publisher(TrajectorySetpoint, TRAJECTORY_SETPOINT_TOPIC, 10)
         self.command_pub = self.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, 10)
-        self.create_subscription(VehicleCommandAck, VEHICLE_COMMAND_ACK_TOPIC, self.on_ack, out_qos,
-                                 callback_group=self.group)
-        self.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group)
-        self.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group)
-        common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback,
-                      callback_group=self.group)
+        self.create_subscription(
+            VehicleCommandAck, VEHICLE_COMMAND_ACK_TOPIC, self.on_ack, out_qos, callback_group=self.group
+        )
+        self.create_subscription(
+            VehicleStatus, VEHICLE_STATUS_TOPIC, self.on_status, out_qos, callback_group=self.group
+        )
+        self.create_subscription(
+            VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC, self.on_position, out_qos, callback_group=self.group
+        )
+        self.create_subscription(
+            VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC, self.on_landed, out_qos, callback_group=self.group
+        )
+        common = dict(goal_callback=self.goal_callback, cancel_callback=self.cancel_callback, callback_group=self.group)
         self.takeoff_server = ActionServer(self, Takeoff, '/flight/takeoff', self.takeoff, **common)
         self.goto_server = ActionServer(self, GoTo, '/flight/go_to', self.goto, **common)
         self.land_server = ActionServer(self, Land, '/flight/land', self.land, **common)
@@ -142,11 +162,17 @@ class FlightAdapter(Node):
         arrived_at = time.monotonic()
         with self.lock:
             entry = self.entry
-            if (entry is None or not entry.pending or msg.command != entry.pending
-                    or msg.target_system != 1 or msg.target_component != ENTRY_COMPONENT
-                    or msg.from_external or arrived_at <= entry.sent_at
-                    or msg.timestamp < entry.ack_boundary_us
-                    or not source_fresh(msg.timestamp, self.stamp_us())):
+            if (
+                entry is None
+                or not entry.pending
+                or msg.command != entry.pending
+                or msg.target_system != 1
+                or msg.target_component != ENTRY_COMPONENT
+                or msg.from_external
+                or arrived_at <= entry.sent_at
+                or msg.timestamp < entry.ack_boundary_us
+                or not source_fresh(msg.timestamp, self.stamp_us())
+            ):
                 return
             if msg.result in REJECTED:
                 entry.arm_rejected = msg.command == ARM
@@ -161,16 +187,17 @@ class FlightAdapter(Node):
     def on_status(self, msg):
         arrived_at = time.monotonic()
         with self.lock:
-            if (arrived_at < self.status_at
-                    or (self.status is not None and msg.timestamp <= self.status.timestamp)
-                    or not source_fresh(msg.timestamp, self.stamp_us())):
+            if (
+                arrived_at < self.status_at
+                or (self.status is not None and msg.timestamp <= self.status.timestamp)
+                or not source_fresh(msg.timestamp, self.stamp_us())
+            ):
                 return
             self.status, self.status_at = msg, arrived_at
             entry = self.entry
             # A positive state transition also proves processing if a best-effort
             # ACK was dropped. Disarmed alone can never resolve a pending ARM.
-            if (entry and arrived_at > entry.sent_at and msg.timestamp > entry.ack_boundary_us
-                    and self.armed()):
+            if entry and arrived_at > entry.sent_at and msg.timestamp > entry.ack_boundary_us and self.armed():
                 if not entry.arm_seen:
                     entry.arm_seen = True
                     entry.ack_boundary_us = max(entry.ack_boundary_us, msg.timestamp)
@@ -193,9 +220,11 @@ class FlightAdapter(Node):
     def on_landed(self, msg):
         arrived_at = time.monotonic()
         with self.lock:
-            if (arrived_at >= self.landed_at
-                    and (self.landed is None or msg.timestamp > self.landed.timestamp)
-                    and source_fresh(msg.timestamp, self.stamp_us())):
+            if (
+                arrived_at >= self.landed_at
+                and (self.landed is None or msg.timestamp > self.landed.timestamp)
+                and source_fresh(msg.timestamp, self.stamp_us())
+            ):
                 self.landed, self.landed_at = msg, arrived_at
 
     def _source_current(self, msg):
@@ -204,19 +233,25 @@ class FlightAdapter(Node):
         return not self.get_clock().ros_time_is_active or source_fresh(msg.timestamp, self.stamp_us())
 
     def _position_finite(self):
-        return (self.position is not None
-                and math.isfinite(self.position.x)
-                and math.isfinite(self.position.y)
-                and math.isfinite(self.position.z))
+        return (
+            self.position is not None
+            and math.isfinite(self.position.x)
+            and math.isfinite(self.position.y)
+            and math.isfinite(self.position.z)
+        )
 
     def ready(self):
         now = time.monotonic()
-        return (self.status is not None and self.position is not None
-                and self.get_clock().now().nanoseconds > 0
-                and telemetry_fresh(now, self.status_at, self.position_at)
-                and self._source_current(self.status)
-                and self._position_finite()
-                and self.position.xy_valid and self.position.z_valid)
+        return (
+            self.status is not None
+            and self.position is not None
+            and self.get_clock().now().nanoseconds > 0
+            and telemetry_fresh(now, self.status_at, self.position_at)
+            and self._source_current(self.status)
+            and self._position_finite()
+            and self.position.xy_valid
+            and self.position.z_valid
+        )
 
     def armed(self):
         return self.status is not None and self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED
@@ -226,13 +261,16 @@ class FlightAdapter(Node):
 
     def safe(self):
         entry = self.entry
-        return (self.ready() and self.landed is not None and self.landed.landed
-                and landed_fresh(time.monotonic(), self.landed_at) and self._source_current(self.landed)
-                and self.status.arming_state == VehicleStatus.ARMING_STATE_DISARMED
-                and (entry is None or (entry.processed()
-                                       and min(self.status_at, self.landed_at) > entry.sent_at))
-                and coherent_disarm(self.status.timestamp, self.landed.timestamp,
-                                    entry.boundary_us if entry else 0))
+        return (
+            self.ready()
+            and self.landed is not None
+            and self.landed.landed
+            and landed_fresh(time.monotonic(), self.landed_at)
+            and self._source_current(self.landed)
+            and self.status.arming_state == VehicleStatus.ARMING_STATE_DISARMED
+            and (entry is None or (entry.processed() and min(self.status_at, self.landed_at) > entry.sent_at))
+            and coherent_disarm(self.status.timestamp, self.landed.timestamp, entry.boundary_us if entry else 0)
+        )
 
     def _check_authority_locked(self):
         op = self.active
@@ -241,8 +279,9 @@ class FlightAdapter(Node):
         established = self.hover_target is not None or (op is not None and op['kind'] == 'goto')
         if op is not None and op['kind'] == 'takeoff':
             commanded = op.get('arm_commanded', False)
-            if (op.get('recovery_nav_seen') or ((commanded or self.armed())
-                    and self.status.nav_state in PX4_RECOVERY_NAV_STATES)):
+            if op.get('recovery_nav_seen') or (
+                (commanded or self.armed()) and self.status.nav_state in PX4_RECOVERY_NAV_STATES
+            ):
                 op['recovery_nav_seen'] = True
                 self.start_recovery('PX4 entered landing or failsafe mode during takeoff')
                 return
@@ -268,8 +307,12 @@ class FlightAdapter(Node):
 
     def _check_execution_locked(self):
         clock_ns, use_sim_time = self.execution_clock()
-        if (self.execution and self.position and not self.execution_invalid
-                and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)):
+        if (
+            self.execution
+            and self.position
+            and not self.execution_invalid
+            and not self.execution.update_clock(clock_ns, self.counters(), use_sim_time=use_sim_time)
+        ):
             self.execution_invalid = True
             if not self.safe() or self.active is not None or self.hover_target is not None or self.reserved:
                 self.start_recovery('position reset, clock reset or clock source changed')
@@ -284,8 +327,7 @@ class FlightAdapter(Node):
             safe = self.safe()
             ready = self.ready()
             preflight = bool(self.status and self.status.pre_flight_checks_pass)
-            if (self.execution or self.active or self.reserved or self.recovery or not safe
-                    or not preflight):
+            if self.execution or self.active or self.reserved or self.recovery or not safe or not preflight:
                 status_age = now - self.status_at if self.status_at > 0 else float('inf')
                 pos_age = now - self.position_at if self.position_at > 0 else float('inf')
                 landed_age = now - self.landed_at if self.landed_at > 0 else float('inf')
@@ -301,9 +343,13 @@ class FlightAdapter(Node):
             # Fresh telemetry confirming safe state explicitly re-establishes readiness.
             try:
                 clock_ns, use_sim_time = self.execution_clock()
-                self.execution = ExecutionContext.begin(request.execution_id,
-                    (self.position.x, self.position.y, self.position.z), self.counters(),
-                    clock_ns, use_sim_time=use_sim_time)
+                self.execution = ExecutionContext.begin(
+                    request.execution_id,
+                    (self.position.x, self.position.y, self.position.z),
+                    self.counters(),
+                    clock_ns,
+                    use_sim_time=use_sim_time,
+                )
             except ValueError as exc:
                 response.message = str(exc)
                 return response
@@ -332,8 +378,13 @@ class FlightAdapter(Node):
         self._publish_state_locked()
 
     def _complete_pending_finish_locked(self):
-        if (self.finish_requested and self.execution is not None
-                and self.active is None and not self.reserved and not self.fault):
+        if (
+            self.finish_requested
+            and self.execution is not None
+            and self.active is None
+            and not self.reserved
+            and not self.fault
+        ):
             if self.recovery is None and self.safe():
                 self._release_execution('landed and disarmed; execution released')
                 return True
@@ -355,8 +406,11 @@ class FlightAdapter(Node):
                 # Reject success against an invalid origin, while reporting the
                 # actual safe release independently via status and safe.
                 response.accepted = not (request.success and self.execution_invalid)
-                self._release_execution('landed and disarmed; execution released' if response.accepted
-                                        else 'execution invalidated; landed and disarmed; execution released')
+                self._release_execution(
+                    'landed and disarmed; execution released'
+                    if response.accepted
+                    else 'execution invalidated; landed and disarmed; execution released'
+                )
                 response.safe = True
                 response.status = FinishExecution.Response.STATUS_RELEASED
             elif self.fault and self.recovery is None and not self.safe():
@@ -390,9 +444,14 @@ class FlightAdapter(Node):
         msg.last_released_execution_id = self.last_released_execution_id
         safe = bool(self.safe())
         msg.safe = safe
-        msg.ready = bool(safe and not self.execution and not self.reserved
-                         and not self.recovery and not self.fault
-                         and self.status.pre_flight_checks_pass)
+        msg.ready = bool(
+            safe
+            and not self.execution
+            and not self.reserved
+            and not self.recovery
+            and not self.fault
+            and self.status.pre_flight_checks_pass
+        )
         msg.active = self.active is not None or self.execution is not None
         msg.recovering = self.recovery is not None
         msg.landed = bool(self.landed and self.landed.landed)
@@ -410,10 +469,17 @@ class FlightAdapter(Node):
     def goal_callback(self, request):
         with self.lock:
             self._check_execution_locked()
-            if (self.active is not None or self.reserved or self.recovery is not None
-                    or self.fault or self.execution_invalid or self.finish_requested
-                    or not self.ready() or self.execution is None
-                    or request.execution_id != self.execution.execution_id):
+            if (
+                self.active is not None
+                or self.reserved
+                or self.recovery is not None
+                or self.fault
+                or self.execution_invalid
+                or self.finish_requested
+                or not self.ready()
+                or self.execution is None
+                or request.execution_id != self.execution.execution_id
+            ):
                 return GoalResponse.REJECT
             self.reserved = True
             return GoalResponse.ACCEPT
@@ -449,10 +515,16 @@ class FlightAdapter(Node):
         with self.lock:
             self.reserved = False
             self._check_execution_locked()
-            if (self.active is not None or self.recovery is not None or self.fault
-                    or self.execution_invalid or self.finish_requested
-                    or not self.ready() or self.execution is None
-                    or req.execution_id != self.execution.execution_id):
+            if (
+                self.active is not None
+                or self.recovery is not None
+                or self.fault
+                or self.execution_invalid
+                or self.finish_requested
+                or not self.ready()
+                or self.execution is None
+                or req.execution_id != self.execution.execution_id
+            ):
                 goal.abort()
                 result = action_type.Result()
                 result.success, result.message = False, 'invalid execution state'
@@ -477,12 +549,20 @@ class FlightAdapter(Node):
                 self._complete_pending_finish_locked()
                 return result
             self.active = {
-                'goal': goal, 'kind': kind, 'target': target, 'start': now,
-                'px4_start_us': 0, 'stream_started_at': 0.0,
-                'offboard_acquired': False, 'arm_commanded': False,
+                'goal': goal,
+                'kind': kind,
+                'target': target,
+                'start': now,
+                'px4_start_us': 0,
+                'stream_started_at': 0.0,
+                'offboard_acquired': False,
+                'arm_commanded': False,
                 'recovery_nav_seen': False,
-                'cancelled': False, 'ground_z': self.position.z,
-                'timeout': req.timeout_s, 'hold': None, 'done': None,
+                'cancelled': False,
+                'ground_z': self.position.z,
+                'timeout': req.timeout_s,
+                'hold': None,
+                'done': None,
                 'tolerance': getattr(req, 'tolerance_m', 0.35),
                 'hold_s': getattr(req, 'hold_s', 1.0),
             }
@@ -627,8 +707,12 @@ class FlightAdapter(Node):
             if op is None:
                 if self._complete_pending_finish_locked():
                     return
-                if (self.hover_target is not None and self.in_offboard() and self.ready()
-                        and handoff_live(now, self.hover_until, self.status_at, self.position_at)):
+                if (
+                    self.hover_target is not None
+                    and self.in_offboard()
+                    and self.ready()
+                    and handoff_live(now, self.hover_until, self.status_at, self.position_at)
+                ):
                     self.publish_heartbeat()
                     self.publish_setpoint(self.hover_target)
                 else:
@@ -657,16 +741,27 @@ class FlightAdapter(Node):
                 if not op.get('stream_started_at'):
                     op['stream_started_at'] = time.monotonic()
                     op['stream_started_us'] = self.stamp_us()
-                if (op['px4_start_us'] == 0 and self.status_at > op['stream_started_at']
-                        and self.status.timestamp > op['stream_started_us']):
+                if (
+                    op['px4_start_us'] == 0
+                    and self.status_at > op['stream_started_at']
+                    and self.status.timestamp > op['stream_started_us']
+                ):
                     op['px4_start_us'] = self.status.timestamp
-                if (not op.get('arm_commanded') and self.safe()
-                        and offboard_stream_ready(op['px4_start_us'], self.status.timestamp)):
+                if (
+                    not op.get('arm_commanded')
+                    and self.safe()
+                    and offboard_stream_ready(op['px4_start_us'], self.status.timestamp)
+                ):
                     self.entry = EntryEvidence()
                     self._send_entry(ARM, 1)
                     op['arm_commanded'] = True
-                elif (op.get('arm_commanded') and self.entry and self.entry.arm_seen
-                      and not self.entry.mode_sent and self.armed()):
+                elif (
+                    op.get('arm_commanded')
+                    and self.entry
+                    and self.entry.arm_seen
+                    and not self.entry.mode_sent
+                    and self.armed()
+                ):
                     self._send_entry(SET_MODE, 1, 6)
                 return
             if not self.in_offboard():

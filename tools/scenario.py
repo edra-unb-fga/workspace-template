@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Resolve versioned scenario composition before starting Docker."""
+
 import argparse
 import copy
 import json
@@ -10,8 +11,7 @@ import yaml
 
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
-CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono',
-           'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
+CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono', 'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
@@ -65,8 +65,12 @@ def identifier(value, label):
 def marker_identity(data, id_key, label):
     dictionary = data['dictionary']
     value = data[id_key]
-    if (not isinstance(dictionary, str) or dictionary not in DICTIONARIES
-            or type(value) is not int or not 0 <= value < DICTIONARIES[dictionary]):
+    if (
+        not isinstance(dictionary, str)
+        or dictionary not in DICTIONARIES
+        or type(value) is not int
+        or not 0 <= value < DICTIONARIES[dictionary]
+    ):
         raise ValueError(f'invalid {label} dictionary/id')
 
 
@@ -93,10 +97,13 @@ def perception_node(node):
         if key in ('use_sim_time', 'optical_frame'):
             raise ValueError(f'perception parameter {key} is runtime-owned')
         values = value if isinstance(value, list) else [value]
-        if (not values or type(values[0]) not in (bool, int, float, str)
-                or any(type(item) is not type(values[0]) for item in values)
-                or any(type(item) is int and not -(2**63) <= item < 2**63 for item in values)
-                or any(isinstance(item, float) and not math.isfinite(item) for item in values)):
+        if (
+            not values
+            or type(values[0]) not in (bool, int, float, str)
+            or any(type(item) is not type(values[0]) for item in values)
+            or any(type(item) is int and not -(2**63) <= item < 2**63 for item in values)
+            or any(isinstance(item, float) and not math.isfinite(item) for item in values)
+        ):
             raise ValueError(f'invalid perception parameter {key}')
     return node | {'parameters': params}
 
@@ -128,8 +135,11 @@ def aruco_identity(config, marker):
     marker_identity(params, 'target_id', 'perception')
     positive(params['marker_size_m'], 'perception marker_size_m')
     params['marker_size_m'] = float(params['marker_size_m'])
-    if (params['dictionary'] != marker['dictionary'] or params['target_id'] != marker['id']
-            or not math.isclose(params['marker_size_m'], float(marker['size_m']), rel_tol=0.0, abs_tol=1e-9)):
+    if (
+        params['dictionary'] != marker['dictionary']
+        or params['target_id'] != marker['id']
+        or not math.isclose(params['marker_size_m'], float(marker['size_m']), rel_tol=0.0, abs_tol=1e-9)
+    ):
         raise ValueError('ArUco perception dictionary, target_id and marker_size_m must match marker')
     return params
 
@@ -152,8 +162,13 @@ def resolve_perception(config, marker):
     elif kind == 'aruco':
         if set(config) - {'kind', 'dictionary', 'target_id', 'marker_size_m'}:
             raise ValueError('unexpected ArUco perception fields')
-        nodes = [{'package': ARUCO_NODE[0], 'executable': ARUCO_NODE[1],
-                  'parameters': {key: value for key, value in config.items() if key != 'kind'}}]
+        nodes = [
+            {
+                'package': ARUCO_NODE[0],
+                'executable': ARUCO_NODE[1],
+                'parameters': {key: value for key, value in config.items() if key != 'kind'},
+            }
+        ]
     else:
         raise ValueError('unknown perception kind')
     identity = {}
@@ -186,9 +201,11 @@ def resolve_evaluation(config, aruco):
 
 
 def mission_resource(package, name):
-    identifier(package, 'mission package'); identifier(name, 'mission name')
+    identifier(package, 'mission package')
+    identifier(name, 'mission name')
     try:
         from ament_index_python.packages import get_package_share_directory
+
         share = Path(get_package_share_directory(package))
     except ImportError:
         share = Path(__file__).resolve().parents[1] / 'src' / package
@@ -196,7 +213,11 @@ def mission_resource(package, name):
     if not path.is_file():
         raise ValueError(f'mission resource unavailable: {package}/config/{name}.yaml')
     definition = yaml.safe_load(path.read_text())
-    if not isinstance(definition, dict) or not isinstance(definition.get('tree'), str) or not isinstance(definition.get('parameters'), dict):
+    if (
+        not isinstance(definition, dict)
+        or not isinstance(definition.get('tree'), str)
+        or not isinstance(definition.get('parameters'), dict)
+    ):
         raise ValueError('invalid mission resource')
     identifier(definition['tree'], 'tree ID')
     plugins = definition.setdefault('plugins', [])
@@ -208,8 +229,19 @@ def mission_resource(package, name):
     return definition
 
 
-def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, mission=None,
-                  profile=None, camera_resolution=None, shadows=None, gui_size=None, rviz=None):
+def load_scenario(
+    name,
+    vehicle=None,
+    world=None,
+    root=None,
+    max_rtf=None,
+    mission=None,
+    profile=None,
+    camera_resolution=None,
+    shadows=None,
+    gui_size=None,
+    rviz=None,
+):
     identifier(name, 'scenario name')
     root = Path(root or Path(__file__).resolve().parents[1] / 'scenarios')
     data = yaml.safe_load((root / f'{name}.yaml').read_text())
@@ -237,7 +269,8 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
             raise ValueError('unknown world')
         data['world_package'] = None if data['world'] == 'default' else 'reference_sim'
     data['rviz_config'] = package_resource(
-        data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config')
+        data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config'
+    )
     camera = data.get('camera')
     if not isinstance(camera, dict) or camera.get('kind') != CAMERAS[data['vehicle']]:
         raise ValueError('camera contract does not match vehicle; choose another scenario')
@@ -255,6 +288,7 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
         camera['expected_frame'] = 'camera_optical_frame'
         try:
             from ament_index_python.packages import get_package_share_directory
+
             camera_file = Path(get_package_share_directory('reference_missions')) / 'config/cameras.yaml'
         except ImportError:
             camera_file = Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml'
@@ -278,7 +312,12 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     overrides = raw_overrides if name == base_name else {}
     params = definition['parameters'] | overrides
     positive_flight_keys = {
-        'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s', 'mission_timeout_s', 'recovery_timeout_s',
+        'takeoff_m',
+        'tolerance_m',
+        'hold_s',
+        'timeout_s',
+        'mission_timeout_s',
+        'recovery_timeout_s',
     }
     vector_flight_keys = {'waypoint_enu_m', 'route_waypoint_enu_m'}
     unsupported_flight_keys = {'waypoints_enu_m'}
@@ -289,8 +328,11 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
         if key in unsupported_flight_keys:
             raise ValueError(f'unsupported mission parameter {key}')
         if key in vector_flight_keys:
-            if (not isinstance(value, list) or len(value) != 3
-                    or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in value)):
+            if (
+                not isinstance(value, list)
+                or len(value) != 3
+                or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in value)
+            ):
                 raise ValueError(f'invalid {key}')
             if value[2] <= 0:
                 raise ValueError('invalid mission altitude')
@@ -309,7 +351,11 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
             if not isinstance(value, str) or not value:
                 raise ValueError(f'invalid mission {key}: expected non-empty string')
         else:
-            raise ValueError(f'unsupported list mission parameter {key}' if isinstance(default_val, list) else f'unsupported mission parameter type for {key}')
+            raise ValueError(
+                f'unsupported list mission parameter {key}'
+                if isinstance(default_val, list)
+                else f'unsupported mission parameter type for {key}'
+            )
     expanded_keys = []
     for key in params:
         if key == 'waypoint_enu_m':
@@ -328,15 +374,24 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
             raise ValueError('mission timeout_s must be between 1 and 600 seconds')
         if 'hold_s' in params and params['timeout_s'] <= params['hold_s']:
             raise ValueError('invalid mission timeout')
-    data['mission'] = {'name': name, 'package': package, 'tree': definition['tree'], 'parameters': params,
-                       'plugins': definition['plugins']}
+    data['mission'] = {
+        'name': name,
+        'package': package,
+        'tree': definition['tree'],
+        'parameters': params,
+        'plugins': definition['plugins'],
+    }
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     identifier(data['launch']['package'], 'launch package')
     launch_file = data['launch'].get('file', '')
     if '/' in launch_file or not launch_file.endswith('.launch.py'):
         raise ValueError('launch file must be a package-local .launch.py resource')
-    spawn = data.setdefault('spawn_pose_enu', [0,0,0,0,0,0])
-    if not isinstance(spawn,list) or len(spawn)!=6 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in spawn):
+    spawn = data.setdefault('spawn_pose_enu', [0, 0, 0, 0, 0, 0])
+    if (
+        not isinstance(spawn, list)
+        or len(spawn) != 6
+        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in spawn)
+    ):
         raise ValueError('invalid spawn_pose_enu')
     marker = data.setdefault('marker', {})
     if not isinstance(marker, dict):
@@ -344,15 +399,19 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     marker.setdefault('dictionary', DEFAULT_DICTIONARY)
     marker.setdefault('id', DEFAULT_MARKER_ID)
     marker.setdefault('size_m', DEFAULT_MARKER_SIZE_M)
-    marker.setdefault('offset_enu_m', [0, 0, .001])
-    marker.setdefault('yaw_rad', 0.)
+    marker.setdefault('offset_enu_m', [0, 0, 0.001])
+    marker.setdefault('yaw_rad', 0.0)
     marker_identity(marker, 'id', 'marker')
     positive(marker.get('size_m'), 'marker size_m')
     offset = marker.get('offset_enu_m')
-    if not isinstance(offset, list) or len(offset) != 3 or any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in offset):
+    if (
+        not isinstance(offset, list)
+        or len(offset) != 3
+        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in offset)
+    ):
         raise ValueError('invalid marker offset_enu_m')
     yaw = marker['yaw_rad']
-    if isinstance(yaw,bool) or not isinstance(yaw,(int,float)) or not math.isfinite(yaw):
+    if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) or not math.isfinite(yaw):
         raise ValueError('invalid marker yaw_rad')
     perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
     if perception['nodes'] and camera['kind'] == 'none':
@@ -373,13 +432,17 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
             raise ValueError('distractor must have a different marker identity')
         positive(item.get('size_m'), 'distractor size_m')
         xyz = item.get('offset_enu_m')
-        if not isinstance(xyz, list) or len(xyz)!=3 or any(isinstance(x,bool) or not isinstance(x,(float,int)) or not math.isfinite(x) for x in xyz):
+        if (
+            not isinstance(xyz, list)
+            or len(xyz) != 3
+            or any(isinstance(x, bool) or not isinstance(x, (float, int)) or not math.isfinite(x) for x in xyz)
+        ):
             raise ValueError('invalid distractor offset_enu_m')
-        angle = item.get('yaw_rad', 0.)
-        if isinstance(angle,bool) or not isinstance(angle,(float,int)) or not math.isfinite(angle):
+        angle = item.get('yaw_rad', 0.0)
+        if isinstance(angle, bool) or not isinstance(angle, (float, int)) or not math.isfinite(angle):
             raise ValueError('invalid distractor yaw_rad')
-    cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.)
-    if isinstance(cap,bool) or not isinstance(cap,(int,float)) or not math.isfinite(cap) or not .25 <= cap <= 1:
+    cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.0)
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 1:
         raise ValueError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
     if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
@@ -389,7 +452,13 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})
-    if not isinstance(scenario_graphics, dict) or set(scenario_graphics)-{'profile','camera_resolution','shadows','gui_size','rviz'}:
+    if not isinstance(scenario_graphics, dict) or set(scenario_graphics) - {
+        'profile',
+        'camera_resolution',
+        'shadows',
+        'gui_size',
+        'rviz',
+    }:
         raise ValueError('invalid graphics fields')
     profile = profile or scenario_graphics.get('profile', 'normal')
     identifier(profile, 'graphics profile')
@@ -402,8 +471,12 @@ def load_scenario(name, vehicle=None, world=None, root=None, max_rtf=None, missi
     # An explicitly chosen profile replaces the scenario's graphics settings.
     if explicit_profile:
         graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
-    for key, value in [('camera_resolution', camera_resolution), ('shadows', shadows),
-                       ('gui_size', gui_size), ('rviz', rviz)]:
+    for key, value in [
+        ('camera_resolution', camera_resolution),
+        ('shadows', shadows),
+        ('gui_size', gui_size),
+        ('rviz', rviz),
+    ]:
         if value is not None:
             graphics[key] = value
     if graphics.get('camera_resolution') not in ('stock', '720p', '360p'):
@@ -430,11 +503,18 @@ if __name__ == '__main__':
     parser.add_argument('--gui-size', choices=['1280x720', '960x540'])
     parser.add_argument('--no-rviz', action='store_true', default=None)
     args = parser.parse_args()
-    data = load_scenario(args.name, args.vehicle, args.world, max_rtf=args.max_rtf,
-        mission=args.mission, profile=args.profile, camera_resolution=args.camera_resolution,
+    data = load_scenario(
+        args.name,
+        args.vehicle,
+        args.world,
+        max_rtf=args.max_rtf,
+        mission=args.mission,
+        profile=args.profile,
+        camera_resolution=args.camera_resolution,
         shadows=None if args.shadows is None else args.shadows == 'on',
         gui_size=None if args.gui_size is None else list(map(int, args.gui_size.split('x'))),
-        rviz=None if args.no_rviz is None else False)
+        rviz=None if args.no_rviz is None else False,
+    )
     try:
         validate_perception_executables(data['perception']['nodes'])
     except ValueError as exc:

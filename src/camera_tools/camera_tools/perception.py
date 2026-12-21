@@ -1,4 +1,5 @@
 """Latest-frame handoff and diagnostic helpers shared by camera observers."""
+
 import threading
 import time
 from dataclasses import dataclass
@@ -35,9 +36,7 @@ class LatestSlot:
 
     def take(self, timeout_s=0.5) -> tuple[Any, float] | None:
         with self._condition:
-            self._condition.wait_for(
-                lambda: self._closed or self._pending is not None, timeout=timeout_s
-            )
+            self._condition.wait_for(lambda: self._closed or self._pending is not None, timeout=timeout_s)
             result, self._pending = self._pending, None
             return result
 
@@ -71,8 +70,9 @@ class FreshnessResult:
     reason: str
 
 
-def evaluate_freshness(stamp_ns, now_sim_ns, received_wall_s, now_wall_s, *,
-                       max_age_s, max_wall_age_s=None) -> FreshnessResult:
+def evaluate_freshness(
+    stamp_ns, now_sim_ns, received_wall_s, now_wall_s, *, max_age_s, max_wall_age_s=None
+) -> FreshnessResult:
     """Bound both image age in simulation and time spent queued or processing."""
     if max_wall_age_s is None:
         max_wall_age_s = max_age_s
@@ -103,12 +103,26 @@ class DiagnosticSnapshot:
     extra: tuple[tuple[str, str], ...] = ()
 
 
-def build_diagnostic_array(name, hardware_id, snapshot, *, now_sim_ns, now_wall_s,
-                           max_age_s, max_wall_age_s=None, silence_timeout_s=5.0,
-                           ok_states=('observed',), now_msg) -> tuple[DiagnosticArray, str]:
+def build_diagnostic_array(
+    name,
+    hardware_id,
+    snapshot,
+    *,
+    now_sim_ns,
+    now_wall_s,
+    max_age_s,
+    max_wall_age_s=None,
+    silence_timeout_s=5.0,
+    ok_states=('observed',),
+    now_msg,
+) -> tuple[DiagnosticArray, str]:
     freshness = evaluate_freshness(
-        snapshot.last_accepted_stamp_ns, now_sim_ns, snapshot.last_accepted_wall_s,
-        now_wall_s, max_age_s=max_age_s, max_wall_age_s=max_wall_age_s,
+        snapshot.last_accepted_stamp_ns,
+        now_sim_ns,
+        snapshot.last_accepted_wall_s,
+        now_wall_s,
+        max_age_s=max_age_s,
+        max_wall_age_s=max_wall_age_s,
     )
     state = snapshot.state
     silence = now_wall_s - snapshot.last_received_wall_s
@@ -128,7 +142,9 @@ def build_diagnostic_array(name, hardware_id, snapshot, *, now_sim_ns, now_wall_
         *snapshot.extra,
     )
     status = DiagnosticStatus(
-        name=name, hardware_id=hardware_id, message=state,
+        name=name,
+        hardware_id=hardware_id,
+        message=state,
         level=DiagnosticStatus.OK if state in ok_states else DiagnosticStatus.WARN,
         values=[KeyValue(key=key, value=value) for key, value in values],
     )

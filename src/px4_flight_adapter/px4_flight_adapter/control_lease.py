@@ -4,9 +4,9 @@ LANDED_MAX_AGE_S = 8.0
 
 
 def telemetry_fresh(now, status_at, position_at, status_max_age=8.0, position_max_age=2.0):
-    return (status_at > 0 and position_at > 0
-            and now - status_at < status_max_age
-            and now - position_at < position_max_age)
+    return (
+        status_at > 0 and position_at > 0 and now - status_at < status_max_age and now - position_at < position_max_age
+    )
 
 
 def landed_fresh(now, landed_at, landed_max_age=LANDED_MAX_AGE_S):
@@ -33,10 +33,8 @@ SOURCE_PAIR_SKEW_US = 1_500_000
 
 
 def source_fresh(stamp_us, now_us):
-    return (stamp_us > 0 and now_us > 0
-            and -SOURCE_MAX_LEAD_US <= now_us - stamp_us <= SOURCE_MAX_AGE_US)
+    return stamp_us > 0 and now_us > 0 and -SOURCE_MAX_LEAD_US <= now_us - stamp_us <= SOURCE_MAX_AGE_US
 
 
 def coherent_disarm(status_us, landed_us, boundary_us):
-    return (min(status_us, landed_us) > boundary_us
-            and abs(status_us - landed_us) <= SOURCE_PAIR_SKEW_US)
+    return min(status_us, landed_us) > boundary_us and abs(status_us - landed_us) <= SOURCE_PAIR_SKEW_US

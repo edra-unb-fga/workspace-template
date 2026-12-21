@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter'))
 from px4_flight_adapter.control_lease import (
     LANDED_MAX_AGE_S,
@@ -40,6 +41,7 @@ def test_landed_fresh_matches_slow_sim_status_budget():
 
 def test_source_epoch_skew_and_strict_disarm_boundary():
     from px4_flight_adapter.control_lease import coherent_disarm, source_fresh
+
     assert source_fresh(10_250_000, 10_000_000)
     assert not source_fresh(10_250_001, 10_000_000)
     assert not source_fresh(7_499_999, 10_000_000)

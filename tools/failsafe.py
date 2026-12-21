@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Isolated SITL test: pause the heartbeat owner and observe PX4 exit Offboard."""
+
 import os
 import signal
 import sys
@@ -52,23 +53,25 @@ def finish_reservation(node, execution_id, adapter_state, success, deadline):
     started = time.monotonic()
 
     def released():
-        return (started <= adapter_state['at'] and time.monotonic() - adapter_state['at'] < 1.
-                and released_by(adapter_state['msg'], execution_id))
+        return (
+            started <= adapter_state['at']
+            and time.monotonic() - adapter_state['at'] < 1.0
+            and released_by(adapter_state['msg'], execution_id)
+        )
 
     def remaining():
-        return max(0., deadline - time.monotonic())
+        return max(0.0, deadline - time.monotonic())
 
     finish = node.create_client(FinishExecution, '/flight/finish_execution')
-    request = FinishExecution.Request(execution_id=execution_id, success=success,
-                                      reason='heartbeat interruption test')
+    request = FinishExecution.Request(execution_id=execution_id, success=success, reason='heartbeat interruption test')
     # A lost Begin reply can race a first rejected finish. Retry only this ID.
     while remaining() > 0 and rclpy.ok():
-        if not finish.wait_for_service(timeout_sec=min(1., remaining())):
-            if spin_until(node, released, min(.2, remaining())):
+        if not finish.wait_for_service(timeout_sec=min(1.0, remaining())):
+            if spin_until(node, released, min(0.2, remaining())):
                 return True
             continue
         future = finish.call_async(request)
-        if spin_until(node, lambda: future.done() or released(), min(3., remaining())):
+        if spin_until(node, lambda: future.done() or released(), min(3.0, remaining())):
             if released():
                 return True
             reply = future.result()
@@ -76,7 +79,7 @@ def finish_reservation(node, execution_id, adapter_state, success, deadline):
                 return True
             if reply.accepted and reply.status == FinishExecution.Response.STATUS_UNCONFIRMED:
                 return False
-        if spin_until(node, released, min(1., remaining())):
+        if spin_until(node, released, min(1.0, remaining())):
             return True
     return False
 
@@ -87,7 +90,7 @@ def cleanup(node, pid, goal_uuid, execution_id, adapter_state, success):
         os.kill(pid, signal.SIGCONT)
     if goal_uuid is not None:
         try:
-            cancel_goal_by_uuid(node, goal_uuid, 3., action='/flight/takeoff')
+            cancel_goal_by_uuid(node, goal_uuid, 3.0, action='/flight/takeoff')
         except (Exception, KeyboardInterrupt) as exc:
             print(f'takeoff cancellation failed: {exc}', file=sys.stderr)
     return finish_reservation(node, execution_id, adapter_state, success, deadline)
@@ -95,24 +98,40 @@ def cleanup(node, pid, goal_uuid, execution_id, adapter_state, success):
 
 def run_test(node):
     state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
-    adapter_state = {'msg': None, 'at': 0.}
-    node.create_subscription(FlightState, '/flight/state',
-                             lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10)
-    node.create_subscription(VehicleStatus, VEHICLE_STATUS_TOPIC,
-                             lambda msg: state.update(nav=msg.nav_state, ready=msg.pre_flight_checks_pass,
-                                                      armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED,
-                                                      disarmed=msg.arming_state == VehicleStatus.ARMING_STATE_DISARMED),
-                             qos_profile_sensor_data)
-    node.create_subscription(VehicleLocalPosition, VEHICLE_LOCAL_POSITION_TOPIC,
-                             lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
-                             qos_profile_sensor_data)
-    node.create_subscription(VehicleLandDetected, VEHICLE_LAND_DETECTED_TOPIC,
-                             lambda msg: state.update(landed=msg.landed), qos_profile_sensor_data)
+    adapter_state = {'msg': None, 'at': 0.0}
+    node.create_subscription(
+        FlightState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10
+    )
+    node.create_subscription(
+        VehicleStatus,
+        VEHICLE_STATUS_TOPIC,
+        lambda msg: state.update(
+            nav=msg.nav_state,
+            ready=msg.pre_flight_checks_pass,
+            armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED,
+            disarmed=msg.arming_state == VehicleStatus.ARMING_STATE_DISARMED,
+        ),
+        qos_profile_sensor_data,
+    )
+    node.create_subscription(
+        VehicleLocalPosition,
+        VEHICLE_LOCAL_POSITION_TOPIC,
+        lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
+        qos_profile_sensor_data,
+    )
+    node.create_subscription(
+        VehicleLandDetected,
+        VEHICLE_LAND_DETECTED_TOPIC,
+        lambda msg: state.update(landed=msg.landed),
+        qos_profile_sensor_data,
+    )
     if not spin_until(node, lambda: state['ready'] and state['position'], 60):
         raise SystemExit('PX4 preflight or local position unavailable')
+
     def adapter_ready():
         msg = adapter_state['msg']
-        return msg is not None and time.monotonic()-adapter_state['at'] < 1 and msg.ready
+        return msg is not None and time.monotonic() - adapter_state['at'] < 1 and msg.ready
+
     if not spin_until(node, adapter_ready, 60):
         raise SystemExit('flight adapter did not report fresh landed/disarmed readiness')
     execution_id = f'failsafe-{uuid.uuid4()}'
@@ -135,7 +154,7 @@ def run_test(node):
         client = ActionClient(node, Takeoff, '/flight/takeoff')
         if not client.wait_for_server(timeout_sec=60):
             raise SystemExit('takeoff action unavailable')
-        goal = Takeoff.Goal(execution_id=execution_id, altitude_m=2., timeout_s=90.)
+        goal = Takeoff.Goal(execution_id=execution_id, altitude_m=2.0, timeout_s=90.0)
         goal_uuid = UUID(uuid=list(uuid.uuid4().bytes))
         future = client.send_goal_async(goal, goal_uuid=goal_uuid)
         if not spin_until(node, future.done, 20):
@@ -167,7 +186,9 @@ def run_test(node):
                 print(f'failsafe cleanup failed: {exc}', file=sys.stderr)
             if not safe:
                 print(f'unconfirmed release for {execution_id}', file=sys.stderr)
-    print(f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}')
+    print(
+        f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}'
+    )
     return 0 if success and safe else 1
 
 

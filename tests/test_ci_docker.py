@@ -112,7 +112,8 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in core_all)
     for forbidden_sim_pkg in packages['sim_packages']:
         assert not re.search(rf'\b{re.escape(forbidden_sim_pkg)}\b', core_text), (
-            f'sim package {forbidden_sim_pkg} leaked into core')
+            f'sim package {forbidden_sim_pkg} leaked into core'
+        )
     for forbidden in (
         '/opt/px4',
         'gz-jetty',
@@ -129,9 +130,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert 'ARG TARGETARCH' in stage_map['core-base']
     idx_px4_clone = _find_index(
         core_all,
-        lambda s: s.startswith('RUN ')
-        and 'px4_msgs.git' in s
-        and _pins()['px4_msgs']['sha'] in s,
+        lambda s: s.startswith('RUN ') and 'px4_msgs.git' in s and _pins()['px4_msgs']['sha'] in s,
         'clone px4_msgs at pinned v1.18.0 SHA',
     )
     idx_px4_build = _find_index(
@@ -227,7 +226,8 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     sim_text = '\n'.join(sim_all)
     for forbidden_core_pkg in core_cpp_pkgs + core_py_pkgs:
         assert not re.search(rf'\b{re.escape(forbidden_core_pkg)}\b', sim_text), (
-            f'core package {forbidden_core_pkg} leaked into sim')
+            f'core package {forbidden_core_pkg} leaked into sim'
+        )
 
     sim_pkgs = packages['sim_packages']
     idx_sim_req = _find_index(
@@ -245,10 +245,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     ]
     idx_sim_pkg_build = _find_index(
         sim_final,
-        lambda s: s.startswith('RUN ')
-        and 'colcon build' in s
-        and selected(s) == sim_pkgs
-        and '--symlink-install' in s,
+        lambda s: s.startswith('RUN ') and 'colcon build' in s and selected(s) == sim_pkgs and '--symlink-install' in s,
         'colcon build sim packages',
     )
     idx_sim_ep_copy = _find_index(
@@ -401,7 +398,14 @@ def _needs(job):
 
 def test_static_checks_gate_both_builds_without_docker():
     jobs = _workflow('ci')['jobs']
-    assert {'static-checks', 'desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64'} <= jobs.keys()
+    assert {
+        'static-checks',
+        'desktop-build',
+        'desktop-core',
+        'desktop-missions',
+        'desktop-aruco',
+        'arm64',
+    } <= jobs.keys()
     checks = jobs['static-checks']
     assert checks['runs-on'] == 'ubuntu-24.04'
     assert not _build_steps(checks)
@@ -427,7 +431,10 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
                 if query not in script:
                     continue
                 result = subprocess.run(
-                    ['/bin/bash', '-e', '-c', script], cwd=tmp_path, text=True, capture_output=True,
+                    ['/bin/bash', '-e', '-c', script],
+                    cwd=tmp_path,
+                    text=True,
+                    capture_output=True,
                     env={'PATH': str(tmp_path), 'FAIL_ON': query, 'GITHUB_ENV': outputs, 'GITHUB_OUTPUT': outputs},
                 )
                 assert result.returncode == 42, (job_name, query, result.stderr)
@@ -471,7 +478,7 @@ def test_check_core_isolation_accepts_clean_and_rejects_leaks(tmp_path):
     stub_bin = tmp_path / 'bin'
     stub_bin.mkdir()
     dpkg = stub_bin / 'dpkg-query'
-    dpkg.write_text('''#!/usr/bin/env bash
+    dpkg.write_text("""#!/usr/bin/env bash
 pkg="${@: -1}"
 if [[ "${STUB_DPKG_MODE:-clean}" == "installed" && "$pkg" == "gz-jetty" ]]; then
   echo "installed"
@@ -488,7 +495,7 @@ elif [[ "$pkg" == "ros-lyrical-rviz2" ]]; then
 fi
 echo "dpkg-query: no packages found matching $pkg" >&2
 exit 1
-''')
+""")
     dpkg.chmod(0o755)
     base_env = os.environ | {
         'PATH': f'{stub_bin}:{os.environ["PATH"]}',
@@ -536,7 +543,9 @@ exit 1
         ('error', 'failed to query package status'),
         ('unexpected-rc1', 'failed to query package status'),
     ):
-        res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env | {'STUB_DPKG_MODE': mode})
+        res = subprocess.run(
+            [script, manifest], capture_output=True, text=True, env=base_env | {'STUB_DPKG_MODE': mode}
+        )
         assert res.returncode != 0 and expected in res.stderr
 
 
@@ -546,12 +555,12 @@ def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
     assert 'uname -m' in release_first.get('run', '')
     assert 'aarch64' in release_first['run'] and 'arm64' in release_first['run']
     job = _workflow('ci')['jobs']['arm64']
-    build, = _build_steps(job)
+    (build,) = _build_steps(job)
     assert build['with']['platforms'] == 'linux/arm64'
     steps = job['steps']
-    host, = [step for step in steps if 'uname -m' in step.get('run', '')]
-    image, = [step for step in steps if '{{.Os}}/{{.Architecture}}' in step.get('run', '')]
-    tests, = [step for step in steps if 'pytest' in step.get('run', '')]
+    (host,) = [step for step in steps if 'uname -m' in step.get('run', '')]
+    (image,) = [step for step in steps if '{{.Os}}/{{.Architecture}}' in step.get('run', '')]
+    (tests,) = [step for step in steps if 'pytest' in step.get('run', '')]
     assert steps.index(host) < steps.index(build) < steps.index(image) < steps.index(tests)
     assert 'docker image inspect reference-core:ci' in image['run']
 
@@ -565,7 +574,10 @@ def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
         stub.chmod(0o755)
         for value in (*accepted, rejected):
             result = subprocess.run(
-                ['/bin/bash', '-e', '-c', step['run']], cwd=tmp_path, text=True, capture_output=True,
+                ['/bin/bash', '-e', '-c', step['run']],
+                cwd=tmp_path,
+                text=True,
+                capture_output=True,
                 env={'PATH': str(tmp_path), 'PROBE_RESULT': value},
             )
             assert (result.returncode == 0) == (value in accepted), (value, result.stderr)
@@ -637,8 +649,14 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
 
         joined_runs = _runs(job)
         assert 'artifacts/image-id.txt' in joined_runs
-        assert 'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"' in joined_runs
-        assert 'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"' in joined_runs
+        assert (
+            'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"'
+            in joined_runs
+        )
+        assert (
+            'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"'
+            in joined_runs
+        )
         core_tag_idx = joined_runs.index('docker tag reference-core:ci reference-core:local')
         sim_tag_idx = joined_runs.index('docker tag reference-sim:ci reference-sim:local')
         demo_idx = joined_runs.index('tools/demo')
@@ -649,8 +667,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             for step in job['steps']
         )
         upload_steps = [
-            step for step in job['steps']
-            if str(step.get('uses', '')).startswith('actions/upload-artifact@')
+            step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@')
         ]
         assert len(upload_steps) == 1 and upload_steps[0].get('if') == 'always()'
         assert upload_steps[0]['with']['name'] == artifact_name
@@ -721,10 +738,12 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
 def test_release_lowercases_registry_names(tmp_path):
     for name in ('test-amd64', 'test-arm64', 'publish'):
         steps = _workflow('release')['jobs'][name]['steps']
-        setup, = [step['run'] for step in steps if 'GHCR_REPO=' in step.get('run', '')]
+        (setup,) = [step['run'] for step in steps if 'GHCR_REPO=' in step.get('run', '')]
         output = tmp_path / name
         subprocess.run(
-            ['/bin/bash', '-e', '-c', setup], check=True, cwd=tmp_path,
+            ['/bin/bash', '-e', '-c', setup],
+            check=True,
+            cwd=tmp_path,
             env={'GITHUB_ENV': str(output), 'GITHUB_REPOSITORY': 'Owner/Project'},
         )
         assert 'GHCR_REPO=ghcr.io/owner/project' in output.read_text().splitlines()
@@ -806,45 +825,44 @@ def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
     stage_map = dict(_stages(docker / 'Dockerfile'))
     bt = pins['behaviortree_cpp']
 
-    assert stage_map['core-base'][0] == f"FROM {pins['base_image']} AS core-base"
-    assert stage_map['sim-base'][0] == f"FROM {pins['base_image']} AS sim-base"
+    assert stage_map['core-base'][0] == f'FROM {pins["base_image"]} AS core-base'
+    assert stage_map['sim-base'][0] == f'FROM {pins["base_image"]} AS sim-base'
     assert any(bt['apt_package'] in line.split() for line in stage_map['core-base'] if 'apt-get install' in line)
 
     for stage_name, pin_name in [('core-base', 'px4_msgs'), ('sim-px4', 'px4'), ('sim-agent', 'micro_xrce_dds_agent')]:
         pin = pins[pin_name]
-        clone, = [line for line in stage_map[stage_name] if pin['repo'] in line.split()]
+        (clone,) = [line for line in stage_map[stage_name] if pin['repo'] in line.split()]
         assert re.fullmatch('[0-9a-f]{40}', pin['sha'])
-        assert f"git checkout {pin['sha']}" in clone
+        assert f'git checkout {pin["sha"]}' in clone
         assert 'test "$(git rev-parse HEAD)" = ' + pin['sha'] in clone
         assert any(pin['version'] in line and pin['sha'] in line for line in docs.splitlines())
 
     assert pins['base_image'] in docs
-    assert f"client still speaks the {pins['px4']['xrce_protocol']}" in docs
+    assert f'client still speaks the {pins["px4"]["xrce_protocol"]}' in docs
     assert pins['px4']['version'] == pins['px4_msgs']['version']
     agent = pins['micro_xrce_dds_agent']
     assert set(agent['superbuild']) == {'fastcdr_sha', 'fastdds_sha', 'foonathan_memory_sha'}
     for key, sha in agent['superbuild'].items():
-        tag = f"set(_{key.removesuffix('_sha')}_tag {sha})"
+        tag = f'set(_{key.removesuffix("_sha")}_tag {sha})'
         assert any(line.count(tag) == 2 for line in stage_map['sim-agent'])
         assert sha in docs
 
     wrappers = pins['behaviortree_ros2']
     script = (docker / 'bt-source.sh').read_text()
-    assert f"git clone {wrappers['repo']} " in script
-    assert f"checkout {wrappers['sha']}\n" in script
-    assert f"rev-parse HEAD)\" = {wrappers['sha']}\n" in script
+    assert f'git clone {wrappers["repo"]} ' in script
+    assert f'checkout {wrappers["sha"]}\n' in script
+    assert f'rev-parse HEAD)" = {wrappers["sha"]}\n' in script
     assert wrappers['sha'] in docs
 
     check = (docker / 'check-bt-version.sh').read_text()
-    assert f" {bt['apt_package']})" in check and bt['apt_package'] in docs
-    assert f" =~ {bt['allowed_minor_regex']} ]]" in check
+    assert f' {bt["apt_package"]})' in check and bt['apt_package'] in docs
+    assert f' =~ {bt["allowed_minor_regex"]} ]]' in check
     minors = re.findall(r'`(\d+\.\d+\.)\*`', docs)
     assert set(minors) == {f'4.{i}.' for i in range(100) if re.match(bt['allowed_minor_regex'], f'4.{i}.')}
 
     assert set(pins['python']) == {'requirements', 'constraints'}
     for filename, versions in pins['python'].items():
-        expected = [name + ('==' if filename == 'requirements' else '') + version
-                    for name, version in versions.items()]
+        expected = [name + ('==' if filename == 'requirements' else '') + version for name, version in versions.items()]
         lines = (docker / f'{filename}.txt').read_text().splitlines()
         assert sorted(line for line in lines if line and not line.startswith('#')) == sorted(expected)
         assert all(f'`{entry}`' in docs for entry in expected)
@@ -862,7 +880,10 @@ def test_scenario_preflight_uses_sourced_environment():
 
 def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard():
     doc = (ROOT / 'docs' / 'docker-only-walkthrough.md').read_text(encoding='utf-8')
-    for service_name, image_ref in (('reference-sim', 'reference-sim:local'), ('reference-core', 'reference-core:local')):
+    for service_name, image_ref in (
+        ('reference-sim', 'reference-sim:local'),
+        ('reference-core', 'reference-core:local'),
+    ):
         match = re.search(
             rf'docker run -d --name {re.escape(service_name)}\b.*?\b{re.escape(image_ref)}',
             doc,
