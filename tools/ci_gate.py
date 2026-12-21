@@ -3,7 +3,7 @@
 import json
 import os
 
-HEAVY = ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64')
+HEAVY = ('build-core', 'build-sim', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64')
 
 
 def boolean(name):

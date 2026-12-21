@@ -11,7 +11,7 @@ import edra_pytest
 
 pytestmark = pytest.mark.repo
 SCRIPT = edra_pytest.repo_root() / 'tools/ci_gate.py'
-HEAVY = ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64')
+HEAVY = ('build-core', 'build-sim', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64')
 
 
 def gate(heavy='success', *, event='pull_request', draft='false', docker='true', overrides=None):

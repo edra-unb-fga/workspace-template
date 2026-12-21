@@ -446,7 +446,7 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
         'base_sha': '${{ github.event.pull_request.base.sha }}',
         'head_sha': '${{ github.event.pull_request.head.sha }}',
     }
-    for name in ('desktop-build', 'arm64'):
+    for name in ('build-core', 'build-sim', 'arm64'):
         assert _needs(jobs[name]) == {'static-checks'}
         assert jobs[name]['if'] == (
             "github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')"
@@ -464,7 +464,8 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
         == set(jobs) - {'gate'}
         == {
             'static-checks',
-            'desktop-build',
+            'build-core',
+            'build-sim',
             'desktop-core',
             'desktop-missions',
             'desktop-aruco',
@@ -509,7 +510,12 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
         stub = tmp_path / name
         stub.write_text('#!/bin/bash\nif [[ "$*" == *"$FAIL_ON"* ]]; then exit 42; fi\necho ok\n')
         stub.chmod(0o755)
-    for workflow, job_name in (('ci', 'desktop-build'), ('release', 'test-amd64'), ('release', 'test-arm64')):
+    for workflow, job_name in (
+        ('ci', 'build-core'),
+        ('ci', 'build-sim'),
+        ('release', 'test-amd64'),
+        ('release', 'test-arm64'),
+    ):
         steps = _workflow(workflow)['jobs'][job_name]['steps']
         for step in steps:
             script = step.get('run', '')
@@ -542,7 +548,7 @@ def test_workflows_use_guarded_cleanup_even_on_failure():
 def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
     assert os.access(ROOT / 'tools/check_core_isolation.sh', os.X_OK)
     for workflow, names, image in (
-        ('ci', ('desktop-core', 'arm64'), 'reference-core:ci'),
+        ('ci', ('build-core', 'arm64'), 'reference-core:ci'),
         ('release', ('test-amd64', 'test-arm64'), 'reference-core:local'),
     ):
         for name in names:
@@ -776,22 +782,75 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'pull_request' in str(ci['concurrency']['cancel-in-progress'])
     jobs = ci['jobs']
 
-    # desktop-build is the sole amd64 cache writer for core-amd64 and sim-amd64 (mode=min).
-    db_steps = _build_steps(jobs['desktop-build'])
-    assert len(db_steps) == 2
-    db_core, db_sim = db_steps[0]['with'], db_steps[1]['with']
-    assert db_core['target'] == 'core' and db_core['tags'] == 'reference-core:ci'
-    assert db_core['load'] is True and db_core['provenance'] is False
-    assert db_core['cache-from'] == 'type=gha,scope=core-amd64'
-    assert db_core['cache-to'] == 'type=gha,scope=core-amd64,mode=min'
-    assert db_sim['target'] == 'sim' and db_sim['tags'] == 'reference-sim:ci'
-    assert db_sim['load'] is True and db_sim['provenance'] is False
-    assert db_sim['cache-from'] == 'type=gha,scope=sim-amd64'
-    assert db_sim['cache-to'] == 'type=gha,scope=sim-amd64,mode=min'
-    assert set(jobs['desktop-build']['outputs'].keys()) == {'core_fingerprint', 'sim_fingerprint'}
-    db_runs = _runs(jobs['desktop-build'])
-    assert 'tools/image_fingerprint.py local reference-core:ci' in db_runs
-    assert 'tools/image_fingerprint.py local reference-sim:ci' in db_runs
+    assert 'desktop-build' not in jobs
+
+    # build-core and build-sim run in parallel as the sole amd64 cache writers (mode=min).
+    for job_name, target, tag, scope, timeout_min, fp_key, id_file, artifact_name in (
+        (
+            'build-core',
+            'core',
+            'reference-core:ci',
+            'core-amd64',
+            60,
+            'core_fingerprint',
+            'artifacts/core-image-id.txt',
+            'build-core-logs',
+        ),
+        (
+            'build-sim',
+            'sim',
+            'reference-sim:ci',
+            'sim-amd64',
+            90,
+            'sim_fingerprint',
+            'artifacts/sim-image-id.txt',
+            'build-sim-logs',
+        ),
+    ):
+        job = jobs[job_name]
+        assert _needs(job) == {'static-checks'}
+        assert job['timeout-minutes'] == timeout_min
+        uses_list = [str(step.get('uses', '')) for step in job['steps']]
+        assert './.github/actions/prepare-runner' in uses_list
+        assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
+        bsteps = _build_steps(job)
+        assert len(bsteps) == 1
+        build = bsteps[0]['with']
+        assert build['file'] == 'docker/Dockerfile'
+        assert build['target'] == target and build['tags'] == tag
+        assert build['load'] is True and build['provenance'] is False
+        assert build['cache-from'] == f'type=gha,scope={scope}'
+        assert build['cache-to'] == f'type=gha,scope={scope},mode=min'
+        assert set(job['outputs'].keys()) == {fp_key}
+        runs = _runs(job)
+        assert f'tools/image_fingerprint.py local {tag}' in runs
+        assert id_file in runs
+        upload_steps = [
+            step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@')
+        ]
+        assert len(upload_steps) == 1 and upload_steps[0].get('if') == 'always()'
+        assert upload_steps[0]['with']['name'] == artifact_name
+
+    bc_runs = _runs(jobs['build-core'])
+    assert 'docker rmi reference-core:ci' not in bc_runs
+    assert 'pytest -q -m core /opt/reference/tests' in bc_runs
+    assert 'pytest -q -m repo /workspace/tests' in bc_runs
+    assert 'pytest -q -m sim /opt/reference/tests' in _runs(jobs['build-sim'])
+
+    # Enforce single-writer cache invariant across all CI jobs.
+    cache_writers = {}
+    for job_name, job in jobs.items():
+        if 'steps' not in job:
+            continue
+        for bstep in _build_steps(job):
+            if 'cache-to' in bstep['with']:
+                scope = bstep['with']['cache-to'].split('scope=', 1)[1].split(',', 1)[0]
+                cache_writers.setdefault(scope, []).append(job_name)
+    assert cache_writers == {
+        'core-amd64': ['build-core'],
+        'sim-amd64': ['build-sim'],
+        'core-arm64': ['arm64'],
+    }
 
     # The native ARM64 job is the sole cache writer for core-arm64.
     arm_steps = _build_steps(jobs['arm64'])
@@ -814,7 +873,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     }
     for job_name, artifact_name in expected_artifacts.items():
         job = jobs[job_name]
-        assert 'desktop-build' in _needs(job)
+        assert _needs(job) == {'build-core', 'build-sim'}
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
         assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
@@ -837,11 +896,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         joined_runs = _runs(job)
         assert 'artifacts/image-id.txt' in joined_runs
         assert (
-            'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"'
+            'tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"'
             in joined_runs
         )
         assert (
-            'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"'
+            'tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"'
             in joined_runs
         )
         core_tag_idx = joined_runs.index('docker tag reference-core:ci reference-core:local')
@@ -860,11 +919,18 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert upload_steps[0]['with']['name'] == artifact_name
 
     core_runs = _runs(jobs['desktop-core'])
-    assert 'pytest -q -m sim /opt/reference/tests' in core_runs
-    assert 'pytest -q -m repo /workspace/tests' in core_runs
+    assert 'check_core_isolation.sh' not in core_runs
+    assert 'pytest' not in core_runs
     assert 'tools/demo up x500_down' in core_runs
-    assert 'tools/demo verify' in core_runs
     assert 'tools/measure.sh' in core_runs
+    assert 'x500_down-container.log' in core_runs
+    assert 'tools/demo up mission_multi_flight --camera-resolution 360p' in core_runs
+    assert 'artifacts/mission_multi_flight.log' in core_runs
+    assert 'mission_multi_flight-container.log' in core_runs
+    assert core_runs.count('tools/demo verify') == 2
+    x500_idx = core_runs.index('tools/demo up x500_down')
+    mf_idx = core_runs.index('tools/demo up mission_multi_flight --camera-resolution 360p')
+    assert 'tools/demo down' in core_runs[x500_idx:mf_idx]
 
     missions_runs = _runs(jobs['desktop-missions'])
     assert 'downstream_example' in missions_runs
@@ -873,8 +939,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = _runs(jobs['desktop-aruco'])
-    assert 'tools/demo up mission_multi_flight --camera-resolution 360p' in aruco_runs
-    assert 'mission_multi_flight-container.log' in aruco_runs
+    assert 'mission_multi_flight' not in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'aruco_inspection-container.log' in aruco_runs
     assert '--output /artifacts/aruco-evaluation.json' in aruco_runs
@@ -1099,7 +1164,7 @@ def test_workflows_use_fork_safe_runner_variables():
     arm64_expr = "${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}"
 
     ci = _workflow('ci')
-    for job_name in ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
+    for job_name in ('build-core', 'build-sim', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
         assert ci['jobs'][job_name]['runs-on'] == desktop_expr, job_name
     assert ci['jobs']['arm64']['runs-on'] == arm64_expr
 

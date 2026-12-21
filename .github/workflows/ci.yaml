@@ -16,14 +16,13 @@ jobs:
       base_sha: ${{ github.event.pull_request.base.sha }}
       head_sha: ${{ github.event.pull_request.head.sha }}
 
-  desktop-build:
+  build-core:
     needs: static-checks
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     outputs:
       core_fingerprint: ${{ steps.core-id.outputs.fingerprint }}
-      sim_fingerprint: ${{ steps.sim-id.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
@@ -39,13 +38,38 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=core-amd64
           cache-to: type=gha,scope=core-amd64,mode=min
-      - name: Record core image digest and reclaim disk
+      - name: Record core image digest
         id: core-id
         run: |
           image_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           fingerprint="$(python3 tools/image_fingerprint.py local reference-core:ci)"
           printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
-          docker rmi reference-core:ci
+          mkdir -p artifacts
+          printf 'core=%s\ncore_fingerprint=%s\n' "$image_id" "$fingerprint" > artifacts/core-image-id.txt
+      - name: Verify core isolation
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
+            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
+      - name: Core and repo unit tests
+        run: |
+          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: build-core-logs
+          path: artifacts/
+  build-sim:
+    needs: static-checks
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    outputs:
+      sim_fingerprint: ${{ steps.sim-id.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build pinned sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -63,8 +87,18 @@ jobs:
           image_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
           fingerprint="$(python3 tools/image_fingerprint.py local reference-sim:ci)"
           printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
+          mkdir -p artifacts
+          printf 'sim=%s\nsim_fingerprint=%s\n' "$image_id" "$fingerprint" > artifacts/sim-image-id.txt
+      - name: Sim unit tests
+        run: |
+          docker run --rm --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: build-sim-logs
+          path: artifacts/
   desktop-core:
-    needs: [desktop-build]
+    needs: [build-core, build-sim]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
@@ -91,30 +125,29 @@ jobs:
           load: true
           provenance: false
           cache-from: type=gha,scope=sim-amd64
-      - name: Verify built image digests and core isolation
+      - name: Verify built image digests
         run: |
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
-          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"
           printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
-            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
-            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
-            /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
-      - name: Unit tests
-        run: |
-          docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
-          docker run --rm --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
-      - name: Default flight and camera
+            "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
+      - name: Default flight, camera, and multi-flight
         run: |
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
           tools/demo up x500_down
           tools/demo verify
           bash tools/measure.sh
+          tools/demo logs --no-follow --no-color > artifacts/x500_down-container.log || true
+          tools/demo down
+          tools/demo up mission_multi_flight --camera-resolution 360p
+          tools/demo verify > artifacts/mission_multi_flight.log 2>&1
+          tools/demo logs --no-follow --no-color > artifacts/mission_multi_flight-container.log || true
+          tools/demo down
       - name: Logs and cleanup
         if: always()
         run: |
@@ -127,7 +160,7 @@ jobs:
           name: desktop-core-logs
           path: artifacts/
   desktop-missions:
-    needs: [desktop-build]
+    needs: [build-core, build-sim]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
@@ -159,11 +192,11 @@ jobs:
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
-          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"
           printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
-            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
-            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
+            "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
           for scenario in downstream_example mission_route; do
@@ -184,7 +217,7 @@ jobs:
           name: desktop-missions-logs
           path: artifacts/
   desktop-aruco:
-    needs: [desktop-build]
+    needs: [build-core, build-sim]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
@@ -211,22 +244,18 @@ jobs:
           load: true
           provenance: false
           cache-from: type=gha,scope=sim-amd64
-      - name: Multi-flight and calibrated fiducial observations
+      - name: Calibrated fiducial observations
         run: |
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
           sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.desktop-build.outputs.core_fingerprint }}"
-          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.desktop-build.outputs.sim_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"
+          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"
           printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
-            "$core_id" "${{ needs.desktop-build.outputs.core_fingerprint }}" \
-            "$sim_id" "${{ needs.desktop-build.outputs.sim_fingerprint }}" > artifacts/image-id.txt
+            "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
+            "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
-          tools/demo up mission_multi_flight --camera-resolution 360p
-          tools/demo verify > artifacts/mission_multi_flight.log 2>&1
-          tools/demo logs --no-follow --no-color > artifacts/mission_multi_flight-container.log || true
-          tools/demo down
           tools/demo up aruco_inspection --camera-resolution 360p
           evaluation_pid=""
           trap 'if [[ -n "$evaluation_pid" ]]; then kill "$evaluation_pid" 2>/dev/null || true; fi' EXIT
@@ -307,7 +336,7 @@ jobs:
   gate:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-draft' || 'ci-gate' }}
     if: always()
-    needs: [static-checks, desktop-build, desktop-core, desktop-missions, desktop-aruco, arm64]
+    needs: [static-checks, build-core, build-sim, desktop-core, desktop-missions, desktop-aruco, arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
