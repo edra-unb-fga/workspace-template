@@ -625,6 +625,28 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
         assert bad_res.returncode == 2, f'expected exit 2 for {bad_args}, got {bad_res.returncode}: {bad_res.stderr}'
 
 
+def test_dev_build_handles_core_only_checkout_and_whitespace_paths(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    shutil.copy2(ROOT / 'tools/demo', tools)
+    shutil.copy2(ROOT / 'tools/packages.py', tools)
+    _write_pkg_stub(tmp_path, 'src/my group/core_pkg', 'core_pkg', 'core')
+    docker = tools / 'docker'
+    docker.write_text('#!/usr/bin/env bash\nprintf "%s\\0" "$@" >> calls.nul\nprintf "\\n---\\n" >> calls.nul\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+
+    res = subprocess.run([tools / 'demo', 'dev-build'], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    argv = [tok.decode('utf-8') for tok in (tmp_path / 'calls.nul').read_bytes().split(b'\0') if tok]
+    assert 'src/my group/core_pkg' in argv
+    assert 'src/my' not in argv and 'group/core_pkg' not in argv
+
+    bad_sim = subprocess.run([tools / 'demo', 'dev-build', '--sim'], capture_output=True, text=True)
+    assert bad_sim.returncode == 2
+    assert 'no sim packages discovered' in bad_sim.stderr
+
+
 def test_test_routing_supports_filtered_cross_suite_dev_and_rejects_conflicts(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -788,16 +810,36 @@ exit 0
     ]
     assert collected == [selector]
 
-    # 3. Conflicting or ambiguous marker expressions are rejected.
+    # 3. Conflicting or ambiguous marker expressions are rejected; single-suite unknown markers route cleanly.
     res_conflict = subprocess.run([tools / 'demo', 'test', '--all', '-m', 'sim'], capture_output=True, text=True)
     assert res_conflict.returncode == 2
     assert 'Cannot combine --all with -m' in res_conflict.stderr
-    for bad_expr in ('not sim', 'not (sim)', 'not(core)', 'core or sim', 'slow'):
+    for bad_expr in ('not sim', 'not (sim)', 'not(core)', 'core or sim', 'core or (sim and parametrize)', 'slow'):
         assert subprocess.run([tools / 'demo', 'test', '-m', bad_expr], capture_output=True, text=True).returncode == 2
     assert (
         subprocess.run([tools / 'demo', 'test', '-m', 'core', '-m', 'sim'], capture_output=True, text=True).returncode
         == 2
     )
+    (tmp_path / 'calls').unlink()
+    res_param = subprocess.run(
+        [tools / 'demo', 'test', '-m', 'repo and parametrize'],
+        capture_output=True,
+        text=True,
+        env=os.environ | {'REPO_RC': '0'},
+    )
+    assert res_param.returncode == 0, res_param.stderr
+    assert '/workspace:ro' in (tmp_path / 'calls').read_text()
+
+    # 4. --platform-only rejects indirect selector expansion and unknown bare positional arguments.
+    (tmp_path / 'selectors.txt').write_text('tests/reference/test_reference_scenarios.py\n')
+    for bad_plat in (
+        ['--platform-only', '@selectors.txt'],
+        ['--platform-only', '--pyargs'],
+        ['--platform-only', '--pyargs=tests.reference'],
+        ['--platform-only', 'other_target'],
+    ):
+        res_bp = subprocess.run([tools / 'demo', 'test', *bad_plat], capture_output=True, text=True)
+        assert res_bp.returncode == 2, f'expected exit 2 for {bad_plat}, got {res_bp.returncode}: {res_bp.stderr}'
 
     # 4. --dev adds compose.dev.yaml and targets /workspace/tests without forwarding --dev to pytest.
     (tmp_path / 'calls').unlink()
@@ -1128,6 +1170,7 @@ def run_check(saved_stack, tmp_path):
     for name in (
         'tools/check.sh',
         'tools/yamlio.py',
+        'tools/packages.py',
         'tools/install_ci_binaries.py',
         'pyproject.toml',
         '.clang-format',

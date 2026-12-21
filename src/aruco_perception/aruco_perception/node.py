@@ -38,10 +38,15 @@ def clear_markers():
     return MarkerArray(markers=[Marker(action=Marker.DELETEALL)])
 
 
-def diagnostic_fields(error, visible_ids):
+def format_decode_counts(counts):
+    return ','.join(f'{marker_id}:{count}' for marker_id, count in sorted(counts.items()))
+
+
+def diagnostic_fields(error, visible_ids, decode_counts=None):
     return (
         ('reprojection_error_px', str(error)),
         ('visible_marker_ids', ','.join(map(str, visible_ids))),
+        ('decoded_marker_counts', format_decode_counts(decode_counts or {})),
     )
 
 
@@ -62,6 +67,7 @@ class ArucoNode(Node):
         self._state_lock = threading.RLock()
         self._stopped = False
         self._last_error = float('inf')
+        self._decode_counts: dict[int, int] = {}
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
             state='waiting',
@@ -71,7 +77,7 @@ class ArucoNode(Node):
             count=0,
             stale_results=0,
             dropped_frames=0,
-            extra=diagnostic_fields(self._last_error, ()),
+            extra=diagnostic_fields(self._last_error, (), self._decode_counts),
         )
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
@@ -208,7 +214,7 @@ class ArucoNode(Node):
                 last_received_wall_s=max(received, previous.last_received_wall_s),
                 count=previous.count + (state == 'observed'),
                 stale_results=previous.stale_results + (state == 'stale_result'),
-                extra=diagnostic_fields(error, visible_ids),
+                extra=diagnostic_fields(error, visible_ids, self._decode_counts),
             )
             self._last_error = error
 
@@ -248,6 +254,11 @@ class ArucoNode(Node):
         frame = self.bridge.imgmsg_to_cv2(image, desired_encoding='mono8')
         corners, ids, _ = self.detector.detectMarkers(frame)
         visible_ids = list(map(int, ids.flatten())) if ids is not None else []
+        with self._state_lock:
+            if self._stopped:
+                return
+            for marker_id in set(visible_ids):
+                self._decode_counts[marker_id] = self._decode_counts.get(marker_id, 0) + 1
         optical = Detection3DArray(header=image.header)
         body = Detection3DArray(header=copy.deepcopy(image.header))
         body.header.frame_id = self.body_frame

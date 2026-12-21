@@ -4,7 +4,8 @@ import re
 from collections import defaultdict
 from urllib.parse import unquote, urlsplit
 
-from edra_lint.files import CPP, YAML, blank
+import packages
+from edra_lint.files import CPP, YAML, Source, blank
 
 ASSIGN = re.compile(r'\bexecution_id\s*(?::=|[-+*/%]?=(?!=))')
 PORT = re.compile(r'\b(?:OutputPort|BidirectionalPort)\s*(?:<[^;()]*>)?\s*\(\s*"execution_id"')
@@ -86,36 +87,65 @@ def unique_yaml(files, report):
             report(source, pos, getattr(error, 'problem', None) or str(error), 'Correct the YAML at this location')
 
 
-VALID_SERVICES = ('core', 'sim', 'core-vision')
+VALID_SERVICES = packages.SERVICE_ORDER
 
 
-def _colcon_ignored(root, rel_path):
+def _package_manifests(files, root):
     src_root = root / 'src'
-    parent = (root / rel_path).parent
-    while parent == src_root or src_root in parent.parents:
-        marker = parent / 'COLCON_IGNORE'
-        if marker.exists() or marker.is_symlink():
-            return True
-        if parent == src_root:
+    if not src_root.is_dir() and not src_root.is_symlink():
+        return [], []
+    manifest_paths, dangling = packages.iter_manifests(root)
+    sources = []
+    for rel_path in manifest_paths:
+        rel_str = rel_path.as_posix()
+        source = files.get(rel_str)
+        if source is None:
+            source = Source(rel_path, (root / rel_path).read_text(encoding='utf-8'))
+        sources.append(source)
+    return sources, dangling
+
+
+def _parse_module_map(text):
+    lines = text.splitlines()
+    start = None
+    for idx, line in enumerate(lines):
+        if re.match(r'^##\s+Package\s+&\s+Service\s+Module\s+Map\s*$', line.strip()):
+            start = idx + 1
             break
-        parent = parent.parent
-    return False
-
-
-def _discovered_manifests(files, root):
-    return [
-        source
-        for source in files.values()
-        if source.name.startswith('src/')
-        and source.path.name == 'package.xml'
-        and not _colcon_ignored(root, source.path)
-    ]
+    if start is None:
+        return False, {}, []
+    end = len(lines)
+    for idx in range(start, len(lines)):
+        if re.match(r'^##\s+', lines[idx]):
+            end = idx
+            break
+    entries = {}
+    duplicates = []
+    for idx in range(start, end):
+        stripped = lines[idx].strip()
+        if not stripped.startswith('|'):
+            continue
+        cells = [cell.strip() for cell in stripped.strip('|').split('|')]
+        if len(cells) < 2:
+            continue
+        pkg = cells[0].strip('` ').strip()
+        svc = cells[1].strip('` ').strip()
+        if not pkg or pkg.lower() == 'package' or set(pkg) <= {'-', ':', ' '}:
+            continue
+        if pkg in entries:
+            duplicates.append((idx + 1, pkg))
+        else:
+            entries[pkg] = svc
+    return True, entries, duplicates
 
 
 def package_service_tag(files, report, root):
     """Declare exactly one valid <edra_service> (core, sim, or core-vision) inside <export> in every src/ package.xml."""
+    manifests, dangling = _package_manifests(files, root)
+    for rel_path in dangling:
+        report(rel_path.as_posix(), (1, 1), f'Dangling symlink under src/: {rel_path.as_posix()}')
     seen_names = {}
-    for source in _discovered_manifests(files, root):
+    for source in manifests:
         if error := source.xml.error:
             report(source, (error.lineno, error.offset + 1), f'Invalid package manifest: {error}')
             continue
@@ -125,9 +155,10 @@ def package_service_tag(files, report, root):
             continue
 
         names = [rec for rec in source.xml.records if rec[0] == ('package', 'name')]
-        if len(names) != 1 or not names[0][1].isidentifier():
-            pos = names[0][2] if names else source.xml.elements[0][2]
-            report(source, pos, 'Expected exactly one valid identifier <name> element')
+        name_children = [rec[2] for rec in source.xml.records if len(rec[0]) >= 3 and rec[0][:2] == ('package', 'name')]
+        if len(names) != 1 or name_children or not names[0][1].isidentifier():
+            pos = name_children[0] if name_children else (names[0][2] if names else source.xml.elements[0][2])
+            report(source, pos, 'Expected exactly one plain valid identifier <name> element')
         else:
             name = names[0][1]
             if name in seen_names:
@@ -169,7 +200,7 @@ LINK = re.compile(r'(?:\]\(\s*|^ {0,3}\[[^\]]+\]:\s*)(?:<([^>]+)>|((?:[^\s()]|\(
 
 
 def orientation(files, report, root, registry):
-    """Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package in docs/architecture.md. A short AGENTS.md is advisory."""
+    """Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory."""
     for source in files.values():
         if (
             source.name != 'README.md'
@@ -187,21 +218,46 @@ def orientation(files, report, root, registry):
     for rule in registry:
         if not catalogue or not re.search(rf'\b{rule}\b', catalogue.text):
             report('docs/linting.md', (1, 1), f'Missing rule {rule}', 'Regenerate the rule catalogue')
-    discovered_packages = []
-    for source in _discovered_manifests(files, root):
+    manifests, _ = _package_manifests(files, root)
+    discovered_packages = {}
+    for source in manifests:
         if source.xml.error:
             continue
         names = [rec[1] for rec in source.xml.records if rec[0] == ('package', 'name') and rec[1].isidentifier()]
-        if len(names) == 1:
-            discovered_packages.append(names[0])
+        name_children = [rec for rec in source.xml.records if len(rec[0]) >= 3 and rec[0][:2] == ('package', 'name')]
+        services = [
+            rec[1]
+            for rec in source.xml.records
+            if rec[0] == ('package', 'export', 'edra_service') and rec[1] in VALID_SERVICES
+        ]
+        if len(names) == 1 and not name_children and len(services) == 1:
+            discovered_packages[names[0]] = services[0]
     if discovered_packages:
         arch = files.get('docs/architecture.md')
-        arch_text = arch.text if arch else ''
-        for pkg in sorted(set(discovered_packages)):
-            if not re.search(rf'(?<![A-Za-z0-9_-]){re.escape(pkg)}(?![A-Za-z0-9_-])', arch_text):
+        has_section, table_map, duplicates = _parse_module_map(arch.text if arch else '')
+        if not has_section:
+            for pkg in sorted(discovered_packages):
                 report(
                     'docs/architecture.md',
                     (1, 1),
                     f'Missing package {pkg} in module map',
-                    'Document the package in docs/architecture.md',
+                    'Document the package under "## Package & Service Module Map" in docs/architecture.md',
+                )
+            return
+        for dup_line, dup_pkg in duplicates:
+            report('docs/architecture.md', (dup_line, 1), f'Duplicate package {dup_pkg} in module map')
+        for pkg, service in sorted(discovered_packages.items()):
+            if pkg not in table_map:
+                report(
+                    'docs/architecture.md',
+                    (1, 1),
+                    f'Missing package {pkg} in module map',
+                    'Document the package under "## Package & Service Module Map" in docs/architecture.md',
+                )
+            elif table_map[pkg] != service:
+                report(
+                    'docs/architecture.md',
+                    (1, 1),
+                    f'Package {pkg} service mismatch in module map: documented {table_map[pkg]!r}, expected {service!r}',
+                    'Update the service column in docs/architecture.md',
                 )

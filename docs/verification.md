@@ -37,12 +37,17 @@ different times. A single image without a matching sample at either window edge
 failed the whole probe. Aggregate counts alone cannot locate the missing pair.
 
 The software-rendered CI job now requests `--camera-resolution 360p` for this
-mission, as it does for ArUco. The probe waits up to two wall seconds for initial
-calibration, buffers calibration for half a second before subscribing to images,
-and gives calibration up to one second to catch up after closing the image
-window. Every measured RGB and depth frame must still match
-its own calibration dimensions and timestamp within 50 ms. The four-vehicle
-matrix retains stock resolution.
+mission, as it does for ArUco. The probe uses integer-nanosecond timestamps and
+subscribes to `CameraInfo` with a dedicated best-effort, volatile, depth-128 QoS
+profile so small calibration messages are not evicted by bursty scheduling. It
+waits up to two wall seconds for initial calibration (failing with a distinct
+readiness timeout without opening image subscriptions if missing), buffers
+calibration for half a second before subscribing to images, and gives
+calibration up to one second to catch up after closing the image window. Every
+measured RGB and depth frame must still match its own calibration dimensions and
+timestamp within `50_000_000` ns (inclusive); any failure emits bounded
+per-stream diagnostics (`rgb_association_diag` / `depth_association_diag`). The
+four-vehicle matrix retains stock resolution.
 
 ### Teardown and test isolation
 

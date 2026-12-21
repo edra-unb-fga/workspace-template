@@ -103,6 +103,15 @@ def test_repo_collection_matches_inventory():
     _check_collection('repo')
 
 
+@pytest.mark.repo
+def test_satisfiable_suites_handles_unknown_markers():
+    assert edra_pytest._satisfiable_suites('core or (sim and parametrize)') == {'core', 'sim'}
+    assert edra_pytest._satisfiable_suites('repo and parametrize') == {'repo'}
+    assert edra_pytest._satisfiable_suites('slow') == {'core', 'sim', 'repo'}
+    assert edra_pytest._satisfiable_suites('not sim') == {'core', 'repo'}
+    assert _collect('repo and parametrize') <= _inventory()['repo']
+
+
 def test_core_collection_matches_inventory():
     _check_collection('core')
 

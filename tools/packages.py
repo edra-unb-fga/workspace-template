@@ -53,7 +53,7 @@ def _parse_manifest(manifest: Path, rel_dir: Path) -> Package:
     return Package(name=pkg_name, path=rel_dir.as_posix(), service=service)
 
 
-def _walk_src(directory: Path, root: Path, found: dict[str, Package]) -> None:
+def _walk_src(directory: Path, root: Path, manifests: list[Path], dangling: list[Path]) -> None:
     ignore_marker = directory / 'COLCON_IGNORE'
     if ignore_marker.exists() or ignore_marker.is_symlink():
         return
@@ -62,16 +62,11 @@ def _walk_src(directory: Path, root: Path, found: dict[str, Package]) -> None:
     for entry in entries:
         entry_path = Path(entry.path)
         if entry.is_symlink() and not entry_path.exists():
-            raise ValueError(f'Dangling symlink under src/: {entry_path.relative_to(root).as_posix()}')
+            dangling.append(entry_path.relative_to(root))
 
     manifest = directory / 'package.xml'
-    if manifest.is_symlink() and not manifest.exists():
-        raise ValueError(f'Dangling symlink under src/: {manifest.relative_to(root).as_posix()}')
     if manifest.is_file():
-        pkg = _parse_manifest(manifest, directory.relative_to(root))
-        if pkg.name in found:
-            raise ValueError(f'Duplicate package name {pkg.name!r}: {found[pkg.name].path} and {pkg.path}')
-        found[pkg.name] = pkg
+        manifests.append(manifest.relative_to(root))
         return
 
     for entry in entries:
@@ -81,7 +76,21 @@ def _walk_src(directory: Path, root: Path, found: dict[str, Package]) -> None:
         if entry.is_symlink():
             continue
         if entry.is_dir(follow_symlinks=False):
-            _walk_src(entry_path, root, found)
+            _walk_src(entry_path, root, manifests, dangling)
+
+
+def iter_manifests(root: Path | str = Path('.')) -> tuple[list[Path], list[Path]]:
+    """Return (manifest_rel_paths, dangling_symlink_rel_paths) matching colcon src/ discovery."""
+    checkout = Path(root)
+    src_root = checkout / 'src'
+    if src_root.is_symlink() and not src_root.exists():
+        return [], [Path('src')]
+    if not src_root.is_dir():
+        raise ValueError(f'Missing src/ directory under {checkout}')
+    manifests: list[Path] = []
+    dangling: list[Path] = []
+    _walk_src(src_root, checkout, manifests, dangling)
+    return sorted(manifests, key=Path.as_posix), sorted(dangling, key=Path.as_posix)
 
 
 def discover(root: Path | str = Path('.'), service: str | None = None) -> list[Package]:
@@ -90,13 +99,18 @@ def discover(root: Path | str = Path('.'), service: str | None = None) -> list[P
         allowed = ', '.join(SERVICE_ORDER)
         raise ValueError(f'Invalid service {service!r}; expected one of: {allowed}')
     checkout = Path(root)
-    src_root = checkout / 'src'
-    if src_root.is_symlink() and not src_root.exists():
-        raise ValueError(f'Dangling symlink: {src_root}')
-    if not src_root.is_dir():
-        raise ValueError(f'Missing src/ directory under {checkout}')
+    manifests, dangling = iter_manifests(checkout)
+    if dangling:
+        first = dangling[0]
+        if first.as_posix() == 'src':
+            raise ValueError(f'Dangling symlink: {checkout / first}')
+        raise ValueError(f'Dangling symlink under src/: {first.as_posix()}')
     found: dict[str, Package] = {}
-    _walk_src(src_root, checkout, found)
+    for rel_manifest in manifests:
+        pkg = _parse_manifest(checkout / rel_manifest, rel_manifest.parent)
+        if pkg.name in found:
+            raise ValueError(f'Duplicate package name {pkg.name!r}: {found[pkg.name].path} and {pkg.path}')
+        found[pkg.name] = pkg
     packages = [found[name] for name in sorted(found)]
     if service is not None:
         return [pkg for pkg in packages if pkg.service == service]

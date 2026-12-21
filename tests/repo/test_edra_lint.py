@@ -419,12 +419,31 @@ def test_orientation_links_and_missing_catalogue_rule(tmp_path):
         ('src/pkg/AGENTS.md', False),
     ]
     assert 'EDRA004' in findings[2].message
-    write(tmp_path, 'docs/architecture.md', 'Not alpha_pkg_extra.\n')
+    write(tmp_path, 'docs/architecture.md', 'Prose mentions alpha_pkg without a table.\n')
     assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
         'docs/architecture.md'
     ]
-    write(tmp_path, 'docs/architecture.md', '| alpha_pkg | core |\n')
-    assert [f for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == []
+    write(
+        tmp_path,
+        'docs/architecture.md',
+        'Prose mentions alpha_pkg.\n\n## Package & Service Module Map\n\n| Package | Service |\n| --- | --- |\n| other_pkg | core |\n',
+    )
+    assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
+        'docs/architecture.md'
+    ]
+    write(
+        tmp_path,
+        'docs/architecture.md',
+        '## Package & Service Module Map\n\n| Package | Service |\n| --- | --- |\n| `alpha_pkg` | `sim` |\n',
+    )
+    mismatch = [f.message for f in lint(tmp_path, {'EDRA014'})[0] if f.path == 'docs/architecture.md']
+    assert len(mismatch) == 1 and 'service mismatch' in mismatch[0]
+    write(
+        tmp_path,
+        'docs/architecture.md',
+        '## Package & Service Module Map\n\n| Package | Service |\n| --- | --- |\n| `alpha_pkg` | `core` |\n',
+    )
+    assert [f for f in lint(tmp_path, {'EDRA014'})[0] if f.path == 'docs/architecture.md'] == []
 
 
 def test_package_service_tag_matches_discovery_contract(tmp_path):
@@ -436,25 +455,53 @@ def test_package_service_tag_matches_discovery_contract(tmp_path):
             f'{subdir}/pkg_{idx}/package.xml',
             f'<package format="3"><name>pkg_{idx}</name><export><edra_service>{service}</edra_service></export></package>',
         )
-    # Ignored directory with missing tag is skipped cleanly.
+    # Ignored directory with missing tag and nested manifest inside an existing package are skipped.
     write(tmp_path, 'src/ignored/package.xml', '<package format="3"><name>ignored</name><export/></package>')
     write(tmp_path, 'src/ignored/COLCON_IGNORE', '')
+    write(
+        tmp_path, 'src/pkg_0/nested/package.xml', '<package format="3"><name>nested_ignored</name><export/></package>'
+    )
+    # Valid symlinked manifest is discovered and validated by both EDRA012 and packages.discover().
+    target = tmp_path / 'external_package.xml'
+    target.write_text(
+        '<package format="3"><name>sym_pkg</name><export><edra_service>core</edra_service></export></package>',
+        encoding='utf-8',
+    )
+    (tmp_path / 'src/sym_pkg').mkdir(parents=True)
+    (tmp_path / 'src/sym_pkg/package.xml').symlink_to(target)
     assert lint(tmp_path, {'EDRA012'}) == ([], 0)
+    assert {pkg.name for pkg in packages.discover(tmp_path)} == {'pkg_0', 'pkg_1', 'pkg_2', 'sym_pkg'}
 
-    # Missing tag, duplicate package name, and malformed XML each fail EDRA012.
+    # Missing tag, duplicate package name, child element inside <name>, malformed XML, and dangling symlink fail both.
     write(tmp_path, 'src/missing/package.xml', '<package format="3"><name>missing_svc</name><export/></package>')
     write(
         tmp_path,
         'src/dup/package.xml',
         '<package format="3"><name>pkg_0</name><export><edra_service>core</edra_service></export></package>',
     )
+    write(
+        tmp_path,
+        'src/bad_name/package.xml',
+        '<package format="3"><name>valid<extra/></name><export><edra_service>core</edra_service></export></package>',
+    )
     write(tmp_path, 'src/broken/package.xml', '<package><name>broken</name>')
+    (tmp_path / 'src/dangling_link').symlink_to(tmp_path / 'does_not_exist')
     findings, _ = lint(tmp_path, {'EDRA012'})
     assert [(f.path, f.message.split(':')[0]) for f in findings] == [
+        ('src/bad_name/package.xml', 'Expected exactly one plain valid identifier <name> element'),
         ('src/broken/package.xml', 'Invalid package manifest'),
+        ('src/dangling_link', 'Dangling symlink under src/'),
         ('src/missing/package.xml', 'Missing <export><edra_service> tag'),
         ('src/pkg_0/package.xml', "Duplicate package name 'pkg_0' (also in src/dup/package.xml)"),
     ]
+    with pytest.raises(ValueError, match='Dangling symlink'):
+        packages.discover(tmp_path)
+    (tmp_path / 'src/dangling_link').unlink()
+    (tmp_path / 'src/broken/package.xml').unlink()
+    (tmp_path / 'src/dup/package.xml').unlink()
+    (tmp_path / 'src/missing/package.xml').unlink()
+    with pytest.raises(ValueError, match='plain <name>'):
+        packages.discover(tmp_path)
 
 
 def test_cli_formats_and_selection(tmp_path, capsys):

@@ -220,7 +220,9 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     core_copy_idx = {path: idx for idx, path in core_copies}
     assert len(core_copy_idx) == len(core_copies), 'Duplicate core COPY src/ path'
     core_layers = _build_layers(core_all)
-    assert len(core_layers) >= 2
+    assert len(core_layers) == 2
+    assert set(core_layers[0][1]) == {'flight_interfaces', 'mission_executor', 'downstream_example'}
+    assert set(core_layers[1][1]) == {'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception'}
     core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
     core_set = {pkg.name for pkg in core_pkgs}
     core_paths = {pkg.path for pkg in core_pkgs}
@@ -965,7 +967,7 @@ def test_suite_marker_parsing(tmp_path):
     assert edra_pytest._satisfiable_suites('sim and reference') == {'sim'}
     assert edra_pytest._satisfiable_suites('platform') == {'core', 'sim', 'repo'}
     assert edra_pytest._satisfiable_suites('core') == {'core'}
-    assert edra_pytest._satisfiable_suites('slow') == set()
+    assert edra_pytest._satisfiable_suites('slow') == {'core', 'sim', 'repo'}
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():
@@ -1144,6 +1146,7 @@ def test_tools_image_is_pinned_and_installs_both_locks():
         'tools/edra_lint',
         'tools/check.sh',
         'tools/yamlio.py',
+        'tools/packages.py',
         'tools/install_ci_binaries.py',
         'pyproject.toml',
         '.clang-format',

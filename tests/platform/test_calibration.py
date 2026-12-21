@@ -1,12 +1,58 @@
 from types import SimpleNamespace
 
-from camera_tools.probe import calibration_error, unmatched_frames
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, ReliabilityPolicy
+
+from camera_tools.probe import CAMERA_INFO_QOS, analyze_association, calibration_error, unmatched_frames
 
 
 def test_camera_info_must_match_dimensions_and_image_time():
-    assert unmatched_frames([(1.0, 640, 480)], [(1.01, 640, 480)]) == 0
-    assert unmatched_frames([(1.0, 640, 480)], [(1.1, 640, 480)]) == 1
-    assert unmatched_frames([(1.0, 640, 480)], [(1.0, 1280, 720)]) == 1
+    assert CAMERA_INFO_QOS.reliability == ReliabilityPolicy.BEST_EFFORT
+    assert CAMERA_INFO_QOS.durability == DurabilityPolicy.VOLATILE
+    assert CAMERA_INFO_QOS.history == HistoryPolicy.KEEP_LAST
+    assert CAMERA_INFO_QOS.depth == 128
+    assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_010_000_000, 640, 480)]) == 0
+    # Exact 50 ms boundary passes without float rounding error; 50 ms + 1 ns fails.
+    assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_050_000_000, 640, 480)]) == 0
+    assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_050_000_001, 640, 480)]) == 1
+    assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_100_000_000, 640, 480)]) == 1
+    assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_000_000_000, 1280, 720)]) == 1
+
+
+def test_analyze_association_reports_positions_dimensions_out_of_order_and_bounds():
+    infos = [
+        (1_000_000_000, 640, 480),
+        (1_210_000_000, 640, 480),
+        (1_150_000_000, 1280, 720),  # wrong dimension near 1.15 s
+    ]
+    images = [
+        (900_000_000, 640, 480),  # leading
+        (1_100_000_000, 640, 480),  # interior gap
+        (1_150_000_000, 640, 480),  # interior wrong dim within tol (60 ms from 1.21 s)
+        (1_300_000_000, 640, 480),  # trailing
+    ]
+    diag = analyze_association(images, infos, max_samples=3, info_regressions=1, drain_timed_out=True)
+    assert diag['total_images'] == 4
+    assert diag['total_calibrations'] == 3
+    assert diag['unmatched_count'] == 4
+    assert diag['first_image_ns'] == 900_000_000
+    assert diag['last_image_ns'] == 1_300_000_000
+    assert diag['first_info_ns'] == 1_000_000_000
+    assert diag['last_info_ns'] == 1_210_000_000
+    assert diag['max_info_gap_ns'] == 150_000_000
+    assert diag['info_regressions'] == 1
+    assert diag['drain_timed_out'] is True
+    assert len(diag['samples']) == 3
+    assert diag['samples'][0]['position'] == 'leading'
+    assert diag['samples'][0]['nearest_same_dim_delta_ns'] == 100_000_000
+    assert diag['samples'][1]['position'] == 'interior'
+    assert diag['samples'][1]['prev_same_dim_ns'] == 1_000_000_000
+    assert diag['samples'][1]['next_same_dim_ns'] == 1_210_000_000
+    assert diag['samples'][2]['wrong_dim_within_tol'] == [[1280, 720]]
+
+    # Delayed out-of-order calibration still matches strictly by integer timestamp.
+    assert unmatched_frames([(1_100_000_000, 640, 480)], [(1_200_000_000, 640, 480), (1_100_000_000, 640, 480)]) == 0
+    trailing = analyze_association([(1_300_000_000, 640, 480)], infos)
+    assert trailing['samples'][0]['position'] == 'trailing'
 
 
 def test_calibration_rejects_nonfinite_focal_length_and_distortion():
@@ -67,7 +113,16 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
 
     from camera_tools import probe
 
-    node = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[])
+    node = Mock(
+        depth_required=True,
+        images=[],
+        depth_images=[],
+        calibrations=[],
+        depth_calibrations=[],
+        errors=[],
+        rgb_drain_timed_out=False,
+        depth_drain_timed_out=False,
+    )
     now = [0.0]
     monkeypatch.setattr(probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(probe.rclpy, 'ok', lambda: True)
@@ -76,28 +131,62 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
         now[0] += timeout_sec
         if not node.calibrations:
             node.create_subscription.assert_not_called()
-            node.calibrations.append((1.0, 640, 480))
-            node.depth_calibrations.append((1.0, 320, 240))
+            node.calibrations.append((1_000_000_000, 640, 480))
+            node.depth_calibrations.append((1_000_000_000, 320, 240))
         elif node.create_subscription.call_count == 0:
             if len(node.calibrations) == 1:
-                node.calibrations.append((1.2, 640, 480))
-                node.depth_calibrations.append((1.2, 320, 240))
+                node.calibrations.append((1_200_000_000, 640, 480))
+                node.depth_calibrations.append((1_200_000_000, 320, 240))
         elif not node.images:
             assert node.create_subscription.call_count == 2
             assert len(node.calibrations) == 2
             assert now[0] >= 0.7
-            node.images.extend([(1.0, 640, 480), (1.4, 640, 480)])
-            node.depth_images.extend([(1.0, 320, 240), (1.4, 320, 240)])
+            node.images.extend([(1_000_000_000, 640, 480), (1_400_000_000, 640, 480)])
+            node.depth_images.extend([(1_000_000_000, 320, 240), (1_400_000_000, 320, 240)])
         else:
             assert node.destroy_subscription.call_count == 2
-            node.calibrations.append((1.4, 640, 480))
-            node.depth_calibrations.append((1.4, 320, 240))
+            node.calibrations.append((1_400_000_000, 640, 480))
+            node.depth_calibrations.append((1_400_000_000, 320, 240))
 
     monkeypatch.setattr(probe.rclpy, 'spin_once', spin)
     probe.observe(node, 0.1)
+    assert node.errors == []
+    assert node.rgb_drain_timed_out is False
+    assert node.depth_drain_timed_out is False
     for images, infos in ((node.images, node.calibrations), (node.depth_images, node.depth_calibrations)):
         assert len(images) == 2 and unmatched_frames(images, infos) == 0
         assert unmatched_frames(images, infos[1:]) == 1
         assert unmatched_frames(images, infos[:-1]) == 1
-        assert unmatched_frames([*images, (1.3, 640, 480)], infos) == 1
-        assert unmatched_frames([*images, (1.4, 1, 1)], infos) == 1
+        assert unmatched_frames([*images, (1_300_000_000, 640, 480)], infos) == 1
+        assert unmatched_frames([*images, (1_400_000_000, 1, 1)], infos) == 1
+
+
+def test_probe_reports_readiness_and_drain_timeouts(monkeypatch):
+    from unittest.mock import Mock
+
+    from camera_tools import probe
+
+    now = [0.0]
+    monkeypatch.setattr(probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(probe.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(probe.rclpy, 'spin_once', lambda _node, timeout_sec: now.__setitem__(0, now[0] + timeout_sec))
+
+    # Missing calibration aborts before opening Image subscriptions.
+    missing = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[], errors=[])
+    probe.observe(missing, 0.5)
+    missing.create_subscription.assert_not_called()
+    assert missing.errors == ['RGB calibration readiness timed out', 'depth calibration readiness timed out']
+
+    # Calibration present initially but never catches up to trailing image -> drain_timed_out flags set.
+    now[0] = 0.0
+    stalled = Mock(
+        depth_required=True,
+        images=[(1_500_000_000, 640, 480)],
+        depth_images=[(1_500_000_000, 320, 240)],
+        calibrations=[(1_000_000_000, 640, 480)],
+        depth_calibrations=[(1_000_000_000, 320, 240)],
+        errors=[],
+    )
+    probe.observe(stalled, 0.1)
+    assert stalled.rgb_drain_timed_out is True
+    assert stalled.depth_drain_timed_out is True

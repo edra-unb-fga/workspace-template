@@ -1,14 +1,17 @@
 """Observe actual frames and CameraInfo, not merely names in the ROS graph."""
 
 import argparse
+import bisect
+import json
 import time
-from collections import deque
+from collections import defaultdict, deque
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 
+from camera_tools.perception import stamp_ns
 from camera_tools.topics import (
     CAMERA_IMAGE_TOPIC,
     CAMERA_INFO_TOPIC,
@@ -18,12 +21,110 @@ from camera_tools.topics import (
 )
 from camera_tools.validation import calibration_error, image_error
 
+ASSOCIATION_TOLERANCE_NS = 50_000_000
+CAMERA_INFO_QOS = QoSProfile(
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    durability=DurabilityPolicy.VOLATILE,
+    history=HistoryPolicy.KEEP_LAST,
+    depth=128,
+)
 
-def unmatched_frames(images, calibrations):
-    return sum(
-        not any(abs(stamp - info_stamp) <= 0.05 and width == iw and height == ih for info_stamp, iw, ih in calibrations)
-        for stamp, width, height in images
+
+def _nearest_stamp(sorted_stamps, target_ns):
+    if not sorted_stamps:
+        return None, None, None
+    idx = bisect.bisect_left(sorted_stamps, target_ns)
+    prev_ns = sorted_stamps[idx - 1] if idx > 0 else None
+    next_ns = sorted_stamps[idx] if idx < len(sorted_stamps) else None
+    candidates = []
+    if prev_ns is not None:
+        candidates.append(prev_ns - target_ns)
+    if next_ns is not None:
+        candidates.append(next_ns - target_ns)
+    nearest_delta = min(candidates, key=lambda delta: (abs(delta), delta))
+    return prev_ns, next_ns, nearest_delta
+
+
+def analyze_association(
+    images,
+    calibrations,
+    *,
+    tolerance_ns=ASSOCIATION_TOLERANCE_NS,
+    max_samples=5,
+    info_regressions=0,
+    drain_timed_out=False,
+):
+    """Associate image and calibration timestamps strictly in integer nanoseconds."""
+    all_info_stamps = sorted(info_ns for info_ns, _, _ in calibrations)
+    by_dim = defaultdict(list)
+    for info_ns, width, height in calibrations:
+        by_dim[(width, height)].append(info_ns)
+    for stamps in by_dim.values():
+        stamps.sort()
+    max_info_gap_ns = (
+        max(all_info_stamps[i] - all_info_stamps[i - 1] for i in range(1, len(all_info_stamps)))
+        if len(all_info_stamps) >= 2
+        else 0
     )
+    first_info_ns = all_info_stamps[0] if all_info_stamps else None
+    last_info_ns = all_info_stamps[-1] if all_info_stamps else None
+    unmatched_count = 0
+    samples = []
+
+    for img_ns, img_w, img_h in images:
+        prev_ns, next_ns, nearest_delta = _nearest_stamp(by_dim.get((img_w, img_h), ()), img_ns)
+        if nearest_delta is not None and abs(nearest_delta) <= tolerance_ns:
+            continue
+        unmatched_count += 1
+        if len(samples) >= max_samples:
+            continue
+        if first_info_ns is None:
+            position = 'no_info'
+        elif img_ns < first_info_ns:
+            position = 'leading'
+        elif img_ns > last_info_ns:
+            position = 'trailing'
+        else:
+            position = 'interior'
+        wrong_dims = sorted(
+            [
+                [iw, ih]
+                for (iw, ih), stamps in by_dim.items()
+                if (iw, ih) != (img_w, img_h)
+                and (delta := _nearest_stamp(stamps, img_ns)[2]) is not None
+                and abs(delta) <= tolerance_ns
+            ]
+        )
+        samples.append(
+            {
+                'stamp_ns': img_ns,
+                'width': img_w,
+                'height': img_h,
+                'position': position,
+                'prev_same_dim_ns': prev_ns,
+                'next_same_dim_ns': next_ns,
+                'nearest_same_dim_delta_ns': nearest_delta,
+                'wrong_dim_within_tol': wrong_dims,
+            }
+        )
+
+    return {
+        'total_images': len(images),
+        'total_calibrations': len(calibrations),
+        'unmatched_count': unmatched_count,
+        'first_image_ns': images[0][0] if images else None,
+        'last_image_ns': images[-1][0] if images else None,
+        'first_info_ns': first_info_ns,
+        'last_info_ns': last_info_ns,
+        'max_info_gap_ns': max_info_gap_ns,
+        'info_regressions': info_regressions,
+        'drain_timed_out': bool(drain_timed_out),
+        'samples': samples,
+    }
+
+
+def unmatched_frames(images, calibrations, *, tolerance_ns=ASSOCIATION_TOLERANCE_NS):
+    return analyze_association(images, calibrations, tolerance_ns=tolerance_ns, max_samples=0)['unmatched_count']
 
 
 class Probe(Node):
@@ -32,16 +133,19 @@ class Probe(Node):
         self.frame = frame
         self.image_count = self.info_count = self.depth_count = 0
         self.first_image_stamp = self.last_image_stamp = None
+        self.last_info_stamp = self.last_depth_info_stamp = None
+        self.info_regressions = self.depth_info_regressions = 0
+        self.rgb_drain_timed_out = self.depth_drain_timed_out = False
         self.errors = []
         self.images, self.calibrations = deque(maxlen=4096), deque(maxlen=4096)
         self.depth_images, self.depth_calibrations = deque(maxlen=4096), deque(maxlen=4096)
-        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, CAMERA_INFO_QOS)
         if depth:
-            self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, qos_profile_sensor_data)
+            self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, CAMERA_INFO_QOS)
         self.depth_required = depth
 
     def check(self, msg):
-        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+        stamp = stamp_ns(msg.header)
         if not msg.header.frame_id or self.frame != msg.header.frame_id:
             self.errors.append(f'unexpected frame {msg.header.frame_id}')
         return stamp
@@ -61,6 +165,9 @@ class Probe(Node):
 
     def info(self, msg):
         stamp = self.check(msg)
+        if self.last_info_stamp is not None and stamp <= self.last_info_stamp:
+            self.info_regressions += 1
+        self.last_info_stamp = stamp
         error = calibration_error(msg)
         if error:
             self.errors.append(error)
@@ -79,6 +186,9 @@ class Probe(Node):
 
     def depth_info(self, msg):
         stamp = self.check(msg)
+        if self.last_depth_info_stamp is not None and stamp <= self.last_depth_info_stamp:
+            self.depth_info_regressions += 1
+        self.last_depth_info_stamp = stamp
         error = calibration_error(msg)
         if error:
             self.errors.append('depth ' + error)
@@ -86,9 +196,9 @@ class Probe(Node):
 
 
 def observe(node, seconds):
-    # Image and CameraInfo have independent DDS discovery and delivery. Wait for
-    # calibration, give it a brief lead-in to buffer lagged leading frames, then
-    # freeze the image window before draining trailing calibration messages.
+    # Image and CameraInfo have independent DDS discovery and delivery. Require
+    # calibration readiness, give it a brief lead-in to buffer lagged leading
+    # frames, then freeze the image window before draining trailing calibration.
     def ready():
         return node.calibrations and (not node.depth_required or node.depth_calibrations)
 
@@ -104,8 +214,13 @@ def observe(node, seconds):
             rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
 
     spin_until(ready, 2.0)
-    if ready():
-        spin_until(lambda: False, 0.5)
+    if not ready():
+        if not node.calibrations:
+            node.errors.append('RGB calibration readiness timed out')
+        if node.depth_required and not node.depth_calibrations:
+            node.errors.append('depth calibration readiness timed out')
+        return
+    spin_until(lambda: False, 0.5)
     subscriptions = [node.create_subscription(Image, CAMERA_IMAGE_TOPIC, node.image, qos_profile_sensor_data)]
     if node.depth_required:
         subscriptions.append(node.create_subscription(Image, DEPTH_IMAGE_TOPIC, node.depth, qos_profile_sensor_data))
@@ -116,6 +231,8 @@ def observe(node, seconds):
         lambda: caught_up(node.images, node.calibrations) and caught_up(node.depth_images, node.depth_calibrations),
         1.0,
     )
+    node.rgb_drain_timed_out = not caught_up(node.images, node.calibrations)
+    node.depth_drain_timed_out = node.depth_required and not caught_up(node.depth_images, node.depth_calibrations)
 
 
 def main():
@@ -127,10 +244,25 @@ def main():
     rclpy.init()
     node = Probe(args.frame, args.depth)
     observe(node, args.seconds)
-    if unmatched_frames(node.images, node.calibrations):
+    rgb_diag = analyze_association(
+        node.images,
+        node.calibrations,
+        info_regressions=node.info_regressions,
+        drain_timed_out=node.rgb_drain_timed_out,
+    )
+    if rgb_diag['unmatched_count']:
         node.errors.append('RGB image/calibration dimensions or timestamps do not associate')
-    if args.depth and unmatched_frames(node.depth_images, node.depth_calibrations):
-        node.errors.append('depth image/calibration dimensions or timestamps do not associate')
+        print(f'rgb_association_diag={json.dumps(rgb_diag, sort_keys=True)}')
+    if args.depth:
+        depth_diag = analyze_association(
+            node.depth_images,
+            node.depth_calibrations,
+            info_regressions=node.depth_info_regressions,
+            drain_timed_out=node.depth_drain_timed_out,
+        )
+        if depth_diag['unmatched_count']:
+            node.errors.append('depth image/calibration dimensions or timestamps do not associate')
+            print(f'depth_association_diag={json.dumps(depth_diag, sort_keys=True)}')
     ok = (
         node.image_count >= 2
         and node.info_count >= 1
@@ -139,7 +271,7 @@ def main():
         and node.last_image_stamp > node.first_image_stamp
         and not node.errors
     )
-    duration = (node.last_image_stamp - node.first_image_stamp) if node.first_image_stamp is not None else 0
+    duration = (node.last_image_stamp - node.first_image_stamp) / 1e9 if node.first_image_stamp is not None else 0
     fps = (node.image_count - 1) / duration if duration > 0 else 0
     print(
         f'image={node.image_count} info={node.info_count} depth={node.depth_count} depth_info={len(node.depth_calibrations)} fps={fps:.1f} errors={sorted(set(node.errors))}'

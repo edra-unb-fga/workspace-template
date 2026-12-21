@@ -204,8 +204,12 @@ def test_negative_control_gate_checks_stream_health_and_zero_false_positives():
         'target_id': 7,
         'expected_distractor_ids': [8],
         'observed_visible_marker_ids': [8],
+        'diagnostics_decode_counts_seen': True,
+        'decoded_marker_counts': {'8': 25},
+        'raw_target_decode_frames': 0,
         'camera_frames': 100,
         'received_frames': 50,
+        'aligned_observer_frames': 50,
         'empty_frames': 50,
         'observer_frame_ratio': 0.5,
         'truth_coverage': 1.0,
@@ -220,13 +224,19 @@ def test_negative_control_gate_checks_stream_health_and_zero_false_positives():
     }
     assert evaluate_report_pass(report)
     assert not evaluate_report_pass(dict(report, target_detection_frames=1, false_positive_frames=1))
+    assert not evaluate_report_pass(dict(report, raw_target_decode_frames=1))
+    assert not evaluate_report_pass(dict(report, diagnostics_decode_counts_seen=False))
+    assert not evaluate_report_pass(dict(report, decoded_marker_counts={}))
+    assert not evaluate_report_pass(dict(report, decoded_marker_counts={'8': True}))
     assert not evaluate_report_pass(dict(report, camera_frames=19))
-    assert not evaluate_report_pass(dict(report, received_frames=19))
+    assert not evaluate_report_pass(dict(report, aligned_observer_frames=19))
     assert not evaluate_report_pass(dict(report, observer_frame_ratio=0.24))
     assert not evaluate_report_pass(dict(report, errors=['observation body frame invalid']))
     # P2-1: configured same-dictionary distractors must be observed (dead/black camera fails).
     assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[]))
-    assert evaluate_report_pass(dict(report, expected_distractor_ids=[], observed_visible_marker_ids=[]))
+    assert evaluate_report_pass(
+        dict(report, expected_distractor_ids=[], observed_visible_marker_ids=[], decoded_marker_counts={})
+    )
     # P2-2: raw target ID decode in diagnostics fails even when pose estimation rejected the frame.
     assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[7, 8]))
     assert not evaluate_report_pass(dict(report, observed_visible_marker_ids=[True]))
@@ -379,19 +389,29 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
     }
 
-    def run_case(scenario, deliver_fn, extra_args=()):
+    def run_case(scenario, deliver_fn, extra_args=(), drain_fn=None):
         paths = Mock()
         paths.return_value.read_text.return_value = json.dumps(scenario)
         monkeypatch.setattr(evaluate_aruco, 'Path', paths)
         monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1', *extra_args])
-        monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=[0.0, 0.0, 1.0])))
+        clock = iter([0.0, 0.0, 1.0, 1.4])
+        monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
         ros = Mock()
         monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
         callbacks = {}
         ros.create_node.return_value.create_subscription.side_effect = lambda _t, name, cb, _q: callbacks.setdefault(
             name, cb
         )
-        ros.spin_once.side_effect = lambda _node, timeout_sec: deliver_fn(callbacks)
+        spin_count = [0]
+
+        def spin_once(_node, timeout_sec):
+            spin_count[0] += 1
+            if spin_count[0] == 1:
+                deliver_fn(callbacks)
+            elif spin_count[0] == 2 and drain_fn is not None:
+                drain_fn(callbacks)
+
+        ros.spin_once.side_effect = spin_once
         rc = evaluate_aruco.main()
         return rc, json.loads(paths.return_value.write_text.call_args.args[0])
 
@@ -462,33 +482,43 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'spawn_pose_enu': [0.0, 0.0, 0.0],
     }
 
-    def deliver_negative(cb, *, inject_fp=False, visible_ids='8'):
-        for idx in range(25):
-            t_ns = (idx + 1) * 50_000_000
-            hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
+    def deliver_negative(
+        cb,
+        *,
+        inject_fp=False,
+        visible_ids='8',
+        decode_counts=('8:25',),
+        img_stamps=None,
+        obs_stamps=None,
+    ):
+        image_times = img_stamps if img_stamps is not None else [(idx + 1) * 50_000_000 for idx in range(25)]
+        observer_times = obs_stamps if obs_stamps is not None else image_times
+        for idx, (img_ns, obs_ns) in enumerate(zip(image_times, observer_times, strict=True)):
+            hdr = Header(stamp=_stamp(img_ns), frame_id='camera_optical_frame')
             cb['/camera/image_raw'](Image(header=hdr, width=640, height=360))
             if inject_fp and idx == 10:
-                cb['/perception/aruco/body'](_det(t_ns, target='7'))
+                cb['/perception/aruco/body'](_det(obs_ns, target='7'))
             else:
-                cb['/perception/aruco/body'](Detection3DArray(header=Header(stamp=_stamp(t_ns), frame_id='base_link')))
-        cb['/diagnostics'](
-            DiagnosticArray(
-                status=[
-                    DiagnosticStatus(
-                        name='aruco_observer',
-                        values=[KeyValue(key='visible_marker_ids', value=visible_ids)],
-                    )
-                ]
-            )
-        )
+                cb['/perception/aruco/body'](
+                    Detection3DArray(header=Header(stamp=_stamp(obs_ns), frame_id='base_link'))
+                )
+        for counts_str in decode_counts:
+            values = [KeyValue(key='visible_marker_ids', value=visible_ids)]
+            if counts_str is not None:
+                values.append(KeyValue(key='decoded_marker_counts', value=counts_str))
+            cb['/diagnostics'](DiagnosticArray(status=[DiagnosticStatus(name='aruco_observer', values=values)]))
 
     rc_ok, neg_ok = run_case(neg_scenario, lambda cb: deliver_negative(cb, inject_fp=False))
     assert rc_ok == 0
     assert neg_ok['expect_target'] is False
     assert neg_ok['target_id'] == 7
     assert neg_ok['expected_distractor_ids'] == [8]
+    assert neg_ok['aligned_observer_frames'] == 25
     assert neg_ok['false_positive_frames'] == 0
     assert neg_ok['target_detection_frames'] == 0
+    assert neg_ok['raw_target_decode_frames'] == 0
+    assert neg_ok['diagnostics_decode_counts_seen'] is True
+    assert neg_ok['decoded_marker_counts'] == {'8': 25}
     assert neg_ok['observed_visible_marker_ids'] == [8]
     assert neg_ok['position_error_m'] is None and neg_ok['visible_target_recall'] is None
 
@@ -498,14 +528,82 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     assert neg_fp['target_detection_frames'] == 1
 
     # Distractor never decoded -> negative control fails.
-    rc_unseen, _ = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids=''))
+    rc_unseen, _ = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids='', decode_counts=('',)))
     assert rc_unseen == 1
 
-    # Target ID falsely decoded even with pose rejected (zero body detections) -> fails.
-    rc_raw_fp, raw_fp = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids='7,8'))
+    # Missing decoded_marker_counts diagnostic -> fails even with visible_marker_ids='8'.
+    rc_missing_diag, missing_diag = run_case(neg_scenario, lambda cb: deliver_negative(cb, decode_counts=(None,)))
+    assert rc_missing_diag == 1
+    assert missing_diag['diagnostics_decode_counts_seen'] is False
+
+    # Target ID falsely decoded in cumulative counts even if visible_marker_ids only shows '8'.
+    rc_raw_fp, raw_fp = run_case(
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('7:1,8:25',))
+    )
     assert rc_raw_fp == 1
     assert raw_fp['target_detection_frames'] == 0
+    assert raw_fp['raw_target_decode_frames'] == 1
     assert raw_fp['observed_visible_marker_ids'] == [7, 8]
+
+    # Observer restart accumulates counts across reset for both clean and target-decode cases.
+    rc_restart_ok, restart_ok = run_case(
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('8:10', '8:5'))
+    )
+    assert rc_restart_ok == 0 and restart_ok['decoded_marker_counts'] == {'8': 15}
+    rc_restart_fp, restart_fp = run_case(
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('8:10', '7:1,8:2'))
+    )
+    assert rc_restart_fp == 1 and restart_fp['decoded_marker_counts'] == {'7': 1, '8': 12}
+
+    # Final diagnostic drain captures late false decode while ignoring post-deadline frames.
+    def deliver_late_diag(cb):
+        cb['/camera/image_raw'](Image(header=Header(stamp=_stamp(9_000_000_000), frame_id='camera_optical_frame')))
+        cb['/perception/aruco/body'](_det(9_000_000_000, target='7'))
+        cb['/diagnostics'](
+            DiagnosticArray(
+                status=[
+                    DiagnosticStatus(
+                        name='aruco_observer',
+                        values=[KeyValue(key='decoded_marker_counts', value='7:1,8:26')],
+                    )
+                ]
+            )
+        )
+
+    rc_drain, drain_report = run_case(neg_scenario, deliver_negative, drain_fn=deliver_late_diag)
+    assert rc_drain == 1
+    assert drain_report['camera_frames'] == 25
+    assert drain_report['received_frames'] == 25
+    assert drain_report['raw_target_decode_frames'] == 1
+
+    # P1-2: replayed timestamps, zero timestamps, and +100s skewed observer timestamps all fail.
+    rc_replay, replay = run_case(
+        neg_scenario,
+        lambda cb: deliver_negative(cb, img_stamps=[100_000_000] * 25, obs_stamps=[100_000_000] * 25),
+    )
+    assert rc_replay == 1 and replay['camera_frames'] == 1 and replay['duplicate_camera_frames'] == 24
+
+    rc_zero, zero = run_case(
+        neg_scenario,
+        lambda cb: deliver_negative(cb, img_stamps=[0] * 25, obs_stamps=[0] * 25),
+    )
+    assert rc_zero == 1 and zero['camera_frames'] == 0 and zero['unstamped_camera_frames'] == 25
+
+    valid_img = [(idx + 1) * 50_000_000 for idx in range(25)]
+    shifted_obs = [ns + 100_000_000_000 for ns in valid_img]
+    rc_skew, skew = run_case(
+        neg_scenario,
+        lambda cb: deliver_negative(cb, img_stamps=valid_img, obs_stamps=shifted_obs),
+    )
+    assert rc_skew == 1 and skew['aligned_observer_frames'] == 0 and skew['observer_frame_ratio'] == 0.0
+
+    # P3: empty image frame_id is rejected even when calibration matches expected_frame.
+    infos = [(100_000_000, 640, 360, 'camera_optical_frame')]
+    assert evaluate_aruco._match_camera_info(infos, 100_000_000, 640, 360, '', 'camera_optical_frame') is None
+    assert (
+        evaluate_aruco._match_camera_info(infos, 100_000_000, 640, 360, 'camera_optical_frame', 'camera_optical_frame')
+        is not None
+    )
 
 
 @pytest.mark.parametrize(
@@ -563,10 +661,12 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     paths.return_value.read_text.return_value = json.dumps(scenario)
     monkeypatch.setattr(evaluate_aruco, 'Path', paths)
     monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1'])
-    monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=[0.0, 0.0, 1.0])))
+    clock = iter([0.0, 0.0, 1.0, 1.4])
+    monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
     ros = Mock()
     monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
     callbacks = {}
+    delivered = [False]
 
     def subscribe(msg_type, name, callback, qos):
         if name == topic:
@@ -574,9 +674,14 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
         callbacks[name] = callback
 
     def deliver(node, timeout_sec):
-        for _ in range(3):
-            callbacks[topic](Image())
-        callbacks['/perception/aruco/body'](Detection3DArray(header=Header(frame_id='base_link')))
+        if delivered[0]:
+            return
+        delivered[0] = True
+        for idx in range(3):
+            callbacks[topic](Image(header=Header(stamp=Time(nanosec=(idx + 1) * 100_000_000))))
+        callbacks['/perception/aruco/body'](
+            Detection3DArray(header=Header(stamp=Time(nanosec=100_000_000), frame_id='base_link'))
+        )
         callbacks['/diagnostics'](
             DiagnosticArray(
                 status=[
@@ -594,7 +699,10 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     assert evaluate_aruco.main() == 1  # No aligned poses.
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['camera_frames'] == 3
+    assert report['raw_camera_frames'] == 3
     assert report['empty_frames'] == report['received_frames'] == 1
+    assert report['valid_observer_frames'] == 1
+    assert report['aligned_observer_frames'] == 1
     assert report['observer_frame_ratio'] == 1 / 3
     assert report['stale_results'] == 2 and report['dropped_frames'] == 0
     assert report['detection_coverage'] == 0.0
@@ -634,6 +742,7 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
 
     scenario['perception']['target_id'] = 7
     paths.return_value.read_text.return_value = json.dumps(scenario)
-    monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=[0.0, 1.0])))
+    clock = iter([0.0, 1.0, 1.4])
+    monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
     assert app.main() == 1  # No observations in the test window.
     app.rclpy.init.assert_called_once()

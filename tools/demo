@@ -331,7 +331,7 @@ from pathlib import Path
 
 inputs = [
     'docker/tools/Dockerfile', 'docker/tools/requirements.txt', 'docker/tools/binaries.json',
-    'tools/check.sh', 'tools/yamlio.py', 'tools/install_ci_binaries.py',
+    'tools/check.sh', 'tools/yamlio.py', 'tools/packages.py', 'tools/install_ci_binaries.py',
     'pyproject.toml', '.clang-format', '.shellcheckrc',
 ]
 inputs.extend(
@@ -379,15 +379,19 @@ PY
         *) colcon_args+=("$arg");;
       esac
     done
-    build_plan="$(python3 - "$want_core" "$want_sim" "${colcon_args[@]}" <<'PY'
+    plan_file="$(mktemp)"
+    trap 'rm -f "$plan_file"' EXIT
+    python3 - "$want_core" "$want_sim" "$plan_file" "${colcon_args[@]}" <<'PY'
 import sys
+from pathlib import Path
 
 sys.path.insert(0, 'tools')
 import packages
 
 want_core = sys.argv[1] == '1'
 want_sim = sys.argv[2] == '1'
-args = sys.argv[3:]
+plan_file = Path(sys.argv[3])
+args = sys.argv[4:]
 try:
     grouped = packages.by_service('.')
 except (OSError, ValueError) as exc:
@@ -401,6 +405,9 @@ core_pkgs = [pkg.name for pkg in core_entries]
 sim_pkgs = [pkg.name for pkg in sim_entries]
 vision_pkgs = {pkg.name for pkg in vision_entries}
 all_pkgs = set(core_pkgs + sim_pkgs)
+if not core_entries and not sim_entries:
+    print('tools/demo dev-build: no core or sim packages discovered under src/', file=sys.stderr)
+    raise SystemExit(2)
 filter_flags = (
     '--packages-select', '--packages-up-to', '--packages-skip',
     '--packages-above', '--packages-skip-up-to',
@@ -452,14 +459,21 @@ ref_core = sorted({pkg for _, pkg in referenced if pkg in core_pkgs})
 ref_sim = sorted({pkg for _, pkg in referenced if pkg in sim_pkgs})
 
 if not has_filter:
+    if want_core and not core_entries:
+        print('tools/demo dev-build: no core packages discovered under src/', file=sys.stderr)
+        raise SystemExit(2)
+    if want_sim and not sim_entries:
+        print('tools/demo dev-build: no sim packages discovered under src/', file=sys.stderr)
+        raise SystemExit(2)
     if want_core and want_sim:
-        print('both:0')
+        target_mode = 'both'
     elif want_core:
-        print('core:0')
+        target_mode = 'core'
     elif want_sim:
-        print('sim:0')
+        target_mode = 'sim'
     else:
-        print('both:0')
+        target_mode = 'both'
+    filter_flag = '0'
 elif want_core and want_sim:
     print('tools/demo dev-build: select either --core or --sim when using package filters', file=sys.stderr)
     raise SystemExit(2)
@@ -467,12 +481,12 @@ elif want_core:
     if ref_sim:
         print(f"tools/demo dev-build: simulator package(s) {', '.join(ref_sim)} cannot be used with --core", file=sys.stderr)
         raise SystemExit(2)
-    print('core:1')
+    target_mode, filter_flag = 'core', '1'
 elif want_sim:
     if ref_core:
         print(f"tools/demo dev-build: core package(s) {', '.join(ref_core)} cannot be used with --sim", file=sys.stderr)
         raise SystemExit(2)
-    print('sim:1')
+    target_mode, filter_flag = 'sim', '1'
 else:
     if ref_core and ref_sim:
         print(
@@ -480,19 +494,37 @@ else:
             file=sys.stderr,
         )
         raise SystemExit(2)
-    print('sim:1' if ref_sim else 'core:1')
-print(*core_pkgs)
-print(*(pkg.path for pkg in core_entries))
-print(*sim_pkgs)
-print(*(pkg.path for pkg in sim_entries))
+    target_mode, filter_flag = ('sim' if ref_sim else 'core'), '1'
+
+records = [
+    target_mode,
+    filter_flag,
+    str(len(core_entries)),
+    *core_pkgs,
+    *(pkg.path for pkg in core_entries),
+    str(len(sim_entries)),
+    *sim_pkgs,
+    *(pkg.path for pkg in sim_entries),
+]
+plan_file.write_bytes(b'\0'.join(item.encode('utf-8') for item in records) + b'\0')
 PY
-)"
-    mapfile -t plan <<< "$build_plan"
-    IFS=: read -r target_mode has_pkg_filter <<< "${plan[0]}"
-    read -ra core_pkgs <<< "${plan[1]}"
-    read -ra core_paths <<< "${plan[2]}"
-    read -ra sim_pkgs <<< "${plan[3]}"
-    read -ra sim_paths <<< "${plan[4]}"
+    mapfile -d '' -t plan < "$plan_file"
+    rm -f "$plan_file"
+    trap - EXIT
+    target_mode="${plan[0]}"
+    has_pkg_filter="${plan[1]}"
+    idx=2
+    core_count="${plan[idx]}"
+    idx=$((idx + 1))
+    core_pkgs=("${plan[@]:idx:core_count}")
+    idx=$((idx + core_count))
+    core_paths=("${plan[@]:idx:core_count}")
+    idx=$((idx + core_count))
+    sim_count="${plan[idx]}"
+    idx=$((idx + 1))
+    sim_pkgs=("${plan[@]:idx:sim_count}")
+    idx=$((idx + sim_count))
+    sim_paths=("${plan[@]:idx:sim_count}")
     for service in core sim; do
       if [[ "$target_mode" != both && "$target_mode" != "$service" ]]; then continue; fi
       if [[ "$service" == core ]]; then
@@ -650,7 +682,7 @@ def _file_suites(path):
     suites.add('core')
     return suites
 
-short_value_opts = {'-o', '-c', '-p', '-W', '-r', '-n', '-k'}
+short_value_opts = {'-o', '-c', '-p', '-W', '-r', '-n', '-k', '-m'}
 long_value_opts = {
     '--capture', '--import-mode', '--junit-xml', '--junitxml',
     '--junit-prefix', '--junitprefix', '--tb', '--show-capture',
@@ -796,6 +828,16 @@ while i < len(args):
         non_positional_args.append(tok)
         i += 1
         continue
+    if platform_only and tok.startswith('@'):
+        sys.stdout.buffer.write(
+            b'error\0tools/demo test: --platform-only does not allow @file argument expansion\0'
+        )
+        raise SystemExit(0)
+    if platform_only and (tok == '--pyargs' or tok.startswith('--pyargs=')):
+        sys.stdout.buffer.write(
+            b'error\0tools/demo test: --platform-only does not allow --pyargs\0'
+        )
+        raise SystemExit(0)
     if tok.startswith('-'):
         non_positional_args.append(tok)
         i += 1
@@ -813,6 +855,11 @@ while i < len(args):
         regular_entries.append((rw, host_file))
         i += 1
         continue
+    if platform_only:
+        sys.stdout.buffer.write(
+            b'error\0tools/demo test: --platform-only cannot be combined with selectors outside tests/platform\0'
+        )
+        raise SystemExit(0)
     non_positional_args.append(tok)
     i += 1
 
@@ -876,7 +923,7 @@ PY
       fi
     else
       target="$(python3 - "$mark_expr" <<'PY'
-import ast, sys
+import ast, itertools, sys
 
 expr = sys.argv[1].strip()
 if not expr:
@@ -900,18 +947,29 @@ def _eval(node, env):
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         return not _eval(node.operand, env)
     if isinstance(node, ast.Name):
-        return env.get(node.id, False)
+        return env[node.id]
     raise ValueError('unsupported marker syntax')
 
 suites = ('core', 'sim', 'repo')
 owners = (None, 'platform', 'reference')
+known = set(suites) | {'platform', 'reference'}
+unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} - known)
+if len(unknown) > 8:
+    print('ambiguous')
+    raise SystemExit(0)
 try:
     matched = [
         s
         for s in suites
         if any(
-            _eval(tree, {k: (k == s) for k in suites} | {o: (o == owner) for o in ('platform', 'reference')})
+            _eval(
+                tree,
+                {k: (k == s) for k in suites}
+                | {o: (o == owner) for o in ('platform', 'reference')}
+                | dict(zip(unknown, vals, strict=True)),
+            )
             for owner in owners
+            for vals in itertools.product((False, True), repeat=len(unknown))
         )
     ]
 except ValueError:

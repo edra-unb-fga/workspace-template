@@ -2,6 +2,7 @@
 
 import ast
 import inspect
+import itertools
 import os
 import subprocess
 from pathlib import Path
@@ -99,11 +100,15 @@ def _satisfiable_suites(markexpr):
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not _eval(node.operand, env)
         if isinstance(node, ast.Name):
-            return env.get(node.id, False)
+            return env[node.id]
         raise ValueError('unsupported marker syntax')
 
     suites = ('core', 'sim', 'repo')
     owners = (None, 'platform', 'reference')
+    known = set(suites) | {'platform', 'reference'}
+    unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} - known)
+    if len(unknown) > 8:
+        return None
     try:
         return {
             s
@@ -111,9 +116,12 @@ def _satisfiable_suites(markexpr):
             if any(
                 _eval(
                     tree,
-                    {k: (k == s) for k in suites} | {o: (o == owner) for o in ('platform', 'reference')},
+                    {k: (k == s) for k in suites}
+                    | {o: (o == owner) for o in ('platform', 'reference')}
+                    | dict(zip(unknown, vals, strict=True)),
                 )
                 for owner in owners
+                for vals in itertools.product((False, True), repeat=len(unknown))
             )
         }
     except ValueError:
@@ -128,10 +136,9 @@ def pytest_ignore_collect(collection_path, config):
     if not markexpr or not collection_path.match('test_*.py'):
         return None
     suites = _satisfiable_suites(markexpr)
-    if not suites or len(suites) != 1:
+    if not suites:
         return None
-    suite = next(iter(suites))
-    if suite not in _file_suite_markers(collection_path):
+    if not (_file_suite_markers(collection_path) & suites):
         return True
     return None
 
