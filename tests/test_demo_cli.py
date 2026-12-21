@@ -1023,6 +1023,12 @@ def test_live_test_restores_overlay_and_checks_ownership(saved_stack):
     assert 'compose.dev.yaml -f compose.software.yaml exec' in calls
     assert '/workspace/tests -m core | saved-core:test saved-sim:test' in calls
 
+    result, calls = run('test', '-m', 'core', RUNNING='owned', COMPOSE_PROJECT_NAME='other-proj')
+    assert result.returncode == 0, result.stderr
+    assert calls.index('inspect ') < calls.index(' exec ')
+    assert 'compose.dev.yaml' not in calls and 'saved-' not in calls
+    assert '/opt/reference/tests -m core | reference-core:local reference-sim:local' in calls
+
     for env in ({'RUNNING': 'foreign', 'OWNER': '/elsewhere'}, {'LIVE_PS_RC': '1'}):
         result, calls = run('test', '-m', 'core', **env)
         assert result.returncode == 2

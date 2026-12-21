@@ -326,10 +326,12 @@ def main():
             # Server discovery may have consumed several publication periods.
             previous_stamp = state_stamp(state['msg'])
             deadline = time.monotonic() + STATE_WAIT_S
-            while state_stamp(state['msg']) <= previous_stamp:
+            while rclpy.ok() and state_stamp(state['msg']) <= previous_stamp:
                 if time.monotonic() >= deadline:
                     raise RuntimeError('missing fresh grounded /flight/state after server discovery')
                 rclpy.spin_once(node, timeout_sec=0.1)
+            if state_stamp(state['msg']) <= previous_stamp:
+                raise RuntimeError('missing fresh grounded /flight/state after server discovery')
             state['evidence'] = FlightEvidence(state, params)
         result = execute_mission(node, client, goal, params, state)
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)

@@ -78,14 +78,20 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
             node.create_subscription.assert_not_called()
             node.calibrations.append((1.0, 640, 480))
             node.depth_calibrations.append((1.0, 320, 240))
+        elif node.create_subscription.call_count == 0:
+            if len(node.calibrations) == 1:
+                node.calibrations.append((1.2, 640, 480))
+                node.depth_calibrations.append((1.2, 320, 240))
         elif not node.images:
             assert node.create_subscription.call_count == 2
-            node.images.extend([(1.0, 640, 480), (1.2, 640, 480)])
-            node.depth_images.extend([(1.0, 320, 240), (1.2, 320, 240)])
+            assert len(node.calibrations) == 2
+            assert now[0] >= 0.7
+            node.images.extend([(1.0, 640, 480), (1.4, 640, 480)])
+            node.depth_images.extend([(1.0, 320, 240), (1.4, 320, 240)])
         else:
             assert node.destroy_subscription.call_count == 2
-            node.calibrations.append((1.2, 640, 480))
-            node.depth_calibrations.append((1.2, 320, 240))
+            node.calibrations.append((1.4, 640, 480))
+            node.depth_calibrations.append((1.4, 320, 240))
 
     monkeypatch.setattr(probe.rclpy, 'spin_once', spin)
     probe.observe(node, 0.1)
@@ -93,5 +99,5 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
         assert len(images) == 2 and unmatched_frames(images, infos) == 0
         assert unmatched_frames(images, infos[1:]) == 1
         assert unmatched_frames(images, infos[:-1]) == 1
-        assert unmatched_frames([*images, (1.1, 640, 480)], infos) == 1
-        assert unmatched_frames([*images, (1.2, 1, 1)], infos) == 1
+        assert unmatched_frames([*images, (1.3, 640, 480)], infos) == 1
+        assert unmatched_frames([*images, (1.4, 1, 1)], infos) == 1

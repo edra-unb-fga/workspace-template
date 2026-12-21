@@ -86,8 +86,9 @@ class Probe(Node):
 
 
 def observe(node, seconds):
-    # Image and CameraInfo have independent DDS discovery and delivery. Give
-    # calibration a head start, then freeze the image window before draining it.
+    # Image and CameraInfo have independent DDS discovery and delivery. Wait for
+    # calibration, give it a brief lead-in to buffer lagged leading frames, then
+    # freeze the image window before draining trailing calibration messages.
     def ready():
         return node.calibrations and (not node.depth_required or node.depth_calibrations)
 
@@ -103,6 +104,8 @@ def observe(node, seconds):
             rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
 
     spin_until(ready, 2.0)
+    if ready():
+        spin_until(lambda: False, 0.5)
     subscriptions = [node.create_subscription(Image, CAMERA_IMAGE_TOPIC, node.image, qos_profile_sensor_data)]
     if node.depth_required:
         subscriptions.append(node.create_subscription(Image, DEPTH_IMAGE_TOPIC, node.depth, qos_profile_sensor_data))

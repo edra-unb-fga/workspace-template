@@ -524,7 +524,9 @@ PY
       fi
       if [[ -n "$running_ids" ]]; then
         _verify_project_ownership test
-        _restore_launch_config
+        if [[ -z "$saved_project" || "$saved_project" == "$COMPOSE_PROJECT_NAME" ]]; then
+          _restore_launch_config
+        fi
       fi
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
