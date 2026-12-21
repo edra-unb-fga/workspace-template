@@ -3,7 +3,6 @@
 import sys
 import threading
 import time
-from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,8 +14,10 @@ from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import TransformException
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/camera_tools'))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/aruco_perception'))
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
 from aruco_perception.node import ArucoNode
 
 
@@ -42,9 +43,10 @@ def test_diagnostics_serialize_and_stale_input_is_rejected():
         status = received[-1].status[0]
         assert status.level == DiagnosticStatus.WARN
         assert status.message == 'stale'
-        assert [(kv.key, kv.value) for kv in status.values][-2:] == [
+        assert [(kv.key, kv.value) for kv in status.values][-3:] == [
             ('reprojection_error_px', 'inf'),
             ('visible_marker_ids', ''),
+            ('decoded_marker_counts', ''),
         ]
         assert node.last_error == float('inf')
     finally:
@@ -218,9 +220,7 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
     import yamlio
     from aruco_perception.geometry import object_corners
 
-    cameras = yamlio.load_unique(
-        (Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text()
-    )
+    cameras = yamlio.load_unique((edra_pytest.repo_root() / 'src/reference_missions/config/cameras.yaml').read_text())
     mount = cameras['gz_x500_mono_cam_down']
 
     rclpy.init(domain_id=180)
@@ -293,7 +293,7 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
 def test_evaluate_aruco_does_not_spawn_ros_gz_bridge():
     import ast
 
-    evaluator = Path(__file__).resolve().parents[1] / 'tools' / 'evaluate_aruco.py'
+    evaluator = edra_pytest.repo_root() / 'tools' / 'evaluate_aruco.py'
     text = evaluator.read_text(encoding='utf-8')
     tree = ast.parse(text)
     imported = set()
@@ -486,7 +486,11 @@ def test_tf_failure_clears_both_pose_arrays_and_reprojection_error(observer_fram
     node, image, info, _ = observer_frame
     node.process(image, [info])
     assert node.last_error == 0.25
-    assert node.snapshot.extra == (('reprojection_error_px', '0.25'), ('visible_marker_ids', '7'))
+    assert node.snapshot.extra == (
+        ('reprojection_error_px', '0.25'),
+        ('visible_marker_ids', '7'),
+        ('decoded_marker_counts', '7:1'),
+    )
     node.tf.lookup_transform.side_effect = TransformException('lookup timed out')
     node.process(image, [info])
     assert node.tf.lookup_transform.call_args.kwargs['timeout'].nanoseconds == 100_000_000
@@ -506,6 +510,40 @@ def test_missing_after_observation_clears_error(observer_frame):
     node.process(image, [info])
     assert node.state == 'missing' and node.last_error == float('inf')
     assert node.count == 1
+
+
+def test_cumulative_decode_counts_survive_pose_rejection_stale_result_and_overwrite_between_health_ticks(
+    observer_frame, monkeypatch
+):
+    node, image, info, wall = observer_frame
+    # Frame 1: target ID 7 decoded, pose rejected (empty body observation).
+    monkeypatch.setattr('aruco_perception.node.pose_candidates', Mock(return_value=[]))
+    node.detector.detectMarkers.return_value = ([None], np.array([[7]]), None)
+    node.process(image, [info])
+    assert node.state == 'pose_rejected' and node.count == 0
+    assert not node.body.publish.call_args.args[0].detections
+
+    # Frame 2: distractor ID 8 decoded BEFORE health() runs -> visible_marker_ids overwrites 7,
+    # while cumulative decoded_marker_counts preserves 7:1 alongside 8:1.
+    node.detector.detectMarkers.return_value = ([None], np.array([[8]]), None)
+    node.process(image, [info])
+    assert node.state == 'missing'
+    node.health()
+    values = {kv.key: kv.value for kv in node.diagnostics.publish.call_args.args[0].status[0].values}
+    assert values['visible_marker_ids'] == '8'
+    assert values['decoded_marker_counts'] == '7:1,8:1'
+
+    # Frame 3: target ID 7 decoded, then expires before publish (stale_result) -> still counted.
+    def slow_detect(_frame):
+        wall.monotonic.return_value += 0.6
+        return ([None], np.array([[7]]), None)
+
+    node.detector.detectMarkers.side_effect = slow_detect
+    node.process(image, [info])
+    assert node.state == 'stale_result' and node.stale_results == 1
+    node.health()
+    values = {kv.key: kv.value for kv in node.diagnostics.publish.call_args.args[0].status[0].values}
+    assert values['decoded_marker_counts'] == '7:2,8:1'
 
 
 def test_destroy_during_inference_prevents_publication_after_join_timeout(observer_frame):

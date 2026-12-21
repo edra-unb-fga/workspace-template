@@ -4,12 +4,13 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
+import edra_pytest
+
 pytestmark = pytest.mark.repo
-SCRIPT = Path(__file__).resolve().parents[1] / 'tools/ci_gate.py'
+SCRIPT = edra_pytest.repo_root() / 'tools/ci_gate.py'
 HEAVY = ('desktop-build', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'arm64')
 
 

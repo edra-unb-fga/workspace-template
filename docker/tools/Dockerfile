@@ -13,6 +13,6 @@ RUN python /opt/edra-tools/bin/install_ci_binaries.py --manifest /opt/edra-tools
     shellcheck --version && actionlint -version
 
 COPY tools/edra_lint /opt/edra-tools/edra_lint/
-COPY tools/check.sh tools/yamlio.py /opt/edra-tools/bin/
+COPY tools/check.sh tools/yamlio.py tools/packages.py /opt/edra-tools/bin/
 COPY pyproject.toml .clang-format .shellcheckrc /opt/edra-tools/config/
 ENTRYPOINT ["bash", "/opt/edra-tools/bin/check.sh"]

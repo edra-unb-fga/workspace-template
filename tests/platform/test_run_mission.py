@@ -1,7 +1,6 @@
 """Verify goal-UUID cancellation and reconciliation in tools/run_mission.py."""
 
 import importlib.util
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,9 +10,9 @@ from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from rclpy.task import Future
 
-spec = importlib.util.spec_from_file_location(
-    'run_mission', Path(__file__).resolve().parents[1] / 'tools/run_mission.py'
-)
+import edra_pytest
+
+spec = importlib.util.spec_from_file_location('run_mission', edra_pytest.repo_root() / 'tools/run_mission.py')
 run_mission = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run_mission)
 

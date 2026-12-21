@@ -12,7 +12,7 @@ tools/demo build --sim    # rebuilds only sim
 #   docker build --target sim  -f docker/Dockerfile -t reference-sim:local .
 ```
 
-The first `sim` build is large. Native source builds (`sim-px4` and `sim-agent`) cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without OOM-thrashing high-core laptops. Because `core` stages and `sim` PX4/Agent stages are cleanly separated, editing application ROS packages (`src/px4_flight_adapter`, `src/mission_executor`, etc.), `tools/`, or `scenarios/` never rebuilds PX4 SITL or Micro XRCE-DDS Agent in `sim` (`sim-base`/`sim-px4`/`sim-agent` remain 100% cached). Inside `core`, builds are further split into `px4_msgs`, `BehaviorTree.ROS2`/deps, `pip`/BT-check, C++ (`flight_interfaces`, `mission_executor`, `downstream_example`), Python/resource (`px4_flight_adapter`, `reference_missions`, `camera_tools`, `aruco_perception`), and selective runtime copies. Documentation and Compose files are excluded from the image context (except `docs/dependencies.md`), so editing those alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires registering it in `docker/packages.json` and adding its `COPY` and `--packages-select` entries to either the `core` or `sim` stage of `docker/Dockerfile` (checked by `tests/test_ci_docker.py`).
+The first `sim` build is large. Native source builds (`sim-px4` and `sim-agent`) cap build parallelism at `min(nproc, 4)` so 4-vCPU CI runners use all cores without OOM-thrashing high-core laptops. Because `core` stages and `sim` PX4/Agent stages are cleanly separated, editing application ROS packages (`src/px4_flight_adapter`, `src/mission_executor`, etc.), `tools/`, or `scenarios/` never rebuilds PX4 SITL or Micro XRCE-DDS Agent in `sim` (`sim-base`/`sim-px4`/`sim-agent` remain 100% cached). Inside `core`, builds are further split into `px4_msgs`, `BehaviorTree.ROS2`/deps, `pip`/BT-check, C++ (`flight_interfaces`, `mission_executor`, `downstream_example`), Python/resource (`px4_flight_adapter`, `reference_missions`, `camera_tools`, `aruco_perception`), and selective runtime copies. Documentation and Compose files are excluded from the image context (except `docs/dependencies.md`), so editing those alone does not invalidate any Docker layer. Adding a new ROS package under `src/` requires declaring `<export><edra_service>` (`core`, `sim`, or `core-vision`) in its `package.xml` (discovered by `tools/packages.py` and checked by `EDRA012`), documenting it in the [module map](architecture.md#package--service-module-map) (`EDRA014`), and adding its `COPY` and `--packages-select` entries to the corresponding stage of `docker/Dockerfile` (checked by `tests/repo/test_ci_docker.py`).
 
 In GitHub Actions CI, `desktop-build` uses single-writer `mode=min` GHA caches for `core-amd64` and `sim-amd64`, while parallel consumer jobs (`desktop-core`, `desktop-missions`, `desktop-aruco`) restore those caches read-only (`cache-from` only) and verify canonical image fingerprints match `desktop-build`. The `arm64` job is the sole cache writer for `core-arm64`; it builds and loads `--target core` natively on ARM64 and runs `test_mission_executor` plus `pytest -m core`. Workflows default to GitHub-hosted runners via fork-safe Actions variables (`CI_DESKTOP_RUNNER`, defaulting to `ubuntu-24.04`; `CI_ARM64_RUNNER`, defaulting to `ubuntu-24.04-arm`), so forks run out of the box while organizations with compatible Ubuntu 24.04 runners (for example, Blacksmith) can opt in via repository or organization Actions variables without modifying workflow YAML.
 
@@ -24,7 +24,9 @@ tools/demo build
 tools/demo up x500_down --dri
 # Try a different scenario by replacing x500_down with x500_front, x500_depth, or x500.
 # Try a different supported world by adding --world aruco.
-tools/demo test            # runs -m core in core, -m sim in sim, and -m repo against checkout
+tools/demo check            # runs offline static checks (use --fix to apply Ruff/clang-format fixes)
+tools/demo test             # runs -m core in core, -m sim in sim, and -m repo against checkout
+tools/demo test --platform-only  # runs only tests/platform/ (shared downstream contracts)
 tools/demo verify
 tools/demo down
 ```
@@ -53,6 +55,8 @@ tools/demo test --dev
 tools/demo verify
 tools/demo down
 ```
+
+The test tree is split by ownership under `tests/`: `tests/platform/` (reusable platform contracts, auto-marked `platform`), `tests/reference/` (named template scenarios, markers, and ArUco examples, auto-marked `reference`), and `tests/repo/` (Docker, CI, lint, and CLI checks, marked `repo`). Shared pytest hooks and `repo_root()` live in `tools/edra_pytest.py` (loaded by `tests/conftest.py`). Use `tools/demo test --platform-only` to run only `tests/platform/` via explicit directory selection.
 
 The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
 

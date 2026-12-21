@@ -1,18 +1,18 @@
 """The same safe loader handles repository files and runtime inputs."""
 
 import tomllib
-from pathlib import Path
 
 import pytest
 from yaml.constructor import ConstructorError
 
+import edra_pytest
 import yamlio
 
 pytestmark = pytest.mark.repo
 
 
 def test_loader_ban_includes_test_code_and_all_loaders():
-    config = tomllib.loads((Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text())
+    config = tomllib.loads((edra_pytest.repo_root() / 'pyproject.toml').read_text())
     lint = config['tool']['ruff']['lint']
     assert 'TID' in lint['select']
     assert [path for path, ignores in lint['per-file-ignores'].items() if 'TID251' in ignores] == ['tools/yamlio.py']

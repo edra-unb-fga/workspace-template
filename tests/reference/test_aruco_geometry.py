@@ -1,11 +1,12 @@
 import sys
-from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/aruco_perception'))
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
 from aruco_perception.geometry import object_corners, pose_candidates
 
 
@@ -55,9 +56,7 @@ def test_camera_mount_basis_directions_and_body_pose_transforms(
     import yamlio
     from aruco_perception.geometry import quaternion_from_matrix
 
-    cameras = yamlio.load_unique(
-        (Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text()
-    )
+    cameras = yamlio.load_unique((edra_pytest.repo_root() / 'src/reference_missions/config/cameras.yaml').read_text())
     extrinsics = cameras[vehicle]
     t_bo = np.array(extrinsics['translation'], dtype=np.float64)
     q_bo = np.array(extrinsics['rotation_xyzw'], dtype=np.float64)

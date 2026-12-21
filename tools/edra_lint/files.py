@@ -107,6 +107,7 @@ class Xml:
     elements: list = field(default_factory=list)
     comments: list = field(default_factory=list)
     content: list = field(default_factory=list)
+    records: list = field(default_factory=list)
     invalid_comments: set = field(default_factory=set)
     error: expat.ExpatError | None = None
 
@@ -203,8 +204,9 @@ class Source:
             return parser.CurrentLineNumber, parser.CurrentColumnNumber + 1
 
         def start(tag, attrs):
-            stack.append([tag, None, []])
-            xml.elements.append((tag, attrs, position()))
+            pos = position()
+            stack.append([tag, None, [], pos])
+            xml.elements.append((tag, attrs, pos))
 
         def content(text):
             if not stack:
@@ -223,8 +225,10 @@ class Source:
             frame[2].append(text)
 
         def end(_tag):
-            tag, pos, chunks = stack.pop()
+            tag_path = tuple(item[0] for item in stack)
+            tag, pos, chunks, start_pos = stack.pop()
             joined = ''.join(chunks).strip()
+            xml.records.append((tag_path, joined, start_pos))
             if joined and pos is not None:
                 xml.content.append((tag, joined, pos))
 

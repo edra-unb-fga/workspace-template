@@ -6,5 +6,5 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend><depend>behaviortree_cpp</depend><depend>behaviortree_ros2</depend>
   <exec_depend>reference_missions</exec_depend><exec_depend>mission_executor</exec_depend>
-  <export><build_type>ament_cmake</build_type></export>
+  <export><build_type>ament_cmake</build_type><edra_service>core</edra_service></export>
 </package>

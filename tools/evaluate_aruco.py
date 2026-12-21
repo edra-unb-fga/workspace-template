@@ -37,6 +37,7 @@ TRUTH_MAX_GAP_NS = 50_000_000
 FRAME_MATCH_TOLERANCE_NS = 1_000_000
 FLIGHT_STATE_MAX_GAP_NS = 1_000_000_000
 FLIGHT_STATE_EDGE_GAP_NS = 500_000_000
+DRAIN_DIAGNOSTICS_S = 0.35
 BODY_OFFSET_Z_M = 0.24
 
 
@@ -303,6 +304,42 @@ def match_unique_frames(eligible_stamps, observed_stamps, *, tolerance_ns=FRAME_
     }
 
 
+def parse_decode_counts(raw: str) -> dict[int, int]:
+    """Parse cumulative 'id:count,...' observer diagnostics strictly."""
+    text = raw.strip()
+    if not text:
+        return {}
+    counts: dict[int, int] = {}
+    for entry in text.split(','):
+        if entry.count(':') != 1:
+            raise ValueError(f'invalid decoded_marker_counts entry: {entry!r}')
+        raw_id, raw_count = (part.strip() for part in entry.split(':', 1))
+        if not raw_id.isdecimal() or not raw_count.isdecimal() or len(raw_id) > 10 or len(raw_count) > 10:
+            raise ValueError(f'invalid decoded_marker_counts values: {entry!r}')
+        marker_id = int(raw_id)
+        count = int(raw_count)
+        if marker_id in counts:
+            raise ValueError(f'duplicate marker id in decoded_marker_counts: {marker_id}')
+        counts[marker_id] = count
+    return counts
+
+
+def accumulate_decode_counts(
+    prev: dict[int, int], current: dict[int, int], cumulative: dict[int, int]
+) -> dict[int, int]:
+    """Accumulate per-marker decode counters across observer publications and restarts."""
+    restarted = any(marker_id not in current or current[marker_id] < count for marker_id, count in prev.items())
+    if restarted:
+        for marker_id, count in current.items():
+            cumulative[marker_id] = cumulative.get(marker_id, 0) + count
+    else:
+        for marker_id, count in current.items():
+            delta = count - prev.get(marker_id, 0)
+            if delta > 0:
+                cumulative[marker_id] = cumulative.get(marker_id, 0) + delta
+    return dict(current)
+
+
 def evaluate_report_pass(
     report,
     *,
@@ -354,19 +391,28 @@ def evaluate_report_pass(
         )
 
     received_frames = report.get('received_frames')
+    aligned_observer_frames = report.get('aligned_observer_frames')
     target_detection_frames = report.get('target_detection_frames')
+    raw_target_decode_frames = report.get('raw_target_decode_frames')
+    decode_counts = report.get('decoded_marker_counts')
     observed_ids = report.get('observed_visible_marker_ids')
     expected_distractors = report.get('expected_distractor_ids', [])
     target_id = report.get('target_id')
     if (
-        not isinstance(observed_ids, list)
+        report.get('diagnostics_decode_counts_seen') is not True
+        or not isinstance(decode_counts, dict)
+        or not all(isinstance(key, str) and key.isdecimal() and _nonneg_int(val) for key, val in decode_counts.items())
+        or not _nonneg_int(raw_target_decode_frames)
+        or not isinstance(observed_ids, list)
         or not all(_nonneg_int(item) for item in observed_ids)
         or not isinstance(expected_distractors, list)
         or not all(_nonneg_int(item) for item in expected_distractors)
         or not _nonneg_int(target_id)
     ):
         return False
-    if expected_distractors and not set(expected_distractors) <= set(observed_ids):
+    if expected_distractors and not all(
+        decode_counts.get(str(distractor), 0) > 0 and distractor in observed_ids for distractor in expected_distractors
+    ):
         return False
     if max_false_positive_frames == 0 and target_id in observed_ids:
         return False
@@ -374,9 +420,11 @@ def evaluate_report_pass(
         camera_frames >= min_camera_frames
         and observer_frame_ratio >= min_observer_frame_ratio
         and _nonneg_int(received_frames)
-        and received_frames >= min_observer_frames
+        and _nonneg_int(aligned_observer_frames)
+        and aligned_observer_frames >= min_observer_frames
         and _nonneg_int(target_detection_frames)
         and target_detection_frames <= max_false_positive_frames
+        and raw_target_decode_frames <= max_false_positive_frames
     )
 
 
@@ -387,7 +435,8 @@ def _match_camera_info(infos, at_ns, width, height, frame_id, expected_frame):
         if abs(info[0] - at_ns) <= CAMERA_INFO_MAX_DELTA_NS
         and info[1] == width
         and info[2] == height
-        and (not frame_id or info[3] == frame_id)
+        and bool(frame_id)
+        and info[3] == frame_id
         and (not expected_frame or info[3] == expected_frame)
     ]
     if not matching:
@@ -500,6 +549,7 @@ def main():
     pending_images = deque()
     pending_poses = deque(maxlen=2000)
     seen_camera_stamps = set()
+    seen_observer_stamps = set()
     seen_target_stamps = set()
     seen_pose_stamps = set()
     eligible_stamps = []
@@ -510,18 +560,27 @@ def main():
     frames = 0
     empty = 0
     detected = 0
-    camera_frames = 0
+    raw_camera_frames = 0
+    unstamped_camera_frames = 0
+    duplicate_camera_frames = 0
+    unstamped_observer_frames = 0
+    duplicate_observer_frames = 0
     truth_matched_camera_frames = 0
     unstamped_target_observations = 0
     duplicate_target_observations = 0
     duplicate_pose_observations = 0
+    draining = False
     errors = []
 
     # Last reported process counters. Absence of diagnostics is distinct from zero.
     counters = {'stale_results': None, 'dropped_frames': None}
     observed_visible_marker_ids = set()
+    prev_decode_counts: dict[int, int] = {}
+    cumulative_decode_counts: dict[int, int] = {}
+    diagnostics_decode_counts_seen = False
 
     def diagnostics(msg):
+        nonlocal diagnostics_decode_counts_seen, prev_decode_counts
         for status in msg.status:
             if status.name == 'aruco_observer':
                 for value in status.values:
@@ -532,12 +591,31 @@ def main():
                             token = raw_token.strip()
                             if token.isdecimal() and len(token) <= 10:
                                 observed_visible_marker_ids.add(int(token))
+                    elif value.key == 'decoded_marker_counts':
+                        try:
+                            parsed = parse_decode_counts(value.value)
+                        except ValueError:
+                            errors.append('malformed decoded_marker_counts diagnostic')
+                        else:
+                            diagnostics_decode_counts_seen = True
+                            prev_decode_counts = accumulate_decode_counts(
+                                prev_decode_counts, parsed, cumulative_decode_counts
+                            )
+                            for marker_id, count in cumulative_decode_counts.items():
+                                if count > 0:
+                                    observed_visible_marker_ids.add(marker_id)
 
     def camera_frame(msg):
-        nonlocal camera_frames
-        camera_frames += 1
+        nonlocal raw_camera_frames, unstamped_camera_frames, duplicate_camera_frames
+        if draining:
+            return
+        raw_camera_frames += 1
         t_img = stamp(msg.header)
-        if t_img <= 0 or t_img in seen_camera_stamps:
+        if t_img <= 0:
+            unstamped_camera_frames += 1
+            return
+        if t_img in seen_camera_stamps:
+            duplicate_camera_frames += 1
             return
         seen_camera_stamps.add(t_img)
         pending_images.append((t_img, int(msg.width), int(msg.height), msg.header.frame_id))
@@ -562,8 +640,10 @@ def main():
         truth.append((stamp(msg.header), p, q))
 
     def observations(msg):
-        nonlocal frames, empty, detected
+        nonlocal frames, empty, detected, unstamped_observer_frames, duplicate_observer_frames
         nonlocal unstamped_target_observations, duplicate_target_observations, duplicate_pose_observations
+        if draining:
+            return
         frames += 1
         if not msg.detections:
             empty += 1
@@ -571,6 +651,12 @@ def main():
             errors.append('observation body frame invalid')
             return
         t_obs = stamp(msg.header)
+        if t_obs <= 0:
+            unstamped_observer_frames += 1
+        elif t_obs in seen_observer_stamps:
+            duplicate_observer_frames += 1
+        else:
+            seen_observer_stamps.add(t_obs)
         target_matches = [detection for detection in msg.detections if detection.id == target_id]
         pose_matches = [detection for detection in target_matches if detection.results]
         if target_matches:
@@ -680,11 +766,23 @@ def main():
     node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
     node.create_subscription(CameraInfo, info_topic, camera_info_cb, qos_profile_sensor_data)
     deadline = time.monotonic() + args.seconds
+    now = time.monotonic()
     try:
-        while time.monotonic() < deadline:
+        while now < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
             evaluate()
+            now = time.monotonic()
+        draining = True
+        drain_deadline = now + DRAIN_DIAGNOSTICS_S
+        while now < drain_deadline:
+            rclpy.spin_once(node, timeout_sec=min(0.05, drain_deadline - now))
+            evaluate()
+            now = time.monotonic()
         evaluate(flush=True)
+        observer_alignment = match_unique_frames(seen_camera_stamps, seen_observer_stamps)
+        valid_camera_frames = len(seen_camera_stamps)
+        valid_observer_frames = len(seen_observer_stamps)
+        aligned_observer_frames = observer_alignment['matched_eligible_frames']
         match_summary = (
             match_unique_frames(eligible_stamps, seen_pose_stamps)
             if expect_target
@@ -695,6 +793,7 @@ def main():
             }
         )
         target_detection_frames = len(seen_target_stamps) + unstamped_target_observations
+        raw_target_decode_frames = cumulative_decode_counts.get(target_id_int, 0)
         report = {
             'expect_target': expect_target,
             'target_id': target_id_int,
@@ -702,19 +801,30 @@ def main():
             'position_error_m': distribution(positions) if expect_target else None,
             'orientation_error_deg': distribution(angles) if expect_target else None,
             'received_frames': frames,
+            'valid_observer_frames': valid_observer_frames,
+            'aligned_observer_frames': aligned_observer_frames,
+            'unstamped_observer_frames': unstamped_observer_frames,
+            'duplicate_observer_frames': duplicate_observer_frames,
             'empty_frames': empty,
-            'camera_frames': camera_frames,
-            'observer_frame_ratio': frames / camera_frames if camera_frames else 0.0,
+            'camera_frames': valid_camera_frames,
+            'raw_camera_frames': raw_camera_frames,
+            'unstamped_camera_frames': unstamped_camera_frames,
+            'duplicate_camera_frames': duplicate_camera_frames,
+            'observer_frame_ratio': aligned_observer_frames / valid_camera_frames if valid_camera_frames else 0.0,
+            'raw_observer_frame_ratio': frames / raw_camera_frames if raw_camera_frames else 0.0,
             'detection_coverage': round(detected / frames, 4) if frames else 0.0,
             'truth_matched_camera_frames': truth_matched_camera_frames,
-            'truth_coverage': truth_matched_camera_frames / camera_frames if camera_frames else 0.0,
+            'truth_coverage': truth_matched_camera_frames / valid_camera_frames if valid_camera_frames else 0.0,
             'eligible_frames': match_summary['eligible_frames'],
             'matched_eligible_frames': match_summary['matched_eligible_frames'],
             'visible_target_recall': match_summary['visible_target_recall'],
             'target_detection_frames': target_detection_frames,
+            'raw_target_decode_frames': raw_target_decode_frames,
             'false_positive_frames': None if expect_target else target_detection_frames,
             'duplicate_target_observations': duplicate_target_observations,
             'duplicate_pose_observations': duplicate_pose_observations,
+            'diagnostics_decode_counts_seen': diagnostics_decode_counts_seen,
+            'decoded_marker_counts': {str(k): v for k, v in sorted(cumulative_decode_counts.items())},
             'observed_visible_marker_ids': sorted(observed_visible_marker_ids),
             'ineligible_reasons': ineligible_reasons,
             **counters,

@@ -6,19 +6,20 @@ import re
 import subprocess
 import tarfile
 import tomllib
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
 
+import edra_pytest
 import install_ci_binaries
+import packages
 import yamlio
 
 pytestmark = pytest.mark.repo
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = edra_pytest.repo_root()
 
 
 def _pins():
@@ -73,6 +74,28 @@ def _copies_package(instruction, package):
     return instruction.startswith('COPY ') and f'src/{package}' in instruction.split()[1:-1]
 
 
+def _copied_src_paths(instructions: list[str]) -> list[tuple[int, str]]:
+    found: list[tuple[int, str]] = []
+    for idx, instr in enumerate(instructions):
+        if not instr.startswith('COPY '):
+            continue
+        tokens = instr.split()[1:-1]
+        for tok in tokens:
+            if tok.startswith('src/'):
+                found.append((idx, tok.rstrip('/')))
+    return found
+
+
+def _build_layers(instructions: list[str]) -> list[tuple[int, list[str]]]:
+    layers: list[tuple[int, list[str]]] = []
+    for idx, instr in enumerate(instructions):
+        if instr.startswith('RUN ') and 'colcon build' in instr and '--packages-select ' in instr:
+            pkgs = instr.partition('--packages-select ')[2].partition(' --')[0].split()
+            if pkgs != ['px4_msgs']:
+                layers.append((idx, pkgs))
+    return layers
+
+
 def test_package_copy_requires_an_exact_source_path():
     copy = 'COPY src/pad_detector /opt/reference/src/pad'
     assert _copies_package(copy, 'pad_detector')
@@ -80,12 +103,12 @@ def test_package_copy_requires_an_exact_source_path():
 
 
 def test_dockerfile_split_stages_isolation_and_package_coverage():
-    packages = json.loads((ROOT / 'docker/packages.json').read_text())
-    assert packages['schema'] == 1
-    assert 'docker/packages.json' in (ROOT / 'tools/demo').read_text()
-
-    def selected(instruction):
-        return instruction.partition('--packages-select ')[2].partition(' --')[0].split()
+    assert not (ROOT / 'docker/packages.json').exists()
+    assert 'packages.json' not in (ROOT / 'tools/demo').read_text(encoding='utf-8')
+    grouped = packages.by_service(ROOT)
+    core_pkgs = grouped['core']
+    sim_pkgs = grouped['sim']
+    assert grouped['core-vision'] == []
 
     assert not (ROOT / 'docker' / 'Dockerfile.arm64').exists()
     assert not (ROOT / 'docker' / 'entrypoint.sh').exists()
@@ -105,13 +128,16 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
 
     stages = _stages(dockerfile_path)
     stage_names = [name for name, _ in stages]
-    assert stage_names == ['core-base', 'core', 'sim-base', 'sim-px4', 'sim-agent', 'sim']
+    assert stage_names[:2] == ['core-base', 'core']
+    assert stage_names[-4:] == ['sim-base', 'sim-px4', 'sim-agent', 'sim']
+    assert set(stage_names[2:-4]) <= {'core-vision'}
     stage_map = dict(stages)
     for service in ('core', 'sim'):
-        assert any(
-            step.startswith('COPY ') and 'tools/yamlio.py' in step.split() and step.endswith(' /opt/reference/tools/')
-            for step in stage_map[service]
-        )
+        for helper in ('tools/yamlio.py', 'tools/edra_pytest.py', 'tools/packages.py'):
+            assert any(
+                step.startswith('COPY ') and helper in step.split() and step.endswith(' /opt/reference/tools/')
+                for step in stage_map[service]
+            ), f'Missing {helper} COPY in {service} stage'
 
     # Linear chains ensure GHA mode=min caches every layer cleanly and core precedes sim.
     assert stage_map['core'][0] == 'FROM core-base AS core'
@@ -122,9 +148,9 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     core_all = stage_map['core-base'] + stage_map['core']
     core_text = '\n'.join(core_all)
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in core_all)
-    for forbidden_sim_pkg in packages['sim_packages']:
-        assert not re.search(rf'\b{re.escape(forbidden_sim_pkg)}\b', core_text), (
-            f'sim package {forbidden_sim_pkg} leaked into core'
+    for forbidden_sim_pkg in sim_pkgs:
+        assert not re.search(rf'\b{re.escape(forbidden_sim_pkg.name)}\b', core_text), (
+            f'sim package {forbidden_sim_pkg.name} leaked into core'
         )
     for forbidden in (
         '/opt/px4',
@@ -176,44 +202,6 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         and '/opt/reference/docker/check-bt-version.sh' in s,
         'pip install requirements and check BT version',
     )
-    core_cpp_pkgs = packages['core_cpp_packages']
-    idx_cpp_copy = [
-        _find_index(
-            core_all,
-            lambda s, pkg=pkg: _copies_package(s, pkg),
-            f'copy core C++ package {pkg}',
-        )
-        for pkg in core_cpp_pkgs
-    ]
-    idx_cpp_build = _find_index(
-        core_all,
-        lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/lyrical/setup.bash' in s
-        and 'source /opt/reference/install/setup.bash' in s
-        and 'source /opt/reference/vendor-install/setup.bash' in s
-        and selected(s) == core_cpp_pkgs
-        and '--symlink-install' in s,
-        'colcon build core C++ packages',
-    )
-    core_py_pkgs = packages['core_python_packages']
-    idx_py_copy = [
-        _find_index(
-            core_all,
-            lambda s, pkg=pkg: _copies_package(s, pkg),
-            f'copy core Python/mission package {pkg}',
-        )
-        for pkg in core_py_pkgs
-    ]
-    idx_py_build = _find_index(
-        core_all,
-        lambda s: s.startswith('RUN ')
-        and 'source /opt/ros/lyrical/setup.bash' in s
-        and 'source /opt/reference/install/setup.bash' in s
-        and 'source /opt/reference/vendor-install/setup.bash' in s
-        and selected(s) == core_py_pkgs
-        and '--symlink-install' in s,
-        'colcon build core Python/mission packages',
-    )
     idx_core_ep_copy = _find_index(
         core_all,
         lambda s: s.startswith('COPY ') and 'docker/entrypoint-core.sh' in s,
@@ -225,40 +213,47 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         'chmod core entrypoint',
     )
     assert core_all[-1] == 'ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]'
+    assert idx_px4_clone < idx_px4_build < idx_app_deps < idx_req_copy < idx_req_run < idx_core_ep_copy < idx_core_chmod
 
-    assert idx_px4_clone < idx_px4_build < idx_app_deps
-    assert idx_app_deps < idx_req_copy < idx_req_run < min(idx_cpp_copy)
-    assert max(idx_cpp_copy) < idx_cpp_build < min(idx_py_copy)
-    assert max(idx_py_copy) < idx_py_build < idx_core_ep_copy < idx_core_chmod
+    # Compare the union of Dockerfile COPY paths and colcon build layers against <edra_service> discovery.
+    core_copies = _copied_src_paths(core_all)
+    core_copy_idx = {path: idx for idx, path in core_copies}
+    assert len(core_copy_idx) == len(core_copies), 'Duplicate core COPY src/ path'
+    core_layers = _build_layers(core_all)
+    assert len(core_layers) == 2
+    assert set(core_layers[0][1]) == {'flight_interfaces', 'mission_executor', 'downstream_example'}
+    assert set(core_layers[1][1]) == {'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception'}
+    core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
+    core_set = {pkg.name for pkg in core_pkgs}
+    core_paths = {pkg.path for pkg in core_pkgs}
+    assert set(core_copy_idx) == core_paths
+    assert len(core_layer_names) == len(set(core_layer_names))
+    assert set(core_layer_names) == core_set
+    pkg_build_idx = {}
+    for layer_idx, layer_pkgs in core_layers:
+        assert idx_req_run < layer_idx < idx_core_ep_copy
+        assert '--symlink-install' in core_all[layer_idx]
+        for pkg_name in layer_pkgs:
+            pkg_build_idx[pkg_name] = layer_idx
+    for pkg in core_pkgs:
+        assert idx_req_run < core_copy_idx[pkg.path] < pkg_build_idx[pkg.name]
+    assert pkg_build_idx['flight_interfaces'] < pkg_build_idx['px4_flight_adapter']
+    assert pkg_build_idx['flight_interfaces'] < pkg_build_idx['reference_missions']
 
     # Check sim stage isolation, caching, and package coverage.
     sim_all = stage_map['sim-base'] + stage_map['sim-px4'] + stage_map['sim-agent'] + stage_map['sim']
     sim_final = stage_map['sim']
     assert not any(re.match(r'^COPY\s+\.\s', s) for s in sim_all)
     sim_text = '\n'.join(sim_all)
-    for forbidden_core_pkg in core_cpp_pkgs + core_py_pkgs:
-        assert not re.search(rf'\b{re.escape(forbidden_core_pkg)}\b', sim_text), (
-            f'core package {forbidden_core_pkg} leaked into sim'
+    for forbidden_core_pkg in core_pkgs:
+        assert not re.search(rf'\b{re.escape(forbidden_core_pkg.name)}\b', sim_text), (
+            f'core package {forbidden_core_pkg.name} leaked into sim'
         )
 
-    sim_pkgs = packages['sim_packages']
     idx_sim_req = _find_index(
         sim_final,
         lambda s: s.startswith('RUN ') and '-r /opt/reference/docker/requirements.txt' in s,
         'pip install requirements in sim',
-    )
-    idx_sim_pkg_copy = [
-        _find_index(
-            sim_final,
-            lambda s, pkg=pkg: _copies_package(s, pkg),
-            f'copy sim package {pkg}',
-        )
-        for pkg in sim_pkgs
-    ]
-    idx_sim_pkg_build = _find_index(
-        sim_final,
-        lambda s: s.startswith('RUN ') and 'colcon build' in s and selected(s) == sim_pkgs and '--symlink-install' in s,
-        'colcon build sim packages',
     )
     idx_sim_ep_copy = _find_index(
         sim_final,
@@ -272,32 +267,26 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         and '/opt/reference/tools/bin/gz' in s,
         'chmod sim entrypoint and gz wrapper',
     )
-    assert idx_sim_req < min(idx_sim_pkg_copy)
-    assert max(idx_sim_pkg_copy) < idx_sim_pkg_build < idx_sim_ep_copy < idx_sim_chmod
     assert sim_final[-1] == 'ENTRYPOINT ["/opt/reference/docker/entrypoint-sim.sh"]'
-
-    # Every tracked ROS package under src/ (excluding cloned px4_msgs and COLCON_IGNORE subtrees)
-    # must belong cleanly to either core or sim, with zero overlap.
-    src_root = ROOT / 'src'
-    repo_src_pkgs: set[str] = set()
-    for manifest in src_root.rglob('package.xml'):
-        if 'px4_msgs' in manifest.relative_to(src_root).parts:
-            continue
-        if any(
-            (parent / 'COLCON_IGNORE').exists()
-            for parent in (manifest.parent, *manifest.parents)
-            if parent == src_root or src_root in parent.parents
-        ):
-            continue
-        pkg_name = ET.parse(manifest).getroot().findtext('name')
-        assert pkg_name, f'Missing package <name> in {manifest}'
-        repo_src_pkgs.add(pkg_name.strip())
-    core_set = set(core_cpp_pkgs) | set(core_py_pkgs)
-    sim_set = set(sim_pkgs)
-    assert len(core_set) == len(core_cpp_pkgs) + len(core_py_pkgs)
-    assert len(sim_set) == len(sim_pkgs)
+    sim_copies = _copied_src_paths(sim_final)
+    sim_copy_idx = {path: idx for idx, path in sim_copies}
+    assert len(sim_copy_idx) == len(sim_copies), 'Duplicate sim COPY src/ path'
+    sim_layers = _build_layers(sim_final)
+    sim_layer_names = [pkg for _, layer in sim_layers for pkg in layer]
+    sim_set = {pkg.name for pkg in sim_pkgs}
+    sim_paths = {pkg.path for pkg in sim_pkgs}
+    assert set(sim_copy_idx) == sim_paths
+    assert len(sim_layer_names) == len(set(sim_layer_names))
+    assert set(sim_layer_names) == sim_set
+    sim_build_idx = {}
+    for layer_idx, layer_pkgs in sim_layers:
+        assert idx_sim_req < layer_idx < idx_sim_ep_copy < idx_sim_chmod
+        assert '--symlink-install' in sim_final[layer_idx]
+        for pkg_name in layer_pkgs:
+            sim_build_idx[pkg_name] = layer_idx
+    for pkg in sim_pkgs:
+        assert idx_sim_req < sim_copy_idx[pkg.path] < sim_build_idx[pkg.name]
     assert core_set.isdisjoint(sim_set)
-    assert core_set | sim_set == repo_src_pkgs
 
 
 def _assert_bounded_jobs_snippet(text: str, label: str) -> None:
@@ -566,12 +555,27 @@ def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
             assert runs.count('pytest -q -m core /opt/reference/tests') == 1
 
 
+def _write_pkg(root: Path, rel_path: str, name: str, service: str) -> Path:
+    manifest = root / rel_path / 'package.xml'
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>'
+        f'<export><build_type>ament_cmake</build_type><edra_service>{service}</edra_service></export></package>\n',
+        encoding='utf-8',
+    )
+    return manifest
+
+
 def test_check_core_isolation_accepts_clean_and_rejects_leaks(tmp_path):
     script = ROOT / 'tools/check_core_isolation.sh'
     fake_root = tmp_path / 'root'
     (fake_root / 'opt/reference/src').mkdir(parents=True)
-    manifest = tmp_path / 'packages.json'
-    manifest.write_text(json.dumps({'schema': 1, 'sim_packages': ['reference_sim', 'extra_sim']}))
+    checkout = tmp_path / 'checkout'
+    _write_pkg(checkout, 'src/core_app', 'core_app', 'core')
+    _write_pkg(checkout, 'src/reference_sim', 'reference_sim', 'sim')
+    _write_pkg(checkout, 'src/sim/extra_sim', 'extra_sim', 'sim')
+    ignored = _write_pkg(checkout, 'src/ignored_sim', 'ignored_sim', 'sim')
+    (ignored.parent / 'COLCON_IGNORE').touch()
     stub_bin = tmp_path / 'bin'
     stub_bin.mkdir()
     dpkg = stub_bin / 'dpkg-query'
@@ -599,39 +603,57 @@ exit 1
         'REFERENCE_ISOLATION_ROOT': str(fake_root),
     }
 
-    clean = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    clean = subprocess.run([script, checkout], capture_output=True, text=True, env=base_env)
     assert clean.returncode == 0, clean.stderr
     assert 'CORE_ISOLATION_OK' in clean.stdout
 
-    missing = subprocess.run([script, tmp_path / 'absent.json'], capture_output=True, text=True, env=base_env)
-    assert missing.returncode != 0 and 'Missing package manifest' in missing.stderr
+    missing = subprocess.run([script, tmp_path / 'absent'], capture_output=True, text=True, env=base_env)
+    assert missing.returncode != 0 and 'Missing src/' in missing.stderr
 
-    bad_manifest = tmp_path / 'bad.json'
-    bad_manifest.write_text(json.dumps({'schema': 1, 'sim_packages': ['../bad']}))
-    invalid = subprocess.run([script, bad_manifest], capture_output=True, text=True, env=base_env)
-    assert invalid.returncode != 0 and 'Invalid simulator package list' in invalid.stderr
+    # Malformed manifest fails closed.
+    bad_checkout = tmp_path / 'bad-checkout'
+    bad_manifest = bad_checkout / 'src/bad_pkg/package.xml'
+    bad_manifest.parent.mkdir(parents=True)
+    bad_manifest.write_text('<package><name>bad_pkg</name>', encoding='utf-8')
+    invalid = subprocess.run([script, bad_checkout], capture_output=True, text=True, env=base_env)
+    assert invalid.returncode != 0 and 'Malformed package manifest' in invalid.stderr
 
-    bad_schema = tmp_path / 'bad-schema.json'
-    bad_schema.write_text(json.dumps({'schema': 2, 'sim_packages': ['reference_sim']}))
-    assert subprocess.run([script, bad_schema], capture_output=True, text=True, env=base_env).returncode != 0
+    # Dangling symlink in checkout src/ fails closed.
+    dangling_checkout = tmp_path / 'dangling-checkout'
+    (dangling_checkout / 'src').mkdir(parents=True)
+    (dangling_checkout / 'src/broken').symlink_to('/nonexistent-target')
+    dangling_src = subprocess.run([script, dangling_checkout], capture_output=True, text=True, env=base_env)
+    assert dangling_src.returncode != 0 and 'Dangling symlink' in dangling_src.stderr
 
-    for rel in ('opt/microxrce-install', 'opt/reference/src/extra_sim'):
+    # Missing or invalid <edra_service> fails closed.
+    bad_svc_checkout = tmp_path / 'bad-svc'
+    _write_pkg(bad_svc_checkout, 'src/bad_svc', 'bad_svc', 'unknown')
+    bad_svc = subprocess.run([script, bad_svc_checkout], capture_output=True, text=True, env=base_env)
+    assert bad_svc.returncode != 0 and 'Invalid <edra_service>' in bad_svc.stderr
+
+    # Empty sim group is allowed for downstream checkouts.
+    empty_sim = tmp_path / 'empty-sim'
+    _write_pkg(empty_sim, 'src/only_core', 'only_core', 'core')
+    assert subprocess.run([script, empty_sim], capture_output=True, text=True, env=base_env).returncode == 0
+
+    for rel in ('opt/microxrce-install', 'opt/reference/src/extra_sim', 'opt/reference/src/sim/extra_sim'):
         leak = fake_root / rel
         leak.mkdir(parents=True)
-        res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+        res = subprocess.run([script, checkout], capture_output=True, text=True, env=base_env)
         assert res.returncode != 0 and rel in res.stderr
         leak.rmdir()
+    (fake_root / 'opt/reference/src/sim').rmdir()
 
     dangling = fake_root / 'opt/reference/src/extra_sim'
     dangling.symlink_to('/nonexistent-target')
-    res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    res = subprocess.run([script, checkout], capture_output=True, text=True, env=base_env)
     assert res.returncode != 0 and 'extra_sim' in res.stderr
     dangling.unlink()
 
     fake_gz = stub_bin / 'gz'
     fake_gz.write_text('#!/usr/bin/env bash\nexit 0\n')
     fake_gz.chmod(0o755)
-    res = subprocess.run([script, manifest], capture_output=True, text=True, env=base_env)
+    res = subprocess.run([script, checkout], capture_output=True, text=True, env=base_env)
     assert res.returncode != 0 and 'forbidden simulator executable present in core: gz' in res.stderr
     fake_gz.unlink()
 
@@ -641,9 +663,77 @@ exit 1
         ('unexpected-rc1', 'failed to query package status'),
     ):
         res = subprocess.run(
-            [script, manifest], capture_output=True, text=True, env=base_env | {'STUB_DPKG_MODE': mode}
+            [script, checkout], capture_output=True, text=True, env=base_env | {'STUB_DPKG_MODE': mode}
         )
         assert res.returncode != 0 and expected in res.stderr
+
+
+def test_packages_discovery_and_cli(tmp_path):
+    grouped = packages.by_service(ROOT)
+    assert [pkg.name for pkg in grouped['sim']] == ['reference_bringup', 'reference_sim']
+    assert len(grouped['core']) == 7
+    assert grouped['core-vision'] == []
+
+    sample = tmp_path / 'sample'
+    _write_pkg(sample, 'src/core_pkg', 'core_pkg', 'core')
+    _write_pkg(sample, 'src/sim/nested_sim', 'nested_sim', 'sim')
+    _write_pkg(sample, 'src/vision/detector', 'detector', 'core-vision')
+    _write_pkg(sample, 'src/px4_msgs', 'px4_msgs', 'core')
+    ignored = _write_pkg(sample, 'src/ignored/sub', 'ignored_pkg', 'sim')
+    (ignored.parent.parent / 'COLCON_IGNORE').touch()
+    # Dangling symlink inside ignored subtree is ignored, while one outside fails.
+    (ignored.parent.parent / 'dead').symlink_to('/nonexistent')
+
+    discovered = packages.discover(sample)
+    assert [(pkg.name, pkg.path, pkg.service) for pkg in discovered] == [
+        ('core_pkg', 'src/core_pkg', 'core'),
+        ('detector', 'src/vision/detector', 'core-vision'),
+        ('nested_sim', 'src/sim/nested_sim', 'sim'),
+    ]
+
+    cli = [os.sys.executable, str(ROOT / 'tools/packages.py'), 'list', '--root', str(sample)]
+    assert subprocess.check_output([*cli, '--service', 'sim', '--format', 'names'], text=True) == 'nested_sim\n'
+    assert subprocess.check_output([*cli, '--service', 'sim', '--format', 'paths'], text=True) == 'src/sim/nested_sim\n'
+    payload = json.loads(subprocess.check_output([*cli, '--format', 'json'], text=True))
+    assert payload == [
+        {'name': 'core_pkg', 'path': 'src/core_pkg', 'service': 'core'},
+        {'name': 'detector', 'path': 'src/vision/detector', 'service': 'core-vision'},
+        {'name': 'nested_sim', 'path': 'src/sim/nested_sim', 'service': 'sim'},
+    ]
+
+    # Empty service group allowed.
+    empty = tmp_path / 'empty'
+    (empty / 'src').mkdir(parents=True)
+    assert packages.discover(empty, service='sim') == []
+
+    # Duplicate package name rejected.
+    dup = tmp_path / 'dup'
+    _write_pkg(dup, 'src/a', 'same_name', 'core')
+    _write_pkg(dup, 'src/b', 'same_name', 'sim')
+    with pytest.raises(ValueError, match='Duplicate package name'):
+        packages.discover(dup)
+
+    # Misplaced and missing <edra_service> rejected.
+    misplaced = tmp_path / 'misplaced'
+    m = misplaced / 'src/bad/package.xml'
+    m.parent.mkdir(parents=True)
+    m.write_text('<package><name>bad</name><edra_service>core</edra_service><export/></package>\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='directly under <export>'):
+        packages.discover(misplaced)
+
+    missing_tag = tmp_path / 'missing_tag'
+    m2 = missing_tag / 'src/bad/package.xml'
+    m2.parent.mkdir(parents=True)
+    m2.write_text('<package><name>bad</name><export><build_type>ament_cmake</build_type></export></package>\n')
+    with pytest.raises(ValueError, match='Expected exactly one'):
+        packages.discover(missing_tag)
+
+    # Dangling package.xml symlink rejected.
+    dangling = tmp_path / 'dangling'
+    (dangling / 'src/bad').mkdir(parents=True)
+    (dangling / 'src/bad/package.xml').symlink_to('/nonexistent-package.xml')
+    with pytest.raises(ValueError, match='Dangling symlink'):
+        packages.discover(dangling)
 
 
 def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
@@ -854,27 +944,30 @@ def test_release_lowercases_registry_names(tmp_path):
 
 
 def test_suite_marker_parsing(tmp_path):
-    import importlib.util
-
-    conftest_path = ROOT / 'tests' / 'conftest.py'
-    spec = importlib.util.spec_from_file_location('conftest_mod', conftest_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    assert (ROOT / 'tests/conftest.py').read_text(encoding='utf-8').strip().endswith("pytest_plugins = ['edra_pytest']")
+    assert edra_pytest.repo_root() == ROOT
+    nested = tmp_path / 'sub' / 'dir'
+    nested.mkdir(parents=True)
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
+    assert edra_pytest.repo_root(nested) == tmp_path.resolve()
 
     # Verify annotated pytestmark, list pytestmark, and parenthesized marker expressions.
     ann = tmp_path / 'test_ann.py'
     ann.write_text('pytestmark: object = pytest.mark.sim\n', encoding='utf-8')
-    assert mod._file_suite_markers(ann) == {'sim'}
+    assert edra_pytest._file_suite_markers(ann) == {'sim'}
 
     lst = tmp_path / 'test_lst.py'
     lst.write_text('pytestmark = [pytest.mark.repo]\n', encoding='utf-8')
-    assert mod._file_suite_markers(lst) == {'repo'}
+    assert edra_pytest._file_suite_markers(lst) == {'repo'}
 
-    assert mod._satisfiable_suites('not (sim)') == {'core', 'repo'}
-    assert mod._satisfiable_suites('not(core)') == {'sim', 'repo'}
-    assert mod._satisfiable_suites('core and not sim') == {'core'}
-    assert mod._satisfiable_suites('core') == {'core'}
-    assert mod._satisfiable_suites('slow') == set()
+    assert edra_pytest._satisfiable_suites('not (sim)') == {'core', 'repo'}
+    assert edra_pytest._satisfiable_suites('not(core)') == {'sim', 'repo'}
+    assert edra_pytest._satisfiable_suites('core and not sim') == {'core'}
+    assert edra_pytest._satisfiable_suites('core and platform') == {'core'}
+    assert edra_pytest._satisfiable_suites('sim and reference') == {'sim'}
+    assert edra_pytest._satisfiable_suites('platform') == {'core', 'sim', 'repo'}
+    assert edra_pytest._satisfiable_suites('core') == {'core'}
+    assert edra_pytest._satisfiable_suites('slow') == {'core', 'sim', 'repo'}
 
 
 def test_prepare_runner_action_has_disk_headroom_threshold():
@@ -1053,6 +1146,7 @@ def test_tools_image_is_pinned_and_installs_both_locks():
         'tools/edra_lint',
         'tools/check.sh',
         'tools/yamlio.py',
+        'tools/packages.py',
         'tools/install_ci_binaries.py',
         'pyproject.toml',
         '.clang-format',

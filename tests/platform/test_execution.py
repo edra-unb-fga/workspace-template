@@ -1,10 +1,11 @@
 import importlib.util
 import sys
-from pathlib import Path
 
 import pytest
 
-path = Path(__file__).resolve().parents[1] / 'src/px4_flight_adapter/px4_flight_adapter/execution.py'
+import edra_pytest
+
+path = edra_pytest.repo_root() / 'src/px4_flight_adapter/px4_flight_adapter/execution.py'
 spec = importlib.util.spec_from_file_location('execution', path)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module

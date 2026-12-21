@@ -6,13 +6,14 @@ import io
 import json
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 import pytest
 
+import edra_pytest
+
 pytestmark = pytest.mark.repo
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = edra_pytest.repo_root()
 MODULE_PATH = ROOT / 'tools' / 'image_fingerprint.py'
 SPEC = importlib.util.spec_from_file_location('image_fingerprint', MODULE_PATH)
 fp = importlib.util.module_from_spec(SPEC)

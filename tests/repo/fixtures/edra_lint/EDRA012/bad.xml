@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>example_pkg</name>
+  <edra_service>core</edra_service>
+  <export>
+    <build_type>ament_cmake</build_type>
+    <edra_service>invalid</edra_service>
+    <edra_service>sim</edra_service>
+  </export>
+</package>

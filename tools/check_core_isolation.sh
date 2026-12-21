@@ -2,25 +2,28 @@
 # Run via the core image's inside.sh with the checkout mounted read-only.
 set -euo pipefail
 
-manifest="${1:-$(dirname "${BASH_SOURCE[0]}")/../docker/packages.json}"
-python3 - "$manifest" <<'PY'
-import json
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checkout_root="${1:-$script_dir/..}"
+python3 - "$script_dir" "$checkout_root" <<'PY'
 import os
 from pathlib import Path
 import sys
 
-manifest = Path(sys.argv[1])
-if not manifest.is_file():
-    raise SystemExit(f"Missing package manifest: {manifest} (mount the checkout or pass a manifest path)")
-data = json.loads(manifest.read_text())
-packages = data.get("sim_packages")
-if (data.get("schema") != 1 or not isinstance(packages, list) or not packages
-        or not all(isinstance(pkg, str) and pkg.isidentifier() for pkg in packages)):
-    raise SystemExit(f"Invalid simulator package list or schema in {manifest}")
+script_dir = Path(sys.argv[1])
+checkout_root = Path(sys.argv[2])
+sys.path.insert(0, str(script_dir))
+import packages
+
+try:
+    sim_packages = packages.discover(checkout_root, service='sim')
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"Invalid package discovery under {checkout_root}: {exc}")
 
 root = Path(os.environ.get("REFERENCE_ISOLATION_ROOT", "/"))
 paths = [root / "opt/px4", root / "opt/microxrce-install"]
-paths.extend(root / "opt/reference/src" / pkg for pkg in packages)
+for pkg in sim_packages:
+    paths.append(root / "opt/reference" / pkg.path)
+    paths.append(root / "opt/reference/src" / pkg.name)
 for path in paths:
     if path.exists() or path.is_symlink():
         raise SystemExit(f"forbidden simulator path present in core: {path}")
