@@ -16,6 +16,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from vision_msgs.msg import Detection3DArray
 
+from camera_tools.topics import CAMERA_IMAGE_TOPIC
+
 
 def rotation(q):
     x, y, z, w = np.asarray(q) / np.linalg.norm(q)
@@ -189,7 +191,7 @@ def main():
     node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
     node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
     node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
-    image_topic = data.get('camera', {}).get('image_topic', '/camera/image_raw')
+    image_topic = data.get('camera', {}).get('image_topic', CAMERA_IMAGE_TOPIC)
     node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
     deadline = time.monotonic() + args.seconds
     try:

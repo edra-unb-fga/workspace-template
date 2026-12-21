@@ -10,6 +10,14 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 
+from camera_tools.topics import (
+    CAMERA_IMAGE_TOPIC,
+    CAMERA_INFO_TOPIC,
+    DEPTH_IMAGE_TOPIC,
+    DEPTH_INFO_TOPIC,
+    OPTICAL_FRAME,
+)
+
 
 def image_error(msg, *, depth):
     stream = 'depth' if depth else 'RGB'
@@ -57,11 +65,11 @@ class Probe(Node):
         self.errors = []
         self.images, self.calibrations = deque(maxlen=4096), deque(maxlen=4096)
         self.depth_images, self.depth_calibrations = deque(maxlen=4096), deque(maxlen=4096)
-        self.create_subscription(Image, '/camera/image_raw', self.image, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, '/camera/camera_info', self.info, qos_profile_sensor_data)
+        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
         if depth:
-            self.create_subscription(Image, '/camera/depth/image_raw', self.depth, qos_profile_sensor_data)
-            self.create_subscription(CameraInfo, '/camera/depth/camera_info', self.depth_info, qos_profile_sensor_data)
+            self.create_subscription(Image, DEPTH_IMAGE_TOPIC, self.depth, qos_profile_sensor_data)
+            self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, qos_profile_sensor_data)
         self.depth_required = depth
 
     def check(self, msg):
@@ -111,7 +119,7 @@ class Probe(Node):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--frame', default='camera_optical_frame')
+    parser.add_argument('--frame', default=OPTICAL_FRAME)
     parser.add_argument('--depth', action='store_true')
     parser.add_argument('--seconds', type=float, default=15)
     args = parser.parse_args()

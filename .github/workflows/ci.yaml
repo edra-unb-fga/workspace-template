@@ -27,14 +27,15 @@ jobs:
         run: |
           actionlint .github/workflows/*.yaml
           # actionlint accepts workflows only. Check each composite's steps inside a job.
-          python3 - .github/actions/*/action.yaml <<'PY'
+          PYTHONPATH=tools python3 - .github/actions/*/action.yaml <<'PY'
           from pathlib import Path
           import subprocess
           import sys
           import yaml
+          import yamlio
 
           for path in sys.argv[1:]:
-              steps = yaml.safe_load(Path(path).read_text())['runs']['steps']
+              steps = yamlio.load_unique(Path(path).read_text())['runs']['steps']
               job = {'runs-on': 'ubuntu-24.04', 'steps': steps}
               workflow = {'on': 'workflow_dispatch', 'jobs': {'composite': job}}
               subprocess.run(['actionlint', '-stdin-filename', path, '-'],
@@ -47,6 +48,7 @@ jobs:
         run: |
           ruff format --check --diff .
           ruff check .
+          PYTHONPATH=tools python3 -m edra_lint --root .
       - name: Test repository without ROS
         run: pytest -q -m repo tests
 

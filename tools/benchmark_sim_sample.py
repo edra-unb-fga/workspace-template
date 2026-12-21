@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+import yamlio
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_sample import distribution, write_signal
 
@@ -24,7 +26,7 @@ def wait_for_camera_source_topic(bridge_file, timeout_s=120.0):
     while time.monotonic() < deadline:
         if bridge_file.is_file():
             try:
-                bridge = yaml.safe_load(bridge_file.read_text()) or []
+                bridge = yamlio.load_unique(bridge_file.read_text()) or []
                 for item in bridge:
                     if isinstance(item, dict) and item.get('ros_topic_name') == '/camera/image_raw':
                         gz_topic = item.get('gz_topic_name')

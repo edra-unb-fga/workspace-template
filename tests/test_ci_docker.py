@@ -6,7 +6,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-import yaml
+
+import yamlio
 
 pytestmark = pytest.mark.repo
 
@@ -100,6 +101,11 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     stage_names = [name for name, _ in stages]
     assert stage_names == ['core-base', 'core', 'sim-base', 'sim-px4', 'sim-agent', 'sim']
     stage_map = dict(stages)
+    for service in ('core', 'sim'):
+        assert any(
+            step.startswith('COPY ') and 'tools/yamlio.py' in step.split() and step.endswith(' /opt/reference/tools/')
+            for step in stage_map[service]
+        )
 
     # Linear chains ensure GHA mode=min caches every layer cleanly and core precedes sim.
     assert stage_map['core'][0] == 'FROM core-base AS core'
@@ -331,7 +337,7 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
 
 
 def test_compose_n2_split_and_overlay_contract():
-    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text(encoding='utf-8'))
+    compose = yamlio.load_unique((ROOT / 'compose.yaml').read_text(encoding='utf-8'))
     services = compose['services']
     assert set(services.keys()) == {'sim', 'core'}
 
@@ -364,10 +370,10 @@ def test_compose_n2_split_and_overlay_contract():
     assert sim_bus['driver_opts']['com.docker.network.bridge.gateway_mode_ipv4'] == 'isolated'
 
     for overlay_name in ('compose.gui.yaml', 'compose.dri.yaml', 'compose.nvidia.yaml', 'compose.software.yaml'):
-        overlay = yaml.safe_load((ROOT / overlay_name).read_text(encoding='utf-8'))
+        overlay = yamlio.load_unique((ROOT / overlay_name).read_text(encoding='utf-8'))
         assert set(overlay['services'].keys()) == {'sim'}, overlay_name
 
-    dev = yaml.safe_load((ROOT / 'compose.dev.yaml').read_text(encoding='utf-8'))
+    dev = yamlio.load_unique((ROOT / 'compose.dev.yaml').read_text(encoding='utf-8'))
     assert set(dev['services'].keys()) == {'sim', 'core'}
     assert dev['services']['sim']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-sim.sh']
     assert dev['services']['core']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-core.sh']
@@ -380,7 +386,7 @@ def test_compose_n2_split_and_overlay_contract():
 
 
 def _workflow(name):
-    return yaml.safe_load((ROOT / '.github/workflows' / f'{name}.yaml').read_text(encoding='utf-8'))
+    return yamlio.load_unique((ROOT / '.github/workflows' / f'{name}.yaml').read_text(encoding='utf-8'))
 
 
 def _runs(job):
@@ -415,6 +421,7 @@ def test_static_checks_gate_both_builds_without_docker():
         'shellcheck',
         'ruff format --check --diff .',
         'ruff check .',
+        'PYTHONPATH=tools python3 -m edra_lint --root .',
         'pytest -q -m repo tests',
     ):
         assert command in runs
@@ -791,7 +798,7 @@ def test_suite_marker_parsing(tmp_path):
 
 def test_prepare_runner_action_has_disk_headroom_threshold():
     action_path = ROOT / '.github' / 'actions' / 'prepare-runner' / 'action.yaml'
-    action = yaml.safe_load(action_path.read_text(encoding='utf-8'))
+    action = yamlio.load_unique(action_path.read_text(encoding='utf-8'))
     steps = action['runs']['steps']
     assert len(steps) == 2
     step = steps[0]

@@ -32,11 +32,6 @@ def distribution(values):
     }
 
 
-def versioned_px4_topic(base_topic, msg_cls):
-    v = getattr(msg_cls, 'MESSAGE_VERSION', 0)
-    return f'{base_topic}_v{v}' if v else base_topic
-
-
 def estimate_wall_time_for_sim_stamp(clock_history, stamp_s):
     """Interpolate /clock receipt times, assuming 1x before the oldest observation."""
     if not clock_history:
@@ -189,6 +184,9 @@ def subscribe(node, sample):
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Image
 
+    from camera_tools.topics import CAMERA_IMAGE_TOPIC
+    from px4_flight_adapter.topics import VEHICLE_COMMAND_ACK_TOPIC, VEHICLE_COMMAND_TOPIC
+
     out_qos = QoSProfile(
         history=HistoryPolicy.KEEP_LAST,
         depth=10,
@@ -199,19 +197,19 @@ def subscribe(node, sample):
     node.create_subscription(Clock, '/clock', sample.clock, out_qos)
     node.create_subscription(
         Image,
-        '/camera/image_raw',
+        CAMERA_IMAGE_TOPIC,
         lambda msg: sample.image(msg, time.monotonic(), node.get_clock().now().nanoseconds / 1e9),
         qos_profile_sensor_data,
     )
     node.create_subscription(
         VehicleCommand,
-        versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand),
+        VEHICLE_COMMAND_TOPIC,
         lambda msg: sample.commands.sent(msg.command, time.monotonic()),
         out_qos,
     )
     node.create_subscription(
         VehicleCommandAck,
-        versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck),
+        VEHICLE_COMMAND_ACK_TOPIC,
         lambda msg: sample.commands.ack(msg.command, msg.result, time.monotonic()),
         out_qos,
     )

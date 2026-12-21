@@ -8,7 +8,7 @@ import math
 import warnings
 from pathlib import Path
 
-import yaml
+import yamlio
 
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
@@ -214,7 +214,7 @@ def mission_resource(package, name):
     path = share / 'config' / f'{name}.yaml'
     if not path.is_file():
         raise ValueError(f'mission resource unavailable: {package}/config/{name}.yaml')
-    definition = yaml.safe_load(path.read_text())
+    definition = yamlio.load_unique(path.read_text())
     if (
         not isinstance(definition, dict)
         or not isinstance(definition.get('tree'), str)
@@ -246,7 +246,7 @@ def load_scenario(
 ):
     identifier(name, 'scenario name')
     root = Path(root or Path(__file__).resolve().parents[1] / 'scenarios')
-    data = yaml.safe_load((root / f'{name}.yaml').read_text())
+    data = yamlio.load_unique((root / f'{name}.yaml').read_text())
     if not isinstance(data, dict) or data.get('schema') not in (1, 2) or data.get('name') != name:
         raise ValueError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)
@@ -294,7 +294,7 @@ def load_scenario(
             camera_file = Path(get_package_share_directory('reference_missions')) / 'config/cameras.yaml'
         except ImportError:
             camera_file = Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml'
-        camera['extrinsics'] = yaml.safe_load(camera_file.read_text())[data['vehicle']]
+        camera['extrinsics'] = yamlio.load_unique(camera_file.read_text())[data['vehicle']]
     chosen = data.get('mission')
     if not isinstance(chosen, dict):
         raise ValueError('missing mission')
@@ -466,7 +466,7 @@ def load_scenario(
     profile = profile or scenario_graphics.get('profile', 'normal')
     identifier(profile, 'graphics profile')
     profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
-    settings = yaml.safe_load(profile_path.read_text())
+    settings = yamlio.load_unique(profile_path.read_text())
     if settings.get('schema') != 1 or settings.get('name') != profile:
         raise ValueError('invalid graphics profile')
     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}

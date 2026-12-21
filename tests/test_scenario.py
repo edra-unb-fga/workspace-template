@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+import yamlio
+
 spec = importlib.util.spec_from_file_location('scenario', Path(__file__).resolve().parents[1] / 'tools/scenario.py')
 scenario = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scenario)
@@ -35,7 +37,7 @@ def test_optional_real_time_factor_cap():
 def test_legacy_scenario_migrates_without_changing_parameters(tmp_path):
     import yaml
 
-    data = yaml.safe_load((Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml').read_text())
+    data = yamlio.load_unique((Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml').read_text())
     data['schema'] = 1
     data['mission'] = data['mission']['parameters']
     data['world'] = 'edra_marker'
@@ -77,7 +79,7 @@ def test_explicit_profile_replaces_scenario_settings_and_rejects_typos(tmp_path)
     import yaml
 
     path = Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml'
-    data = yaml.safe_load(path.read_text())
+    data = yamlio.load_unique(path.read_text())
     data['graphics'] = {'camera_resolution': '360p', 'shadows': False}
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(data))
     assert scenario.load_scenario('x500_down', root=tmp_path)['graphics']['camera_resolution'] == '360p'
@@ -107,27 +109,27 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     import yaml
 
     path = Path(__file__).resolve().parents[1] / 'scenarios/x500_down.yaml'
-    base = yaml.safe_load(path.read_text())
+    base = yamlio.load_unique(path.read_text())
 
-    bad_unknown = yaml.safe_load(yaml.safe_dump(base))
+    bad_unknown = yamlio.load_unique(yaml.safe_dump(base))
     bad_unknown['mission']['parameters']['route_waypoint_enu_m'] = [0.0, 2.0, 2.0]
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_unknown))
     with pytest.raises(ValueError, match='unknown mission parameters'):
         scenario.load_scenario('x500_down', root=tmp_path)
 
-    bad_timeout = yaml.safe_load(yaml.safe_dump(base))
+    bad_timeout = yamlio.load_unique(yaml.safe_dump(base))
     bad_timeout['mission']['parameters']['timeout_s'] = 601.0
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_timeout))
     with pytest.raises(ValueError, match='600'):
         scenario.load_scenario('x500_down', root=tmp_path)
 
-    bad_yolo = yaml.safe_load(yaml.safe_dump(base))
+    bad_yolo = yamlio.load_unique(yaml.safe_dump(base))
     bad_yolo['perception'] = {'kind': 'yolo'}
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_yolo))
     with pytest.raises(ValueError, match='unknown perception kind'):
         scenario.load_scenario('x500_down', root=tmp_path)
 
-    bad_exec_id = yaml.safe_load(yaml.safe_dump(base))
+    bad_exec_id = yamlio.load_unique(yaml.safe_dump(base))
     bad_exec_id['mission']['parameters']['execution_id'] = 'forged'
     (tmp_path / 'x500_down.yaml').write_text(yaml.safe_dump(bad_exec_id))
     with pytest.raises(ValueError, match=r'unknown mission parameters|execution_id'):
@@ -323,8 +325,6 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     import json
     from unittest.mock import Mock
 
-    import yaml
-
     from launch import LaunchContext
 
     spec = importlib.util.spec_from_file_location(
@@ -343,7 +343,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
         (value,) = kwargs['parameters']
         if isinstance(value, str):
             path = Path(value)
-            value = yaml.safe_load(path.read_text())['/**']['ros__parameters']
+            value = yamlio.load_unique(path.read_text())['/**']['ros__parameters']
             path.unlink()
         params[kwargs['executable']] = value['use_sim_time']
         return real_node(**kwargs)
@@ -384,7 +384,7 @@ def _variant(tmp_path, base='x500_down', **fields):
     import yaml
 
     path = Path(__file__).resolve().parents[1] / 'scenarios' / f'{base}.yaml'
-    data = yaml.safe_load(path.read_text()) | fields
+    data = yamlio.load_unique(path.read_text()) | fields
     (tmp_path / path.name).write_text(yaml.safe_dump(data))
     return scenario.load_scenario(base, root=tmp_path)
 

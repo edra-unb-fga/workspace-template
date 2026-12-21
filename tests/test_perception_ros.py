@@ -212,13 +212,13 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
 
     import cv2
     import numpy as np
-    import yaml
     from geometry_msgs.msg import TransformStamped
     from sensor_msgs.msg import CameraInfo
 
+    import yamlio
     from aruco_perception.geometry import object_corners
 
-    cameras = yaml.safe_load(
+    cameras = yamlio.load_unique(
         (Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml').read_text()
     )
     mount = cameras['gz_x500_mono_cam_down']

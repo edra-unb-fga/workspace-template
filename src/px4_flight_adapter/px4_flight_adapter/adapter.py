@@ -38,6 +38,16 @@ from .control_lease import (
 from .execution import ExecutionContext
 from .frames import ned_to_enu
 from .goals import valid_goto, valid_land, valid_takeoff
+from .topics import (
+    OFFBOARD_CONTROL_MODE_TOPIC,
+    TRAJECTORY_SETPOINT_TOPIC,
+    VEHICLE_COMMAND_ACK_TOPIC,
+    VEHICLE_COMMAND_TOPIC,
+    VEHICLE_LAND_DETECTED_TOPIC,
+    VEHICLE_LOCAL_POSITION_TOPIC,
+    VEHICLE_STATUS_TOPIC,
+    versioned_px4_topic as versioned_px4_topic,
+)
 
 PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_AUTO_LAND,
@@ -45,20 +55,6 @@ PX4_RECOVERY_NAV_STATES = (
     VehicleStatus.NAVIGATION_STATE_DESCEND,
     VehicleStatus.NAVIGATION_STATE_TERMINATION,
 )
-
-
-def versioned_px4_topic(base_topic, msg_cls):
-    version = getattr(msg_cls, 'MESSAGE_VERSION', 0)
-    return f'{base_topic}_v{version}' if version else base_topic
-
-
-OFFBOARD_CONTROL_MODE_TOPIC = versioned_px4_topic('/fmu/in/offboard_control_mode', OffboardControlMode)
-TRAJECTORY_SETPOINT_TOPIC = versioned_px4_topic('/fmu/in/trajectory_setpoint', TrajectorySetpoint)
-VEHICLE_COMMAND_TOPIC = versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand)
-VEHICLE_COMMAND_ACK_TOPIC = versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck)
-VEHICLE_STATUS_TOPIC = versioned_px4_topic('/fmu/out/vehicle_status', VehicleStatus)
-VEHICLE_LOCAL_POSITION_TOPIC = versioned_px4_topic('/fmu/out/vehicle_local_position', VehicleLocalPosition)
-VEHICLE_LAND_DETECTED_TOPIC = versioned_px4_topic('/fmu/out/vehicle_land_detected', VehicleLandDetected)
 
 
 ARM = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM

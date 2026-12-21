@@ -730,8 +730,6 @@ def test_command_ack_tracker_matches_fifo_per_id_and_expires_old_commands():
         {'command': 400, 'result': 1, 'latency_wall_s': 10},
         {'command': 400, 'result': 0, 'latency_wall_s': 1.5},
     ]
-    assert sample.versioned_px4_topic('/command', SimpleNamespace(MESSAGE_VERSION=3)) == '/command_v3'
-    assert sample.versioned_px4_topic('/ack', SimpleNamespace()) == '/ack'
 
 
 def test_ground_capture_and_readiness_precede_arming():

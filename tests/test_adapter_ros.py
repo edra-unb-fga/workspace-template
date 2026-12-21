@@ -1102,7 +1102,10 @@ def test_slow_sim_landed_cadence_stays_safe_until_expired(adapter):
 def test_all_px4_endpoints_use_message_versions(adapter):
     from px4_msgs.msg import OffboardControlMode, TrajectorySetpoint, VehicleCommand
 
-    from px4_flight_adapter.adapter import versioned_px4_topic
+    from px4_flight_adapter.adapter import versioned_px4_topic as reexport
+    from px4_flight_adapter.topics import versioned_px4_topic
+
+    assert reexport is versioned_px4_topic
 
     def topic(base, cls):
         version = getattr(cls, 'MESSAGE_VERSION', 0)

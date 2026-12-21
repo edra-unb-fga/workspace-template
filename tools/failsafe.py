@@ -19,7 +19,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
-from px4_flight_adapter.adapter import (
+from px4_flight_adapter.topics import (
     VEHICLE_LAND_DETECTED_TOPIC,
     VEHICLE_LOCAL_POSITION_TOPIC,
     VEHICLE_STATUS_TOPIC,
