@@ -769,18 +769,20 @@ def main():
 
     image_topic = camera_cfg.get('image_topic', CAMERA_IMAGE_TOPIC)
     info_topic = camera_cfg.get('info_topic', CAMERA_INFO_TOPIC)
-    # BEST_AVAILABLE resolves at subscription time, so wait (bounded) for CameraInfo discovery before creating
-    # any subscriptions. Subscribe either way so a missing camera still fails through the normal report path.
-    wait_for_topic_publishers(node, [info_topic], CALIBRATION_READY_TIMEOUT_S)
-    node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
-    node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
-    node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
-    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
-    node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)
-    node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
-    deadline = time.monotonic() + args.seconds
-    now = time.monotonic()
     try:
+        # BEST_AVAILABLE resolves at subscription time, so wait (bounded) for CameraInfo discovery before creating
+        # any subscriptions. Subscribe either way so a missing camera still fails through the normal report path.
+        wait_for_topic_publishers(node, [info_topic], CALIBRATION_READY_TIMEOUT_S)
+        if not rclpy.ok():
+            return 1
+        node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
+        node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
+        node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
+        node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
+        node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)
+        node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
+        deadline = time.monotonic() + args.seconds
+        now = time.monotonic()
         while now < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
             if pending_images or pending_poses:

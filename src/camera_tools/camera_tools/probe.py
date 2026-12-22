@@ -34,13 +34,16 @@ CAMERA_INFO_QOS = QoSProfile(
 
 
 def wait_for_topic_publishers(node, topics, timeout_s):
-    """Spin until every topic has a discovered publisher; return the topics still missing."""
+    """Spin until every requested topic has a discovered publisher; return the topics still missing."""
+    requested = set(topics)
     deadline = time.monotonic() + timeout_s
-    missing = set(topics)
+    missing = set(requested)
     while True:
-        missing = {topic for topic in missing if not node.get_publishers_info_by_topic(topic)}
+        if not rclpy.ok():
+            return missing
+        missing = {topic for topic in requested if not node.get_publishers_info_by_topic(topic)}
         remaining = deadline - time.monotonic()
-        if not missing or remaining <= 0 or not rclpy.ok():
+        if not missing or remaining <= 0:
             return missing
         rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
 
@@ -243,6 +246,8 @@ def observe(node, seconds):
     ready_deadline = time.monotonic() + CALIBRATION_READY_TIMEOUT_S
     calibration_topics = [CAMERA_INFO_TOPIC, *([DEPTH_INFO_TOPIC] if node.depth_required else [])]
     missing = wait_for_topic_publishers(node, calibration_topics, CALIBRATION_READY_TIMEOUT_S)
+    if not rclpy.ok():
+        return
     if missing:
         if CAMERA_INFO_TOPIC in missing:
             node.errors.append('RGB calibration readiness timed out')
@@ -251,6 +256,8 @@ def observe(node, seconds):
         return
     node.subscribe_calibration()
     spin_until(ready, max(0.0, ready_deadline - time.monotonic()))
+    if not rclpy.ok():
+        return
     if not ready():
         if not node.calibrations:
             node.errors.append('RGB calibration readiness timed out')
@@ -258,6 +265,8 @@ def observe(node, seconds):
             node.errors.append('depth calibration readiness timed out')
         return
     spin_until(lambda: False, 0.5)
+    if not rclpy.ok():
+        return
     subscriptions = [node.create_subscription(Image, CAMERA_IMAGE_TOPIC, node.image, qos_profile_sensor_data)]
     if node.depth_required:
         subscriptions.append(node.create_subscription(Image, DEPTH_IMAGE_TOPIC, node.depth, qos_profile_sensor_data))

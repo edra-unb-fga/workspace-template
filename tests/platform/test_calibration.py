@@ -256,6 +256,38 @@ def test_wait_for_topic_publishers_returns_missing_topics_after_deadline(monkeyp
     assert probe.wait_for_topic_publishers(node, ['/a', '/b'], 2.0) == {'/b'}
     assert now[0] == pytest.approx(2.0)
 
+    # Publisher restart: /a present initially, disappears before /b appears, then returns.
+    # Discovery must not succeed while /a is absent.
+    now[0] = 0.0
+
+    def flapping(topic):
+        if topic == '/a':
+            return ['p'] if now[0] < 0.3 or now[0] >= 0.8 else []
+        return ['p'] if now[0] >= 0.5 else []
+
+    node.get_publishers_info_by_topic.side_effect = flapping
+    assert probe.wait_for_topic_publishers(node, ['/a', '/b'], 2.0) == set()
+    assert 0.8 <= now[0] < 1.0
+
+    # Shutdown during discovery must stop without touching the node graph handle.
+    now[0] = 0.0
+    ok_state = [True]
+    monkeypatch.setattr(probe.rclpy, 'ok', lambda: ok_state[0])
+
+    def spin_then_shutdown(_node, timeout_sec):
+        now[0] += timeout_sec
+        ok_state[0] = False
+
+    monkeypatch.setattr(probe.rclpy, 'spin_once', spin_then_shutdown)
+
+    def fail_after_shutdown(topic):
+        if not ok_state[0]:
+            raise RuntimeError('InvalidHandle after shutdown')
+        return []
+
+    node.get_publishers_info_by_topic.side_effect = fail_after_shutdown
+    assert probe.wait_for_topic_publishers(node, ['/a', '/b'], 2.0) == {'/a', '/b'}
+
 
 def test_probe_defers_camera_info_subscriptions_until_requested(monkeypatch):
     from unittest.mock import Mock

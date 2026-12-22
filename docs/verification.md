@@ -46,7 +46,7 @@ mission, as it does for ArUco. Later hosted failures (`downstream_example` at
 `CameraInfo` (132 ms and 164 ms gaps) on best-effort UDPv4, and an ArUco run with
 `dropped_frames=0` matched only 165 of 278 observer frames. The cause was heavy
 uncorrelated UDPv4 fragment loss under the default 208 KiB receive buffer, so
-`docker/env.sh` now requests 4 MiB Fast DDS sockets
+`docker/env.sh` now requests 4 MB Fast DDS sockets
 (`UDPv4?sockets_size=4MB`, see [camera.md](camera.md#transport-and-qos)). The
 bridge publishes `CameraInfo` as `RELIABLE`, `VOLATILE`, `KEEP_LAST(128)` and keeps
 `SENSOR_DATA` for images.

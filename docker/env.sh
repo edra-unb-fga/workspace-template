@@ -92,7 +92,7 @@ PY
   fi
 
   # Default Linux UDP receive buffers (208 KiB) drop fragments of multi-MiB BEST_EFFORT Image samples and
-  # tiny CameraInfo packets alike. Request 4 MiB sockets for the bare compose default; custom values stay untouched.
+  # tiny CameraInfo packets alike. Request 4 MB sockets for the bare compose default; custom values stay untouched.
   if [[ "${FASTDDS_BUILTIN_TRANSPORTS:-}" == UDPv4 ]]; then
     export FASTDDS_BUILTIN_TRANSPORTS='UDPv4?sockets_size=4MB'
   fi
