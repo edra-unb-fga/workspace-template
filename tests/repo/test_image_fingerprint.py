@@ -396,6 +396,20 @@ def test_fetch_registry_manifest_requires_confirmed_oci_missing_response():
     with pytest.raises(RuntimeError, match='bearer token'):
         fp.fetch_registry_manifest(ref, opener=_FakeOpener(_token_404))
 
+    # Same-origin redirect to a non-manifest path returning OCI 404 NAME_UNKNOWN MUST abort.
+    redirected_404 = _FakeOpener(
+        lambda req: (_ for _ in ()).throw(
+            _http_error(
+                'https://ghcr.io/token',
+                404,
+                'Not Found',
+                json.dumps({'errors': [{'code': 'NAME_UNKNOWN', 'message': 'not found'}]}).encode('utf-8'),
+            )
+        )
+    )
+    with pytest.raises(RuntimeError, match='HTTP 404'):
+        fp.fetch_registry_manifest(ref, opener=redirected_404)
+
     # Non-OCI 404 HTML/JSON MUST abort.
     generic_404 = _FakeOpener(
         lambda req: (_ for _ in ()).throw(_http_error(req.full_url, 404, 'Not Found', b'<html>404</html>'))
@@ -455,3 +469,14 @@ def test_parse_index_platforms_rejects_duplicates_and_unexpected_descriptors():
     ).encode('utf-8')
     with pytest.raises(ValueError, match='invalid platform'):
         fp.parse_index_platforms(unknown_plat, context='core:v1')
+
+    # Digest with trailing newline must fail closed.
+    assert not fp.SHA256_RE.fullmatch(LAYER_A + '\n')
+    trailing_nl = json.dumps(
+        {
+            'schemaVersion': 2,
+            'manifests': [{'digest': LAYER_A + '\n', 'platform': {'os': 'linux', 'architecture': 'amd64'}}],
+        }
+    ).encode('utf-8')
+    with pytest.raises(ValueError, match='invalid digest'):
+        fp.parse_index_platforms(trailing_nl, context='core:v1')

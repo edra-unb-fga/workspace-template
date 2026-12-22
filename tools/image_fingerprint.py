@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-SHA256_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
+SHA256_RE = re.compile(r'\Asha256:[0-9a-f]{64}\Z')
 BEARER_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))')
 ACCEPT_CONFIG_HEADER = (
     'application/vnd.oci.image.config.v1+json, application/vnd.docker.container.image.v1+json, application/octet-stream'
@@ -71,7 +71,7 @@ def _canonical_hash(
     if not isinstance(diff_ids, list) or not diff_ids:
         raise ValueError(f'rootfs diff_ids must be a non-empty list, got {diff_ids!r}')
     for idx, layer_id in enumerate(diff_ids):
-        if not isinstance(layer_id, str) or not SHA256_RE.match(layer_id):
+        if not isinstance(layer_id, str) or not SHA256_RE.fullmatch(layer_id):
             raise ValueError(f'rootfs diff_ids[{idx}] is not a valid sha256 digest: {layer_id!r}')
     norm_env = _normalize_str_list(env, 'Env', empty_as_none=False)
     norm_entrypoint = _normalize_str_list(entrypoint, 'Entrypoint', empty_as_none=True)
@@ -219,7 +219,7 @@ def fetch_registry_blob(
     opener=None,
     timeout: float = 30.0,
 ) -> bytes:
-    if not SHA256_RE.match(digest):
+    if not SHA256_RE.fullmatch(digest):
         raise ValueError(f'Invalid blob digest: {digest!r}')
     blob_url = f'https://{registry}/v2/{repository}/blobs/{digest}'
     active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
@@ -277,7 +277,7 @@ def _parse_registry_ref(ref: str) -> tuple[str, str, str, str | None]:
         raise ValueError(f'Invalid registry reference: {ref!r}')
     if '@' in ref:
         repo_part, manifest_ref = ref.split('@', 1)
-        if not SHA256_RE.match(manifest_ref):
+        if not SHA256_RE.fullmatch(manifest_ref):
             raise ValueError(f'Invalid manifest digest in {ref!r}')
         expected_digest: str | None = manifest_ref
     else:
@@ -297,11 +297,11 @@ def _parse_registry_ref(ref: str) -> tuple[str, str, str, str | None]:
     return registry, repository, manifest_ref, expected_digest
 
 
-def _is_confirmed_missing_manifest(exc: urllib.error.HTTPError, registry: str) -> bool:
+def _is_confirmed_missing_manifest(exc: urllib.error.HTTPError, registry: str, expected_path: str) -> bool:
     if exc.code != 404:
         return False
     origin = urllib.parse.urlsplit(exc.geturl() or '')
-    if (origin.scheme.lower(), origin.netloc.lower()) != ('https', registry.lower()):
+    if (origin.scheme.lower(), origin.netloc.lower(), origin.path) != ('https', registry.lower(), expected_path):
         return False
     try:
         body = json.loads(exc.read().decode('utf-8'))
@@ -354,7 +354,8 @@ def fetch_registry_manifest(
 ) -> bytes | None:
     """Fetch a raw registry manifest, returning None only on confirmed OCI 404 absence."""
     registry, repository, manifest_ref, expected_digest = _parse_registry_ref(ref)
-    manifest_url = f'https://{registry}/v2/{repository}/manifests/{manifest_ref}'
+    expected_path = f'/v2/{repository}/manifests/{manifest_ref}'
+    manifest_url = f'https://{registry}{expected_path}'
     active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
     req = urllib.request.Request(manifest_url, headers={'Accept': ACCEPT_MANIFEST_HEADER})
     try:
@@ -383,7 +384,7 @@ def fetch_registry_manifest(
                     raw = resp.read()
             except urllib.error.HTTPError as auth_exc:
                 try:
-                    if _is_confirmed_missing_manifest(auth_exc, registry):
+                    if _is_confirmed_missing_manifest(auth_exc, registry, expected_path):
                         return None
                     raise RuntimeError(
                         f'Registry manifest request failed for {ref}: HTTP {auth_exc.code} {auth_exc.reason}'
@@ -394,7 +395,7 @@ def fetch_registry_manifest(
                 raise RuntimeError(f'Registry manifest request failed for {ref}: {auth_exc}') from auth_exc
         else:
             try:
-                if _is_confirmed_missing_manifest(exc, registry):
+                if _is_confirmed_missing_manifest(exc, registry, expected_path):
                     return None
                 raise RuntimeError(f'Registry manifest request failed for {ref}: HTTP {exc.code} {exc.reason}') from exc
             finally:
@@ -436,7 +437,7 @@ def parse_index_platforms(raw: bytes, *, context: str = 'index') -> dict[tuple[s
         ):
             raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid platform {platform!r}')
         digest = entry.get('digest')
-        if not isinstance(digest, str) or not SHA256_RE.match(digest):
+        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
             raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid digest {digest!r}')
         key = (os_name, arch)
         if key in platforms:
@@ -467,7 +468,7 @@ def registry_config_and_labels(
     if '@' not in ref:
         raise ValueError(f'Registry reference must be pinned by digest (<registry>/<repo>@sha256:...): {ref!r}')
     repo_part, manifest_digest = ref.split('@', 1)
-    if not SHA256_RE.match(manifest_digest):
+    if not SHA256_RE.fullmatch(manifest_digest):
         raise ValueError(f'Invalid manifest digest in {ref!r}')
     if '/' not in repo_part:
         raise ValueError(f'Registry reference missing repository path: {ref!r}')
@@ -487,7 +488,7 @@ def registry_config_and_labels(
     if 'manifests' in manifest:
         raise ValueError(f'Expected single-platform image manifest for {ref}, got manifest list/index')
     cfg_digest = (manifest.get('config') or {}).get('digest')
-    if not isinstance(cfg_digest, str) or not SHA256_RE.match(cfg_digest):
+    if not isinstance(cfg_digest, str) or not SHA256_RE.fullmatch(cfg_digest):
         raise ValueError(f'Invalid or missing config.digest in manifest for {ref}: {cfg_digest!r}')
 
     blob = fetch_registry_blob(
@@ -526,7 +527,7 @@ def registry_fingerprint(
 
 
 def _require_expected_fingerprint(expected: str) -> str:
-    if not SHA256_RE.match(expected):
+    if not SHA256_RE.fullmatch(expected):
         raise ValueError(f'Expected fingerprint must be a sha256 digest, got {expected!r}')
     return expected
 
