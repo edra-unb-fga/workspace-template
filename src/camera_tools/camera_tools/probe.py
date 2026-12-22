@@ -323,5 +323,5 @@ def main():
         f'image={node.image_count} info={node.info_count} depth={node.depth_count} depth_info={len(node.depth_calibrations)} fps={fps:.1f} errors={sorted(set(node.errors))}'
     )
     node.destroy_node()
-    rclpy.shutdown()
+    rclpy.try_shutdown()
     raise SystemExit(0 if ok else 1)
