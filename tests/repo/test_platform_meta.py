@@ -336,6 +336,7 @@ def test_shipped_compose_files_in_checkout():
         'compose.dev.yaml',
         'compose.dri.yaml',
         'compose.gui.yaml',
+        'compose.models.yaml',
         'compose.nvidia.yaml',
         'compose.software.yaml',
         'compose.yaml',
