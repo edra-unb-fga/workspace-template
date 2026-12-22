@@ -470,8 +470,12 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     pub_runs = _runs(pub_job)
     assert '--prefer-index=false' in pub_runs
     assert 'docker pull' not in pub_runs
+    assert 'fetch_registry_manifest' in pub_runs
+    assert 'parse_index_platforms' in pub_runs
+    assert 'missing_markers' not in pub_runs
+    assert 'check_cross_arch_abi_parity' in pub_runs
+    assert "'tools/demo'" in pub_runs
     assert "'imagetools', 'inspect', '--raw'" in pub_runs
-    assert 'core_amd64 != core_arm64' in pub_runs
     assert 'tools/stage_platform_bundle.py' in pub_runs
     assert 'mktemp -d' in pub_runs
     assert 'SOURCE_DATE_EPOCH' in pub_runs

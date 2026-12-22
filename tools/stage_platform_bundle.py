@@ -20,6 +20,7 @@ LAUNCHER_TOOL_FILES = (
     'image_fingerprint.py',
     'measure.sh',
     'benchmark.py',
+    'benchmark_sample.py',
 )
 OPTIONAL_LAUNCHER_SHIM = 'edra'
 FORBIDDEN_OUTPUT_NAMES = (
@@ -28,18 +29,31 @@ FORBIDDEN_OUTPUT_NAMES = (
 )
 
 
-def _copy_regular_file(src: Path, dst: Path) -> None:
-    if src.is_symlink():
-        raise ValueError(f'Refusing to stage symlink: {src}')
-    if not src.is_file():
-        raise ValueError(f'Missing required regular file: {src}')
+def _ensure_contained_regular_file(repo: Path, rel: Path) -> Path:
+    if rel.is_absolute() or '..' in rel.parts:
+        raise ValueError(f'Refusing non-relative path: {rel}')
+    current = repo
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f'Refusing to stage symlink: {current}')
+    resolved = current.resolve()
+    if not resolved.is_relative_to(repo):
+        raise ValueError(f'Path escapes repository root: {current}')
+    if not current.is_file():
+        raise ValueError(f'Missing required regular file: {current}')
+    return current
+
+
+def _copy_regular_file(repo: Path, rel: Path, dst: Path) -> None:
+    src = _ensure_contained_regular_file(repo, rel)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
 
 
 def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
     docs_dir.mkdir(parents=True, exist_ok=True)
-    _copy_regular_file(repo_root / 'README.md', docs_dir / 'README.md')
+    _copy_regular_file(repo_root, Path('README.md'), docs_dir / 'README.md')
     source_docs = repo_root / 'docs'
     if source_docs.is_symlink():
         raise ValueError(f'Refusing to stage symlinked docs directory: {source_docs}')
@@ -64,7 +78,7 @@ def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
             rel_file = src.relative_to(source_docs)
             if rel_file == Path('README.md'):
                 raise ValueError('docs/README.md conflicts with repository README.md in staged docs/')
-            _copy_regular_file(src, docs_dir / rel_file)
+            _copy_regular_file(repo_root, Path('docs') / rel_file, docs_dir / rel_file)
 
 
 def _audit_staged_output(output_dir: Path) -> None:
@@ -80,6 +94,9 @@ def _audit_staged_output(output_dir: Path) -> None:
             raise ValueError(f'docs/benchmarks must not be staged: {rel.as_posix()}')
     manifest = json.loads((platform_dir / 'platform.json').read_text(encoding='utf-8'))
     platform_meta.validate_platform_json(manifest)
+    entry_path = platform_dir / manifest['launcher']['dir'] / manifest['launcher']['entry']
+    if not entry_path.is_file():
+        raise ValueError(f'Missing launcher entry in staged bundle: {entry_path.relative_to(output_dir).as_posix()}')
 
 
 def _clamp_mtimes(root: Path, epoch: int) -> None:
@@ -131,15 +148,19 @@ def stage_platform_bundle(
         encoding='utf-8',
     )
 
+    tools_dir = repo / 'tools'
+    if tools_dir.is_symlink():
+        raise ValueError(f'Refusing to stage symlinked tools directory: {tools_dir}')
+    launcher_tools_dir = launcher_dir / 'tools'
     for tool_name in LAUNCHER_TOOL_FILES:
-        _copy_regular_file(repo / 'tools' / tool_name, launcher_dir / tool_name)
+        _copy_regular_file(repo, Path('tools') / tool_name, launcher_tools_dir / tool_name)
 
-    shim = repo / 'tools' / OPTIONAL_LAUNCHER_SHIM
+    shim = tools_dir / OPTIONAL_LAUNCHER_SHIM
     if shim.exists() or shim.is_symlink():
-        _copy_regular_file(shim, launcher_dir / OPTIONAL_LAUNCHER_SHIM)
+        _copy_regular_file(repo, Path('tools') / OPTIONAL_LAUNCHER_SHIM, launcher_dir / OPTIONAL_LAUNCHER_SHIM)
 
     for compose_name in platform_meta.select_shipped_compose_files(repo):
-        _copy_regular_file(repo / compose_name, launcher_dir / compose_name)
+        _copy_regular_file(repo, Path(compose_name), launcher_dir / compose_name)
 
     _stage_docs(repo, docs_dir)
     _audit_staged_output(out)

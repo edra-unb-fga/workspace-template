@@ -400,8 +400,9 @@ jobs:
         run: |
           contract_id="$(python3 tools/contract_id.py)"
           source_date_epoch="$(git show -s --format=%ct HEAD)"
-          python3 - "$contract_id" <<'PY'
+          PYTHONPATH=tools python3 - "$contract_id" <<'PY'
           import json, os, sys
+          import contract_id as cid
 
           local_contract = sys.argv[1]
           for arch, actual in (('amd64', os.environ['AMD64_CONTRACT_ID']), ('arm64', os.environ['ARM64_CONTRACT_ID'])):
@@ -409,8 +410,9 @@ jobs:
                   raise SystemExit(f'contract_id mismatch for {arch}: {actual!r} != {local_contract!r}')
           core_amd64 = json.loads(os.environ['CORE_AMD64_ABI_PACKAGES'])
           core_arm64 = json.loads(os.environ['CORE_ARM64_ABI_PACKAGES'])
-          if core_amd64 != core_arm64:
-              raise SystemExit(f'core ABI package mismatch between amd64 and arm64: {core_amd64} != {core_arm64}')
+          abi_errors = cid.check_cross_arch_abi_parity(core_amd64, core_arm64)
+          if abi_errors:
+              raise SystemExit('core ABI package mismatch between amd64 and arm64: ' + '; '.join(abi_errors))
           PY
           {
             echo "EDRA_VERSION=$EDRA_VERSION"
@@ -422,6 +424,8 @@ jobs:
       - name: Idempotently publish core, sim, and tools tags and generate platform.json
         env:
           REPO_NAME: ${{ github.repository }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           CORE_AMD64_DIGEST: ${{ needs.test-amd64.outputs.core_amd64_digest }}
           CORE_ARM64_DIGEST: ${{ needs.test-arm64.outputs.core_arm64_digest }}
           SIM_AMD64_DIGEST: ${{ needs.test-amd64.outputs.sim_amd64_digest }}
@@ -435,32 +439,23 @@ jobs:
           PYTHONPATH=tools python3 - <<'PY'
           import hashlib, json, os, subprocess
           from pathlib import Path
+          import image_fingerprint as fp
           import platform_meta
 
           repo = os.environ['GHCR_REPO']
           tag = os.environ['EDRA_VERSION']
-          missing_markers = ('not found', 'manifest unknown', 'name unknown', '404')
+          username = os.environ.get('REGISTRY_USERNAME') or None
+          password = os.environ.get('REGISTRY_PASSWORD') or None
 
           def inspect_existing(ref):
-              res = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], capture_output=True)
-              if res.returncode == 0:
-                  return res.stdout
-              err = res.stderr.decode('utf-8', 'replace').lower()
-              if any(marker in err for marker in missing_markers):
-                  return None
-              raise SystemExit(f'Failed to inspect {ref}: {res.stderr.decode("utf-8", "replace").strip()}')
+              return fp.fetch_registry_manifest(ref, username=username, password=password)
 
           def ensure_multiarch_tag(name, amd64_digest, arm64_digest):
               ref = f'{repo}/{name}:{tag}'
               expected = {('linux', 'amd64'): amd64_digest, ('linux', 'arm64'): arm64_digest}
               raw = inspect_existing(ref)
               if raw is not None:
-                  doc = json.loads(raw)
-                  platforms = {
-                      (m['platform']['os'], m['platform']['architecture']): m['digest']
-                      for m in doc.get('manifests', [])
-                      if m.get('platform')
-                  }
+                  platforms = fp.parse_index_platforms(raw, context=ref)
                   if platforms != expected:
                       raise SystemExit(f'Existing tag {ref} conflicts with expected {expected}: got {platforms}')
                   return 'sha256:' + hashlib.sha256(raw).hexdigest()
@@ -469,12 +464,7 @@ jobs:
                   check=True,
               )
               raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref])
-              doc = json.loads(raw)
-              platforms = {
-                  (m['platform']['os'], m['platform']['architecture']): m['digest']
-                  for m in doc.get('manifests', [])
-                  if m.get('platform')
-              }
+              platforms = fp.parse_index_platforms(raw, context=ref)
               if platforms != expected:
                   raise SystemExit(f'Published {ref} missing expected platforms {expected}: got {platforms}')
               return 'sha256:' + hashlib.sha256(raw).hexdigest()
@@ -543,7 +533,7 @@ jobs:
                   'core': json.loads(os.environ['CORE_ABI_PACKAGES']),
                   'sim': json.loads(os.environ['SIM_ABI_PACKAGES']),
               },
-              'launcher': {'dir': 'launcher', 'entry': 'demo'},
+              'launcher': {'dir': 'launcher', 'entry': 'tools/demo'},
           }
           platform_meta.validate_platform_json(manifest)
           Path('artifacts/platform.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
@@ -590,8 +580,9 @@ jobs:
           TOOLS_AMD64_FP: ${{ needs.test-amd64.outputs.tools_amd64_fp }}
           TOOLS_ARM64_FP: ${{ needs.test-arm64.outputs.tools_arm64_fp }}
         run: |
-          python3 - <<'PY' > artifacts/image-digests.txt
+          PYTHONPATH=tools python3 - <<'PY' > artifacts/image-digests.txt
           import hashlib, json, os, subprocess
+          import image_fingerprint as fp
 
           repo = os.environ['GHCR_REPO']
           tag = os.environ['EDRA_VERSION']
@@ -599,16 +590,11 @@ jobs:
           contract_id = os.environ['EDRA_CONTRACT_ID']
           revision = os.environ['EDRA_REVISION']
           platform_digest = os.environ['PLATFORM_DIGEST']
-          missing_markers = ('not found', 'manifest unknown', 'name unknown', '404')
+          username = os.environ.get('REGISTRY_USERNAME') or None
+          password = os.environ.get('REGISTRY_PASSWORD') or None
 
           def inspect_existing(ref):
-              res = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], capture_output=True)
-              if res.returncode == 0:
-                  return res.stdout
-              err = res.stderr.decode('utf-8', 'replace').lower()
-              if any(marker in err for marker in missing_markers):
-                  return None
-              raise SystemExit(f'Failed to inspect {ref}: {res.stderr.decode("utf-8", "replace").strip()}')
+              return fp.fetch_registry_manifest(ref, username=username, password=password)
 
           platform_ref = f'{repo}/platform:{tag}'
           raw_platform = inspect_existing(platform_ref)
@@ -641,13 +627,9 @@ jobs:
               subprocess.run(cmd, check=True)
 
           def inspect_multiarch(service, expected):
-              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', f'{repo}/{service}:{tag}'])
-              doc = json.loads(raw)
-              platforms = {
-                  (m['platform']['os'], m['platform']['architecture']): m['digest']
-                  for m in doc.get('manifests', [])
-                  if m.get('platform')
-              }
+              ref = f'{repo}/{service}:{tag}'
+              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref])
+              platforms = fp.parse_index_platforms(raw, context=ref)
               if expected is not None and platforms != expected:
                   raise SystemExit(f'{service}:{tag} platforms mismatch: {platforms} != {expected}')
               return 'sha256:' + hashlib.sha256(raw).hexdigest(), platforms
@@ -676,8 +658,8 @@ jobs:
           platform_index, platform_children = inspect_multiarch('platform', None)
           if platform_index != platform_digest:
               raise SystemExit(f'platform:{tag} index mismatch: {platform_index} != {platform_digest}')
-          if not {('linux', 'amd64'), ('linux', 'arm64')} <= set(platform_children):
-              raise SystemExit(f'platform:{tag} missing required architectures: {platform_children}')
+          if set(platform_children) != {('linux', 'amd64'), ('linux', 'arm64')}:
+              raise SystemExit(f'platform:{tag} unexpected architectures: {platform_children}')
           verify_child('platform', platform_children[('linux', 'amd64')])
           verify_child('platform', platform_children[('linux', 'arm64')])
 

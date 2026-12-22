@@ -52,7 +52,7 @@ def _valid_manifest() -> dict:
             'core': dict.fromkeys(platform_meta.CORE_ABI_APT_PACKAGES, '1.0'),
             'sim': dict.fromkeys(platform_meta.SIM_ABI_APT_PACKAGES, '1.0'),
         },
-        'launcher': {'dir': 'launcher', 'entry': 'demo'},
+        'launcher': {'dir': 'launcher', 'entry': 'tools/demo'},
     }
 
 
@@ -96,12 +96,15 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     assert platform_meta.validate_platform_json(loaded) == _valid_manifest()
 
     launcher = platform_dir / 'launcher'
-    expected_launcher = set(stager.LAUNCHER_TOOL_FILES) | set(platform_meta.select_shipped_compose_files(ROOT))
+    launcher_tools = launcher / 'tools'
+    assert {p.name for p in launcher_tools.iterdir()} == set(stager.LAUNCHER_TOOL_FILES)
+    assert 'benchmark_sample.py' in {p.name for p in launcher_tools.iterdir()}
+    expected_top = set(platform_meta.select_shipped_compose_files(ROOT)) | {'tools'}
     if (ROOT / 'tools/edra').is_file():
-        expected_launcher.add('edra')
-    assert {p.name for p in launcher.iterdir()} == expected_launcher
-    assert (launcher / 'demo').stat().st_mode & stat.S_IXUSR
-    assert (launcher / 'measure.sh').stat().st_mode & stat.S_IXUSR
+        expected_top.add('edra')
+    assert {p.name for p in launcher.iterdir()} == expected_top
+    assert (launcher_tools / 'demo').stat().st_mode & stat.S_IXUSR
+    assert (launcher_tools / 'measure.sh').stat().st_mode & stat.S_IXUSR
 
     docs = platform_dir / 'docs'
     staged_docs = {p.relative_to(docs).as_posix() for p in docs.rglob('*') if p.is_file()}
@@ -117,6 +120,16 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         assert not entry.is_symlink()
         assert not stager.FORBIDDEN_OUTPUT_NAMES.intersection(entry.relative_to(out_dir).parts)
         assert int(entry.stat().st_mtime) == 1700000000
+
+    # Smoke-test extracted bundle directly (no checkout path on PYTHONPATH) after mtime/content audit.
+    help_out = subprocess.check_output(['bash', str(launcher_tools / 'demo'), 'help'], text=True, cwd=tmp_path)
+    assert 'tools/demo' in help_out
+    subprocess.run(
+        [sys.executable, '-I', '-c', f'import sys; sys.path.insert(0, {str(launcher_tools)!r}); import benchmark'],
+        check=True,
+        cwd=tmp_path,
+        env=os.environ | {'PYTHONDONTWRITEBYTECODE': '1'},
+    )
 
 
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
@@ -139,7 +152,8 @@ def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
         env=os.environ | {'SOURCE_DATE_EPOCH': '1712345678'},
     )
     launcher_names = {p.name for p in (out_dir / 'platform/launcher').iterdir()}
-    assert launcher_names == set(stager.LAUNCHER_TOOL_FILES) | {'edra', 'compose.yaml', 'compose.models.yaml'}
+    assert launcher_names == {'tools', 'edra', 'compose.yaml', 'compose.models.yaml'}
+    assert {p.name for p in (out_dir / 'platform/launcher/tools').iterdir()} == set(stager.LAUNCHER_TOOL_FILES)
     assert 'compose.build.yaml' not in launcher_names
     assert 'compose.platform-dev.yaml' not in launcher_names
 
@@ -184,3 +198,16 @@ def test_stage_platform_bundle_fails_closed(tmp_path):
     (repo / 'tools/benchmark.py').unlink()
     with pytest.raises(ValueError, match=r'benchmark\.py'):
         stager.stage_platform_bundle(repo, manifest_path, tmp_path / 'out-missing')
+
+    # Symlinked tools/ parent directory must be rejected even if leaf files are regular.
+    external_tools = tmp_path / 'external-tools'
+    external_tools.mkdir()
+    for name in stager.LAUNCHER_TOOL_FILES:
+        (external_tools / name).write_text(f'# {name}\n', encoding='utf-8')
+    sym_repo = _make_synthetic_repo(tmp_path / 'sym-repo', include_edra_shim=False)
+    for child in (sym_repo / 'tools').iterdir():
+        child.unlink()
+    (sym_repo / 'tools').rmdir()
+    (sym_repo / 'tools').symlink_to(external_tools)
+    with pytest.raises(ValueError, match='symlink'):
+        stager.stage_platform_bundle(sym_repo, manifest_path, tmp_path / 'out-symtools')

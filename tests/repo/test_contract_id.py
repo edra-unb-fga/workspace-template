@@ -68,7 +68,7 @@ def test_contract_id_deterministic_and_cli_matches_library():
     }
     pins = cli_json['inputs']['pins']
     assert 'tools_base_image' not in pins
-    assert set(pins['python']['constraints']) == {'numpy'}
+    assert set(pins['python']['constraints']) == {'numpy', 'setuptools'}
     assert set(pins['python']['requirements']) == {'setuptools'}
 
 
@@ -119,7 +119,10 @@ def test_contract_id_sensitive_to_added_interface_and_patch(tmp_path):
         lambda p: p['behaviortree_ros2'].__setitem__('sha', '5' * 40),
         lambda p: p['behaviortree_cpp'].__setitem__('allowed_minor_regex', '^4\\.12\\.'),
         lambda p: p['python']['constraints'].__setitem__('numpy', '>=2.4.0,<3'),
-        lambda p: p['python']['requirements'].__setitem__('setuptools', '79.0.0'),
+        lambda p: (
+            p['python']['requirements'].__setitem__('setuptools', '79.0.0'),
+            p['python']['constraints'].__setitem__('setuptools', '==79.0.0'),
+        ),
     ],
 )
 def test_contract_id_sensitive_to_runtime_abi_pins(tmp_path, mutate):
@@ -275,3 +278,98 @@ def test_contract_id_fails_closed_on_invalid_inputs(tmp_path):
     )
     assert res.returncode == 1
     assert 'CMakeLists.txt' in res.stderr
+
+
+def test_cross_arch_abi_parity_ignores_ros_bloom_timestamps_only():
+    amd64 = {
+        'ros-lyrical-behaviortree-cpp': '4.11.2-1resolute.20261215.234912',
+        'ros-lyrical-rclcpp': '32.0.7-1resolute.20261215.224951',
+        'ros-lyrical-cv-bridge': '4.1.0-3resolute.20261215.234643',
+        'python3-opencv': '4.10.0+dfsg-1',
+        'python3-numpy': '2.3.5-1',
+    }
+    arm64 = {
+        'ros-lyrical-behaviortree-cpp': '4.11.2-1resolute.20261215.235535',
+        'ros-lyrical-rclcpp': '32.0.7-1resolute.20261215.224942',
+        'ros-lyrical-cv-bridge': '4.1.0-3resolute.20261216.083119',
+        'python3-opencv': '4.10.0+dfsg-1',
+        'python3-numpy': '2.3.5-1',
+    }
+    assert contract_id.check_cross_arch_abi_parity(amd64, arm64) == []
+    assert contract_id.normalize_abi_version('ros-lyrical-rclcpp', amd64['ros-lyrical-rclcpp']) == '32.0.7-1resolute'
+
+    # Debian revision bump fails even when timestamps differ.
+    bad_rev = dict(arm64, **{'ros-lyrical-cv-bridge': '4.1.0-4resolute.20261216.083119'})
+    assert len(contract_id.check_cross_arch_abi_parity(amd64, bad_rev)) == 1
+
+    # Non-ROS package timestamp difference fails closed.
+    bad_non_ros = dict(arm64, **{'python3-opencv': '4.10.0+dfsg-1.20261216.083119'})
+    assert len(contract_id.check_cross_arch_abi_parity(amd64, bad_non_ros)) == 1
+
+    # Missing package fails closed.
+    missing_pkg = dict(arm64)
+    missing_pkg.pop('python3-numpy')
+    assert 'missing in arm64' in contract_id.check_cross_arch_abi_parity(amd64, missing_pkg)[0]
+
+
+def test_contract_id_rejects_malformed_pins_empty_topics_and_shadowing(tmp_path):
+    # Missing required superbuild key.
+    missing_sb = _copy_contract_tree(tmp_path / 'missing_sb')
+    pins_path = missing_sb / 'docker/pins.json'
+    pins = json.loads(pins_path.read_text(encoding='utf-8'))
+    del pins['micro_xrce_dds_agent']['superbuild']['fastdds_sha']
+    pins_path.write_text(json.dumps(pins), encoding='utf-8')
+    with pytest.raises(ValueError, match='superbuild'):
+        contract_id.compute_contract_id(missing_sb)
+
+    # Malformed PX4 SHA.
+    bad_sha = _copy_contract_tree(tmp_path / 'bad_sha')
+    pins_path = bad_sha / 'docker/pins.json'
+    pins = json.loads(pins_path.read_text(encoding='utf-8'))
+    pins['px4']['sha'] = 'bad'
+    pins_path.write_text(json.dumps(pins), encoding='utf-8')
+    with pytest.raises(ValueError, match=r'px4\.sha'):
+        contract_id.compute_contract_id(bad_sha)
+
+    # Tag-only base_image.
+    tag_only = _copy_contract_tree(tmp_path / 'tag_only')
+    pins_path = tag_only / 'docker/pins.json'
+    pins = json.loads(pins_path.read_text(encoding='utf-8'))
+    pins['base_image'] = 'ros:lyrical-ros-base-resolute'
+    pins_path.write_text(json.dumps(pins), encoding='utf-8')
+    with pytest.raises(ValueError, match='base_image'):
+        contract_id.compute_contract_id(tag_only)
+
+    # Missing or mismatched setuptools constraint.
+    no_st = _copy_contract_tree(tmp_path / 'no_st')
+    pins_path = no_st / 'docker/pins.json'
+    pins = json.loads(pins_path.read_text(encoding='utf-8'))
+    del pins['python']['constraints']['setuptools']
+    pins_path.write_text(json.dumps(pins), encoding='utf-8')
+    with pytest.raises(ValueError, match='setuptools'):
+        contract_id.compute_contract_id(no_st)
+
+    bad_st = _copy_contract_tree(tmp_path / 'bad_st')
+    pins_path = bad_st / 'docker/pins.json'
+    pins = json.loads(pins_path.read_text(encoding='utf-8'))
+    pins['python']['constraints']['setuptools'] = '==79.0.0'
+    pins_path.write_text(json.dumps(pins), encoding='utf-8')
+    with pytest.raises(ValueError, match='setuptools'):
+        contract_id.compute_contract_id(bad_st)
+
+    # Empty camera topic literal.
+    empty_cam = _copy_contract_tree(tmp_path / 'empty_cam')
+    cam_path = empty_cam / 'src/camera_tools/camera_tools/topics.py'
+    cam_path.write_text(cam_path.read_text(encoding='utf-8').replace('/camera/image_raw', ''), encoding='utf-8')
+    with pytest.raises(ValueError, match='non-empty string'):
+        contract_id.compute_contract_id(empty_cam)
+
+    # Post-definition import rebinding versioned_px4_topic.
+    shadowed = _copy_contract_tree(tmp_path / 'shadowed')
+    px4_path = shadowed / 'src/px4_flight_adapter/px4_flight_adapter/topics.py'
+    px4_path.write_text(
+        px4_path.read_text(encoding='utf-8') + '\nfrom other import versioned_px4_topic\n',
+        encoding='utf-8',
+    )
+    with pytest.raises(ValueError, match='Shadowed binding'):
+        contract_id.compute_contract_id(shadowed)

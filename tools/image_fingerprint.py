@@ -28,6 +28,15 @@ BEARER_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))')
 ACCEPT_CONFIG_HEADER = (
     'application/vnd.oci.image.config.v1+json, application/vnd.docker.container.image.v1+json, application/octet-stream'
 )
+ACCEPT_MANIFEST_HEADER = ', '.join(
+    (
+        'application/vnd.oci.image.index.v1+json',
+        'application/vnd.docker.distribution.manifest.list.v2+json',
+        'application/vnd.oci.image.manifest.v1+json',
+        'application/vnd.docker.distribution.manifest.v2+json',
+    )
+)
+_CONFIRMED_MISSING_CODES = frozenset({'MANIFEST_UNKNOWN', 'NAME_UNKNOWN'})
 
 
 def _require_non_empty_str(value: Any, field: str) -> str:
@@ -261,6 +270,179 @@ def parse_label_requirement(raw: str) -> tuple[str, str]:
     if not key.strip():
         raise ValueError(f'Label requirement key must be non-empty, got {raw!r}')
     return key, value
+
+
+def _parse_registry_ref(ref: str) -> tuple[str, str, str, str | None]:
+    if not isinstance(ref, str) or not ref or any(c.isspace() for c in ref):
+        raise ValueError(f'Invalid registry reference: {ref!r}')
+    if '@' in ref:
+        repo_part, manifest_ref = ref.split('@', 1)
+        if not SHA256_RE.match(manifest_ref):
+            raise ValueError(f'Invalid manifest digest in {ref!r}')
+        expected_digest: str | None = manifest_ref
+    else:
+        slash = ref.rfind('/')
+        colon = ref.rfind(':')
+        if colon <= slash:
+            raise ValueError(f'Registry reference must include a tag or @sha256 digest: {ref!r}')
+        repo_part, manifest_ref = ref[:colon], ref[colon + 1 :]
+        if not manifest_ref:
+            raise ValueError(f'Empty tag in registry reference: {ref!r}')
+        expected_digest = None
+    if '/' not in repo_part:
+        raise ValueError(f'Registry reference missing repository path: {ref!r}')
+    registry, repository = repo_part.split('/', 1)
+    if not registry or not repository or ('.' not in registry and ':' not in registry):
+        raise ValueError(f'Registry reference missing valid registry host: {ref!r}')
+    return registry, repository, manifest_ref, expected_digest
+
+
+def _is_confirmed_missing_manifest(exc: urllib.error.HTTPError, registry: str) -> bool:
+    if exc.code != 404:
+        return False
+    origin = urllib.parse.urlsplit(exc.geturl() or '')
+    if (origin.scheme.lower(), origin.netloc.lower()) != ('https', registry.lower()):
+        return False
+    try:
+        body = json.loads(exc.read().decode('utf-8'))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    errors = body.get('errors') if isinstance(body, dict) else None
+    if not isinstance(errors, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get('code') in _CONFIRMED_MISSING_CODES for entry in errors)
+
+
+def _fetch_bearer_token(
+    active_opener,
+    registry: str,
+    challenge_url: str,
+    challenge_header: str,
+    *,
+    username: str | None,
+    password: str | None,
+    timeout: float,
+) -> str:
+    challenge_origin = urllib.parse.urlsplit(challenge_url)
+    if (challenge_origin.scheme.lower(), challenge_origin.netloc.lower()) != ('https', registry.lower()):
+        raise RuntimeError(f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}')
+    params = parse_bearer_challenge(challenge_header, registry=registry)
+    token_url = _build_token_url(params)
+    token_headers: dict[str, str] = {}
+    if username and password:
+        creds = base64.b64encode(f'{username}:{password}'.encode()).decode('ascii')
+        token_headers['Authorization'] = f'Basic {creds}'
+    token_req = urllib.request.Request(token_url, headers=token_headers)
+    try:
+        with active_opener.open(token_req, timeout=timeout) as token_resp:
+            token_doc = json.loads(token_resp.read().decode('utf-8'))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f'Failed to obtain registry bearer token from {token_url}: {exc}') from exc
+    token = token_doc.get('token') or token_doc.get('access_token') if isinstance(token_doc, dict) else None
+    if not isinstance(token, str) or not token:
+        raise RuntimeError(f'Registry token response from {token_url} did not contain a token') from None
+    return token
+
+
+def fetch_registry_manifest(
+    ref: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+    timeout: float = 30.0,
+) -> bytes | None:
+    """Fetch a raw registry manifest, returning None only on confirmed OCI 404 absence."""
+    registry, repository, manifest_ref, expected_digest = _parse_registry_ref(ref)
+    manifest_url = f'https://{registry}/v2/{repository}/manifests/{manifest_ref}'
+    active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
+    req = urllib.request.Request(manifest_url, headers={'Accept': ACCEPT_MANIFEST_HEADER})
+    try:
+        with active_opener.open(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            challenge_url = exc.geturl() or ''
+            challenge_header = exc.headers.get('WWW-Authenticate', '') if exc.headers is not None else ''
+            exc.close()
+            token = _fetch_bearer_token(
+                active_opener,
+                registry,
+                challenge_url,
+                challenge_header,
+                username=username,
+                password=password,
+                timeout=timeout,
+            )
+            auth_req = urllib.request.Request(
+                manifest_url,
+                headers={'Accept': ACCEPT_MANIFEST_HEADER, 'Authorization': f'Bearer {token}'},
+            )
+            try:
+                with active_opener.open(auth_req, timeout=timeout) as resp:
+                    raw = resp.read()
+            except urllib.error.HTTPError as auth_exc:
+                try:
+                    if _is_confirmed_missing_manifest(auth_exc, registry):
+                        return None
+                    raise RuntimeError(
+                        f'Registry manifest request failed for {ref}: HTTP {auth_exc.code} {auth_exc.reason}'
+                    ) from auth_exc
+                finally:
+                    auth_exc.close()
+            except (urllib.error.URLError, OSError) as auth_exc:
+                raise RuntimeError(f'Registry manifest request failed for {ref}: {auth_exc}') from auth_exc
+        else:
+            try:
+                if _is_confirmed_missing_manifest(exc, registry):
+                    return None
+                raise RuntimeError(f'Registry manifest request failed for {ref}: HTTP {exc.code} {exc.reason}') from exc
+            finally:
+                exc.close()
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError(f'Registry manifest request failed for {ref}: {exc}') from exc
+
+    if expected_digest is not None:
+        actual_digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+        if actual_digest != expected_digest:
+            raise RuntimeError(f'Manifest digest mismatch for {ref}: got {actual_digest}, expected {expected_digest}')
+    return raw
+
+
+def parse_index_platforms(raw: bytes, *, context: str = 'index') -> dict[tuple[str, str], str]:
+    """Parse an OCI/Docker manifest list rejecting duplicate or platformless descriptors."""
+    doc = json.loads(raw.decode('utf-8'))
+    if not isinstance(doc, dict):
+        raise ValueError(f'Expected JSON object manifest list for {context}')
+    descriptors = doc.get('manifests')
+    if not isinstance(descriptors, list) or not descriptors:
+        raise ValueError(f'Expected non-empty manifests list for {context}')
+    platforms: dict[tuple[str, str], str] = {}
+    for idx, entry in enumerate(descriptors):
+        if not isinstance(entry, dict):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} must be an object')
+        platform = entry.get('platform')
+        if not isinstance(platform, dict):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} is missing platform metadata')
+        os_name = platform.get('os')
+        arch = platform.get('architecture')
+        if (
+            not isinstance(os_name, str)
+            or not os_name.strip()
+            or os_name == 'unknown'
+            or not isinstance(arch, str)
+            or not arch.strip()
+            or arch == 'unknown'
+        ):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid platform {platform!r}')
+        digest = entry.get('digest')
+        if not isinstance(digest, str) or not SHA256_RE.match(digest):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid digest {digest!r}')
+        key = (os_name, arch)
+        if key in platforms:
+            raise ValueError(f'Duplicate descriptor for {os_name}/{arch} in {context}')
+        platforms[key] = digest
+    return platforms
 
 
 def verify_oci_labels(labels: dict[str, str], required: dict[str, str]) -> None:
