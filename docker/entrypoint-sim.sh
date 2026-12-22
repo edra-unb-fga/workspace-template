@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 set -eo pipefail
-source /opt/ros/lyrical/setup.bash
-if [[ -r /opt/reference/install/setup.bash ]]; then
-  source /opt/reference/install/setup.bash
-fi
-root="${REFERENCE_ROOT:-/opt/reference}"
-if [[ "$root" != /opt/reference ]]; then
-  overlay="${REFERENCE_OVERLAY:-$root/install-sim}"
-  test -r "$overlay/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
-  source "$overlay/setup.bash"
-fi
+# shellcheck disable=SC1091
+source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"
 set -u
+root="${REFERENCE_PLATFORM_ROOT:-/opt/reference}"
+if [[ -f /opt/reference/platform-meta.json ]]; then
+  expected_px4=$(python3 -I -c 'import json; print(json.load(open("/opt/reference/platform-meta.json")).get("px4_binary_sha256", ""))') || exit 2
+  if [[ -n "$expected_px4" ]]; then
+    actual_px4=$(sha256sum /opt/px4/build/px4_sitl_default/bin/px4) || exit 2
+    if [[ "${actual_px4%% *}" != "$expected_px4" ]]; then
+      echo "PX4 binary SHA256 mismatch: expected $expected_px4, actual ${actual_px4%% *}" >&2
+      exit 2
+    fi
+  fi
+fi
 rm -rf /tmp/reference-sim-ready /tmp/reference-bridge.yaml /tmp/reference-px4 /tmp/reference-assets
 _gz_bin_dir="${root}/tools/bin"
 export PATH="${_gz_bin_dir}:${PATH}"
@@ -20,6 +23,7 @@ scenario_file=/run/reference/scenario.json
 test -r "$scenario_file"
 readarray -t settings < <(python3 - "$scenario_file" <<'PY'
 import json, sys
+from ament_index_python.packages import get_package_share_directory
 d = json.load(open(sys.argv[1]))
 for key in ('vehicle', 'world'):
     print(d[key])
@@ -30,6 +34,7 @@ print(d.get('max_rtf', 1.0))
 print(bool(d.get('evaluation', {}).get('ground_truth', False)))
 print(bool(d['graphics']['rviz']))
 print(d['camera'].get('gazebo_depth_info_topic', '/camera_info'))
+print(get_package_share_directory('reference_sim'))
 PY
 )
 export PX4_SIM_MODEL="${settings[0]}"
@@ -45,7 +50,7 @@ case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
 esac
-export GZ_SIM_RESOURCE_PATH="$root/src/reference_sim/gz/worlds:$root/src/reference_sim/gz/models:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+export GZ_SIM_RESOURCE_PATH="${settings[9]}/gz/worlds:${settings[9]}/gz/models:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
 # Start Gazebo ourselves using the configured assets; PX4 attaches through its
 # supported standalone simulator mode and still spawns the stock vehicle.
 export PX4_GZ_STANDALONE=1

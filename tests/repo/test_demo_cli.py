@@ -17,13 +17,35 @@ ROOT = edra_pytest.repo_root()
 VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')))
 
 
+def _install_launcher(tools):
+    for name in ('demo', 'platform_meta.py', 'image_fingerprint.py', 'packages.py'):
+        shutil.copy2(ROOT / 'tools' / name, tools)
+
+
+def _compose(root):
+    return f'compose --project-directory {root} -f {root}/compose.yaml'
+
+
+@pytest.fixture(autouse=True)
+def _legacy_images(monkeypatch):
+    image = {
+        'Id': 'sha256:' + 'a' * 64,
+        'Architecture': 'amd64',
+        'Os': 'linux',
+        'RootFS': {'Type': 'layers', 'Layers': ['sha256:' + 'b' * 64]},
+        'Config': {},
+    }
+    monkeypatch.setenv('STUB_IMAGE', json.dumps([image]))
+
+
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
+if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 case " $* " in
   *" compose "*" ps "*) echo "${STUB_PS:-running}";;
@@ -162,7 +184,7 @@ def test_auto_falls_back_on_nvidia(launch, tmp_path):
 
 
 @pytest.mark.parametrize('flag', ['-h', '--help'])
-@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/workspace')])
+@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/opt/reference')])
 def test_help_does_not_require_overlays_or_restart(launch, flag, options, root, tmp_path):
     result = launch(*options, flag, output='usage: scenario.py\n')
     assert result.returncode == 0
@@ -224,8 +246,8 @@ def test_missing_dev_build_precedes_both_preflight_phases(launch, tmp_path, miss
     assert ok.returncode == 0, ok.stderr
     calls = (tmp_path / 'calls').read_text()
     assert (
-        calls.index('/workspace/tools/scenario.py')
-        < calls.index('/workspace/tools/prepare_sim.py --check')
+        calls.index('/opt/reference/tools/scenario.py')
+        < calls.index('/opt/reference/tools/prepare_sim.py --check')
         < calls.index(' ps ')
         < calls.index('--cancel')
         < calls.index(' down ')
@@ -276,7 +298,7 @@ def test_project_ownership_blocks_restart_and_down_on_stopped_foreign_or_inspect
 ):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$*" >> calls
@@ -320,7 +342,7 @@ esac
 def test_foreign_edra_enumeration_fails_closed(tmp_path, monkeypatch, fail_mode):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$*" >> calls
@@ -353,7 +375,7 @@ esac
 def test_ordinary_startup_and_orphan_cleanup_verify_ownership(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$*" >> calls
@@ -427,6 +449,7 @@ esac
 
     env_log = tmp_path / 'compose_env'
     docker.write_text("""#!/usr/bin/env bash
+if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 echo "COMPOSE_REMOVE_ORPHANS=${COMPOSE_REMOVE_ORPHANS:-UNSET}" >> compose_env
 case " $* " in
@@ -452,7 +475,7 @@ esac
 def test_restart_core_restores_launch_metadata_and_verifies_ownership(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$*" >> calls
@@ -482,7 +505,7 @@ esac
     res = subprocess.run([tools / 'demo', 'restart-core'], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     calls = (tmp_path / 'calls').read_text().splitlines()
-    assert calls[-1] == 'compose -f compose.yaml -f compose.software.yaml restart --no-deps core'
+    assert calls[-1] == f'{_compose(tmp_path)} -f {tmp_path}/compose.software.yaml restart --no-deps core'
 
     # Foreign ownership blocks restart-core.
     (tmp_path / 'calls').unlink()
@@ -510,17 +533,17 @@ esac
 def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
 
     for args, expected in [
-        ([], 'compose -f compose.yaml build core sim'),
-        (['--core'], 'compose -f compose.yaml build core'),
-        (['--sim'], 'compose -f compose.yaml build sim'),
-        (['--no-cache', 'core'], 'compose -f compose.yaml build --no-cache core'),
+        ([], f'{_compose(tmp_path)} -f {tmp_path}/compose.build.yaml build core sim'),
+        (['--core'], f'{_compose(tmp_path)} -f {tmp_path}/compose.build.yaml build core'),
+        (['--sim'], f'{_compose(tmp_path)} -f {tmp_path}/compose.build.yaml build sim'),
+        (['--no-cache', 'core'], f'{_compose(tmp_path)} -f {tmp_path}/compose.build.yaml build --no-cache core'),
     ]:
         (tmp_path / 'calls').unlink(missing_ok=True)
         res = subprocess.run([tools / 'demo', 'build', *args], capture_output=True, text=True, check=True)
@@ -541,8 +564,7 @@ def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str) -> None:
 def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
-    shutil.copy2(ROOT / 'tools/packages.py', tools)
+    _install_launcher(tools)
     for name in (
         'flight_interfaces',
         'mission_executor',
@@ -557,7 +579,9 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
         _write_pkg_stub(tmp_path, f'src/{name}', name, 'sim')
     _write_pkg_stub(tmp_path, 'src/sim/extra_worlds', 'extra_worlds', 'sim')
     docker = tools / 'docker'
-    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.write_text(
+        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\necho "$*" >> calls\n'
+    )
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
 
@@ -628,11 +652,12 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
 def test_dev_build_handles_core_only_checkout_and_whitespace_paths(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
-    shutil.copy2(ROOT / 'tools/packages.py', tools)
+    _install_launcher(tools)
     _write_pkg_stub(tmp_path, 'src/my group/core_pkg', 'core_pkg', 'core')
     docker = tools / 'docker'
-    docker.write_text('#!/usr/bin/env bash\nprintf "%s\\0" "$@" >> calls.nul\nprintf "\\n---\\n" >> calls.nul\n')
+    docker.write_text(
+        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\nprintf "%s\\0" "$@" >> calls.nul\nprintf "\\n---\\n" >> calls.nul\n'
+    )
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
 
@@ -650,7 +675,7 @@ def test_dev_build_handles_core_only_checkout_and_whitespace_paths(tmp_path, mon
 def test_test_routing_supports_filtered_cross_suite_dev_and_rejects_conflicts(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$*" >> calls
@@ -847,7 +872,7 @@ exit 0
     (tmp_path / 'calls').unlink()
     subprocess.run([tools / 'demo', 'test', '--dev', '-m', 'core'], capture_output=True, text=True, check=True)
     dev_calls = (tmp_path / 'calls').read_text()
-    assert '-f compose.dev.yaml' in dev_calls
+    assert f'-f {tmp_path}/compose.dev.yaml' in dev_calls
     assert '/workspace/tests -m core' in dev_calls
     assert '--dev' not in dev_calls
 
@@ -855,7 +880,7 @@ exit 0
 def test_test_routing_supports_platform_only_and_rejects_non_platform_selectors(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
@@ -909,7 +934,7 @@ def test_test_routing_supports_platform_only_and_rejects_non_platform_selectors(
 def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
@@ -919,10 +944,10 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
     calls = (tmp_path / 'calls').read_text().splitlines()
     exec_calls = [c for c in calls if ' exec ' in c]
     assert exec_calls == [
-        'compose -f compose.yaml exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
-        'compose -f compose.yaml exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
+        f'{_compose(tmp_path)} exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
+        f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
     ]
-    assert calls.index('compose -f compose.yaml ps -a -q sim core') < calls.index(exec_calls[0])
+    assert calls.index(f'{_compose(tmp_path)} ps -a -q sim core') < calls.index(exec_calls[0])
 
     (tmp_path / 'calls').unlink()
     subprocess.run([tools / 'demo', 'shell'], capture_output=True, text=True, check=True)
@@ -931,9 +956,9 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
     shell_calls = (tmp_path / 'calls').read_text().splitlines()
     action_calls = [c for c in shell_calls if ' exec ' in c or ' logs ' in c]
     assert action_calls == [
-        'compose -f compose.yaml exec core bash /opt/reference/tools/inside.sh bash',
-        'compose -f compose.yaml exec sim bash /opt/reference/tools/inside.sh bash',
-        'compose -f compose.yaml logs --no-color',
+        f'{_compose(tmp_path)} exec core bash /opt/reference/tools/inside.sh bash',
+        f'{_compose(tmp_path)} exec sim bash /opt/reference/tools/inside.sh bash',
+        f'{_compose(tmp_path)} logs --no-color',
     ]
     bad = subprocess.run([tools / 'demo', 'shell', 'bogus'], capture_output=True, text=True)
     assert bad.returncode == 2
@@ -949,7 +974,7 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
 def test_exec_commands_refuse_foreign_ownership_and_inspect_failure(tmp_path, monkeypatch, inspect_env):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     shutil.copy2(ROOT / 'tools/measure.sh', tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
@@ -996,7 +1021,7 @@ def test_gui_defers_xauth_until_after_help_and_startup_lock(tmp_path, monkeypatc
 
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
     docker.chmod(0o755)
@@ -1042,7 +1067,7 @@ def test_gui_defers_xauth_until_after_help_and_startup_lock(tmp_path, monkeypatc
 def saved_stack(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
-    shutil.copy2(ROOT / 'tools/demo', tools)
+    _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 echo "$* | ${REFERENCE_CORE_IMAGE:-} ${REFERENCE_SIM_IMAGE:-}" >> calls
@@ -1142,11 +1167,11 @@ def test_stopped_plain_test_uses_installed_suite_and_caller_images(saved_stack, 
 
 
 def test_live_test_restores_overlay_and_checks_ownership(saved_stack):
-    _, run = saved_stack
+    metadata, run = saved_stack
     result, calls = run('test', '-m', 'core', RUNNING='owned')
     assert result.returncode == 0, result.stderr
     assert calls.index('inspect ') < calls.index(' exec ')
-    assert 'compose.dev.yaml -f compose.software.yaml exec' in calls
+    assert f'compose.dev.yaml -f {metadata.parent.parent}/compose.software.yaml exec' in calls
     assert '/workspace/tests -m core | saved-core:test saved-sim:test' in calls
 
     result, calls = run('test', '-m', 'core', RUNNING='owned', COMPOSE_PROJECT_NAME='other-proj')
@@ -1227,3 +1252,342 @@ def test_check_rejects_extra_arguments_before_docker(saved_stack, args):
     result, calls = run('check', *args)
     assert result.returncode == 2
     assert not calls
+
+
+@pytest.fixture
+def consumer(tmp_path, monkeypatch):
+    import platform_meta as pm
+
+    platform = tmp_path / 'platform bundle'
+    tools = platform / 'tools'
+    tools.mkdir(parents=True)
+    _install_launcher(tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
+    project = tmp_path / 'consumer project'
+    project.mkdir()
+    (project / 'scenarios').mkdir()
+    (project / 'models').mkdir()
+    _write_pkg_stub(project, 'src/client', 'client', 'core')
+    digest = 'sha256:' + 'c' * 64
+    manifest = {
+        'schema': 1,
+        'version': 'v2',
+        'release_id': 'v2+' + '2' * 40,
+        'source': {'repo': 'org/repo', 'commit': '2' * 40},
+        'images': {
+            service: {
+                'ref': f'ghcr.io/org/{service}@{digest}',
+                'platforms': dict.fromkeys(['linux/amd64', 'linux/arm64'], digest),
+            }
+            for service in ('core', 'sim', 'tools')
+        },
+        'contract': {
+            'id': digest,
+            'ros_distro': 'lyrical',
+            'python': '3.14',
+            'scenario_schema': [1, 2],
+            'launcher_api': 1,
+            'bootstrap_api': 1,
+            'package_tag_api': 1,
+            'runtime_env_api': 1,
+        },
+        'px4_binary_sha256': 'e' * 64,
+        'abi_packages': {
+            'core': dict.fromkeys(pm.CORE_ABI_APT_PACKAGES, '1'),
+            'sim': dict.fromkeys(pm.SIM_ABI_APT_PACKAGES, '1'),
+        },
+        'launcher': {'dir': 'tools', 'entry': 'demo'},
+    }
+    bundle = platform / 'platform.json'
+    bundle.write_text(json.dumps(manifest))
+    (project / '.edra-platform').write_text(f'ghcr.io/org/bundle@{digest}\n')
+    for key in ('REFERENCE_CORE_IMAGE', 'REFERENCE_SIM_IMAGE', 'COMPOSE_PROJECT_NAME'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('EDRA_PROJECT_ROOT', str(project))
+    monkeypatch.setenv('EDRA_PLATFORM_JSON', str(bundle))
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    monkeypatch.setenv('PREFLIGHT', VALID)
+    monkeypatch.setenv('RELEASE', manifest['release_id'])
+    monkeypatch.setenv('CONTRACT', digest)
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+env = os.environ
+with open('calls', 'a') as stream:
+    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('EDRA_', 'REFERENCE_'))}]), file=stream)
+if args[:2] == ['image', 'inspect']:
+    service = args[2].split('/')[-1].split('@')[0]
+    image, = json.loads(env['STUB_IMAGE'])
+    image['Id'] = 'id-' + service
+    image['Config']['Labels'] = {
+        'org.edra.platform.service': env.get('SERVICE', service),
+        'org.edra.platform.release': env.get('SIM_RELEASE', env['RELEASE']) if service == 'sim' else env['RELEASE'],
+        'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
+    }
+    print(json.dumps([image]))
+elif 'ps' in args and env.get('LIVE') and args[0] == 'compose':
+    print('cid-core')
+    print('cid-sim')
+elif args[0] == 'inspect':
+    service = args[-1].split('-')[1]
+    if args[2] == '{{.Image}}':
+        print(env.get('ACTUAL_SIM', 'id-sim') if service == 'sim' else 'id-core')
+    else:
+        print('|'.join(['edra-reference', env['COMPOSE_PROJECT_NAME'], service, os.getcwd()]))
+elif 'colcon' in args:
+    assert env['EDRA_SKIP_DEV_OVERLAY'] == '1'
+    assert not Path('install-core/.edra-stamp').exists()
+    Path('install-core/local_setup.bash').touch()
+    sys.exit(int(env.get('COLCON_RC', 0)))
+elif '/opt/reference/tools/scenario.py' in args:
+    print(env['PREFLIGHT'])
+elif '-ec' in args:
+    print('base-overlay')
+""")
+    docker.chmod(0o755)
+
+    def run(*args, **extra):
+        log = project / 'calls'
+        log.write_text('')
+        result = subprocess.run([tools / 'demo', *args], capture_output=True, text=True, env=os.environ | extra)
+        return result, [json.loads(line) for line in log.read_text().splitlines()]
+
+    return platform, project, run
+
+
+def test_consumer_release_guard_and_platform_boundary(consumer):
+    platform, _, run = consumer
+    old = 'v1+' + '1' * 40
+    skew, calls = run('up', SIM_RELEASE=old)
+    assert skew.returncode == 2 and old in skew.stderr and os.environ['RELEASE'] in skew.stderr
+    assert all(args[0] == 'image' for args, _ in calls)
+    contract, _ = run('up', IMAGE_CONTRACT='wrong')
+    assert contract.returncode == 2 and 'wrong' in contract.stderr and os.environ['CONTRACT'] in contract.stderr
+    wrong_service, _ = run('up', SERVICE='core')
+    assert wrong_service.returncode == 2 and 'expected service sim' in wrong_service.stderr
+    for args in (['up', '--platform-dev'], ['test', '--platform-dev'], ['dev-build', '--platform-dev'], ['build']):
+        result, calls = run(*args)
+        assert result.returncode == 2 and not calls
+    (platform / 'platform.json').write_text('{}')
+    bad, calls = run('up')
+    assert bad.returncode == 2 and not calls
+
+
+def test_consumer_dev_build_and_core_only_launch(consumer):
+    import platform_meta as pm
+
+    platform, project, run = consumer
+    result, calls = run('dev-build')
+    assert result.returncode == 0, result.stderr
+    (build,) = [(args, env) for args, env in calls if 'colcon' in args]
+    assert build[1]['EDRA_SKIP_DEV_OVERLAY'] == '1'
+    assert build[1]['REFERENCE_SIM_OVERLAYS'] == ''
+    assert not (project / 'install-sim').exists()
+    stamp = project / 'install-core/.edra-stamp'
+    data = pm.validate_dev_stamp(json.loads(stamp.read_text()))
+    assert data['overlay_id'] == 'base-overlay'
+    assert data['overlays'] == ['/workspace/install-core']
+    assert data['release_id'] == os.environ['RELEASE']
+    assert data['contract_id'] == os.environ['CONTRACT']
+    launched, calls = run('up', '--dev', '--software')
+    assert launched.returncode == 0, launched.stderr
+    args, env = next((a, e) for a, e in calls if '/opt/reference/tools/scenario.py' in a)
+    assert args[:5] == ['compose', '--project-directory', str(project), '-f', str(platform / 'compose.yaml')]
+    assert str(platform / 'compose.models.yaml') in args
+    assert f'{project}/scenarios:/workspace/scenarios:ro' in args
+    assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
+    assert env['EDRA_EXPECT_RELEASE'] == data['release_id']
+    assert env['EDRA_EXPECT_CONTRACT'] == data['contract_id']
+    assert env['REFERENCE_SIM_OVERLAYS'] == ''
+    assert '/workspace/tools/' not in str(calls)
+    launch = json.loads((project / '.runtime/launch.json').read_text())
+    assert launch['core_fingerprint'] == data['image_fingerprint']
+    assert launch['sim_fingerprint'].startswith('sha256:')
+    assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'
+    assert launch['platform_digest'] == os.environ['CONTRACT']
+    assert launch['sim_overlays'] == ''
+
+
+def test_consumer_clean_rebuild_and_invalidation(consumer):
+    _, project, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    stamp = project / 'install-core/.edra-stamp'
+    stale = json.loads(stamp.read_text()) | {'release_id': 'v1+' + '1' * 40}
+    stamp.write_text(json.dumps(stale))
+    markers = [project / f'{prefix}-core/obsolete' for prefix in ('build', 'install', 'log')]
+    for path in markers:
+        path.touch()
+    args = ('dev-build', '--packages-select', 'client')
+    refused, calls = run(*args)
+    assert refused.returncode == 2 and 'dev-build --clean' in refused.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    assert json.loads(stamp.read_text()) == stale
+    rebuilt, _ = run(*args, '--clean')
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert all(not path.exists() for path in markers)
+    assert json.loads(stamp.read_text())['release_id'] == os.environ['RELEASE']
+    failed, _ = run('dev-build', COLCON_RC='42')
+    assert failed.returncode == 42 and not stamp.exists()
+    assert run(*args)[0].returncode == 2
+
+
+def test_clean_refuses_symlinks_and_serializes_builds(consumer):
+    import fcntl
+
+    _, project, run = consumer
+    (project / 'install-core').symlink_to(project / 'src')
+    bad, calls = run('dev-build', '--clean')
+    assert bad.returncode == 2 and 'Unsafe' in bad.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    assert (project / 'src/client/package.xml').exists()
+    fd = os.open(project / '.runtime', os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked, calls = run('dev-build')
+        assert locked.returncode == 2 and not calls
+    finally:
+        os.close(fd)
+
+
+def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consumer):
+    _, project, run = consumer
+    assert run('up', '--software')[0].returncode == 0
+    ok, calls = run('mission', LIVE='1')
+    assert ok.returncode == 0, ok.stderr
+    assert any('exec' in args for args, _ in calls)
+    replaced, calls = run('mission', LIVE='1', ACTUAL_SIM='id-old')
+    assert replaced.returncode == 2 and 'id-old' in replaced.stderr
+    assert not any('exec' in args for args, _ in calls)
+    (project / '.edra-platform').write_text('sha256:' + 'f' * 64)
+    for action in (
+        'mission',
+        'verify',
+        'test',
+        'restart-core',
+        'aruco',
+        'evaluate-aruco',
+        'camera',
+        'camera-trace',
+        'failsafe',
+        'shell',
+        'measure',
+    ):
+        result, calls = run(action, LIVE='1')
+        assert result.returncode == 2 and 'platform_digest' in result.stderr, (action, result.stderr)
+        assert not any(set(args) & {'exec', 'run', 'restart', 'stats'} for args, _ in calls)
+    for action in ('logs', 'down'):
+        result, calls = run(action, LIVE='1')
+        assert result.returncode == 0, result.stderr
+        assert any(args[0] == 'inspect' for args, _ in calls)
+        assert any(action in args for args, _ in calls)
+        assert not any(args[0] == 'image' for args, _ in calls)
+
+
+def test_consumer_suite_routing_and_platform_shadowing(consumer):
+    _, project, run = consumer
+    result, calls = run('test', '--all')
+    assert result.returncode == 0, result.stderr
+    assert [args[args.index('-m', args.index('pytest')) + 1] for args, _ in calls if 'pytest' in args] == [
+        'core',
+        'sim',
+    ]
+    assert '/workspace/tools/' not in str(calls)
+    assert run('test', '-m', 'repo')[0].returncode == 2
+    _write_pkg_stub(project, 'src/nested/clash', 'mission_executor', 'core')
+    for action in ('test', 'up', 'dev-build'):
+        bad, calls = run(action)
+        assert bad.returncode == 2 and 'mission_executor' in bad.stderr
+        assert not any('run' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize('overlay', ['compose.build.yaml', 'compose.platform-dev.yaml', '../compose.dev.yaml'])
+def test_consumer_rejects_unshipped_restored_overlays(consumer, overlay):
+    _, project, run = consumer
+    runtime = project / '.runtime'
+    runtime.mkdir()
+    (runtime / 'launch.json').write_text(json.dumps({'overlays': [overlay]}))
+    result, calls = run('logs')
+    assert result.returncode == 2 and not calls
+
+
+def test_platform_dev_selects_checkout_scripts_only_upstream(launch, tmp_path):
+    for service in ('core', 'sim'):
+        directory = tmp_path / f'install-{service}'
+        directory.mkdir()
+        (directory / 'local_setup.bash').touch()
+    result = launch('--platform-dev', '--software')
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert '/workspace/tools/inside.sh python3 /workspace/tools/scenario.py' in calls
+    assert '/workspace/tools/prepare_sim.py --check' in calls
+    overlays = json.loads((tmp_path / '.runtime/launch.json').read_text())['overlays']
+    assert overlays == ['compose.dev.yaml', 'compose.platform-dev.yaml', 'compose.software.yaml']
+
+
+def test_consumer_check_uses_pinned_tools_image(consumer):
+    _, project, run = consumer
+    result, calls = run('check')
+    assert result.returncode == 0, result.stderr
+    ((args, _),) = calls
+    assert args[0] == 'run' and f'{project}:/src:ro' in args
+    assert args[-1] == f'ghcr.io/org/tools@{os.environ["CONTRACT"]}'
+
+
+def test_consumer_unfiltered_dev_build_rejects_stale_and_unstamped_artifacts(consumer):
+    _, project, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    stamp = project / 'install-core/.edra-stamp'
+    stale = json.loads(stamp.read_text()) | {'release_id': 'v1+' + '1' * 40}
+    stamp.write_text(json.dumps(stale))
+    # Unfiltered dev-build over stale stamp fails closed until --clean.
+    refused, calls = run('dev-build')
+    assert refused.returncode == 2 and 'Stale development stamp' in refused.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    assert json.loads(stamp.read_text()) == stale
+    # Unfiltered dev-build over unstamped build/install artifacts fails closed until --clean.
+    stamp.unlink()
+    unstamped, calls = run('dev-build')
+    assert unstamped.returncode == 2 and 'Unstamped development build artifacts' in unstamped.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    # --clean succeeds and rewrites the stamp.
+    rebuilt, _ = run('dev-build', '--clean')
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert json.loads(stamp.read_text())['release_id'] == os.environ['RELEASE']
+
+
+def test_benchmark_ignores_stale_launch_json_and_compose_ps_requires_arg(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.platform-dev.yaml']}))
+    # Stub benchmark.py so tools/demo benchmark only exercises launch.json handling.
+    (tools / 'benchmark.py').write_text('import sys; print("BENCH_OK"); sys.exit(0)\n')
+    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True)
+    assert bench.returncode == 0 and bench.stdout.strip() == 'BENCH_OK', bench.stderr
+    bad_ps = subprocess.run([tools / 'demo', '_compose-ps'], capture_output=True, text=True)
+    assert bad_ps.returncode == 2 and 'unbound variable' not in bad_ps.stderr
+
+
+def test_mission_executor_cpp_prefers_project_root_build_core(tmp_path, monkeypatch):
+    import importlib.util
+
+    platform_root = tmp_path / 'platform'
+    project_root = tmp_path / 'project'
+    baked = platform_root / 'build' / 'mission_executor' / 'test_mission_executor'
+    dev = project_root / 'build-core' / 'mission_executor' / 'test_mission_executor'
+    baked.parent.mkdir(parents=True)
+    dev.parent.mkdir(parents=True)
+    baked.touch()
+    dev.touch()
+    monkeypatch.setenv('REFERENCE_PLATFORM_ROOT', str(platform_root))
+    monkeypatch.setenv('REFERENCE_PROJECT_ROOT', str(project_root))
+    monkeypatch.delenv('REFERENCE_ROOT', raising=False)
+    spec = importlib.util.spec_from_file_location(
+        'test_mission_executor_cpp_mod', ROOT / 'tests' / 'platform' / 'test_mission_executor_cpp.py'
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._gtest_binary() == dev

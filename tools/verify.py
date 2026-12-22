@@ -72,7 +72,10 @@ def verify_core(data, deadline):
     else:
         raise SystemExit('flight actions or expected camera bridge topics unavailable')
     print('flight actions and expected camera topics ready', flush=True)
-    command = [sys.executable, str(Path(os.environ.get('REFERENCE_ROOT', '/opt/reference')) / 'tools/run_mission.py')]
+    command = [
+        sys.executable,
+        str(Path(os.environ.get('REFERENCE_PLATFORM_ROOT') or '/opt/reference') / 'tools/run_mission.py'),
+    ]
     verification = data.get('verification', {'expect_flight': True})
     if verification['expect_flight']:
         command.append('--verify-flight')

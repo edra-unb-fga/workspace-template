@@ -5,6 +5,7 @@ import argparse
 import copy
 import json
 import math
+import os
 import warnings
 from pathlib import Path
 
@@ -252,6 +253,24 @@ def mission_resource(package, name):
     return definition
 
 
+def _scenario_file(name, root):
+    if root is not None:
+        return Path(root) / f'{name}.yaml'
+    search = os.environ.get('REFERENCE_SCENARIO_PATH', '')
+    directories = dict.fromkeys(Path(item).resolve() for item in search.split(os.pathsep) if item)
+    if not directories:
+        return Path(__file__).resolve().parents[1] / 'scenarios' / f'{name}.yaml'
+    scenarios = {}
+    for directory in directories:
+        for path in sorted(directory.glob('*.yaml')):
+            if path.stem in scenarios:
+                raise ValueError(f'Duplicate scenario name {path.stem!r}: {scenarios[path.stem]} and {path}')
+            scenarios[path.stem] = path
+    if name not in scenarios:
+        raise ValueError(f'Unknown scenario {name!r} in {search}')
+    return scenarios[name]
+
+
 def load_scenario(
     name,
     vehicle=None,
@@ -266,8 +285,7 @@ def load_scenario(
     rviz=None,
 ):
     identifier(name, 'scenario name')
-    root = Path(root or Path(__file__).resolve().parents[1] / 'scenarios')
-    data = yamlio.load_unique((root / f'{name}.yaml').read_text())
+    data = yamlio.load_unique(_scenario_file(name, root).read_text())
     if not isinstance(data, dict) or data.get('schema') not in (1, 2) or data.get('name') != name:
         raise ValueError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)

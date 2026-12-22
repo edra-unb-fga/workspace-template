@@ -4,17 +4,23 @@ from pathlib import Path
 
 import edra_pytest
 
-ROOT = Path(os.environ.get('REFERENCE_ROOT', '/opt/reference'))
+PLATFORM_ROOT = Path(os.environ.get('REFERENCE_PLATFORM_ROOT') or os.environ.get('REFERENCE_ROOT') or '/opt/reference')
+PROJECT_ROOT = Path(os.environ['REFERENCE_PROJECT_ROOT']) if os.environ.get('REFERENCE_PROJECT_ROOT') else None
 FALLBACK_ROOT = edra_pytest.repo_root()
 
 
 def _gtest_binary() -> Path:
-    candidates = [
-        ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
-        ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
-        FALLBACK_ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
-        FALLBACK_ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
-    ]
+    candidates: list[Path] = []
+    if PROJECT_ROOT is not None:
+        candidates.append(PROJECT_ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor')
+    candidates.extend(
+        [
+            PLATFORM_ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
+            PLATFORM_ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
+            FALLBACK_ROOT / 'build-core' / 'mission_executor' / 'test_mission_executor',
+            FALLBACK_ROOT / 'build' / 'mission_executor' / 'test_mission_executor',
+        ]
+    )
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -30,7 +36,7 @@ def test_mission_executor_lifecycle_and_parameter_gtests():
 
 
 def test_behaviortree_cpp_matches_qualified_minor_version():
-    checker = ROOT / 'docker' / 'check-bt-version.sh'
+    checker = PLATFORM_ROOT / 'docker' / 'check-bt-version.sh'
     if not checker.is_file():
         checker = FALLBACK_ROOT / 'docker' / 'check-bt-version.sh'
     proc = subprocess.run(['bash', str(checker)], text=True, capture_output=True)
