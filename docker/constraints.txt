@@ -5,3 +5,5 @@ pluggy==1.7.0
 Pygments==2.21.0
 # Preserve NumPy 2.x ABI across distro python3-numpy (2.3.5) and PyPI wheels.
 numpy>=2.3.5,<3
+# Keep colcon-core compatible setuptools (<80) across any later pip installs.
+setuptools==79.0.1

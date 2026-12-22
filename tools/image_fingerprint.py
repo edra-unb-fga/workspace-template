@@ -23,11 +23,20 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-SHA256_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
+SHA256_RE = re.compile(r'\Asha256:[0-9a-f]{64}\Z')
 BEARER_PARAM_RE = re.compile(r'([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^,\s]+))')
 ACCEPT_CONFIG_HEADER = (
     'application/vnd.oci.image.config.v1+json, application/vnd.docker.container.image.v1+json, application/octet-stream'
 )
+ACCEPT_MANIFEST_HEADER = ', '.join(
+    (
+        'application/vnd.oci.image.index.v1+json',
+        'application/vnd.docker.distribution.manifest.list.v2+json',
+        'application/vnd.oci.image.manifest.v1+json',
+        'application/vnd.docker.distribution.manifest.v2+json',
+    )
+)
+_CONFIRMED_MISSING_CODES = frozenset({'MANIFEST_UNKNOWN', 'NAME_UNKNOWN'})
 
 
 def _require_non_empty_str(value: Any, field: str) -> str:
@@ -62,7 +71,7 @@ def _canonical_hash(
     if not isinstance(diff_ids, list) or not diff_ids:
         raise ValueError(f'rootfs diff_ids must be a non-empty list, got {diff_ids!r}')
     for idx, layer_id in enumerate(diff_ids):
-        if not isinstance(layer_id, str) or not SHA256_RE.match(layer_id):
+        if not isinstance(layer_id, str) or not SHA256_RE.fullmatch(layer_id):
             raise ValueError(f'rootfs diff_ids[{idx}] is not a valid sha256 digest: {layer_id!r}')
     norm_env = _normalize_str_list(env, 'Env', empty_as_none=False)
     norm_entrypoint = _normalize_str_list(entrypoint, 'Entrypoint', empty_as_none=True)
@@ -210,7 +219,7 @@ def fetch_registry_blob(
     opener=None,
     timeout: float = 30.0,
 ) -> bytes:
-    if not SHA256_RE.match(digest):
+    if not SHA256_RE.fullmatch(digest):
         raise ValueError(f'Invalid blob digest: {digest!r}')
     blob_url = f'https://{registry}/v2/{repository}/blobs/{digest}'
     active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
@@ -253,17 +262,213 @@ def fetch_registry_blob(
     return blob_bytes
 
 
-def registry_fingerprint(
+def parse_label_requirement(raw: str) -> tuple[str, str]:
+    """Parse a KEY=VALUE label assertion."""
+    if '=' not in raw:
+        raise ValueError(f'Label requirement must be KEY=VALUE, got {raw!r}')
+    key, value = raw.split('=', 1)
+    if not key.strip():
+        raise ValueError(f'Label requirement key must be non-empty, got {raw!r}')
+    return key, value
+
+
+def _parse_registry_ref(ref: str) -> tuple[str, str, str, str | None]:
+    if not isinstance(ref, str) or not ref or any(c.isspace() for c in ref):
+        raise ValueError(f'Invalid registry reference: {ref!r}')
+    if '@' in ref:
+        repo_part, manifest_ref = ref.split('@', 1)
+        if not SHA256_RE.fullmatch(manifest_ref):
+            raise ValueError(f'Invalid manifest digest in {ref!r}')
+        expected_digest: str | None = manifest_ref
+    else:
+        slash = ref.rfind('/')
+        colon = ref.rfind(':')
+        if colon <= slash:
+            raise ValueError(f'Registry reference must include a tag or @sha256 digest: {ref!r}')
+        repo_part, manifest_ref = ref[:colon], ref[colon + 1 :]
+        if not manifest_ref:
+            raise ValueError(f'Empty tag in registry reference: {ref!r}')
+        expected_digest = None
+    if '/' not in repo_part:
+        raise ValueError(f'Registry reference missing repository path: {ref!r}')
+    registry, repository = repo_part.split('/', 1)
+    if not registry or not repository or ('.' not in registry and ':' not in registry):
+        raise ValueError(f'Registry reference missing valid registry host: {ref!r}')
+    return registry, repository, manifest_ref, expected_digest
+
+
+def _is_confirmed_missing_manifest(exc: urllib.error.HTTPError, registry: str, expected_path: str) -> bool:
+    if exc.code != 404:
+        return False
+    origin = urllib.parse.urlsplit(exc.geturl() or '')
+    if (origin.scheme.lower(), origin.netloc.lower(), origin.path) != ('https', registry.lower(), expected_path):
+        return False
+    try:
+        body = json.loads(exc.read().decode('utf-8'))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    errors = body.get('errors') if isinstance(body, dict) else None
+    if not isinstance(errors, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get('code') in _CONFIRMED_MISSING_CODES for entry in errors)
+
+
+def _fetch_bearer_token(
+    active_opener,
+    registry: str,
+    challenge_url: str,
+    challenge_header: str,
+    *,
+    username: str | None,
+    password: str | None,
+    timeout: float,
+) -> str:
+    challenge_origin = urllib.parse.urlsplit(challenge_url)
+    if (challenge_origin.scheme.lower(), challenge_origin.netloc.lower()) != ('https', registry.lower()):
+        raise RuntimeError(f'Refusing 401 authentication challenge from untrusted origin: {challenge_url}')
+    params = parse_bearer_challenge(challenge_header, registry=registry)
+    token_url = _build_token_url(params)
+    token_headers: dict[str, str] = {}
+    if username and password:
+        creds = base64.b64encode(f'{username}:{password}'.encode()).decode('ascii')
+        token_headers['Authorization'] = f'Basic {creds}'
+    token_req = urllib.request.Request(token_url, headers=token_headers)
+    try:
+        with active_opener.open(token_req, timeout=timeout) as token_resp:
+            token_doc = json.loads(token_resp.read().decode('utf-8'))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f'Failed to obtain registry bearer token from {token_url}: {exc}') from exc
+    token = token_doc.get('token') or token_doc.get('access_token') if isinstance(token_doc, dict) else None
+    if not isinstance(token, str) or not token:
+        raise RuntimeError(f'Registry token response from {token_url} did not contain a token') from None
+    return token
+
+
+def fetch_registry_manifest(
     ref: str,
     *,
     username: str | None = None,
     password: str | None = None,
     opener=None,
-) -> str:
+    timeout: float = 30.0,
+) -> bytes | None:
+    """Fetch a raw registry manifest, returning None only on confirmed OCI 404 absence."""
+    registry, repository, manifest_ref, expected_digest = _parse_registry_ref(ref)
+    expected_path = f'/v2/{repository}/manifests/{manifest_ref}'
+    manifest_url = f'https://{registry}{expected_path}'
+    active_opener = opener if opener is not None else urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
+    req = urllib.request.Request(manifest_url, headers={'Accept': ACCEPT_MANIFEST_HEADER})
+    try:
+        with active_opener.open(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            challenge_url = exc.geturl() or ''
+            challenge_header = exc.headers.get('WWW-Authenticate', '') if exc.headers is not None else ''
+            exc.close()
+            token = _fetch_bearer_token(
+                active_opener,
+                registry,
+                challenge_url,
+                challenge_header,
+                username=username,
+                password=password,
+                timeout=timeout,
+            )
+            auth_req = urllib.request.Request(
+                manifest_url,
+                headers={'Accept': ACCEPT_MANIFEST_HEADER, 'Authorization': f'Bearer {token}'},
+            )
+            try:
+                with active_opener.open(auth_req, timeout=timeout) as resp:
+                    raw = resp.read()
+            except urllib.error.HTTPError as auth_exc:
+                try:
+                    if _is_confirmed_missing_manifest(auth_exc, registry, expected_path):
+                        return None
+                    raise RuntimeError(
+                        f'Registry manifest request failed for {ref}: HTTP {auth_exc.code} {auth_exc.reason}'
+                    ) from auth_exc
+                finally:
+                    auth_exc.close()
+            except (urllib.error.URLError, OSError) as auth_exc:
+                raise RuntimeError(f'Registry manifest request failed for {ref}: {auth_exc}') from auth_exc
+        else:
+            try:
+                if _is_confirmed_missing_manifest(exc, registry, expected_path):
+                    return None
+                raise RuntimeError(f'Registry manifest request failed for {ref}: HTTP {exc.code} {exc.reason}') from exc
+            finally:
+                exc.close()
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError(f'Registry manifest request failed for {ref}: {exc}') from exc
+
+    if expected_digest is not None:
+        actual_digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+        if actual_digest != expected_digest:
+            raise RuntimeError(f'Manifest digest mismatch for {ref}: got {actual_digest}, expected {expected_digest}')
+    return raw
+
+
+def parse_index_platforms(raw: bytes, *, context: str = 'index') -> dict[tuple[str, str], str]:
+    """Parse an OCI/Docker manifest list rejecting duplicate or platformless descriptors."""
+    doc = json.loads(raw.decode('utf-8'))
+    if not isinstance(doc, dict):
+        raise ValueError(f'Expected JSON object manifest list for {context}')
+    descriptors = doc.get('manifests')
+    if not isinstance(descriptors, list) or not descriptors:
+        raise ValueError(f'Expected non-empty manifests list for {context}')
+    platforms: dict[tuple[str, str], str] = {}
+    for idx, entry in enumerate(descriptors):
+        if not isinstance(entry, dict):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} must be an object')
+        platform = entry.get('platform')
+        if not isinstance(platform, dict):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} is missing platform metadata')
+        os_name = platform.get('os')
+        arch = platform.get('architecture')
+        if (
+            not isinstance(os_name, str)
+            or not os_name.strip()
+            or os_name == 'unknown'
+            or not isinstance(arch, str)
+            or not arch.strip()
+            or arch == 'unknown'
+        ):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid platform {platform!r}')
+        digest = entry.get('digest')
+        if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+            raise ValueError(f'Manifest descriptor [{idx}] in {context} has invalid digest {digest!r}')
+        key = (os_name, arch)
+        if key in platforms:
+            raise ValueError(f'Duplicate descriptor for {os_name}/{arch} in {context}')
+        platforms[key] = digest
+    return platforms
+
+
+def verify_oci_labels(labels: dict[str, str], required: dict[str, str]) -> None:
+    """Assert that every required OCI label matches exactly."""
+    errors: list[str] = []
+    for key, expected in sorted(required.items()):
+        if key not in labels:
+            errors.append(f'missing label {key!r} (expected {expected!r})')
+        elif labels[key] != expected:
+            errors.append(f'label {key!r} mismatch: actual {labels[key]!r} != expected {expected!r}')
+    if errors:
+        raise ValueError('; '.join(errors))
+
+
+def registry_config_and_labels(
+    ref: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+) -> tuple[dict[str, Any], dict[str, str]]:
     if '@' not in ref:
         raise ValueError(f'Registry reference must be pinned by digest (<registry>/<repo>@sha256:...): {ref!r}')
     repo_part, manifest_digest = ref.split('@', 1)
-    if not SHA256_RE.match(manifest_digest):
+    if not SHA256_RE.fullmatch(manifest_digest):
         raise ValueError(f'Invalid manifest digest in {ref!r}')
     if '/' not in repo_part:
         raise ValueError(f'Registry reference missing repository path: {ref!r}')
@@ -283,7 +488,7 @@ def registry_fingerprint(
     if 'manifests' in manifest:
         raise ValueError(f'Expected single-platform image manifest for {ref}, got manifest list/index')
     cfg_digest = (manifest.get('config') or {}).get('digest')
-    if not isinstance(cfg_digest, str) or not SHA256_RE.match(cfg_digest):
+    if not isinstance(cfg_digest, str) or not SHA256_RE.fullmatch(cfg_digest):
         raise ValueError(f'Invalid or missing config.digest in manifest for {ref}: {cfg_digest!r}')
 
     blob = fetch_registry_blob(
@@ -295,13 +500,69 @@ def registry_fingerprint(
         opener=opener,
     )
     oci_doc = json.loads(blob.decode('utf-8'))
+    if not isinstance(oci_doc, dict):
+        raise ValueError('OCI image config must be a JSON object')
+    cfg = oci_doc.get('config') or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f'Expected config to be an object, got {cfg!r}')
+    raw_labels = cfg.get('Labels')
+    if raw_labels is None:
+        labels: dict[str, str] = {}
+    elif isinstance(raw_labels, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_labels.items()):
+        labels = dict(raw_labels)
+    else:
+        raise ValueError(f'Expected config.Labels to be a mapping of strings, got {raw_labels!r}')
+    return oci_doc, labels
+
+
+def registry_fingerprint(
+    ref: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+) -> str:
+    oci_doc, _ = registry_config_and_labels(ref, username=username, password=password, opener=opener)
     return fingerprint_from_oci_config(oci_doc)
 
 
 def _require_expected_fingerprint(expected: str) -> str:
-    if not SHA256_RE.match(expected):
+    if not SHA256_RE.fullmatch(expected):
         raise ValueError(f'Expected fingerprint must be a sha256 digest, got {expected!r}')
     return expected
+
+
+def _parse_verify_registry_args(rest: list[str]) -> tuple[str, str | None, dict[str, str]] | None:
+    positionals: list[str] = []
+    required_labels: dict[str, str] = {}
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == '--require-label':
+            if idx + 1 >= len(rest):
+                return None
+            key, value = parse_label_requirement(rest[idx + 1])
+            if key in required_labels and required_labels[key] != value:
+                raise ValueError(f'Conflicting --require-label values for {key!r}')
+            required_labels[key] = value
+            idx += 2
+            continue
+        if tok.startswith('--require-label='):
+            key, value = parse_label_requirement(tok.split('=', 1)[1])
+            if key in required_labels and required_labels[key] != value:
+                raise ValueError(f'Conflicting --require-label values for {key!r}')
+            required_labels[key] = value
+            idx += 1
+            continue
+        if tok.startswith('-'):
+            return None
+        positionals.append(tok)
+        idx += 1
+    if len(positionals) == 1 and required_labels:
+        return positionals[0], None, required_labels
+    if len(positionals) == 2:
+        return positionals[0], _require_expected_fingerprint(positionals[1]), required_labels
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,23 +576,32 @@ def main(argv: list[str] | None = None) -> int:
         if actual != expected:
             raise SystemExit(f'Image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}')
         return 0
-    if len(args) == 3 and args[0] == 'verify-registry':
-        expected = _require_expected_fingerprint(args[2])
-        actual = registry_fingerprint(
-            args[1],
-            username=os.environ.get('REGISTRY_USERNAME') or None,
-            password=os.environ.get('REGISTRY_PASSWORD') or None,
-        )
-        if actual != expected:
-            raise SystemExit(
-                f'Registry image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}'
+    if args and args[0] == 'verify-registry':
+        parsed = _parse_verify_registry_args(args[1:])
+        if parsed is not None:
+            ref, expected, required_labels = parsed
+            oci_doc, labels = registry_config_and_labels(
+                ref,
+                username=os.environ.get('REGISTRY_USERNAME') or None,
+                password=os.environ.get('REGISTRY_PASSWORD') or None,
             )
-        return 0
+            if expected is not None:
+                actual = fingerprint_from_oci_config(oci_doc)
+                if actual != expected:
+                    raise SystemExit(
+                        f'Registry image fingerprint mismatch for {ref}: actual {actual} != expected {expected}'
+                    )
+            if required_labels:
+                try:
+                    verify_oci_labels(labels, required_labels)
+                except ValueError as exc:
+                    raise SystemExit(f'Registry image label mismatch for {ref}: {exc}') from None
+            return 0
     print(
         'Usage:\n'
         '  image_fingerprint.py local <image-ref>\n'
         '  image_fingerprint.py verify-local <image-ref> <expected-sha256>\n'
-        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> <expected-sha256>',
+        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> [<expected-sha256>] [--require-label KEY=VALUE ...]',
         file=sys.stderr,
     )
     return 2

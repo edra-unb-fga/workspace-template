@@ -53,6 +53,7 @@ jobs:
       - name: Core and repo unit tests
         run: |
           docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -92,6 +93,7 @@ jobs:
       - name: Sim unit tests
         run: |
           docker run --rm --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /workspace/tests/repo/test_collection.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -327,6 +329,7 @@ jobs:
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
             /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
           docker run --rm --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

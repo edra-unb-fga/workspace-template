@@ -187,7 +187,9 @@ def test_tools_wheel_lock_matches_ruff_and_shared_python_pins():
     folder = ROOT / 'docker/tools'
     direct = [Requirement(line) for line in _logical_instructions(folder / 'requirements.in')]
     assert {req.name.lower(): str(req.specifier) for req in direct} == expected
-    expected.update({name.lower(): pin for name, pin in pins['constraints'].items() if name != 'numpy'})
+    expected.update(
+        {name.lower(): pin for name, pin in pins['constraints'].items() if name not in {'numpy', 'setuptools'}}
+    )
     for version in ('3.12', '3.14'):
         for machine in ('x86_64', 'aarch64'):
             env = {'python_version': version, 'python_full_version': f'{version}.0', 'platform_machine': machine}

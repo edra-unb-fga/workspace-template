@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import pytest
 
 import edra_pytest
 import packages
+import platform_meta
 
 pytestmark = pytest.mark.repo
 
@@ -127,6 +129,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     stage_map = dict(stages)
     for service in ('core', 'sim'):
         assert f'ENV EDRA_SERVICE={service}' in stage_map[service]
+        assert 'ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt' in stage_map[service]
         assert any(
             step.startswith('COPY ') and 'docker/env.sh' in step.split() and step.endswith(' /opt/reference/docker/')
             for step in stage_map[service]
@@ -303,13 +306,35 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     stage_map = dict(_stages(ROOT / 'docker' / 'Dockerfile'))
     sim_px4_instrs = stage_map['sim-px4']
     sim_agent_instrs = stage_map['sim-agent']
-    px4_instr = sim_px4_instrs[
-        _find_index(
-            sim_px4_instrs,
-            lambda s: s.startswith('RUN ') and 'make px4_sitl_default -j"$jobs"' in s,
-            'bounded PX4 SITL build instruction',
-        )
-    ]
+    jetty_idx = _find_index(
+        sim_px4_instrs,
+        lambda s: s.startswith('RUN ') and 'gz-jetty' in s and 'apt-get install' in s,
+        'cached OSRF Gazebo Jetty apt install instruction',
+    )
+    px4_idx = _find_index(
+        sim_px4_instrs,
+        lambda s: s.startswith('RUN ') and 'make px4_sitl_default -j"$jobs"' in s,
+        'bounded PX4 SITL build instruction',
+    )
+    assert jetty_idx < px4_idx
+    px4_instr = sim_px4_instrs[px4_idx]
+    for snippet in (
+        '--no-sim-tools',
+        'PIP_NO_CACHE_DIR=1',
+        '/opt/px4-stage/build/px4_sitl_default/src/modules/simulation/gz_plugins',
+        '/opt/px4/build/px4_sitl_default/bin',
+        '/opt/px4/build/px4_sitl_default/etc',
+        '/opt/px4/build/px4_sitl_default/rootfs',
+        '/opt/px4/Tools/simulation/gz/models',
+        '/opt/px4/Tools/simulation/gz/worlds',
+        '/opt/px4/Tools/simulation/gz/server.config',
+        '/opt/px4/LICENSE',
+        'cd / && rm -rf /opt/px4 && mv /opt/px4-stage /opt/px4',
+        'find /opt/px4 -xtype l',
+        'ldd /opt/px4/build/px4_sitl_default/bin/px4 /opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins/*.so',
+        "! grep -q 'not found'",
+    ):
+        assert snippet in px4_instr, f'Missing {snippet!r} in sim-px4 combined RUN'
     agent_instr = sim_agent_instrs[
         _find_index(
             sim_agent_instrs,
@@ -317,16 +342,141 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
             'bounded Micro-XRCE-DDS-Agent build instruction',
         )
     ]
-    assert 'gz-jetty' in px4_instr
-    assert '--no-sim-tools' in px4_instr
     assert '-DUAGENT_SUPERBUILD=ON' in agent_instr
     assert '-DCMAKE_INSTALL_PREFIX=/opt/microxrce-install' in agent_instr
     assert '/usr/local/bin/MicroXRCEAgent' in agent_instr
+    assert 'cp /opt/microxrce/LICENSE /opt/microxrce-install/LICENSE' in agent_instr
+    assert 'cd / && rm -rf /opt/microxrce' in agent_instr
+    assert 'LD_LIBRARY_PATH=/opt/microxrce-install/lib ldd /opt/microxrce-install/bin/MicroXRCEAgent' in agent_instr
+    assert "! grep -q 'not found'" in agent_instr
     for sha in _pins()['micro_xrce_dds_agent']['superbuild'].values():
         assert sha in agent_instr
 
     _assert_bounded_jobs_snippet(px4_instr, 'PX4 SITL RUN instruction')
     _assert_bounded_jobs_snippet(agent_instr, 'Micro-XRCE-DDS-Agent RUN instruction')
+
+
+def _ast_sim_test_files() -> set[str]:
+    sim_files: set[str] = set()
+    for path in sorted((ROOT / 'tests').rglob('test_*.py')):
+        if 'fixtures' in path.parts:
+            continue
+        rel = path.relative_to(ROOT)
+        if rel.parts[:2] == ('tests', 'repo'):
+            continue
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        has_sim = False
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == 'sim'
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == 'mark'
+            ):
+                has_sim = True
+                break
+        if has_sim:
+            sim_files.add(rel.as_posix())
+    return sim_files
+
+
+def test_dockerfile_tests_copy_isolation_and_sim_ast_parity():
+    stage_map = dict(_stages(ROOT / 'docker' / 'Dockerfile'))
+    for service in ('core', 'sim'):
+        copies = [instr for instr in stage_map[service] if instr.startswith('COPY ')]
+        for instr in copies:
+            sources = instr.split()[1:-1]
+            assert 'tests' not in sources and 'tests/' not in sources, f'Broad COPY tests in {service}: {instr}'
+            assert not any(src == 'tests/repo' or src.startswith('tests/repo/') for src in sources), (
+                f'tests/repo leaked into {service}: {instr}'
+            )
+
+    core_test_copies = [
+        (src, instr.split()[-1])
+        for instr in stage_map['core']
+        if instr.startswith('COPY ')
+        for src in instr.split()[1:-1]
+        if src.startswith('tests/')
+    ]
+    assert core_test_copies == [
+        ('tests/conftest.py', '/opt/reference/tests/'),
+        ('tests/platform', '/opt/reference/tests/platform'),
+        ('tests/reference', '/opt/reference/tests/reference'),
+    ]
+
+    sim_test_copies = [
+        (src, instr.split()[-1])
+        for instr in stage_map['sim']
+        if instr.startswith('COPY ')
+        for src in instr.split()[1:-1]
+        if src.startswith('tests/')
+    ]
+    expected_sim_files = _ast_sim_test_files()
+    assert expected_sim_files == {
+        'tests/platform/test_benchmark.py',
+        'tests/platform/test_bridge.py',
+        'tests/platform/test_gz_env.py',
+        'tests/platform/test_sim_assets.py',
+        'tests/reference/test_reference_assets.py',
+    }
+    sim_copy_map = dict(sim_test_copies)
+    assert len(sim_copy_map) == len(sim_test_copies)
+    assert set(sim_copy_map) == {'tests/conftest.py'} | expected_sim_files
+    assert sim_copy_map['tests/conftest.py'] == '/opt/reference/tests/'
+    for rel in expected_sim_files:
+        expected_dest = f'/opt/reference/{Path(rel).parent.as_posix()}/'
+        assert sim_copy_map[rel] == expected_dest
+
+
+def test_dockerfiles_define_labels_and_platform_meta_late():
+    default_args = {
+        'ARG EDRA_VERSION=dev',
+        'ARG EDRA_REVISION=0000000000000000000000000000000000000000',
+        'ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    }
+    main_stages = dict(_stages(ROOT / 'docker' / 'Dockerfile'))
+    for service, abi_attr in (('core', 'CORE_ABI_APT_PACKAGES'), ('sim', 'SIM_ABI_APT_PACKAGES')):
+        instrs = main_stages[service]
+        assert default_args <= set(instrs), f'Missing safe-default ARGs in {service}'
+        idx_last_copy = max(i for i, s in enumerate(instrs) if s.startswith('COPY '))
+        idx_arg = min(i for i, s in enumerate(instrs) if s.startswith('ARG EDRA_VERSION='))
+        idx_label = _find_index(instrs, lambda s: s.startswith('LABEL '), f'LABEL in {service}')
+        idx_meta = _find_index(
+            instrs,
+            lambda s: s.startswith('RUN ') and 'PLATFORM_META_PATH' in s and 'validate_platform_meta' in s,
+            f'platform-meta.json RUN in {service}',
+        )
+        idx_workdir = _find_index(instrs, lambda s: s == 'WORKDIR /opt/reference', f'WORKDIR in {service}')
+        assert idx_last_copy < idx_arg < idx_label < idx_meta < idx_workdir
+        label_instr = instrs[idx_label]
+        for key in platform_meta.REQUIRED_IMAGE_LABELS:
+            assert f'{key}=' in label_instr, f'Missing label {key} in {service}'
+        assert f'org.edra.platform.service="{service}"' in label_instr
+        meta_instr = instrs[idx_meta]
+        assert 'dpkg-query' in meta_instr and abi_attr in meta_instr
+        if service == 'sim':
+            assert 'px4_binary_sha256' in meta_instr and '/opt/px4/build/px4_sitl_default/bin/px4' in meta_instr
+        else:
+            assert 'px4_binary_sha256' not in meta_instr
+
+    ((tools_stage, tools_instrs),) = _stages(ROOT / 'docker/tools/Dockerfile')
+    assert tools_stage == 'tools'
+    assert default_args <= set(tools_instrs)
+    idx_tools_label = _find_index(tools_instrs, lambda s: s.startswith('LABEL '), 'LABEL in tools')
+    for key in platform_meta.REQUIRED_IMAGE_LABELS:
+        assert f'{key}=' in tools_instrs[idx_tools_label]
+    assert 'org.edra.platform.service="tools"' in tools_instrs[idx_tools_label]
+    assert idx_tools_label < len(tools_instrs) - 1
+
+    ((plat_stage, plat_instrs),) = _stages(ROOT / 'docker/platform/Dockerfile')
+    assert plat_stage == 'platform'
+    assert plat_instrs[0] == 'FROM scratch AS platform'
+    assert 'COPY platform/ /platform' in plat_instrs
+    assert default_args <= set(plat_instrs)
+    idx_plat_label = _find_index(plat_instrs, lambda s: s.startswith('LABEL '), 'LABEL in platform')
+    for key in platform_meta.REQUIRED_IMAGE_LABELS:
+        assert f'{key}=' in plat_instrs[idx_plat_label]
+    assert 'org.edra.platform.service="platform"' in plat_instrs[idx_plat_label]
 
 
 def _write_pkg(root: Path, rel_path: str, name: str, service: str) -> Path:
