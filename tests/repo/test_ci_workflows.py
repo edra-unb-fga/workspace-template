@@ -144,7 +144,7 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
         steps = _workflow(workflow)['jobs'][job_name]['steps']
         for step in steps:
             script = step.get('run', '')
-            for query in ('image inspect', 'local reference-core', 'local reference-sim'):
+            for query in ('image inspect', 'local reference-core', 'local reference-sim', 'local reference-tools'):
                 if query not in script:
                     continue
                 result = subprocess.run(
@@ -278,8 +278,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     bc_runs = _runs(jobs['build-core'])
     assert 'docker rmi reference-core:ci' not in bc_runs
     assert 'pytest -q -m core /opt/reference/tests' in bc_runs
+    assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in bc_runs
     assert 'pytest -q -m repo /workspace/tests' in bc_runs
-    assert 'pytest -q -m sim /opt/reference/tests' in _runs(jobs['build-sim'])
+    bs_runs = _runs(jobs['build-sim'])
+    assert 'pytest -q -m sim /opt/reference/tests' in bs_runs
+    assert 'pytest -q -m sim /workspace/tests/repo/test_collection.py' in bs_runs
 
     # Enforce single-writer cache invariant across all CI jobs.
     cache_writers = {}
@@ -309,6 +312,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert arm_build['cache-to'] == 'type=gha,scope=core-arm64,mode=min'
     arm_runs = _runs(jobs['arm64'])
     assert 'arm64-image-id.txt' in arm_runs
+    assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in arm_runs
 
     expected_artifacts = {
         'desktop-core': 'desktop-core-logs',
@@ -407,17 +411,30 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert '--remove-orphans' not in matrix_runs
 
     release = _workflow('release')
+    assert release['concurrency'] == {'group': 'release-${{ github.ref }}', 'cancel-in-progress': False}
     assert {'test-amd64', 'test-arm64', 'publish'} <= release['jobs'].keys()
     for rel_job in ('test-amd64', 'test-arm64'):
         for bstep in _build_steps(release['jobs'][rel_job]):
             assert 'cache-to' not in bstep['with']
             assert 'platforms' in bstep['with']
+            build_args = bstep['with'].get('build-args', '')
+            for arg_name in ('EDRA_VERSION=', 'EDRA_REVISION=', 'EDRA_CONTRACT_ID='):
+                assert arg_name in build_args, (rel_job, arg_name)
     amd64_runs = _runs(release['jobs']['test-amd64'])
     arm64_runs = _runs(release['jobs']['test-arm64'])
     for rel_job_name, runs in (('test-amd64', amd64_runs), ('test-arm64', arm64_runs)):
+        assert 'python3 tools/contract_id.py' in runs
         assert 'TESTED_CORE_FP=' in runs
+        assert 'TESTED_TOOLS_FP=' in runs
         assert 'tools/image_fingerprint.py local reference-core:local' in runs
+        assert 'tools/image_fingerprint.py local reference-tools:local' in runs
         assert 'tools/image_fingerprint.py verify-registry' in runs
+        assert '--require-label' in runs
+        assert 'docker run --rm --network none --read-only' in runs
+        assert 'reference-tools:local' in runs
+        assert 'platform-meta.json' in runs
+        assert 'core_abi_packages=' in runs
+        assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in runs
         verify_steps = [
             step
             for step in release['jobs'][rel_job_name]['steps']
@@ -429,13 +446,61 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert 'GITHUB_TOKEN' not in verify_steps[0]['run']
     assert 'TESTED_SIM_FP=' in amd64_runs
     assert 'tools/image_fingerprint.py local reference-sim:local' in amd64_runs
+    assert 'sim_abi_packages=' in amd64_runs
+    assert 'px4_binary_sha256=' in amd64_runs
+    assert 'pytest -q -m sim /workspace/tests/repo/test_collection.py' in amd64_runs
 
-    pub_runs = _runs(release['jobs']['publish'])
+    assert {
+        'core_amd64_digest',
+        'sim_amd64_digest',
+        'tools_amd64_digest',
+        'core_amd64_abi_packages',
+        'sim_amd64_abi_packages',
+        'px4_binary_sha256',
+        'contract_id',
+    } <= set(release['jobs']['test-amd64']['outputs'])
+    assert {
+        'core_arm64_digest',
+        'tools_arm64_digest',
+        'core_arm64_abi_packages',
+        'contract_id',
+    } <= set(release['jobs']['test-arm64']['outputs'])
+
+    pub_job = release['jobs']['publish']
+    pub_runs = _runs(pub_job)
     assert '--prefer-index=false' in pub_runs
     assert 'docker pull' not in pub_runs
     assert "'imagetools', 'inspect', '--raw'" in pub_runs
-    assert '/core:${{ github.ref_name }}' in pub_runs
-    assert '/sim:${{ github.ref_name }}' in pub_runs
+    assert 'core_amd64 != core_arm64' in pub_runs
+    assert 'tools/stage_platform_bundle.py' in pub_runs
+    assert 'mktemp -d' in pub_runs
+    assert 'SOURCE_DATE_EPOCH' in pub_runs
+    assert '--require-label' in pub_runs
+    assert 'platform_ref=' in pub_runs
+    assert 'artifacts/platform.json' in pub_runs
+    assert 'artifacts/image-digests.txt' in pub_runs
+    assert '$GITHUB_STEP_SUMMARY' in pub_runs
+    idx_tag_core_sim_tools = _find_step_index(pub_job['steps'], 'Idempotently publish core, sim, and tools tags')
+    idx_push_platform = _find_step_index(pub_job['steps'], 'Build and push multi-arch platform image')
+    idx_tag_platform = _find_step_index(pub_job['steps'], 'Idempotently publish platform tag')
+    assert idx_tag_core_sim_tools < idx_push_platform < idx_tag_platform
+    (plat_build,) = _build_steps(pub_job)
+    assert plat_build['with']['file'] == 'docker/platform/Dockerfile'
+    assert plat_build['with']['platforms'] == 'linux/amd64,linux/arm64'
+    assert 'SOURCE_DATE_EPOCH=' in plat_build['with']['build-args']
+    (upload_step,) = [
+        step for step in pub_job['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@')
+    ]
+    assert 'artifacts/image-digests.txt' in upload_step['with']['path']
+    assert 'artifacts/platform.json' in upload_step['with']['path']
+    assert 'platform_index=' in pub_runs
+
+
+def _find_step_index(steps, name_fragment):
+    for idx, step in enumerate(steps):
+        if name_fragment in step.get('name', ''):
+            return idx
+    raise AssertionError(f'Missing step containing {name_fragment!r}')
 
 
 def test_release_lowercases_registry_names(tmp_path):

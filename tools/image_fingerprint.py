@@ -253,13 +253,35 @@ def fetch_registry_blob(
     return blob_bytes
 
 
-def registry_fingerprint(
+def parse_label_requirement(raw: str) -> tuple[str, str]:
+    """Parse a KEY=VALUE label assertion."""
+    if '=' not in raw:
+        raise ValueError(f'Label requirement must be KEY=VALUE, got {raw!r}')
+    key, value = raw.split('=', 1)
+    if not key.strip():
+        raise ValueError(f'Label requirement key must be non-empty, got {raw!r}')
+    return key, value
+
+
+def verify_oci_labels(labels: dict[str, str], required: dict[str, str]) -> None:
+    """Assert that every required OCI label matches exactly."""
+    errors: list[str] = []
+    for key, expected in sorted(required.items()):
+        if key not in labels:
+            errors.append(f'missing label {key!r} (expected {expected!r})')
+        elif labels[key] != expected:
+            errors.append(f'label {key!r} mismatch: actual {labels[key]!r} != expected {expected!r}')
+    if errors:
+        raise ValueError('; '.join(errors))
+
+
+def registry_config_and_labels(
     ref: str,
     *,
     username: str | None = None,
     password: str | None = None,
     opener=None,
-) -> str:
+) -> tuple[dict[str, Any], dict[str, str]]:
     if '@' not in ref:
         raise ValueError(f'Registry reference must be pinned by digest (<registry>/<repo>@sha256:...): {ref!r}')
     repo_part, manifest_digest = ref.split('@', 1)
@@ -295,6 +317,29 @@ def registry_fingerprint(
         opener=opener,
     )
     oci_doc = json.loads(blob.decode('utf-8'))
+    if not isinstance(oci_doc, dict):
+        raise ValueError('OCI image config must be a JSON object')
+    cfg = oci_doc.get('config') or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f'Expected config to be an object, got {cfg!r}')
+    raw_labels = cfg.get('Labels')
+    if raw_labels is None:
+        labels: dict[str, str] = {}
+    elif isinstance(raw_labels, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_labels.items()):
+        labels = dict(raw_labels)
+    else:
+        raise ValueError(f'Expected config.Labels to be a mapping of strings, got {raw_labels!r}')
+    return oci_doc, labels
+
+
+def registry_fingerprint(
+    ref: str,
+    *,
+    username: str | None = None,
+    password: str | None = None,
+    opener=None,
+) -> str:
+    oci_doc, _ = registry_config_and_labels(ref, username=username, password=password, opener=opener)
     return fingerprint_from_oci_config(oci_doc)
 
 
@@ -302,6 +347,39 @@ def _require_expected_fingerprint(expected: str) -> str:
     if not SHA256_RE.match(expected):
         raise ValueError(f'Expected fingerprint must be a sha256 digest, got {expected!r}')
     return expected
+
+
+def _parse_verify_registry_args(rest: list[str]) -> tuple[str, str | None, dict[str, str]] | None:
+    positionals: list[str] = []
+    required_labels: dict[str, str] = {}
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == '--require-label':
+            if idx + 1 >= len(rest):
+                return None
+            key, value = parse_label_requirement(rest[idx + 1])
+            if key in required_labels and required_labels[key] != value:
+                raise ValueError(f'Conflicting --require-label values for {key!r}')
+            required_labels[key] = value
+            idx += 2
+            continue
+        if tok.startswith('--require-label='):
+            key, value = parse_label_requirement(tok.split('=', 1)[1])
+            if key in required_labels and required_labels[key] != value:
+                raise ValueError(f'Conflicting --require-label values for {key!r}')
+            required_labels[key] = value
+            idx += 1
+            continue
+        if tok.startswith('-'):
+            return None
+        positionals.append(tok)
+        idx += 1
+    if len(positionals) == 1 and required_labels:
+        return positionals[0], None, required_labels
+    if len(positionals) == 2:
+        return positionals[0], _require_expected_fingerprint(positionals[1]), required_labels
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -315,23 +393,32 @@ def main(argv: list[str] | None = None) -> int:
         if actual != expected:
             raise SystemExit(f'Image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}')
         return 0
-    if len(args) == 3 and args[0] == 'verify-registry':
-        expected = _require_expected_fingerprint(args[2])
-        actual = registry_fingerprint(
-            args[1],
-            username=os.environ.get('REGISTRY_USERNAME') or None,
-            password=os.environ.get('REGISTRY_PASSWORD') or None,
-        )
-        if actual != expected:
-            raise SystemExit(
-                f'Registry image fingerprint mismatch for {args[1]}: actual {actual} != expected {expected}'
+    if args and args[0] == 'verify-registry':
+        parsed = _parse_verify_registry_args(args[1:])
+        if parsed is not None:
+            ref, expected, required_labels = parsed
+            oci_doc, labels = registry_config_and_labels(
+                ref,
+                username=os.environ.get('REGISTRY_USERNAME') or None,
+                password=os.environ.get('REGISTRY_PASSWORD') or None,
             )
-        return 0
+            if expected is not None:
+                actual = fingerprint_from_oci_config(oci_doc)
+                if actual != expected:
+                    raise SystemExit(
+                        f'Registry image fingerprint mismatch for {ref}: actual {actual} != expected {expected}'
+                    )
+            if required_labels:
+                try:
+                    verify_oci_labels(labels, required_labels)
+                except ValueError as exc:
+                    raise SystemExit(f'Registry image label mismatch for {ref}: {exc}') from None
+            return 0
     print(
         'Usage:\n'
         '  image_fingerprint.py local <image-ref>\n'
         '  image_fingerprint.py verify-local <image-ref> <expected-sha256>\n'
-        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> <expected-sha256>',
+        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> [<expected-sha256>] [--require-label KEY=VALUE ...]',
         file=sys.stderr,
     )
     return 2

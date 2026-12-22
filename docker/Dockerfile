@@ -39,13 +39,25 @@ RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.ba
     colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
 COPY profiles /opt/reference/profiles
-COPY tests /opt/reference/tests
+COPY tests/conftest.py /opt/reference/tests/
+COPY tests/platform /opt/reference/tests/platform
+COPY tests/reference /opt/reference/tests/reference
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
 COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py tools/benchmark_sample.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 ENV EDRA_SERVICE=core
+ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
+ARG EDRA_VERSION=dev
+ARG EDRA_REVISION=0000000000000000000000000000000000000000
+ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
+LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
+      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
+      org.edra.platform.service="core" \
+      org.opencontainers.image.version="${EDRA_VERSION}" \
+      org.opencontainers.image.revision="${EDRA_REVISION}"
+RUN python3 -c 'import json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.CORE_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "core", "abi_packages": pkgs}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]
 
@@ -57,21 +69,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
     python3-opencv python3-numpy libasio-dev libtinyxml2-dev && rm -rf /var/lib/apt/lists/*
 
 FROM sim-base AS sim-px4
-RUN git clone --filter=blob:none --no-checkout https://github.com/PX4/PX4-Autopilot.git /opt/px4 && \
-    cd /opt/px4 && git checkout 935addf1d6bec6e955b155494a52e7eb4b750eb3 && \
-    git submodule update --init --recursive && test "$(git rev-parse HEAD)" = 935addf1d6bec6e955b155494a52e7eb4b750eb3
-# Ubuntu's apt-installed NumPy has no pip RECORD; PX4's setup script otherwise tries to uninstall it.
 # PX4's ubuntu.sh still defaults to Gazebo Harmonic, so skip its sim tools and install OSRF Gazebo Jetty explicitly.
-RUN cd /opt/px4 && PIP_IGNORE_INSTALLED=1 bash Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools && \
-    curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg && \
+RUN curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg && \
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/gazebo-stable.list && \
     apt-get update && apt-get install -y --no-install-recommends \
       bc dmidecode gz-jetty libunwind-dev cppzmq-dev \
       gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav \
       libeigen3-dev libgstreamer-plugins-base1.0-dev libimage-exiftool-perl libopencv-dev libxml2-utils pkg-config protobuf-compiler && \
+    rm -rf /var/lib/apt/lists/*
+# Ubuntu's apt-installed NumPy has no pip RECORD; PX4's setup script otherwise tries to uninstall it.
+# Build, allowlist-retain runtime artifacts, prune source/build intermediates, and verify symlinks/ldd in one layer.
+RUN git clone --filter=blob:none --no-checkout https://github.com/PX4/PX4-Autopilot.git /opt/px4 && \
+    cd /opt/px4 && git checkout 935addf1d6bec6e955b155494a52e7eb4b750eb3 && \
+    git submodule update --init --recursive && test "$(git rev-parse HEAD)" = 935addf1d6bec6e955b155494a52e7eb4b750eb3 && \
+    PIP_IGNORE_INSTALLED=1 PIP_NO_CACHE_DIR=1 bash Tools/setup/ubuntu.sh --no-nuttx --no-sim-tools && \
     rm -rf /var/lib/apt/lists/* && \
     jobs=$(nproc) && if ((jobs > 4)); then jobs=4; fi && \
-    make px4_sitl_default -j"$jobs"
+    make px4_sitl_default -j"$jobs" && \
+    mkdir -p /opt/px4-stage/build/px4_sitl_default/src/modules/simulation/gz_plugins /opt/px4-stage/Tools/simulation/gz && \
+    mv /opt/px4/build/px4_sitl_default/bin /opt/px4/build/px4_sitl_default/etc /opt/px4/build/px4_sitl_default/rootfs /opt/px4-stage/build/px4_sitl_default/ && \
+    mv /opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins/*.so /opt/px4-stage/build/px4_sitl_default/src/modules/simulation/gz_plugins/ && \
+    mv /opt/px4/Tools/simulation/gz/models /opt/px4/Tools/simulation/gz/worlds /opt/px4/Tools/simulation/gz/server.config /opt/px4-stage/Tools/simulation/gz/ && \
+    mv /opt/px4/LICENSE /opt/px4-stage/ && \
+    cd / && rm -rf /opt/px4 && mv /opt/px4-stage /opt/px4 && \
+    broken="$(find /opt/px4 -xtype l)" && test -z "$broken" && \
+    ldd_out="$(ldd /opt/px4/build/px4_sitl_default/bin/px4 /opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins/*.so)" && \
+    ! grep -q 'not found' <<<"$ldd_out"
 
 FROM sim-px4 AS sim-agent
 # PX4 v1.18 SITL still builds XRCE client v2.x, which requires Agent 2.4.x.
@@ -94,9 +117,12 @@ RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrc
       -DUAGENT_SUPERBUILD=ON -DUAGENT_USE_SYSTEM_FASTDDS=OFF -DUAGENT_USE_SYSTEM_FASTCDR=OFF \
       -DUAGENT_LOGGER_PROFILE=OFF -DUAGENT_P2P_PROFILE=OFF && \
     cmake --build build -j"$jobs" && cmake --install build && \
+    cp /opt/microxrce/LICENSE /opt/microxrce-install/LICENSE && \
     printf '#!/usr/bin/env bash\nexport LD_LIBRARY_PATH="/opt/microxrce-install/lib"\nexec /opt/microxrce-install/bin/MicroXRCEAgent "$@"\n' > /usr/local/bin/MicroXRCEAgent && \
     chmod +x /usr/local/bin/MicroXRCEAgent && \
-    rm -rf /opt/microxrce/build
+    cd / && rm -rf /opt/microxrce && \
+    ldd_out="$(LD_LIBRARY_PATH=/opt/microxrce-install/lib ldd /opt/microxrce-install/bin/MicroXRCEAgent)" && \
+    ! grep -q 'not found' <<<"$ldd_out"
 
 FROM sim-agent AS sim
 COPY docker/requirements.txt docker/constraints.txt /opt/reference/docker/
@@ -107,12 +133,24 @@ RUN source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-select reference_sim reference_bringup --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
 COPY profiles /opt/reference/profiles
-COPY tests /opt/reference/tests
+COPY tests/conftest.py /opt/reference/tests/
+COPY tests/platform/test_benchmark.py tests/platform/test_bridge.py tests/platform/test_gz_env.py tests/platform/test_sim_assets.py /opt/reference/tests/platform/
+COPY tests/reference/test_reference_assets.py /opt/reference/tests/reference/
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/env.sh docker/entrypoint-sim.sh /opt/reference/docker/
 COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/bridge.py tools/verify.py tools/scenario.py tools/benchmark.py tools/benchmark_sample.py tools/benchmark_sim_sample.py /opt/reference/tools/
 COPY tools/bin /opt/reference/tools/bin
 RUN chmod +x /opt/reference/docker/entrypoint-sim.sh /opt/reference/tools/inside.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 ENV EDRA_SERVICE=sim
+ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
+ARG EDRA_VERSION=dev
+ARG EDRA_REVISION=0000000000000000000000000000000000000000
+ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
+LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
+      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
+      org.edra.platform.service="sim" \
+      org.opencontainers.image.version="${EDRA_VERSION}" \
+      org.opencontainers.image.revision="${EDRA_REVISION}"
+RUN python3 -c 'import hashlib, json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.SIM_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "sim", "abi_packages": pkgs, "px4_binary_sha256": hashlib.sha256(Path("/opt/px4/build/px4_sitl_default/bin/px4").read_bytes()).hexdigest()}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-sim.sh"]

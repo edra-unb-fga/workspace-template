@@ -257,3 +257,75 @@ def test_registry_fingerprint_bearer_auth_and_fail_closed_checks(monkeypatch):
             opener=cross_origin_opener,
         )
     assert len(cross_origin_opener.requests) == 1
+
+
+def test_registry_config_and_labels_and_cli_require_label(monkeypatch):
+    oci_doc = _oci_doc()
+    oci_doc['config']['Labels'] = {
+        'org.edra.platform.service': 'core',
+        'org.edra.platform.release': 'v1.0.0+' + 'a' * 40,
+    }
+    cfg_bytes = json.dumps(oci_doc).encode('utf-8')
+    cfg_digest = 'sha256:' + hashlib.sha256(cfg_bytes).hexdigest()
+    expected_fp = fp.fingerprint_from_oci_config(oci_doc)
+    manifest_bytes = json.dumps({'schemaVersion': 2, 'config': {'digest': cfg_digest}}).encode('utf-8')
+    manifest_digest = 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest()
+    ref = f'ghcr.io/org/core@{manifest_digest}'
+
+    monkeypatch.setattr(fp.subprocess, 'check_output', lambda cmd: manifest_bytes)
+    monkeypatch.setattr(fp, 'fetch_registry_blob', lambda *a, **kw: cfg_bytes)
+
+    doc, labels = fp.registry_config_and_labels(ref)
+    assert doc == oci_doc
+    assert labels == oci_doc['config']['Labels']
+
+    fp.verify_oci_labels(labels, {'org.edra.platform.service': 'core'})
+    with pytest.raises(ValueError, match='missing label'):
+        fp.verify_oci_labels(labels, {'org.edra.platform.contract': 'sha256:' + '0' * 64})
+    with pytest.raises(ValueError, match='mismatch'):
+        fp.verify_oci_labels(labels, {'org.edra.platform.service': 'sim'})
+
+    # CLI: fingerprint + repeatable --require-label (both forms).
+    assert (
+        fp.main(
+            [
+                'verify-registry',
+                ref,
+                expected_fp,
+                '--require-label',
+                'org.edra.platform.service=core',
+                '--require-label=org.edra.platform.release=v1.0.0+' + 'a' * 40,
+            ]
+        )
+        == 0
+    )
+    # CLI: labels-only mode (for platform scratch image).
+    assert fp.main(['verify-registry', ref, '--require-label', 'org.edra.platform.service=core']) == 0
+
+    with pytest.raises(SystemExit, match='label mismatch'):
+        fp.main(['verify-registry', ref, expected_fp, '--require-label', 'org.edra.platform.service=sim'])
+    with pytest.raises(SystemExit, match='label mismatch'):
+        fp.main(['verify-registry', ref, '--require-label', 'org.edra.platform.missing=1'])
+    with pytest.raises(SystemExit, match='fingerprint mismatch'):
+        fp.main(['verify-registry', ref, 'sha256:' + '0' * 64, '--require-label', 'org.edra.platform.service=core'])
+
+    with pytest.raises(ValueError, match='KEY=VALUE'):
+        fp.main(['verify-registry', ref, '--require-label', 'bad-label'])
+    with pytest.raises(ValueError, match='Conflicting'):
+        fp.main(['verify-registry', ref, '--require-label', 'k=1', '--require-label', 'k=2'])
+
+    # Missing both expected fingerprint and --require-label returns usage exit 2.
+    assert fp.main(['verify-registry', ref]) == 2
+    assert fp.main(['verify-registry', ref, '--require-label']) == 2
+
+    # Non-string Labels mapping fails closed.
+    bad_labels = copy.deepcopy(oci_doc)
+    bad_labels['config']['Labels'] = {'k': 1}
+    bad_bytes = json.dumps(bad_labels).encode('utf-8')
+    bad_cfg_digest = 'sha256:' + hashlib.sha256(bad_bytes).hexdigest()
+    bad_manifest = json.dumps({'schemaVersion': 2, 'config': {'digest': bad_cfg_digest}}).encode('utf-8')
+    bad_manifest_digest = 'sha256:' + hashlib.sha256(bad_manifest).hexdigest()
+    monkeypatch.setattr(fp.subprocess, 'check_output', lambda cmd: bad_manifest)
+    monkeypatch.setattr(fp, 'fetch_registry_blob', lambda *a, **kw: bad_bytes)
+    with pytest.raises(ValueError, match='Labels'):
+        fp.registry_config_and_labels(f'ghcr.io/org/core@{bad_manifest_digest}')

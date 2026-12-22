@@ -2,6 +2,9 @@ name: Publish tested image
 on:
   push:
     tags: ['v*']
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   static-checks:
     uses: ./.github/workflows/static-checks.yaml
@@ -30,6 +33,14 @@ jobs:
     outputs:
       core_amd64_digest: ${{ steps.push-core.outputs.digest }}
       sim_amd64_digest: ${{ steps.push-sim.outputs.digest }}
+      tools_amd64_digest: ${{ steps.push-tools.outputs.digest }}
+      core_amd64_fp: ${{ steps.record-meta.outputs.core_fp }}
+      sim_amd64_fp: ${{ steps.record-meta.outputs.sim_fp }}
+      tools_amd64_fp: ${{ steps.record-meta.outputs.tools_fp }}
+      core_amd64_abi_packages: ${{ steps.record-meta.outputs.core_abi_packages }}
+      sim_amd64_abi_packages: ${{ steps.record-meta.outputs.sim_abi_packages }}
+      px4_binary_sha256: ${{ steps.record-meta.outputs.px4_binary_sha256 }}
+      contract_id: ${{ steps.release-meta.outputs.contract_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
@@ -41,6 +52,20 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
         run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Compute release metadata
+        id: release-meta
+        env:
+          EDRA_VERSION: ${{ github.ref_name }}
+          EDRA_REVISION: ${{ github.sha }}
+        run: |
+          contract_id="$(python3 tools/contract_id.py)"
+          {
+            echo "EDRA_VERSION=$EDRA_VERSION"
+            echo "EDRA_REVISION=$EDRA_REVISION"
+            echo "EDRA_CONTRACT_ID=$contract_id"
+            echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
+          } >> "$GITHUB_ENV"
+          echo "contract_id=$contract_id" >> "$GITHUB_OUTPUT"
       - name: Build amd64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -51,6 +76,10 @@ jobs:
           tags: reference-core:local
           load: true
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-amd64
       - name: Build amd64 sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -62,19 +91,60 @@ jobs:
           tags: reference-sim:local
           load: true
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=sim-amd64
-      - name: Record tested amd64 image fingerprints and verify core isolation
+      - name: Build amd64 tools image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/tools/Dockerfile
+          target: tools
+          platforms: linux/amd64
+          tags: reference-tools:local
+          load: true
+          provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
+      - name: Record tested amd64 image fingerprints, metadata, and verify core isolation
+        id: record-meta
         run: |
           core_fp="$(python3 tools/image_fingerprint.py local reference-core:local)"
           echo "TESTED_CORE_FP=$core_fp" >> "$GITHUB_ENV"
+          echo "core_fp=$core_fp" >> "$GITHUB_OUTPUT"
           sim_fp="$(python3 tools/image_fingerprint.py local reference-sim:local)"
           echo "TESTED_SIM_FP=$sim_fp" >> "$GITHUB_ENV"
+          echo "sim_fp=$sim_fp" >> "$GITHUB_OUTPUT"
+          tools_fp="$(python3 tools/image_fingerprint.py local reference-tools:local)"
+          echo "TESTED_TOOLS_FP=$tools_fp" >> "$GITHUB_ENV"
+          echo "tools_fp=$tools_fp" >> "$GITHUB_OUTPUT"
+          mkdir -p artifacts
+          docker run --rm --network none --entrypoint cat reference-core:local /opt/reference/platform-meta.json > artifacts/core-amd64-meta.json
+          docker run --rm --network none --entrypoint cat reference-sim:local /opt/reference/platform-meta.json > artifacts/sim-amd64-meta.json
+          PYTHONPATH=tools python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          import platform_meta
+
+          core = platform_meta.validate_platform_meta(json.loads(Path('artifacts/core-amd64-meta.json').read_text(encoding='utf-8')))
+          sim = platform_meta.validate_platform_meta(json.loads(Path('artifacts/sim-amd64-meta.json').read_text(encoding='utf-8')))
+          print('core_abi_packages=' + json.dumps(core['abi_packages'], sort_keys=True, separators=(',', ':')))
+          print('sim_abi_packages=' + json.dumps(sim['abi_packages'], sort_keys=True, separators=(',', ':')))
+          print('px4_binary_sha256=' + sim['px4_binary_sha256'])
+          PY
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local \
             /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
-      - name: Test amd64 core and sim stack
+      - name: Test amd64 core, sim, and tools images
         run: |
+          docker run --rm --network none --read-only --tmpfs /tmp -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:ro" -w /src reference-tools:local
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
           docker run --rm --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /workspace/tests/repo/test_collection.py
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
           mkdir -p .runtime artifacts
           for scenario in x500 x500_front x500_down x500_depth; do
@@ -97,6 +167,10 @@ jobs:
           target: core
           platforms: linux/amd64
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-amd64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
       - name: Push tested amd64 sim digest
@@ -108,15 +182,49 @@ jobs:
           target: sim
           platforms: linux/amd64
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=sim-amd64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/sim,push-by-digest=true,name-canonical=true,push=true
-      - name: Verify pushed amd64 image fingerprints match tested images
+      - name: Push tested amd64 tools digest
+        id: push-tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/tools/Dockerfile
+          target: tools
+          platforms: linux/amd64
+          provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/tools,push-by-digest=true,name-canonical=true,push=true
+      - name: Verify pushed amd64 image fingerprints and labels match tested images
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP"
-          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_FP"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP" \
+            --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
+            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
+            --require-label "org.edra.platform.service=core" \
+            --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
+            --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_FP" \
+            --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
+            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
+            --require-label "org.edra.platform.service=sim" \
+            --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
+            --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/tools@${{ steps.push-tools.outputs.digest }}" "$TESTED_TOOLS_FP" \
+            --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
+            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
+            --require-label "org.edra.platform.service=tools" \
+            --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
+            --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
 
   test-arm64:
     needs: [static-checks, verify-release-ref]
@@ -127,6 +235,11 @@ jobs:
       packages: write
     outputs:
       core_arm64_digest: ${{ steps.push-core.outputs.digest }}
+      tools_arm64_digest: ${{ steps.push-tools.outputs.digest }}
+      core_arm64_fp: ${{ steps.record-meta.outputs.core_fp }}
+      tools_arm64_fp: ${{ steps.record-meta.outputs.tools_fp }}
+      core_arm64_abi_packages: ${{ steps.record-meta.outputs.core_abi_packages }}
+      contract_id: ${{ steps.release-meta.outputs.contract_id }}
     steps:
       - name: Require a native ARM64 runner
         run: |
@@ -144,6 +257,20 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
         run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Compute release metadata
+        id: release-meta
+        env:
+          EDRA_VERSION: ${{ github.ref_name }}
+          EDRA_REVISION: ${{ github.sha }}
+        run: |
+          contract_id="$(python3 tools/contract_id.py)"
+          {
+            echo "EDRA_VERSION=$EDRA_VERSION"
+            echo "EDRA_REVISION=$EDRA_REVISION"
+            echo "EDRA_CONTRACT_ID=$contract_id"
+            echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
+          } >> "$GITHUB_ENV"
+          echo "contract_id=$contract_id" >> "$GITHUB_OUTPUT"
       - name: Build arm64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -154,16 +281,51 @@ jobs:
           tags: reference-core:local
           load: true
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-arm64
-      - name: Record tested arm64 image fingerprint and verify core isolation
+      - name: Build arm64 tools image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/tools/Dockerfile
+          target: tools
+          platforms: linux/arm64
+          tags: reference-tools:local
+          load: true
+          provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
+      - name: Record tested arm64 image fingerprints, metadata, and verify core isolation
+        id: record-meta
         run: |
           core_fp="$(python3 tools/image_fingerprint.py local reference-core:local)"
           echo "TESTED_CORE_FP=$core_fp" >> "$GITHUB_ENV"
+          echo "core_fp=$core_fp" >> "$GITHUB_OUTPUT"
+          tools_fp="$(python3 tools/image_fingerprint.py local reference-tools:local)"
+          echo "TESTED_TOOLS_FP=$tools_fp" >> "$GITHUB_ENV"
+          echo "tools_fp=$tools_fp" >> "$GITHUB_OUTPUT"
+          mkdir -p artifacts
+          docker run --rm --network none --entrypoint cat reference-core:local /opt/reference/platform-meta.json > artifacts/core-arm64-meta.json
+          PYTHONPATH=tools python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          import platform_meta
+
+          core = platform_meta.validate_platform_meta(json.loads(Path('artifacts/core-arm64-meta.json').read_text(encoding='utf-8')))
+          print('core_abi_packages=' + json.dumps(core['abi_packages'], sort_keys=True, separators=(',', ':')))
+          PY
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local \
             /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
-      - name: Test arm64 core image
+      - name: Test arm64 core and tools images
         run: |
+          docker run --rm --network none --read-only --tmpfs /tmp -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:ro" -w /src reference-tools:local
           docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
       - name: Push tested arm64 core digest
         id: push-core
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -173,14 +335,43 @@ jobs:
           target: core
           platforms: linux/arm64
           provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-arm64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
-      - name: Verify pushed arm64 image fingerprint matches tested image
+      - name: Push tested arm64 tools digest
+        id: push-tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/tools/Dockerfile
+          target: tools
+          platforms: linux/arm64
+          provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/tools,push-by-digest=true,name-canonical=true,push=true
+      - name: Verify pushed arm64 image fingerprints and labels match tested images
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP" \
+            --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
+            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
+            --require-label "org.edra.platform.service=core" \
+            --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
+            --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
+          python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/tools@${{ steps.push-tools.outputs.digest }}" "$TESTED_TOOLS_FP" \
+            --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
+            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
+            --require-label "org.edra.platform.service=tools" \
+            --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
+            --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
 
   publish:
     needs: [test-amd64, test-arm64]
@@ -189,6 +380,7 @@ jobs:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -197,48 +389,318 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Compute lowercase GHCR repository
         run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-      - name: Create multi-arch core manifest, tag sim image, and verify registry manifests
+      - name: Verify cross-arch ABI parity and release metadata
+        env:
+          EDRA_VERSION: ${{ github.ref_name }}
+          EDRA_REVISION: ${{ github.sha }}
+          AMD64_CONTRACT_ID: ${{ needs.test-amd64.outputs.contract_id }}
+          ARM64_CONTRACT_ID: ${{ needs.test-arm64.outputs.contract_id }}
+          CORE_AMD64_ABI_PACKAGES: ${{ needs.test-amd64.outputs.core_amd64_abi_packages }}
+          CORE_ARM64_ABI_PACKAGES: ${{ needs.test-arm64.outputs.core_arm64_abi_packages }}
+        run: |
+          contract_id="$(python3 tools/contract_id.py)"
+          source_date_epoch="$(git show -s --format=%ct HEAD)"
+          python3 - "$contract_id" <<'PY'
+          import json, os, sys
+
+          local_contract = sys.argv[1]
+          for arch, actual in (('amd64', os.environ['AMD64_CONTRACT_ID']), ('arm64', os.environ['ARM64_CONTRACT_ID'])):
+              if actual != local_contract:
+                  raise SystemExit(f'contract_id mismatch for {arch}: {actual!r} != {local_contract!r}')
+          core_amd64 = json.loads(os.environ['CORE_AMD64_ABI_PACKAGES'])
+          core_arm64 = json.loads(os.environ['CORE_ARM64_ABI_PACKAGES'])
+          if core_amd64 != core_arm64:
+              raise SystemExit(f'core ABI package mismatch between amd64 and arm64: {core_amd64} != {core_arm64}')
+          PY
+          {
+            echo "EDRA_VERSION=$EDRA_VERSION"
+            echo "EDRA_REVISION=$EDRA_REVISION"
+            echo "EDRA_CONTRACT_ID=$contract_id"
+            echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
+            echo "SOURCE_DATE_EPOCH=$source_date_epoch"
+          } >> "$GITHUB_ENV"
+      - name: Idempotently publish core, sim, and tools tags and generate platform.json
+        env:
+          REPO_NAME: ${{ github.repository }}
+          CORE_AMD64_DIGEST: ${{ needs.test-amd64.outputs.core_amd64_digest }}
+          CORE_ARM64_DIGEST: ${{ needs.test-arm64.outputs.core_arm64_digest }}
+          SIM_AMD64_DIGEST: ${{ needs.test-amd64.outputs.sim_amd64_digest }}
+          TOOLS_AMD64_DIGEST: ${{ needs.test-amd64.outputs.tools_amd64_digest }}
+          TOOLS_ARM64_DIGEST: ${{ needs.test-arm64.outputs.tools_arm64_digest }}
+          CORE_ABI_PACKAGES: ${{ needs.test-amd64.outputs.core_amd64_abi_packages }}
+          SIM_ABI_PACKAGES: ${{ needs.test-amd64.outputs.sim_amd64_abi_packages }}
+          PX4_BINARY_SHA256: ${{ needs.test-amd64.outputs.px4_binary_sha256 }}
         run: |
           mkdir -p artifacts
-          docker buildx imagetools create -t "${{ env.GHCR_REPO }}/core:${{ github.ref_name }}" \
-            "${{ env.GHCR_REPO }}/core@${{ needs.test-amd64.outputs.core_amd64_digest }}" \
-            "${{ env.GHCR_REPO }}/core@${{ needs.test-arm64.outputs.core_arm64_digest }}"
-          docker buildx imagetools create --prefer-index=false -t "${{ env.GHCR_REPO }}/sim:${{ github.ref_name }}" \
-            "${{ env.GHCR_REPO }}/sim@${{ needs.test-amd64.outputs.sim_amd64_digest }}"
-          python3 - \
-            "${{ env.GHCR_REPO }}/core:${{ github.ref_name }}" \
-            "${{ env.GHCR_REPO }}/sim:${{ github.ref_name }}" \
-            "${{ needs.test-amd64.outputs.core_amd64_digest }}" \
-            "${{ needs.test-arm64.outputs.core_arm64_digest }}" \
-            "${{ needs.test-amd64.outputs.sim_amd64_digest }}" <<'PY' > artifacts/image-digests.txt
-          import hashlib, json, subprocess, sys
-          core_ref, sim_ref, core_amd64, core_arm64, sim_amd64 = sys.argv[1:]
-          core_raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', core_ref])
-          core_index_digest = 'sha256:' + hashlib.sha256(core_raw).hexdigest()
-          core_doc = json.loads(core_raw)
-          platforms = {
-              (m['platform']['os'], m['platform']['architecture']): m['digest']
-              for m in core_doc.get('manifests', [])
-              if m.get('platform')
+          PYTHONPATH=tools python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          import platform_meta
+
+          repo = os.environ['GHCR_REPO']
+          tag = os.environ['EDRA_VERSION']
+          missing_markers = ('not found', 'manifest unknown', 'name unknown', '404')
+
+          def inspect_existing(ref):
+              res = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], capture_output=True)
+              if res.returncode == 0:
+                  return res.stdout
+              err = res.stderr.decode('utf-8', 'replace').lower()
+              if any(marker in err for marker in missing_markers):
+                  return None
+              raise SystemExit(f'Failed to inspect {ref}: {res.stderr.decode("utf-8", "replace").strip()}')
+
+          def ensure_multiarch_tag(name, amd64_digest, arm64_digest):
+              ref = f'{repo}/{name}:{tag}'
+              expected = {('linux', 'amd64'): amd64_digest, ('linux', 'arm64'): arm64_digest}
+              raw = inspect_existing(ref)
+              if raw is not None:
+                  doc = json.loads(raw)
+                  platforms = {
+                      (m['platform']['os'], m['platform']['architecture']): m['digest']
+                      for m in doc.get('manifests', [])
+                      if m.get('platform')
+                  }
+                  if platforms != expected:
+                      raise SystemExit(f'Existing tag {ref} conflicts with expected {expected}: got {platforms}')
+                  return 'sha256:' + hashlib.sha256(raw).hexdigest()
+              subprocess.run(
+                  ['docker', 'buildx', 'imagetools', 'create', '-t', ref, f'{repo}/{name}@{amd64_digest}', f'{repo}/{name}@{arm64_digest}'],
+                  check=True,
+              )
+              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref])
+              doc = json.loads(raw)
+              platforms = {
+                  (m['platform']['os'], m['platform']['architecture']): m['digest']
+                  for m in doc.get('manifests', [])
+                  if m.get('platform')
+              }
+              if platforms != expected:
+                  raise SystemExit(f'Published {ref} missing expected platforms {expected}: got {platforms}')
+              return 'sha256:' + hashlib.sha256(raw).hexdigest()
+
+          def ensure_singlearch_tag(name, amd64_digest):
+              ref = f'{repo}/{name}:{tag}'
+              raw = inspect_existing(ref)
+              if raw is not None:
+                  digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+                  doc = json.loads(raw)
+                  if 'manifests' in doc or digest != amd64_digest:
+                      raise SystemExit(f'Existing tag {ref} conflicts with expected {amd64_digest}: got {digest}')
+                  return digest
+              subprocess.run(
+                  ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false', '-t', ref, f'{repo}/{name}@{amd64_digest}'],
+                  check=True,
+              )
+              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref])
+              digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+              doc = json.loads(raw)
+              if 'manifests' in doc or digest != amd64_digest:
+                  raise SystemExit(f'Published {ref} must resolve directly to amd64 manifest {amd64_digest}, got {digest}')
+              return digest
+
+          core_amd64 = os.environ['CORE_AMD64_DIGEST']
+          core_arm64 = os.environ['CORE_ARM64_DIGEST']
+          sim_amd64 = os.environ['SIM_AMD64_DIGEST']
+          tools_amd64 = os.environ['TOOLS_AMD64_DIGEST']
+          tools_arm64 = os.environ['TOOLS_ARM64_DIGEST']
+
+          core_index = ensure_multiarch_tag('core', core_amd64, core_arm64)
+          sim_digest = ensure_singlearch_tag('sim', sim_amd64)
+          tools_index = ensure_multiarch_tag('tools', tools_amd64, tools_arm64)
+
+          manifest = {
+              'schema': platform_meta.PLATFORM_JSON_SCHEMA,
+              'version': os.environ['EDRA_VERSION'],
+              'release_id': os.environ['EDRA_RELEASE_ID'],
+              'source': {'repo': os.environ['REPO_NAME'], 'commit': os.environ['EDRA_REVISION']},
+              'images': {
+                  'core': {
+                      'ref': f'{repo}/core@{core_index}',
+                      'platforms': {'linux/amd64': core_amd64, 'linux/arm64': core_arm64},
+                  },
+                  'sim': {
+                      'ref': f'{repo}/sim@{sim_digest}',
+                      'platforms': {'linux/amd64': sim_amd64},
+                  },
+                  'tools': {
+                      'ref': f'{repo}/tools@{tools_index}',
+                      'platforms': {'linux/amd64': tools_amd64, 'linux/arm64': tools_arm64},
+                  },
+              },
+              'contract': {
+                  'id': os.environ['EDRA_CONTRACT_ID'],
+                  'ros_distro': 'lyrical',
+                  'python': '3.14',
+                  'scenario_schema': list(platform_meta.SCENARIO_SCHEMA_VERSIONS),
+                  'launcher_api': platform_meta.LAUNCHER_API_VERSION,
+                  'bootstrap_api': platform_meta.BOOTSTRAP_API_VERSION,
+                  'package_tag_api': platform_meta.PACKAGE_TAG_API_VERSION,
+                  'runtime_env_api': platform_meta.RUNTIME_ENV_API_VERSION,
+              },
+              'px4_binary_sha256': os.environ['PX4_BINARY_SHA256'],
+              'abi_packages': {
+                  'core': json.loads(os.environ['CORE_ABI_PACKAGES']),
+                  'sim': json.loads(os.environ['SIM_ABI_PACKAGES']),
+              },
+              'launcher': {'dir': 'launcher', 'entry': 'demo'},
           }
-          if platforms.get(('linux', 'amd64')) != core_amd64:
-              raise SystemExit(f"core index missing linux/amd64={core_amd64}: {platforms}")
-          if platforms.get(('linux', 'arm64')) != core_arm64:
-              raise SystemExit(f"core index missing linux/arm64={core_arm64}: {platforms}")
-          sim_raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', sim_ref])
+          platform_meta.validate_platform_json(manifest)
+          Path('artifacts/platform.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Stage platform bundle
+        id: stage-platform
+        run: |
+          stage_dir="$(mktemp -d)"
+          echo "STAGE_DIR=$stage_dir" >> "$GITHUB_ENV"
+          echo "stage_dir=$stage_dir" >> "$GITHUB_OUTPUT"
+          python3 tools/stage_platform_bundle.py \
+            --repo-root . \
+            --platform-json artifacts/platform.json \
+            --output "$stage_dir" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH"
+      - name: Build and push multi-arch platform image by digest
+        id: push-platform
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ steps.stage-platform.outputs.stage_dir }}
+          file: docker/platform/Dockerfile
+          target: platform
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          build-args: |
+            EDRA_VERSION=${{ env.EDRA_VERSION }}
+            EDRA_REVISION=${{ env.EDRA_REVISION }}
+            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          outputs: type=registry,name=${{ env.GHCR_REPO }}/platform,push-by-digest=true,name-canonical=true,push=true
+      - name: Idempotently publish platform tag and verify all four tags and labels
+        env:
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          PLATFORM_DIGEST: ${{ steps.push-platform.outputs.digest }}
+          CORE_AMD64_DIGEST: ${{ needs.test-amd64.outputs.core_amd64_digest }}
+          CORE_ARM64_DIGEST: ${{ needs.test-arm64.outputs.core_arm64_digest }}
+          SIM_AMD64_DIGEST: ${{ needs.test-amd64.outputs.sim_amd64_digest }}
+          TOOLS_AMD64_DIGEST: ${{ needs.test-amd64.outputs.tools_amd64_digest }}
+          TOOLS_ARM64_DIGEST: ${{ needs.test-arm64.outputs.tools_arm64_digest }}
+          CORE_AMD64_FP: ${{ needs.test-amd64.outputs.core_amd64_fp }}
+          CORE_ARM64_FP: ${{ needs.test-arm64.outputs.core_arm64_fp }}
+          SIM_AMD64_FP: ${{ needs.test-amd64.outputs.sim_amd64_fp }}
+          TOOLS_AMD64_FP: ${{ needs.test-amd64.outputs.tools_amd64_fp }}
+          TOOLS_ARM64_FP: ${{ needs.test-arm64.outputs.tools_arm64_fp }}
+        run: |
+          python3 - <<'PY' > artifacts/image-digests.txt
+          import hashlib, json, os, subprocess
+
+          repo = os.environ['GHCR_REPO']
+          tag = os.environ['EDRA_VERSION']
+          release_id = os.environ['EDRA_RELEASE_ID']
+          contract_id = os.environ['EDRA_CONTRACT_ID']
+          revision = os.environ['EDRA_REVISION']
+          platform_digest = os.environ['PLATFORM_DIGEST']
+          missing_markers = ('not found', 'manifest unknown', 'name unknown', '404')
+
+          def inspect_existing(ref):
+              res = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', '--raw', ref], capture_output=True)
+              if res.returncode == 0:
+                  return res.stdout
+              err = res.stderr.decode('utf-8', 'replace').lower()
+              if any(marker in err for marker in missing_markers):
+                  return None
+              raise SystemExit(f'Failed to inspect {ref}: {res.stderr.decode("utf-8", "replace").strip()}')
+
+          platform_ref = f'{repo}/platform:{tag}'
+          raw_platform = inspect_existing(platform_ref)
+          if raw_platform is not None:
+              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
+              if existing_digest != platform_digest:
+                  raise SystemExit(f'Existing tag {platform_ref} conflicts with expected {platform_digest}: got {existing_digest}')
+          else:
+              subprocess.run(
+                  ['docker', 'buildx', 'imagetools', 'create', '-t', platform_ref, f'{repo}/platform@{platform_digest}'],
+                  check=True,
+              )
+              raw_platform = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', platform_ref])
+              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
+              if existing_digest != platform_digest:
+                  raise SystemExit(f'Published {platform_ref} digest mismatch: got {existing_digest}, expected {platform_digest}')
+
+          def verify_child(service, digest, expected_fp=None):
+              cmd = ['python3', 'tools/image_fingerprint.py', 'verify-registry', f'{repo}/{service}@{digest}']
+              if expected_fp is not None:
+                  cmd.append(expected_fp)
+              for key, val in (
+                  ('org.edra.platform.release', release_id),
+                  ('org.edra.platform.contract', contract_id),
+                  ('org.edra.platform.service', service),
+                  ('org.opencontainers.image.version', tag),
+                  ('org.opencontainers.image.revision', revision),
+              ):
+                  cmd.extend(['--require-label', f'{key}={val}'])
+              subprocess.run(cmd, check=True)
+
+          def inspect_multiarch(service, expected):
+              raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', f'{repo}/{service}:{tag}'])
+              doc = json.loads(raw)
+              platforms = {
+                  (m['platform']['os'], m['platform']['architecture']): m['digest']
+                  for m in doc.get('manifests', [])
+                  if m.get('platform')
+              }
+              if expected is not None and platforms != expected:
+                  raise SystemExit(f'{service}:{tag} platforms mismatch: {platforms} != {expected}')
+              return 'sha256:' + hashlib.sha256(raw).hexdigest(), platforms
+
+          core_amd64 = os.environ['CORE_AMD64_DIGEST']
+          core_arm64 = os.environ['CORE_ARM64_DIGEST']
+          sim_amd64 = os.environ['SIM_AMD64_DIGEST']
+          tools_amd64 = os.environ['TOOLS_AMD64_DIGEST']
+          tools_arm64 = os.environ['TOOLS_ARM64_DIGEST']
+
+          core_index, _ = inspect_multiarch('core', {('linux', 'amd64'): core_amd64, ('linux', 'arm64'): core_arm64})
+          verify_child('core', core_amd64, os.environ['CORE_AMD64_FP'])
+          verify_child('core', core_arm64, os.environ['CORE_ARM64_FP'])
+
+          sim_raw = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', f'{repo}/sim:{tag}'])
           sim_digest = 'sha256:' + hashlib.sha256(sim_raw).hexdigest()
           sim_doc = json.loads(sim_raw)
           if 'manifests' in sim_doc or sim_digest != sim_amd64:
-              raise SystemExit(f"sim tag must resolve directly to amd64 manifest {sim_amd64}, got {sim_digest}")
-          core_repo = core_ref.rsplit(':', 1)[0]
-          sim_repo = sim_ref.rsplit(':', 1)[0]
-          print(f'core_index={core_repo}@{core_index_digest}')
-          print(f'core_amd64={core_repo}@{core_amd64}')
-          print(f'core_arm64={core_repo}@{core_arm64}')
-          print(f'sim_amd64={sim_repo}@{sim_amd64}')
+              raise SystemExit(f'sim tag must resolve directly to amd64 manifest {sim_amd64}, got {sim_digest}')
+          verify_child('sim', sim_amd64, os.environ['SIM_AMD64_FP'])
+
+          tools_index, _ = inspect_multiarch('tools', {('linux', 'amd64'): tools_amd64, ('linux', 'arm64'): tools_arm64})
+          verify_child('tools', tools_amd64, os.environ['TOOLS_AMD64_FP'])
+          verify_child('tools', tools_arm64, os.environ['TOOLS_ARM64_FP'])
+
+          platform_index, platform_children = inspect_multiarch('platform', None)
+          if platform_index != platform_digest:
+              raise SystemExit(f'platform:{tag} index mismatch: {platform_index} != {platform_digest}')
+          if not {('linux', 'amd64'), ('linux', 'arm64')} <= set(platform_children):
+              raise SystemExit(f'platform:{tag} missing required architectures: {platform_children}')
+          verify_child('platform', platform_children[('linux', 'amd64')])
+          verify_child('platform', platform_children[('linux', 'arm64')])
+
+          print(f'core_index={repo}/core@{core_index}')
+          print(f'core_amd64={repo}/core@{core_amd64}')
+          print(f'core_arm64={repo}/core@{core_arm64}')
+          print(f'sim_amd64={repo}/sim@{sim_amd64}')
+          print(f'tools_index={repo}/tools@{tools_index}')
+          print(f'tools_amd64={repo}/tools@{tools_amd64}')
+          print(f'tools_arm64={repo}/tools@{tools_arm64}')
+          print(f'platform_index={repo}/platform@{platform_index}')
+          print(f'platform_ref={repo}/platform@{platform_index}')
           PY
           cat artifacts/image-digests.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up staged platform directory
+        if: always()
+        run: |
+          if [[ -n "${STAGE_DIR:-}" && -d "$STAGE_DIR" ]]; then
+            rm -rf "$STAGE_DIR"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: image-digests
-          path: artifacts/image-digests.txt
+          path: |
+            artifacts/image-digests.txt
+            artifacts/platform.json

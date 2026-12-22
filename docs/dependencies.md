@@ -4,8 +4,9 @@
 (schema 1). Update it together with the build inputs and this record. Repository tests
 check the pins against the multi-stage [Dockerfile](../docker/Dockerfile), the BehaviorTree scripts, and the Python files.
 Both targets (`--target core` and `--target sim`) install [docker/requirements.txt](../docker/requirements.txt) with
-[docker/constraints.txt](../docker/constraints.txt) to pin transitive dependencies
-and keep any selected NumPy wheel compatible with the distribution's NumPy 2.x ABI.
+[docker/constraints.txt](../docker/constraints.txt) and export `PIP_CONSTRAINT=/opt/reference/docker/constraints.txt`
+to pin transitive dependencies, keep any selected NumPy wheel compatible with the distribution's NumPy 2.x ABI,
+and keep `setuptools==79.0.1` for `colcon-core` compatibility.
 A constraint alone does not install NumPy.
 
 | Input | Version | Immutable reference |
@@ -18,7 +19,7 @@ A constraint alone does not install NumPy.
 | Micro XRCE-DDS Agent superbuild dependencies | Fast-CDR `2.2.x` / Fast-DDS `2.14.x` / foonathan `v0.7-3` | `04073a5edf29fc27715281a2e603ed8d941e0134`, `31319a188b5f7c3b08813bfc7fd75ad8b5f842ea`, `0f0775770fd1c506fa9c5ad566bd6ba59659db66` |
 | BehaviorTree.ROS2 | pinned official wrappers/execution server | `6c6aa078ee7bc52fec98984bed4964556abf5beb` |
 | Project Python tools | Python 3.14 | `PyYAML==6.0.3`, `pytest==9.0.2`, `setuptools==79.0.1` |
-| Python constraints | Transitive dependencies and NumPy ABI | `iniconfig==2.3.1`, `packaging==26.4`, `pluggy==1.7.0`, `Pygments==2.21.0`, `numpy>=2.3.5,<3` |
+| Python constraints | Transitive dependencies, NumPy ABI, and setuptools cap | `iniconfig==2.3.1`, `packaging==26.4`, `pluggy==1.7.0`, `Pygments==2.21.0`, `numpy>=2.3.5,<3`, `setuptools==79.0.1` |
 
 The standalone [tools image](../docker/tools/Dockerfile) and hosted checks share a
 [hashed wheel lock](../docker/tools/requirements.txt) for Python 3.12 and 3.14.
