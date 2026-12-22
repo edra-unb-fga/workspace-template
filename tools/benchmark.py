@@ -22,7 +22,9 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_sample import distribution
 
-ROOT = Path(__file__).resolve().parents[1]
+DEMO_BIN = Path(__file__).resolve().parent / 'demo'
+PLATFORM_DIR = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ['EDRA_PROJECT_ROOT']).resolve() if os.environ.get('EDRA_PLATFORM_JSON') else PLATFORM_DIR
 SERVICES = ('sim', 'core')
 STACK_LABEL = 'edra-reference'
 
@@ -115,8 +117,9 @@ def _owns_containers(compose, env, containers, include_stopped=False):
     )
 
 
-def _container_exec(container, *cmd):
-    return ['docker', 'exec', container, 'bash', '/opt/reference/tools/inside.sh', *cmd]
+def _container_exec(container, script_root, script, *args):
+    tools = f'{script_root}/tools'
+    return ['docker', 'exec', container, 'bash', f'{tools}/inside.sh', 'python3', f'{tools}/{script}', *args]
 
 
 GOAL_STATUS_NAMES = {
@@ -647,16 +650,14 @@ def main():
                 trial_start_wall = time.monotonic()
                 attempt_started = True
                 subprocess.run(
-                    [str(ROOT / 'tools/demo'), 'up' if args.headless else 'gui', 'benchmark', *launch],
+                    [str(DEMO_BIN), 'up' if args.headless else 'gui', 'benchmark', *launch],
                     cwd=ROOT,
                     check=True,
                     env=os.environ | {'REFERENCE_TRIAL_ID': trial_id, 'COMPOSE_PROJECT_NAME': project_name},
                 )
                 launch_data = json.loads((ROOT / '.runtime/launch.json').read_text())
                 project_name = launch_data.get('project_name') or project_name
-                compose = ['docker', 'compose', '-f', 'compose.yaml']
-                for overlay in launch_data['overlays']:
-                    compose += ['-f', overlay]
+                compose = [str(DEMO_BIN), '_compose-ps']
                 core_image = launch_data.get('core_image', 'reference-core:local')
                 sim_image = launch_data.get('sim_image', 'reference-sim:local')
                 env = os.environ | {
@@ -667,7 +668,9 @@ def main():
                     'REFERENCE_UID': str(os.getuid()),
                     'REFERENCE_GID': str(os.getgid()),
                 }
-                script_root = '/workspace' if 'compose.dev.yaml' in launch_data['overlays'] else '/opt/reference'
+                script_root = (
+                    '/workspace' if 'compose.platform-dev.yaml' in launch_data['overlays'] else '/opt/reference'
+                )
                 candidates = {svc: _current_service_container(compose, env, svc) for svc in SERVICES}
                 if not all(candidates.values()):
                     raise RuntimeError('benchmark did not start both core and sim containers')
@@ -681,8 +684,8 @@ def main():
                 output = Path('/artifacts') / relative / trial.name
                 sim_sample_cmd = _container_exec(
                     containers['sim'],
-                    'python3',
-                    f'{script_root}/tools/benchmark_sim_sample.py',
+                    script_root,
+                    'benchmark_sim_sample.py',
                     '--ready-file',
                     f'{output}/sim-sampler-ready.json',
                     '--window-file',
@@ -694,8 +697,8 @@ def main():
                 )
                 sample_cmd = _container_exec(
                     containers['core'],
-                    'python3',
-                    f'{script_root}/tools/benchmark_sample.py',
+                    script_root,
+                    'benchmark_sample.py',
                     '--warmup',
                     str(args.warmup),
                     '--seconds',
@@ -727,7 +730,7 @@ def main():
                 mission_launch_epoch_s = time.time()
                 mission_launch_wall = time.monotonic()
                 mission = subprocess.Popen(
-                    _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py'),
+                    _container_exec(containers['core'], script_root, 'run_mission.py'),
                     cwd=ROOT,
                     stdout=log,
                     stderr=subprocess.STDOUT,
@@ -753,7 +756,7 @@ def main():
                 validate_resource_coverage(resource_summary, args.seconds)
                 cancel_sent_wall = time.monotonic()
                 subprocess.run(
-                    _container_exec(containers['core'], 'python3', f'{script_root}/tools/run_mission.py', '--cancel'),
+                    _container_exec(containers['core'], script_root, 'run_mission.py', '--cancel'),
                     cwd=ROOT,
                     check=True,
                     timeout=15,
@@ -861,8 +864,8 @@ def main():
                                     subprocess.run(
                                         _container_exec(
                                             containers['core'],
-                                            'python3',
-                                            f'{script_root}/tools/run_mission.py',
+                                            script_root,
+                                            'run_mission.py',
                                             '--cancel',
                                         ),
                                         cwd=ROOT,

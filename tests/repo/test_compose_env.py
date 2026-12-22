@@ -34,8 +34,13 @@ def test_compose_n2_split_and_overlay_contract():
 
     sim = services['sim']
     core = services['core']
-    assert sim['build']['target'] == 'sim'
-    assert core['build']['target'] == 'core'
+    builds = yamlio.load_unique((ROOT / 'compose.build.yaml').read_text())['services']
+    for service, config in services.items():
+        assert 'build' not in config
+        assert builds[service]['build'] == {'context': '.', 'dockerfile': 'docker/Dockerfile', 'target': service}
+        for key in ('EDRA_EXPECT_RELEASE', 'EDRA_EXPECT_CONTRACT', 'REFERENCE_SCENARIO_PATH', 'REFERENCE_OVERLAYS'):
+            assert config['environment'][key] == '${' + key + ':-}'
+        assert config['environment']['REFERENCE_PLATFORM_ROOT'] == '${REFERENCE_PLATFORM_ROOT:-/opt/reference}'
     assert sim['image'] == '${REFERENCE_SIM_IMAGE:-reference-sim:local}'
     assert core['image'] == '${REFERENCE_CORE_IMAGE:-reference-core:local}'
 
@@ -66,21 +71,30 @@ def test_compose_n2_split_and_overlay_contract():
 
     dev = yamlio.load_unique((ROOT / 'compose.dev.yaml').read_text(encoding='utf-8'))
     assert set(dev['services'].keys()) == {'sim', 'core'}
-    assert dev['services']['sim']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-sim.sh']
-    assert dev['services']['core']['entrypoint'] == ['bash', '/workspace/docker/entrypoint-core.sh']
-    assert dev['services']['sim']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-sim'
-    assert dev['services']['core']['environment']['REFERENCE_OVERLAY'] == '/workspace/install-core'
-
-    inside_sh = (ROOT / 'tools' / 'inside.sh').read_text(encoding='utf-8')
-    assert 'install-core' in inside_sh and 'install-sim' in inside_sh
-    assert '-d /opt/px4' in inside_sh
+    upstream = yamlio.load_unique((ROOT / 'compose.platform-dev.yaml').read_text())['services']
+    for service, config in dev['services'].items():
+        assert 'entrypoint' not in config
+        assert config['volumes'] == ['.:/workspace']
+        assert config['working_dir'] == '/workspace'
+        assert config['environment'] == {
+            'REFERENCE_PROJECT_ROOT': '/workspace',
+            'HOME': '/tmp/reference-home',
+            'REFERENCE_OVERLAYS': '${REFERENCE_' + service.upper() + '_OVERLAYS:-}',
+            'EDRA_SKIP_DEV_OVERLAY': '${EDRA_SKIP_DEV_OVERLAY:-0}',
+        }
+        assert upstream[service]['entrypoint'] == ['bash', f'/workspace/docker/entrypoint-{service}.sh']
+        assert upstream[service]['environment']['REFERENCE_PLATFORM_ROOT'] == '/workspace'
+    models = yamlio.load_unique((ROOT / 'compose.models.yaml').read_text())['services']
+    assert models == {'core': {'volumes': ['./models:/models:ro']}}
+    for script in ('tools/inside.sh', 'docker/entrypoint-core.sh', 'docker/entrypoint-sim.sh'):
+        assert 'source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"' in (ROOT / script).read_text()
 
 
 def test_scenario_preflight_uses_sourced_environment():
     calls = [line for line in (ROOT / 'tools/demo').read_text().splitlines() if 'scenario.py' in line]
     assert len(calls) == 1
     assert '--entrypoint python3' not in calls[0]
-    assert '--entrypoint bash core /opt/reference/tools/inside.sh python3 ' in calls[0]
+    assert '--entrypoint bash core "$root/tools/inside.sh" python3 ' in calls[0]
     for workflow in (ROOT / '.github/workflows').glob('*.yaml'):
         text = workflow.read_text()
         assert '--entrypoint python3' not in text
@@ -171,3 +185,178 @@ def test_packages_discovery_and_cli(tmp_path):
     (dangling / 'src/bad/package.xml').symlink_to('/nonexistent-package.xml')
     with pytest.raises(ValueError, match='Dangling symlink'):
         packages.discover(dangling)
+
+
+@pytest.fixture
+def runtime_env(tmp_path):
+    for prefix in (
+        'ros/lyrical',
+        'reference/vendor-install',
+        'reference/install',
+        'overlay/install',
+        'workspace/install-core',
+        'extra',
+    ):
+        directory = tmp_path / prefix
+        directory.mkdir(parents=True)
+        (directory / 'setup.bash').write_text(f'echo {prefix}\n')
+        if prefix != 'ros/lyrical':
+            (directory / 'local_setup.bash').write_text(f'echo local-{prefix}\n')
+    (tmp_path / 'reference/tools').symlink_to(ROOT / 'tools')
+    (tmp_path / 'reference/docker').mkdir()
+
+    def translate(script):
+        return script.replace('/opt/', f'{tmp_path}/').replace('/workspace/', f'{tmp_path}/workspace/')
+
+    script = tmp_path / 'reference/docker/env.sh'
+    script.write_text(translate((ROOT / 'docker/env.sh').read_text()))
+
+    def run(command=None, *args, **env):
+        if command is None:
+            command = f'''
+set -u
+source "{script}"
+status=$?
+[[ "$-" == *u* ]] || exit 92
+if declare -F _edra_source_setups; then exit 93; fi
+exit "$status"
+'''
+        else:
+            command = translate((ROOT / command).read_text())
+        return subprocess.run(
+            ['bash', '-c', command, 'runtime-test', *args],
+            capture_output=True,
+            text=True,
+            env={
+                'PATH': os.environ['PATH'],
+                'REFERENCE_OVERLAYS': f'{tmp_path}/workspace/install-core:{tmp_path}/extra',
+                **env,
+            },
+        )
+
+    return run
+
+
+def test_env_order_skip_and_setup_failure(runtime_env, tmp_path):
+    (tmp_path / 'reference/install/local_setup.bash').unlink()
+    base = ['ros/lyrical', 'local-reference/vendor-install', 'reference/install', 'local-overlay/install']
+    result = runtime_env()
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [*base, 'local-workspace/install-core', 'local-extra']
+    (tmp_path / 'extra/local_setup.bash').write_text('return 37\n')
+    assert runtime_env().returncode == 37
+    assert runtime_env(EDRA_SKIP_DEV_OVERLAY='1').stdout.splitlines() == base
+    missing = runtime_env(REFERENCE_OVERLAYS=f'{tmp_path}/missing')
+    assert missing.returncode == 2 and 'dev-build --clean' in missing.stderr
+    (tmp_path / 'ros/lyrical/setup.bash').write_text('return 38\n')
+    assert runtime_env().returncode == 38
+
+
+def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_path):
+    meta = tmp_path / 'reference/platform-meta.json'
+    stamp = tmp_path / 'workspace/install-core/.edra-stamp'
+    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    data = identity | {
+        'schema': 1,
+        'image_fingerprint': 'sha256:' + 'b' * 64,
+        'overlays': [str(stamp.parent), str(tmp_path / 'extra')],
+        'overlay_id': 'overlay-v1',
+    }
+    stamp.write_text(json.dumps(data))
+    assert runtime_env().returncode == 2
+    meta.write_text(json.dumps(identity))
+    (tmp_path / 'overlay/overlay-id').write_text('overlay-v1\n')
+    assert runtime_env().returncode == 0
+    for mutation in (
+        {'service': 'sim'},
+        {'overlays': data['overlays'][::-1]},
+        {'overlay_id': 'stale'},
+        {'release_id': 'v0+' + '0' * 40},
+        {'contract_id': 'sha256:' + '0' * 64},
+    ):
+        stamp.write_text(json.dumps(data | mutation))
+        result = runtime_env()
+        assert result.returncode == 2 and 'dev-build --clean' in result.stderr
+        assert 'local-workspace' not in result.stdout
+        assert runtime_env(EDRA_SKIP_DEV_OVERLAY='1').returncode == 0
+    stamp.unlink()
+    assert runtime_env().returncode == 2
+
+
+def test_env_rejects_unnormalized_and_symlink_overlay_paths_and_normalizes_blank_overlay_id(runtime_env, tmp_path):
+    meta = tmp_path / 'reference/platform-meta.json'
+    stamp = tmp_path / 'workspace/install-core/.edra-stamp'
+    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    meta.write_text(json.dumps(identity))
+    # Blank/whitespace overlay-id normalizes to None, matching dev-build.
+    (tmp_path / 'overlay/overlay-id').write_text('   \n')
+    data = identity | {
+        'schema': 1,
+        'image_fingerprint': 'sha256:' + 'b' * 64,
+        'overlays': [str(stamp.parent)],
+        'overlay_id': None,
+    }
+    stamp.write_text(json.dumps(data))
+    ok = runtime_env(REFERENCE_OVERLAYS=str(stamp.parent))
+    assert ok.returncode == 0, ok.stderr
+
+    # Unnormalized overlay paths fail before sourcing setup scripts even with a valid stamp.
+    for bad in (
+        f'{tmp_path}/workspace/./install-core',
+        f'//{str(tmp_path).lstrip("/")}/workspace/install-core',
+        f'{tmp_path}/workspace/install-core/../install-core',
+        f'{tmp_path}/workspace/install-core/',
+        'relative/install-core',
+    ):
+        res = runtime_env(REFERENCE_OVERLAYS=bad)
+        assert res.returncode == 2 and 'non-canonical' in res.stderr, (bad, res.stdout, res.stderr)
+        assert 'local-workspace' not in res.stdout
+
+    # Symlink overlay path is rejected before sourcing setup scripts.
+    link = tmp_path / 'workspace/install-link'
+    link.symlink_to(stamp.parent)
+    res_link = runtime_env(REFERENCE_OVERLAYS=str(link))
+    assert res_link.returncode == 2 and 'symlink' in res_link.stderr
+    assert 'local-workspace' not in res_link.stdout
+
+
+@pytest.mark.parametrize('service', ['core', 'sim'])
+def test_entrypoints_require_release_even_for_same_contract(runtime_env, tmp_path, service):
+    script = f'docker/entrypoint-{service}.sh'
+    expected = {'EDRA_EXPECT_RELEASE': 'R2', 'EDRA_EXPECT_CONTRACT': 'same', 'REFERENCE_OVERLAYS': ''}
+    missing = runtime_env(script, **expected)
+    assert missing.returncode == 2 and 'R2' in missing.stderr and 'platform-meta.json' in missing.stderr
+    meta = {'service': service, 'release_id': 'R1', 'contract_id': 'same'}
+    (tmp_path / 'reference/platform-meta.json').write_text(json.dumps(meta))
+    skew = runtime_env(script, **expected)
+    assert skew.returncode == 2 and 'R1' in skew.stderr and 'R2' in skew.stderr
+
+
+def test_sim_checks_px4_digest_without_expected_release(runtime_env, tmp_path):
+    binary = tmp_path / 'px4/build/px4_sitl_default/bin/px4'
+    binary.parent.mkdir(parents=True)
+    binary.write_text('wrong')
+    (tmp_path / 'reference/platform-meta.json').write_text(
+        json.dumps({'service': 'sim', 'px4_binary_sha256': 'a' * 64})
+    )
+    result = runtime_env('docker/entrypoint-sim.sh', REFERENCE_OVERLAYS='')
+    assert result.returncode == 2 and 'PX4 binary SHA256 mismatch' in result.stderr
+
+
+def test_inside_respects_baked_service_and_legacy_detection(runtime_env, tmp_path):
+    (tmp_path / 'px4').mkdir()
+    tools = str(tmp_path / 'reference/tools')
+    for service, expected in [('core', 'core'), ('sim', 'sim'), ('', 'sim')]:
+        result = runtime_env(
+            'tools/inside.sh',
+            'bash',
+            '-c',
+            'echo "$EDRA_SERVICE"; echo "$PATH"; echo "$PYTHONPATH"',
+            EDRA_SERVICE=service,
+            REFERENCE_OVERLAYS='',
+        )
+        assert result.returncode == 0, result.stderr
+        actual, path, pythonpath = result.stdout.splitlines()[-3:]
+        assert actual == expected
+        assert path.startswith(f'{tools}/bin:') == (expected == 'sim')
+        assert pythonpath.split(':')[0] == tools

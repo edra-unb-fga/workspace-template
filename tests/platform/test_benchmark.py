@@ -265,8 +265,20 @@ def test_benchmark_cleans_verified_partial_startup_and_refuses_foreign(tmp_path,
     assert 'partial startup: cleaned verified trial container(s)' in capsys.readouterr().err
 
 
-def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, monkeypatch, capsys):
-    benchmark, _, sys = _load_benchmark(tmp_path, monkeypatch)
+@pytest.mark.parametrize(
+    'overlays, script_root',
+    [
+        ([], '/opt/reference'),
+        (['compose.dev.yaml'], '/opt/reference'),
+        (['compose.dev.yaml', 'compose.platform-dev.yaml'], '/workspace'),
+    ],
+)
+def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(
+    tmp_path, monkeypatch, capsys, overlays, script_root
+):
+    benchmark, runtime, sys = _load_benchmark(tmp_path, monkeypatch)
+    launch = runtime / 'launch.json'
+    launch.write_text(json.dumps(json.loads(launch.read_text()) | {'overlays': overlays}))
     out_dir = tmp_path / 'artifacts' / 'test_benchmark_owned'
     calls = []
     captured_trial_ids = []
@@ -304,9 +316,9 @@ def test_benchmark_binds_cancel_and_cleanup_to_immutable_container_id(tmp_path, 
         'exec',
         'cid-core',
         'bash',
-        '/opt/reference/tools/inside.sh',
+        f'{script_root}/tools/inside.sh',
         'python3',
-        '/opt/reference/tools/run_mission.py',
+        f'{script_root}/tools/run_mission.py',
         '--cancel',
     ] in calls
     assert ['docker', 'logs', 'cid-core'] in calls

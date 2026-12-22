@@ -623,3 +623,19 @@ def test_flight_verification_defaults_on_and_ground_scenarios_give_reason(tmp_pa
     _write_scenario(tmp_path, data)
     assert yamlio.load_unique((tmp_path / f'{data["name"]}.yaml').read_text())['verification'] == data['verification']
     assert scenario.load_scenario(data['name'], root=tmp_path)['verification'] == data['verification']
+
+
+def test_scenario_search_path_rejects_shadowing_across_distinct_directories(tmp_path, monkeypatch):
+    platform = tmp_path / 'platform'
+    project = tmp_path / 'project'
+    platform.mkdir()
+    project.mkdir()
+    _write_scenario(platform, _base_scenario('none', 'shared'))
+    _write_scenario(project, _base_scenario('none', 'custom'))
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', f'{platform}::{project}:{platform}/.')
+    assert scenario.load_scenario('shared')['name'] == 'shared'
+    assert scenario.load_scenario('custom')['name'] == 'custom'
+    _write_scenario(project, _base_scenario('none', 'shared'))
+    with pytest.raises(ValueError, match=r'Duplicate scenario name.*shared'):
+        scenario.load_scenario('custom')
+    assert scenario.load_scenario('shared', root=platform)['name'] == 'shared'
