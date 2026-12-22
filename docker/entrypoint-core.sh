@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-source /opt/ros/lyrical/setup.bash
-source /opt/reference/vendor-install/setup.bash
-source /opt/reference/install/setup.bash
-root="${REFERENCE_ROOT:-/opt/reference}"
-if [[ "$root" != /opt/reference ]]; then
-  overlay="${REFERENCE_OVERLAY:-$root/install-core}"
-  test -r "$overlay/setup.bash" || { echo 'Run tools/demo dev-build before starting --dev' >&2; exit 2; }
-  source "$overlay/setup.bash"
-fi
+# shellcheck disable=SC1091
+source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"
 set -u
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:/usr/local/lib"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"

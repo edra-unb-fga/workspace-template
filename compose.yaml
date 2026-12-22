@@ -1,9 +1,5 @@
 services:
   sim:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      target: sim
     image: ${REFERENCE_SIM_IMAGE:-reference-sim:local}
     labels:
       reference.stack: edra-reference
@@ -16,6 +12,11 @@ services:
       - ./.runtime:/run/reference:ro
       - ./artifacts:/artifacts
     environment:
+      EDRA_EXPECT_RELEASE: ${EDRA_EXPECT_RELEASE:-}
+      EDRA_EXPECT_CONTRACT: ${EDRA_EXPECT_CONTRACT:-}
+      REFERENCE_SCENARIO_PATH: ${REFERENCE_SCENARIO_PATH:-}
+      REFERENCE_OVERLAYS: ${REFERENCE_OVERLAYS:-}
+      REFERENCE_PLATFORM_ROOT: ${REFERENCE_PLATFORM_ROOT:-/opt/reference}
       REFERENCE_HEADLESS: '1'
       ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'
       PX4_PARAM_UXRCE_DDS_DOM_ID: '${ROS_DOMAIN_ID:-0}'
@@ -29,10 +30,6 @@ services:
       start_period: 5s
 
   core:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      target: core
     image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
     labels:
       reference.stack: edra-reference
@@ -48,6 +45,11 @@ services:
       - ./.runtime:/run/reference:ro
       - ./artifacts:/artifacts
     environment:
+      EDRA_EXPECT_RELEASE: ${EDRA_EXPECT_RELEASE:-}
+      EDRA_EXPECT_CONTRACT: ${EDRA_EXPECT_CONTRACT:-}
+      REFERENCE_SCENARIO_PATH: ${REFERENCE_SCENARIO_PATH:-}
+      REFERENCE_OVERLAYS: ${REFERENCE_OVERLAYS:-}
+      REFERENCE_PLATFORM_ROOT: ${REFERENCE_PLATFORM_ROOT:-/opt/reference}
       ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'
       ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
       FASTDDS_BUILTIN_TRANSPORTS: UDPv4

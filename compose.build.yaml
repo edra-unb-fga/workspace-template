@@ -1,0 +1,11 @@
+services:
+  sim:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: sim
+  core:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: core

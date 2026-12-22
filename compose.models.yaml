@@ -1,0 +1,4 @@
+services:
+  core:
+    volumes:
+      - ./models:/models:ro

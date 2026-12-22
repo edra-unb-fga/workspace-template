@@ -1,0 +1,9 @@
+services:
+  sim:
+    entrypoint: ["bash", "/workspace/docker/entrypoint-sim.sh"]
+    environment:
+      REFERENCE_PLATFORM_ROOT: /workspace
+  core:
+    entrypoint: ["bash", "/workspace/docker/entrypoint-core.sh"]
+    environment:
+      REFERENCE_PLATFORM_ROOT: /workspace

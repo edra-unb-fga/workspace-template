@@ -2,10 +2,10 @@ services:
   sim:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     working_dir: /workspace
-    entrypoint: ["bash", "/workspace/docker/entrypoint-sim.sh"]
     environment:
-      REFERENCE_ROOT: /workspace
-      REFERENCE_OVERLAY: /workspace/install-sim
+      REFERENCE_PROJECT_ROOT: /workspace
+      REFERENCE_OVERLAYS: ${REFERENCE_SIM_OVERLAYS:-}
+      EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
     volumes:
       - .:/workspace
@@ -13,10 +13,10 @@ services:
   core:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     working_dir: /workspace
-    entrypoint: ["bash", "/workspace/docker/entrypoint-core.sh"]
     environment:
-      REFERENCE_ROOT: /workspace
-      REFERENCE_OVERLAY: /workspace/install-core
+      REFERENCE_PROJECT_ROOT: /workspace
+      REFERENCE_OVERLAYS: ${REFERENCE_CORE_OVERLAYS:-}
+      EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
     volumes:
       - .:/workspace

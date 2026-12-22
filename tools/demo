@@ -1,14 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+PLATFORM_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
+PROJECT_ROOT=$PLATFORM_DIR
+consumer=0
+if [[ -n "${EDRA_PLATFORM_JSON:-}" ]]; then
+  consumer=1
+  [[ -n "${EDRA_PROJECT_ROOT:-}" ]] || { echo 'EDRA_PROJECT_ROOT is required with EDRA_PLATFORM_JSON' >&2; exit 2; }
+  EDRA_PLATFORM_JSON=$(realpath -m -- "$EDRA_PLATFORM_JSON")
+  PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
+  export EDRA_PLATFORM_JSON EDRA_PROJECT_ROOT="$PROJECT_ROOT"
+fi
+cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
 REFERENCE_GID="$(id -g)"
 export REFERENCE_UID REFERENCE_GID
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if (($#)); then shift; fi
-compose=(docker compose -f compose.yaml)
+export REFERENCE_PLATFORM_ROOT=/opt/reference EDRA_SKIP_DEV_OVERLAY=0
 root=/opt/reference
+test_root=/opt/reference
+overlays=()
+_compose_config() {
+  compose=(docker compose --project-directory "$PROJECT_ROOT" -f "$PLATFORM_DIR/compose.yaml")
+  local overlay
+  for overlay in "${overlays[@]}"; do
+    compose+=(-f "$PLATFORM_DIR/$overlay")
+    case "$overlay" in
+      compose.dev.yaml) test_root=/workspace;;
+      compose.platform-dev.yaml) root=/workspace;;
+    esac
+  done
+}
+_compose_config
 mkdir -p .runtime artifacts
 
 _checkout_realpath() {
@@ -25,20 +49,183 @@ _lock_runtime() {
 }
 
 _restore_launch_config() {
-  local overlay
-  local -a overlays
-  export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("core_image","reference-core:local"))')}"
-  export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("sim_image","reference-sim:local"))')}"
-  readarray -t overlays < <(python3 -c 'import json; print(*json.load(open(".runtime/launch.json"))["overlays"], sep="\n", end="")')
-  for overlay in "${overlays[@]}"; do
-    [[ "$overlay" =~ ^compose\.(gui|dri|nvidia|software|dev)\.yaml$ ]] || exit 2
-    compose+=(-f "$overlay")
-    if [[ "$overlay" == compose.dev.yaml ]]; then root=/workspace; fi
-  done
+  local config
+  config=$(python3 -I - "$PLATFORM_DIR/tools" "$consumer" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import platform_meta as pm
+
+allowed = pm.SHIPPED_COMPOSE_ALLOWLIST - {'compose.yaml'}
+if sys.argv[2] == '0':
+    allowed |= {'compose.platform-dev.yaml'}
+data = json.loads(Path('.runtime/launch.json').read_text())
+files = data['overlays']
+if not isinstance(files, list) or any(name not in allowed for name in files):
+    sys.exit('Unsupported Compose overlay in launch.json')
+for key in ('core_image', 'sim_image', 'core_overlays', 'sim_overlays', 'scenario_path'):
+    value = data.get(key, '')
+    if not isinstance(value, str) or any(c in value for c in '\n\r\0'):
+        sys.exit(f'Invalid {key} in launch.json')
+    print(value)
+print(*files, sep='\n', end='')
+PY
+  ) || exit 2
+  local -a fields
+  mapfile -t fields <<< "$config"
+  export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-${fields[0]:-reference-core:local}}"
+  export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-${fields[1]:-reference-sim:local}}"
+  export REFERENCE_CORE_OVERLAYS="${fields[2]:-}" REFERENCE_SIM_OVERLAYS="${fields[3]:-}"
+  export REFERENCE_SCENARIO_PATH="${fields[4]:-}"
+  overlays=("${fields[@]:5}")
+  _compose_config
+}
+
+# Only the platform's Python helpers may interpret image and launch identities.
+_resolve_images() {
+  local result
+  result=$(python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import image_fingerprint, platform_meta as pm
+
+def resolve():
+    identity = {'platform_digest': None}
+    manifest_path = os.getenv(pm.ENV_PLATFORM_JSON)
+    expected = (os.getenv(pm.ENV_EXPECT_RELEASE), os.getenv(pm.ENV_EXPECT_CONTRACT))
+    if manifest_path:
+        bundle = pm.validate_platform_json(json.loads(Path(manifest_path).read_text()))
+        expected = (bundle['release_id'], bundle['contract']['id'])
+        lock = Path(pm.PLATFORM_LOCK_FILENAME)
+        digest = os.getenv('EDRA_PLATFORM_DIGEST') or bundle.get('platform_digest')
+        if lock.is_file():
+            locked = lock.read_text().strip().split('@')[-1]
+            if digest and digest != locked:
+                raise ValueError(f'platform digest mismatch: expected {locked}, actual {digest}')
+            digest = locked
+        identity['platform_digest'] = digest
+    actual_ids = {}
+    for service in sys.argv[2:]:
+        ref = os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
+        if not ref:
+            ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
+        image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
+        labels = image['Config'].get('Labels') or {}
+        actual_ids[service] = (labels.get(pm.LABEL_RELEASE_ID), labels.get(pm.LABEL_CONTRACT_ID))
+        if not any(expected) and any(actual_ids[service]):
+            expected = actual_ids[service]
+        if (manifest_path or labels.get(pm.LABEL_SERVICE)) and labels.get(pm.LABEL_SERVICE) != service:
+            raise ValueError(f'expected service {service}, actual {labels.get(pm.LABEL_SERVICE)}')
+        identity[f'{service}_image'] = ref
+        identity[f'{service}_image_id'] = image['Id']
+        identity[f'{service}_fingerprint'] = image_fingerprint.fingerprint_from_docker_inspect(image)
+    if any(expected):
+        for service, actual in actual_ids.items():
+            errors = pm.check_release_pairing(*expected, *actual)
+            if errors:
+                raise ValueError(f'{service}: expected release_id/contract_id {expected}, actual {actual}: {", ".join(errors)}')
+    identity['release_id'], identity['contract_id'] = expected
+    for value in (identity.get('core_image'), identity.get('sim_image'), *expected):
+        if value and any(c in value for c in '\n\r\0'):
+            raise ValueError('Invalid image identity')
+        print(value or '')
+    print(json.dumps(identity))
+
+try:
+    resolve()
+except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+    print(f'Cannot verify platform images: {exc}', file=sys.stderr)
+    sys.exit(2)
+PY
+  ) || exit 2
+  local -a fields
+  mapfile -t fields <<< "$result"
+  if [[ -n "${fields[0]}" ]]; then export REFERENCE_CORE_IMAGE="${fields[0]}"; fi
+  if [[ -n "${fields[1]}" ]]; then export REFERENCE_SIM_IMAGE="${fields[1]}"; fi
+  if ((consumer)); then
+    export EDRA_EXPECT_RELEASE="${fields[2]}" EDRA_EXPECT_CONTRACT="${fields[3]}"
+  fi
+  image_release="${fields[2]}"
+  image_identity="${fields[4]}"
+}
+
+_dev_overlays() {
+  local services='core sim'
+  if ((consumer)); then
+    services=$(python3 -I - "$PLATFORM_DIR/tools" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import packages
+
+try:
+    found = packages.discover('.') if Path('src').exists() else []
+    owned = {'flight_interfaces', 'px4_flight_adapter', 'mission_executor', 'camera_tools', 'px4_msgs'}
+    collisions = owned.intersection(pkg.name for pkg in found)
+    if Path('src/px4_msgs/package.xml').exists():
+        collisions.add('px4_msgs')
+    if collisions:
+        raise ValueError(f'Consumer packages shadow platform packages: {", ".join(sorted(collisions))}')
+    print(' '.join({pkg.service for pkg in found}))
+except (OSError, ValueError) as exc:
+    sys.exit(str(exc))
+PY
+    ) || exit 2
+  fi
+  export REFERENCE_CORE_OVERLAYS="${REFERENCE_CORE_OVERLAYS:-/workspace/install-core}"
+  export REFERENCE_SIM_OVERLAYS="${REFERENCE_SIM_OVERLAYS:-/workspace/install-sim}"
+  if [[ " $services " != *" core "* ]]; then REFERENCE_CORE_OVERLAYS=""; fi
+  if [[ " $services " != *" sim "* ]]; then REFERENCE_SIM_OVERLAYS=""; fi
+}
+
+_check_live_identity() {
+  local service=$1 cid=$2 actual
+  if [[ ! -r .runtime/launch.json ]]; then
+    if ((consumer)) || [[ -n "${EDRA_EXPECT_RELEASE:-}${EDRA_EXPECT_CONTRACT:-}" ]]; then
+      echo "Missing launch.json for $service, run down before upgrading" >&2
+      exit 2
+    fi
+    return
+  fi
+  actual=$(docker inspect --format '{{.Image}}' "$cid") || exit 2
+  python3 - "$service" "$actual" "$image_identity" <<'PY' || exit 2
+import json, os, sys
+from pathlib import Path
+service, actual, identity = sys.argv[1:]
+launch = json.loads(Path('.runtime/launch.json').read_text())
+current = json.loads(identity)
+for key, env in [('release_id', 'EDRA_EXPECT_RELEASE'), ('contract_id', 'EDRA_EXPECT_CONTRACT')]:
+    if os.getenv(env):
+        current[key] = os.environ[env]
+for key, expected in current.items():
+    if launch.get(key) != expected:
+        sys.exit(f'Stale launch {key}: expected {expected}, actual {launch.get(key)}. Run down before upgrading.')
+key = f'{service}_image_id'
+if (key in launch or current) and (not actual or actual != launch.get(key)):
+    sys.exit(f'Stale {service} container: expected {launch.get(key)}, actual {actual}. Run down before upgrading.')
+PY
 }
 
 # Lock before reading launch metadata so down cannot act on a superseded project.
-if [[ "$action" == down ]]; then _lock_runtime; fi
+case "$action" in
+  down|dev-build) _lock_runtime;;
+esac
+image_identity='{}'
+if ((consumer)); then
+  for arg in "$@"; do
+    if [[ "$arg" == --platform-dev ]]; then echo '--platform-dev is upstream-only' >&2; exit 2; fi
+  done
+  case "$action" in
+    build) echo 'build is upstream-only' >&2; exit 2;;
+    logs|down|help|_compose-ps|check) ;;
+    dev-build) _dev_overlays;;
+    *)
+      _resolve_images core sim
+      _dev_overlays
+      ;;
+  esac
+fi
 saved_project=''
 if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
   saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
@@ -152,6 +339,10 @@ PY
       echo "Another checkout owns the compose project; refusing ${action_label}." >&2
       exit 2
     fi
+    case "$action" in
+      down|logs|up|gui) ;;
+      *) _check_live_identity "$svc" "$cid";;
+    esac
   done
 }
 
@@ -165,11 +356,11 @@ _run_in_service() {
     fi
     if [[ -n "$running_svc" ]]; then
       _verify_project_ownership "exec ${service}"
-      "${compose[@]}" exec -T "$service" bash /opt/reference/tools/inside.sh "$@"
+      "${compose[@]}" exec -T "$service" bash "$root/tools/inside.sh" "$@"
       return
     fi
   fi
-  "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh "$@"
+  "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" "$@"
 }
 
 case "$action" in
@@ -177,11 +368,11 @@ case "$action" in
     root=/opt/reference
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    compose=(docker compose -f compose.yaml)
-    overlays=(); scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
+    dev=0; platform_dev=0; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
     for arg in "$@"; do
       case "$arg" in
-        --dev) overlays+=(compose.dev.yaml); root=/workspace;;
+        --dev) dev=1;;
+        --platform-dev) dev=1; platform_dev=1;;
         --restart) restart=1;;
         --dri|--nvidia|--software|--no-dri)
           ((graphics_explicit == 0)) || { echo 'Choose only one graphics flag' >&2; exit 2; }
@@ -191,6 +382,17 @@ case "$action" in
         *) scenario_args+=("$arg");;
       esac
     done
+    if ((dev)); then
+      overlays+=(compose.dev.yaml)
+      if ((!consumer)); then _dev_overlays; fi
+    fi
+    if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    scenario_mount=()
+    if ((consumer)) && [[ -d scenarios ]]; then
+      scenario_mount=(-v "$PROJECT_ROOT/scenarios:/workspace/scenarios:ro")
+      export REFERENCE_SCENARIO_PATH=/opt/reference/scenarios:/workspace/scenarios
+    fi
+    if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
     REFERENCE_DRI_DIR="${REFERENCE_DRI_DIR:-/dev/dri}"
     REFERENCE_DRM_SYSFS_DIR="${REFERENCE_DRM_SYSFS_DIR:-/sys/class/drm}"
     supported_render_node=''
@@ -231,17 +433,23 @@ case "$action" in
       overlays+=(compose.dri.yaml)
     elif [[ "$graphics" == nvidia ]]; then overlays+=(compose.nvidia.yaml)
     else overlays+=(compose.software.yaml); fi
-    for overlay in "${overlays[@]}"; do compose+=(-f "$overlay"); done
-    scenario_command=("${compose[@]}" run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 "$root/tools/scenario.py" "${scenario_args[@]}")
+    _compose_config
+    scenario_command=("${compose[@]}" run --rm -T --no-deps "${scenario_mount[@]}" --entrypoint bash core "$root/tools/inside.sh" python3 "$root/tools/scenario.py" "${scenario_args[@]}")
     for arg in "${scenario_args[@]}"; do
       if [[ "$arg" == -h || "$arg" == --help ]]; then
+        export EDRA_SKIP_DEV_OVERLAY=1
         exec "${scenario_command[@]}"
       fi
     done
     # Both preflight phases can look up packages in the development overlays.
-    if [[ "$root" == /workspace && ( ! -r install-core/setup.bash || ! -r install-sim/setup.bash ) ]]; then
-      echo 'Run tools/demo dev-build before starting --dev' >&2
-      exit 2
+    if ((dev)); then
+      IFS=: read -ra prefixes <<< "$REFERENCE_CORE_OVERLAYS:$REFERENCE_SIM_OVERLAYS"
+      for prefix in "${prefixes[@]}"; do
+        if [[ "$prefix" == /workspace/install-* && ! -r "${prefix#/workspace/}/setup.bash" && ! -r "${prefix#/workspace/}/local_setup.bash" ]]; then
+          echo 'Run tools/demo dev-build before starting --dev' >&2
+          exit 2
+        fi
+      done
     fi
     # A second launch must not replace the candidate between preflight and startup.
     _lock_runtime
@@ -250,7 +458,7 @@ case "$action" in
       : "${DISPLAY:?GUI needs DISPLAY}"
       xauth nlist "$DISPLAY" | sed -e 's/^..../ffff/' | xauth -f .runtime/xauth nmerge -
       overlays+=(compose.gui.yaml)
-      compose+=(-f compose.gui.yaml)
+      _compose_config
     fi
     # Validate into a separate file before cancelling/resetting an existing run.
     trap 'rm -f .runtime/scenario.json.tmp' EXIT
@@ -270,14 +478,15 @@ PY
     then
       exit 2
     fi
-    "${compose[@]}" run --rm -T --no-deps --entrypoint bash sim /opt/reference/tools/inside.sh python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp
+    "${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp
     _check_foreign_edra_instances
     if ((restart)); then
       _verify_project_ownership restart
+      if ((!consumer)); then _resolve_images core sim; fi
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
-      if [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
+      if ((!consumer)) && [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.platform-dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
         restart_root=/workspace
       fi
       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
@@ -287,7 +496,7 @@ PY
         exit 2
       fi
       if [[ -n "$local_running_core" ]]; then
-        timeout 15 "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$restart_root/tools/run_mission.py" --cancel || true
+        timeout 15 "${compose[@]}" exec -T core bash "$restart_root/tools/inside.sh" python3 "$restart_root/tools/run_mission.py" --cancel || true
       fi
       "${compose[@]}" down --timeout 10
     else
@@ -301,17 +510,21 @@ PY
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
     fi
+    if ((!consumer && !restart)); then _resolve_images core sim; fi
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     trap - EXIT
-    python3 - "$COMPOSE_PROJECT_NAME" "$REFERENCE_CORE_IMAGE" "$REFERENCE_SIM_IMAGE" "${overlays[@]}" <<'PY'
-import json, sys
+    python3 - "$image_identity" "${overlays[@]}" <<'PY'
+import json, os, sys
 from pathlib import Path
-Path('.runtime/launch.json').write_text(json.dumps({
-    'project_name': sys.argv[1],
-    'core_image': sys.argv[2],
-    'sim_image': sys.argv[3],
-    'overlays': sys.argv[4:],
-}))
+launch = json.loads(sys.argv[1])
+launch.update(project_name=os.environ['COMPOSE_PROJECT_NAME'], overlays=sys.argv[2:],
+              scenario_path=os.getenv('REFERENCE_SCENARIO_PATH', ''))
+for service in ('core', 'sim'):
+    key = f'REFERENCE_{service.upper()}_OVERLAYS' if 'compose.dev.yaml' in launch['overlays'] else 'REFERENCE_OVERLAYS'
+    launch[f'{service}_overlays'] = os.getenv(key, '')
+temp = Path('.runtime/launch.json.tmp')
+temp.write_text(json.dumps(launch))
+temp.replace('.runtime/launch.json')
 PY
     "${compose[@]}" up -d --no-build sim core
     ;;
@@ -325,7 +538,18 @@ PY
       echo 'Usage: tools/demo check [--fix]' >&2
       exit 2
     fi
-    tag="$(python3 - <<'PY'
+    if ((consumer)); then
+      tag=$(python3 -I - "$PLATFORM_DIR/tools" "$EDRA_PLATFORM_JSON" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import platform_meta as pm
+bundle = pm.validate_platform_json(json.loads(Path(sys.argv[2]).read_text()))
+print(bundle['images']['tools']['ref'])
+PY
+      ) || exit 2
+    else
+      tag="$(python3 - <<'PY'
 import hashlib
 from pathlib import Path
 
@@ -346,8 +570,9 @@ for name in sorted(inputs):
 print('reference-tools:' + digest.hexdigest()[:12])
 PY
 )"
-    if ! docker image inspect "$tag" >/dev/null 2>&1; then
-      docker build -f docker/tools/Dockerfile -t "$tag" .
+      if ! docker image inspect "$tag" >/dev/null 2>&1; then
+        docker build -f docker/tools/Dockerfile -t "$tag" .
+      fi
     fi
     docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
       -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
@@ -366,32 +591,34 @@ PY
     if ((want_core)); then targets+=(core); fi
     if ((want_sim)); then targets+=(sim); fi
     if ((${#targets[@]} == 0)); then targets=(core sim); fi
+    overlays=(compose.build.yaml)
+    _compose_config
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
     ;;
   dev-build)
-    export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
-    export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    want_core=0; want_sim=0; colcon_args=()
+    want_core=0; want_sim=0; clean=0; platform_dev=0; colcon_args=()
     for arg in "$@"; do
       case "$arg" in
         --core) want_core=1;;
         --sim) want_sim=1;;
+        --clean) clean=1;;
+        --platform-dev) platform_dev=1;;
         *) colcon_args+=("$arg");;
       esac
     done
     plan_file="$(mktemp)"
     trap 'rm -f "$plan_file"' EXIT
-    python3 - "$want_core" "$want_sim" "$plan_file" "${colcon_args[@]}" <<'PY'
+    python3 -I - "$want_core" "$want_sim" "$plan_file" "$PLATFORM_DIR/tools" "${colcon_args[@]}" <<'PY'
 import sys
 from pathlib import Path
 
-sys.path.insert(0, 'tools')
+sys.path.insert(0, sys.argv[4])
 import packages
 
 want_core = sys.argv[1] == '1'
 want_sim = sys.argv[2] == '1'
 plan_file = Path(sys.argv[3])
-args = sys.argv[4:]
+args = sys.argv[5:]
 try:
     grouped = packages.by_service('.')
 except (OSError, ValueError) as exc:
@@ -525,6 +752,13 @@ PY
     sim_pkgs=("${plan[@]:idx:sim_count}")
     idx=$((idx + sim_count))
     sim_paths=("${plan[@]:idx:sim_count}")
+    overlays=(compose.dev.yaml)
+    if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    _compose_config
+    export EDRA_SKIP_DEV_OVERLAY=1
+    if ((!consumer)); then _dev_overlays; fi
+    if ((core_count == 0)); then export REFERENCE_CORE_OVERLAYS=""; fi
+    if ((sim_count == 0)); then export REFERENCE_SIM_OVERLAYS=""; fi
     for service in core sim; do
       if [[ "$target_mode" != both && "$target_mode" != "$service" ]]; then continue; fi
       if [[ "$service" == core ]]; then
@@ -535,34 +769,94 @@ PY
         pkg_paths=("${sim_paths[@]}")
       fi
       if ((${#packages[@]} == 0)); then continue; fi
-      mkdir -p "build-$service" "install-$service" "log-$service"
+      _resolve_images "$service"
+      overlay_id=''
+      if [[ -n "$image_release" ]]; then
+        overlay_id=$("${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" -ec \
+          'if [[ -f /opt/overlay/overlay-id ]]; then cat /opt/overlay/overlay-id; fi')
+      fi
+      stamp=$(python3 -I - "$PLATFORM_DIR/tools" "$service" "$clean" "$has_pkg_filter" "$image_identity" "$overlay_id" "${colcon_args[@]}" <<'PY'
+import json, os, shutil, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import platform_meta as pm
+
+service, clean, filtered, raw_identity, overlay_id = sys.argv[2:7]
+identity = json.loads(raw_identity)
+paths = [Path(f'{name}-{service}') for name in ('build', 'install', 'log')]
+stamp = paths[1] / pm.DEV_STAMP_FILENAME
+filtered = filtered == '1' or any(arg.startswith('--packages-') for arg in sys.argv[7:])
+try:
+    for directory in paths:
+        if directory.is_symlink() or directory.resolve().parent != Path.cwd() or directory.is_mount():
+            raise ValueError(f'Unsafe development directory: {directory}')
+    candidate = None
+    # Legacy local images have no release metadata. Never invent an ID for them.
+    if identity.get('release_id'):
+        candidate = pm.validate_dev_stamp({
+            'schema': pm.DEV_STAMP_SCHEMA, 'service': service,
+            'release_id': identity['release_id'], 'contract_id': identity['contract_id'],
+            'image_fingerprint': identity[f'{service}_fingerprint'],
+            'overlay_id': overlay_id or None,
+            'overlays': os.environ[f'REFERENCE_{service.upper()}_OVERLAYS'].split(':'),
+        })
+    if clean == '1':
+        for directory in paths:
+            if directory.exists():
+                shutil.rmtree(directory)
+    elif filtered and (stamp.exists() or (candidate and paths[1].exists() and any(paths[1].iterdir()))):
+        previous = pm.validate_dev_stamp(json.loads(stamp.read_text()))
+        previous.setdefault('overlay_id', None)
+        if previous != candidate:
+            raise ValueError(f'Stale development stamp for {service}')
+    for directory in paths:
+        directory.mkdir(exist_ok=True)
+    stamp.unlink(missing_ok=True)
+    if candidate:
+        print(json.dumps(candidate))
+except (OSError, ValueError) as exc:
+    print(f'{exc}. Run dev-build --clean.', file=sys.stderr)
+    sys.exit(2)
+PY
+      ) || exit 2
       build_args=(--log-base "log-$service" build --base-paths "${pkg_paths[@]}"
                   --build-base "build-$service" --install-base "install-$service"
                   --symlink-install --event-handlers console_direct+ "${colcon_args[@]}")
       if ((!has_pkg_filter)); then build_args+=(--packages-select "${packages[@]}"); fi
-      "${compose[@]}" -f compose.dev.yaml run --rm -T --no-deps --entrypoint bash "$service" /opt/reference/tools/inside.sh \
-        bash -c 'cd /workspace && source /opt/reference/install/setup.bash && exec colcon "$@"' bash "${build_args[@]}"
+      "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" colcon "${build_args[@]}"
+      if [[ -n "$stamp" ]]; then
+        python3 - "$service" "$stamp" <<'PY'
+import sys, tempfile
+from pathlib import Path
+directory = Path(f'install-{sys.argv[1]}')
+if directory.is_symlink() or directory.resolve().parent != Path.cwd():
+    sys.exit(f'Unsafe stamp directory: {directory}')
+with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as temp:
+    temp.write(sys.argv[2] + '\n')
+Path(temp.name).replace(directory / '.edra-stamp')
+PY
+      fi
     done
     ;;
   mission)
     _verify_project_ownership mission
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/run_mission.py" "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/run_mission.py" "$@"
     ;;
   aruco|evaluate-aruco)
     _verify_project_ownership "$action"
     script=aruco_probe.py; if [[ "$action" == evaluate-aruco ]]; then script=evaluate_aruco.py; fi
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/$script" "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/$script" "$@"
     ;;
   camera-trace)
     _verify_project_ownership camera-trace
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/camera_trace.py" "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/camera_trace.py" "$@"
     ;;
   camera)
     _verify_project_ownership camera
     kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
     if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
     extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh ros2 run camera_tools camera_probe "${extra[@]}" "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" ros2 run camera_tools camera_probe "${extra[@]}" "$@"
     ;;
   test)
     run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; platform_only=0; seen_dd=0
@@ -586,6 +880,7 @@ PY
         --) seen_dd=1; pytest_args+=("--");;
         --all) run_all=1;;
         --dev) dev_flag=1;;
+        --platform-dev) dev_flag=2;;
         --platform-only) platform_only=1;;
         -m) prev_m=1; pytest_args+=("$arg");;
         -m=*)
@@ -608,7 +903,7 @@ PY
       exit 2
     fi
     # Probe with the base file before importing any previous images or mounts.
-    if [[ -r .runtime/launch.json ]]; then
+    if [[ -r .runtime/launch.json ]] || ((consumer)); then
       if ! running_ids="$("${compose[@]}" ps -q sim core)"; then
         echo 'Failed to list running containers; refusing test.' >&2
         exit 2
@@ -622,11 +917,16 @@ PY
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((dev_flag)) && [[ "$root" != /workspace ]]; then
-      root=/workspace
-      compose+=(-f compose.dev.yaml)
+    if ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
+      _dev_overlays
+      overlays+=(compose.dev.yaml)
       DEMO_FORCE_RUN=1
     fi
+    if ((dev_flag == 2)) && [[ "$root" != /workspace ]]; then
+      overlays+=(compose.platform-dev.yaml)
+      DEMO_FORCE_RUN=1
+    fi
+    _compose_config
     if ((run_all && has_m)); then
       echo 'Cannot combine --all with -m; omit --all to filter one suite or drop -m to filter across all suites.' >&2
       exit 2
@@ -889,7 +1189,9 @@ PY
     if ((!has_m)); then
       matched=0
       any_filter=0
-      for suite_pair in "core:$root" "sim:$root" "repo:/workspace"; do
+      suites=("core:$test_root" "sim:$test_root")
+      if ((!consumer)); then suites+=("repo:/workspace"); fi
+      for suite_pair in "${suites[@]}"; do
         suite="${suite_pair%%:*}"
         suite_root="${suite_pair#*:}"
         mapfile -d '' -t _prep < <(_pytest_prepare "$suite" "$suite_root" 0 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
@@ -906,7 +1208,7 @@ PY
         fi
         rc=0
         if [[ "$suite" == repo ]]; then
-          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
+          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "${suite_pytest_args[@]}" || rc=$?
         else
           _run_in_service "$suite" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m "$suite" "${suite_pytest_args[@]}" || rc=$?
@@ -981,16 +1283,17 @@ PY
 )"
       case "$target" in
         sim)
-          mapfile -d '' -t _prep < <(_pytest_prepare sim "$root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
+          mapfile -d '' -t _prep < <(_pytest_prepare sim "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
           _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         repo)
+          if ((consumer)); then echo "The repo suite is upstream-only" >&2; exit 2; fi
           mapfile -d '' -t _prep < <(_pytest_prepare repo /workspace 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
-          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core /opt/reference/tools/inside.sh \
+          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         core)
-          mapfile -d '' -t _prep < <(_pytest_prepare core "$root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
+          mapfile -d '' -t _prep < <(_pytest_prepare core "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
           _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         *)
@@ -1001,16 +1304,18 @@ PY
     ;;
   verify)
     _verify_project_ownership verify
-    "${compose[@]}" exec -T sim bash /opt/reference/tools/inside.sh python3 "$root/tools/verify.py" --sim-only "$@"
+    "${compose[@]}" exec -T sim bash "$root/tools/inside.sh" python3 "$root/tools/verify.py" --sim-only "$@"
     _verify_project_ownership verify
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/verify.py" --core-only "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/verify.py" --core-only "$@"
     ;;
   failsafe)
     _verify_project_ownership failsafe
-    "${compose[@]}" exec -T core bash /opt/reference/tools/inside.sh python3 "$root/tools/failsafe.py" "$@"
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/failsafe.py" "$@"
     ;;
-  measure) bash tools/measure.sh "$@";;
-  benchmark) python3 tools/benchmark.py "$@";;
+  measure)
+    # shellcheck source=tools/measure.sh
+    source "$PLATFORM_DIR/tools/measure.sh";;
+  benchmark) python3 "$PLATFORM_DIR/tools/benchmark.py" "$@";;
   shell)
     svc="${1:-core}"
     case "$svc" in
@@ -1018,7 +1323,7 @@ PY
       *) echo "Usage: tools/demo shell [core|sim]" >&2; exit 2;;
     esac
     _verify_project_ownership shell
-    "${compose[@]}" exec "$svc" bash /opt/reference/tools/inside.sh bash
+    "${compose[@]}" exec "$svc" bash "$root/tools/inside.sh" bash
     ;;
   logs)
     follow=1; log_args=()
@@ -1036,6 +1341,9 @@ PY
       "${compose[@]}" logs "${log_args[@]}"
     fi
     ;;
+  _compose-ps)
+    [[ "$1" == ps ]] || exit 2
+    "${compose[@]}" "$@";;
   _verify-ownership)
     _verify_project_ownership "${1:-operation}"
     ;;
@@ -1074,16 +1382,16 @@ PY
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
-  tools/demo dev-build [--core|--sim] [args] Incremental source-mounted build in core and/or sim
+  tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
-                  [--dev] [--restart] [--dri|--nvidia|--software]
+                  [--dev|--platform-dev] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
   tools/demo restart-core                    Restart core without restarting sim
   tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
-  tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev] [pytest args]
+  tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.

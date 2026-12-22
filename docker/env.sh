@@ -1,31 +1,102 @@
 #!/usr/bin/env bash
-# ROS and colcon setup files are only available inside the runtime images.
-# shellcheck disable=SC1091
+# shellcheck disable=SC1090,SC1091
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo 'Source docker/env.sh instead of executing it' >&2
   exit 2
 fi
 
 _edra_source_setups() {
-  # Restore the caller's shell options on return, including on setup failure.
+  # Unset the helper immediately, even if a setup script later returns an error.
+  unset -f _edra_source_setups
   local -
   set +u
-  source /opt/ros/lyrical/setup.bash || return
-  if [[ -r /opt/reference/vendor-install/setup.bash ]]; then
-    source /opt/reference/vendor-install/setup.bash || return
+  local meta=/opt/reference/platform-meta.json prefix setup
+  local -a overlays=()
+  export REFERENCE_PLATFORM_ROOT="${REFERENCE_PLATFORM_ROOT:-/opt/reference}"
+  if [[ -z "$EDRA_SERVICE" ]]; then
+    if [[ -f "$meta" ]]; then
+      EDRA_SERVICE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["service"])' "$meta") || return 2
+    elif [[ -d /opt/px4 ]]; then
+      EDRA_SERVICE=sim
+    else
+      EDRA_SERVICE=core
+    fi
   fi
-  if [[ -r /opt/reference/install/setup.bash ]]; then
-    source /opt/reference/install/setup.bash || return
+  export EDRA_SERVICE
+  if [[ "$EDRA_SERVICE" != core && "$EDRA_SERVICE" != sim ]]; then
+    echo "Invalid EDRA_SERVICE: $EDRA_SERVICE" >&2
+    return 2
   fi
-  if [[ -r /opt/overlay/install/setup.bash ]]; then
-    source /opt/overlay/install/setup.bash || return
-  fi
-}
 
-if _edra_source_setups; then
-  unset -f _edra_source_setups
-else
-  _edra_env_rc=$?
-  unset -f _edra_source_setups
-  return "$_edra_env_rc"
-fi
+  if [[ "$EDRA_SKIP_DEV_OVERLAY" != 1 && -n "$REFERENCE_OVERLAYS" ]]; then
+    if [[ "$REFERENCE_OVERLAYS" == *$'\n'* || "$REFERENCE_OVERLAYS" == *: ]]; then
+      echo 'Invalid REFERENCE_OVERLAYS, run dev-build --clean' >&2
+      return 2
+    fi
+    IFS=: read -ra overlays <<< "$REFERENCE_OVERLAYS"
+  fi
+  # Check the baked identity before running any checkout-provided setup code.
+  local check_identity=0
+  for prefix in "${overlays[@]}"; do
+    if [[ "$prefix" == /workspace/install-* && ( -e "$meta" || -e "$prefix/.edra-stamp" ) ]]; then
+      check_identity=1
+    fi
+  done
+  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT" || "$check_identity" == 1 ]]; then
+    python3 -I - "$REFERENCE_PLATFORM_ROOT/tools" "$meta" "${overlays[@]}" <<'PY' || return 2
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import platform_meta as pm
+
+meta = Path(sys.argv[2])
+expected = (os.getenv(pm.ENV_EXPECT_RELEASE), os.getenv(pm.ENV_EXPECT_CONTRACT))
+try:
+    image = json.loads(meta.read_text()) if meta.exists() else {}
+    if not isinstance(image, dict):
+        raise ValueError(f'invalid {meta}')
+    actual = (image.get('release_id'), image.get('contract_id'))
+    if any(expected) and pm.check_release_pairing(*expected, *actual):
+        raise ValueError(f'{meta}: expected release_id/contract_id {expected}, actual {actual}')
+    overlays = sys.argv[3:]
+    for prefix in overlays:
+        if not prefix.startswith('/workspace/install-'):
+            continue
+        stamp_path = Path(prefix) / pm.DEV_STAMP_FILENAME
+        if not (meta.exists() or stamp_path.exists()):
+            continue
+        stamp = pm.validate_dev_stamp(json.loads(stamp_path.read_text()))
+        errors = pm.check_release_pairing(*actual, stamp['release_id'], stamp['contract_id'])
+        overlay_file = Path('/opt/overlay/overlay-id')
+        overlay_id = overlay_file.read_text().strip() if overlay_file.exists() else None
+        if stamp['service'] != os.environ[pm.ENV_SERVICE] or stamp.get('overlay_id') != overlay_id:
+            errors.append('service or overlay_id mismatch')
+        if stamp['overlays'] != overlays:
+            errors.append('overlay order mismatch')
+        if errors:
+            raise ValueError(f'{stamp_path}: {", ".join(errors)}')
+except (OSError, ValueError) as exc:
+    print(f'{exc}. Check the platform images or run dev-build --clean.', file=sys.stderr)
+    sys.exit(2)
+PY
+  fi
+
+  source /opt/ros/lyrical/setup.bash || return
+  for prefix in /opt/reference/vendor-install /opt/reference/install /opt/overlay/install; do
+    if [[ -r "$prefix/local_setup.bash" ]]; then
+      source "$prefix/local_setup.bash" || return
+    elif [[ -r "$prefix/setup.bash" ]]; then
+      source "$prefix/setup.bash" || return
+    fi
+  done
+  for prefix in "${overlays[@]}"; do
+    setup="$prefix/local_setup.bash"
+    if [[ ! -r "$setup" ]]; then setup="$prefix/setup.bash"; fi
+    if [[ -z "$prefix" || ! -r "$setup" ]]; then
+      echo "Missing setup for $prefix, run dev-build --clean" >&2
+      return 2
+    fi
+    source "$setup" || return
+  done
+}
+_edra_source_setups
