@@ -283,6 +283,43 @@ def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_pa
     assert runtime_env().returncode == 2
 
 
+def test_env_rejects_unnormalized_and_symlink_overlay_paths_and_normalizes_blank_overlay_id(runtime_env, tmp_path):
+    meta = tmp_path / 'reference/platform-meta.json'
+    stamp = tmp_path / 'workspace/install-core/.edra-stamp'
+    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    meta.write_text(json.dumps(identity))
+    # Blank/whitespace overlay-id normalizes to None, matching dev-build.
+    (tmp_path / 'overlay/overlay-id').write_text('   \n')
+    data = identity | {
+        'schema': 1,
+        'image_fingerprint': 'sha256:' + 'b' * 64,
+        'overlays': [str(stamp.parent)],
+        'overlay_id': None,
+    }
+    stamp.write_text(json.dumps(data))
+    ok = runtime_env(REFERENCE_OVERLAYS=str(stamp.parent))
+    assert ok.returncode == 0, ok.stderr
+
+    # Unnormalized overlay paths fail before sourcing setup scripts even with a valid stamp.
+    for bad in (
+        f'{tmp_path}/workspace/./install-core',
+        f'//{str(tmp_path).lstrip("/")}/workspace/install-core',
+        f'{tmp_path}/workspace/install-core/../install-core',
+        f'{tmp_path}/workspace/install-core/',
+        'relative/install-core',
+    ):
+        res = runtime_env(REFERENCE_OVERLAYS=bad)
+        assert res.returncode == 2 and 'non-canonical' in res.stderr, (bad, res.stdout, res.stderr)
+        assert 'local-workspace' not in res.stdout
+
+    # Symlink overlay path is rejected before sourcing setup scripts.
+    link = tmp_path / 'workspace/install-link'
+    link.symlink_to(stamp.parent)
+    res_link = runtime_env(REFERENCE_OVERLAYS=str(link))
+    assert res_link.returncode == 2 and 'symlink' in res_link.stderr
+    assert 'local-workspace' not in res_link.stdout
+
+
 @pytest.mark.parametrize('service', ['core', 'sim'])
 def test_entrypoints_require_release_even_for_same_contract(runtime_env, tmp_path, service):
     script = f'docker/entrypoint-{service}.sh'

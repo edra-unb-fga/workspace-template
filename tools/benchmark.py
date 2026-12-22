@@ -22,6 +22,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_sample import distribution
 
+DEMO_BIN = Path(__file__).resolve().parent / 'demo'
 PLATFORM_DIR = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ['EDRA_PROJECT_ROOT']).resolve() if os.environ.get('EDRA_PLATFORM_JSON') else PLATFORM_DIR
 SERVICES = ('sim', 'core')
@@ -649,14 +650,14 @@ def main():
                 trial_start_wall = time.monotonic()
                 attempt_started = True
                 subprocess.run(
-                    [str(PLATFORM_DIR / 'tools/demo'), 'up' if args.headless else 'gui', 'benchmark', *launch],
+                    [str(DEMO_BIN), 'up' if args.headless else 'gui', 'benchmark', *launch],
                     cwd=ROOT,
                     check=True,
                     env=os.environ | {'REFERENCE_TRIAL_ID': trial_id, 'COMPOSE_PROJECT_NAME': project_name},
                 )
                 launch_data = json.loads((ROOT / '.runtime/launch.json').read_text())
                 project_name = launch_data.get('project_name') or project_name
-                compose = [str(PLATFORM_DIR / 'tools/demo'), '_compose-ps']
+                compose = [str(DEMO_BIN), '_compose-ps']
                 core_image = launch_data.get('core_image', 'reference-core:local')
                 sim_image = launch_data.get('sim_image', 'reference-sim:local')
                 env = os.environ | {

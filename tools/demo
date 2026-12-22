@@ -227,7 +227,7 @@ if ((consumer)); then
   esac
 fi
 saved_project=''
-if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
+if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui && "$action" != benchmark ]]; then
   saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
   if [[ "$action" != test ]]; then _restore_launch_config; fi
 fi
@@ -443,12 +443,23 @@ case "$action" in
     done
     # Both preflight phases can look up packages in the development overlays.
     if ((dev)); then
-      IFS=: read -ra prefixes <<< "$REFERENCE_CORE_OVERLAYS:$REFERENCE_SIM_OVERLAYS"
-      for prefix in "${prefixes[@]}"; do
-        if [[ "$prefix" == /workspace/install-* && ! -r "${prefix#/workspace/}/setup.bash" && ! -r "${prefix#/workspace/}/local_setup.bash" ]]; then
-          echo 'Run tools/demo dev-build before starting --dev' >&2
+      for raw_overlays in "$REFERENCE_CORE_OVERLAYS" "$REFERENCE_SIM_OVERLAYS"; do
+        [[ -n "$raw_overlays" ]] || continue
+        if [[ "$raw_overlays" == *$'\n'* || "$raw_overlays" == *: ]]; then
+          echo "Invalid overlay path list: $raw_overlays" >&2
           exit 2
         fi
+        IFS=: read -ra prefixes <<< "$raw_overlays"
+        for prefix in "${prefixes[@]}"; do
+          if [[ -z "$prefix" || "$prefix" != /* || "$prefix" == / || "$prefix" == *//* || "$prefix" == */ || "$prefix" == */./* || "$prefix" == */../* || "$prefix" == */. || "$prefix" == */.. ]]; then
+            echo "Invalid overlay path: $prefix" >&2
+            exit 2
+          fi
+          if [[ "$prefix" == /workspace/* && ! -r "${prefix#/workspace/}/setup.bash" && ! -r "${prefix#/workspace/}/local_setup.bash" ]]; then
+            echo 'Run tools/demo dev-build before starting --dev' >&2
+            exit 2
+          fi
+        done
       done
     fi
     # A second launch must not replace the candidate between preflight and startup.
@@ -797,17 +808,20 @@ try:
             'schema': pm.DEV_STAMP_SCHEMA, 'service': service,
             'release_id': identity['release_id'], 'contract_id': identity['contract_id'],
             'image_fingerprint': identity[f'{service}_fingerprint'],
-            'overlay_id': overlay_id or None,
+            'overlay_id': overlay_id.strip() or None,
             'overlays': os.environ[f'REFERENCE_{service.upper()}_OVERLAYS'].split(':'),
         })
+    has_artifacts = any(directory.exists() and any(directory.iterdir()) for directory in paths[:2])
     if clean == '1':
         for directory in paths:
             if directory.exists():
                 shutil.rmtree(directory)
-    elif filtered and (stamp.exists() or (candidate and paths[1].exists() and any(paths[1].iterdir()))):
+    elif stamp.exists() or (candidate and has_artifacts):
+        if not stamp.exists():
+            raise ValueError(f'Unstamped development build artifacts for {service}')
         previous = pm.validate_dev_stamp(json.loads(stamp.read_text()))
         previous.setdefault('overlay_id', None)
-        if previous != candidate:
+        if candidate is None or previous != candidate:
             raise ValueError(f'Stale development stamp for {service}')
     for directory in paths:
         directory.mkdir(exist_ok=True)
@@ -1342,7 +1356,7 @@ PY
     fi
     ;;
   _compose-ps)
-    [[ "$1" == ps ]] || exit 2
+    [[ "${1:-}" == ps ]] || exit 2
     "${compose[@]}" "$@";;
   _verify-ownership)
     _verify_project_ownership "${1:-operation}"

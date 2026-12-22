@@ -1533,3 +1533,61 @@ def test_consumer_check_uses_pinned_tools_image(consumer):
     ((args, _),) = calls
     assert args[0] == 'run' and f'{project}:/src:ro' in args
     assert args[-1] == f'ghcr.io/org/tools@{os.environ["CONTRACT"]}'
+
+
+def test_consumer_unfiltered_dev_build_rejects_stale_and_unstamped_artifacts(consumer):
+    _, project, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    stamp = project / 'install-core/.edra-stamp'
+    stale = json.loads(stamp.read_text()) | {'release_id': 'v1+' + '1' * 40}
+    stamp.write_text(json.dumps(stale))
+    # Unfiltered dev-build over stale stamp fails closed until --clean.
+    refused, calls = run('dev-build')
+    assert refused.returncode == 2 and 'Stale development stamp' in refused.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    assert json.loads(stamp.read_text()) == stale
+    # Unfiltered dev-build over unstamped build/install artifacts fails closed until --clean.
+    stamp.unlink()
+    unstamped, calls = run('dev-build')
+    assert unstamped.returncode == 2 and 'Unstamped development build artifacts' in unstamped.stderr
+    assert not any('colcon' in cmd for cmd, _ in calls)
+    # --clean succeeds and rewrites the stamp.
+    rebuilt, _ = run('dev-build', '--clean')
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    assert json.loads(stamp.read_text())['release_id'] == os.environ['RELEASE']
+
+
+def test_benchmark_ignores_stale_launch_json_and_compose_ps_requires_arg(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.platform-dev.yaml']}))
+    # Stub benchmark.py so tools/demo benchmark only exercises launch.json handling.
+    (tools / 'benchmark.py').write_text('import sys; print("BENCH_OK"); sys.exit(0)\n')
+    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True)
+    assert bench.returncode == 0 and bench.stdout.strip() == 'BENCH_OK', bench.stderr
+    bad_ps = subprocess.run([tools / 'demo', '_compose-ps'], capture_output=True, text=True)
+    assert bad_ps.returncode == 2 and 'unbound variable' not in bad_ps.stderr
+
+
+def test_mission_executor_cpp_prefers_project_root_build_core(tmp_path, monkeypatch):
+    import importlib.util
+
+    platform_root = tmp_path / 'platform'
+    project_root = tmp_path / 'project'
+    baked = platform_root / 'build' / 'mission_executor' / 'test_mission_executor'
+    dev = project_root / 'build-core' / 'mission_executor' / 'test_mission_executor'
+    baked.parent.mkdir(parents=True)
+    dev.parent.mkdir(parents=True)
+    baked.touch()
+    dev.touch()
+    monkeypatch.setenv('REFERENCE_PLATFORM_ROOT', str(platform_root))
+    monkeypatch.setenv('REFERENCE_PROJECT_ROOT', str(project_root))
+    monkeypatch.delenv('REFERENCE_ROOT', raising=False)
+    spec = importlib.util.spec_from_file_location(
+        'test_mission_executor_cpp_mod', ROOT / 'tests' / 'platform' / 'test_mission_executor_cpp.py'
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._gtest_binary() == dev

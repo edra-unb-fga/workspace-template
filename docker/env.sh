@@ -35,16 +35,10 @@ _edra_source_setups() {
     fi
     IFS=: read -ra overlays <<< "$REFERENCE_OVERLAYS"
   fi
-  # Check the baked identity before running any checkout-provided setup code.
-  local check_identity=0
-  for prefix in "${overlays[@]}"; do
-    if [[ "$prefix" == /workspace/install-* && ( -e "$meta" || -e "$prefix/.edra-stamp" ) ]]; then
-      check_identity=1
-    fi
-  done
-  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT" || "$check_identity" == 1 ]]; then
+  # Check overlay path hygiene and baked identity before running any checkout-provided setup code.
+  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT" || "${#overlays[@]}" -gt 0 ]]; then
     python3 -I - "$REFERENCE_PLATFORM_ROOT/tools" "$meta" "${overlays[@]}" <<'PY' || return 2
-import json, os, sys
+import json, os, posixpath, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import platform_meta as pm
@@ -60,15 +54,31 @@ try:
         raise ValueError(f'{meta}: expected release_id/contract_id {expected}, actual {actual}')
     overlays = sys.argv[3:]
     for prefix in overlays:
-        if not prefix.startswith('/workspace/install-'):
+        if (
+            not prefix
+            or not prefix.startswith('/')
+            or prefix == '/'
+            or '//' in prefix
+            or posixpath.normpath(prefix) != prefix
+        ):
+            raise ValueError(f'non-canonical overlay path {prefix!r}')
+        prefix_path = Path(prefix)
+        if prefix_path.is_symlink():
+            raise ValueError(f'symlink overlay path {prefix!r}')
+        under_workspace = (
+            prefix == '/workspace'
+            or prefix.startswith('/workspace/')
+            or prefix_path.resolve().is_relative_to(Path('/workspace'))
+        )
+        if not under_workspace:
             continue
-        stamp_path = Path(prefix) / pm.DEV_STAMP_FILENAME
+        stamp_path = prefix_path / pm.DEV_STAMP_FILENAME
         if not (meta.exists() or stamp_path.exists()):
             continue
         stamp = pm.validate_dev_stamp(json.loads(stamp_path.read_text()))
         errors = pm.check_release_pairing(*actual, stamp['release_id'], stamp['contract_id'])
         overlay_file = Path('/opt/overlay/overlay-id')
-        overlay_id = overlay_file.read_text().strip() if overlay_file.exists() else None
+        overlay_id = (overlay_file.read_text().strip() or None) if overlay_file.exists() else None
         if stamp['service'] != os.environ[pm.ENV_SERVICE] or stamp.get('overlay_id') != overlay_id:
             errors.append('service or overlay_id mismatch')
         if stamp['overlays'] != overlays:
