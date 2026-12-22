@@ -15,6 +15,27 @@ the SDF camera include pose and fixed joint anchor are different frames.
 Front RGB and downward RGB have different mounting transforms. Depth/RGB use the same
 mounting pose on this stock sensor but have different intrinsics and resolutions.
 
+### Transport and QoS
+
+`docker/env.sh` upgrades the bare compose default `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` to
+`UDPv4?sockets_size=4MB`; unset or custom values (for example `UDPv4?sockets_size=8MB` or
+`LARGE_DATA`) are left untouched. Linux's default 208 KiB `net.core.rmem_default`
+otherwise drops fragments of the 675 KiB (360p) to 3.5 MiB (stock 1280×960) `Image`
+samples whenever several subscribers receive them, and also drops the tiny `CameraInfo`
+packets sharing those sockets. Fast DDS clamps the request to `net.core.rmem_max`
+without a warning if the kernel limit is smaller.
+
+The bridge publishes `Image` streams with `SENSOR_DATA` QoS (`BEST_EFFORT`, `VOLATILE`,
+`KEEP_LAST(5)`). It publishes `CameraInfo` with the `ros_gz_bridge` default profile
+(`RELIABLE`, `VOLATILE`) and `publisher_queue: 128` (`KEEP_LAST(128)`). A `BEST_EFFORT`
+subscriber such as RViz or the ArUco observer still matches it. `camera_probe` and
+`evaluate_aruco.py` subscribe to `CameraInfo` with `BEST_AVAILABLE`, `VOLATILE`,
+`KEEP_LAST(128)` after discovering the publisher, so they negotiate `RELIABLE` against
+the bridge and `BEST_EFFORT` against a real driver. `BEST_AVAILABLE` resolves when the
+subscription is created, which is why the discovery wait comes first. The evaluator reads
+`Image` with `BEST_EFFORT`, `VOLATILE`, `KEEP_LAST(32)`; the ArUco observer keeps
+`SENSOR_DATA` and buffers the 64 most recent `CameraInfo` messages.
+
 A real source must publish its actual calibration and a matching optical transform.
 A Raspberry Pi source can supply the same topics using the Pi stack or
 [`camera_ros`](https://github.com/christianrauch/camera_ros) with libcamera.

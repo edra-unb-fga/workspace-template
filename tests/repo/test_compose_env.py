@@ -237,6 +237,35 @@ exit "$status"
     return run
 
 
+@pytest.mark.parametrize(
+    ('configured', 'expected'),
+    [
+        ('UDPv4', 'UDPv4?sockets_size=4MB'),
+        ('UDPv4?sockets_size=8MB', 'UDPv4?sockets_size=8MB'),
+        ('UDPv4?sockets_size=4MB', 'UDPv4?sockets_size=4MB'),
+        ('LARGE_DATA', 'LARGE_DATA'),
+        (None, '<unset>'),
+    ],
+)
+def test_env_requests_4mb_udp_sockets_only_for_bare_udpv4(runtime_env, tmp_path, configured, expected):
+    script = tmp_path / 'reference/docker/env.sh'
+    env = {'PATH': os.environ['PATH'], 'REFERENCE_OVERLAYS': ''}
+    if configured is not None:
+        env['FASTDDS_BUILTIN_TRANSPORTS'] = configured
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            f'set -u\nsource "{script}" >/dev/null || exit $?\necho "${{FASTDDS_BUILTIN_TRANSPORTS-<unset>}}"',
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [expected]
+
+
 def test_env_order_skip_and_setup_failure(runtime_env, tmp_path):
     (tmp_path / 'reference/install/local_setup.bash').unlink()
     base = ['ros/lyrical', 'local-reference/vendor-install', 'reference/install', 'local-overlay/install']

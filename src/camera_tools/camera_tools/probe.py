@@ -23,12 +23,26 @@ from camera_tools.validation import calibration_error, image_error
 
 ASSOCIATION_TOLERANCE_NS = 50_000_000
 CALIBRATION_READY_TIMEOUT_S = 5.0
+# BEST_AVAILABLE resolves when the subscription is created, so create it only after the publisher is discovered:
+# it negotiates RELIABLE with the bridge and still matches BEST_EFFORT hardware drivers.
 CAMERA_INFO_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_EFFORT,
+    reliability=ReliabilityPolicy.BEST_AVAILABLE,
     durability=DurabilityPolicy.VOLATILE,
     history=HistoryPolicy.KEEP_LAST,
     depth=128,
 )
+
+
+def wait_for_topic_publishers(node, topics, timeout_s):
+    """Spin until every topic has a discovered publisher; return the topics still missing."""
+    deadline = time.monotonic() + timeout_s
+    missing = set(topics)
+    while True:
+        missing = {topic for topic in missing if not node.get_publishers_info_by_topic(topic)}
+        remaining = deadline - time.monotonic()
+        if not missing or remaining <= 0 or not rclpy.ok():
+            return missing
+        rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
 
 
 def _nearest_stamp(sorted_stamps, target_ns):
@@ -140,10 +154,20 @@ class Probe(Node):
         self.errors = []
         self.images, self.calibrations = deque(maxlen=4096), deque(maxlen=4096)
         self.depth_images, self.depth_calibrations = deque(maxlen=4096), deque(maxlen=4096)
-        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, CAMERA_INFO_QOS)
-        if depth:
-            self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, CAMERA_INFO_QOS)
         self.depth_required = depth
+        self.calibration_subscriptions = []
+
+    def subscribe_calibration(self):
+        """Create CameraInfo subscriptions; call after publisher discovery so BEST_AVAILABLE resolves RELIABLE."""
+        if self.calibration_subscriptions:
+            return
+        self.calibration_subscriptions.append(
+            self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, CAMERA_INFO_QOS)
+        )
+        if self.depth_required:
+            self.calibration_subscriptions.append(
+                self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, CAMERA_INFO_QOS)
+            )
 
     def check(self, msg):
         stamp = stamp_ns(msg.header)
@@ -214,7 +238,19 @@ def observe(node, seconds):
                 break
             rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
 
-    spin_until(ready, CALIBRATION_READY_TIMEOUT_S)
+    # One shared deadline covers publisher discovery and the first calibration messages. BEST_AVAILABLE resolves
+    # at subscription time, so CameraInfo is only subscribed after its publisher(s) are discovered.
+    ready_deadline = time.monotonic() + CALIBRATION_READY_TIMEOUT_S
+    calibration_topics = [CAMERA_INFO_TOPIC, *([DEPTH_INFO_TOPIC] if node.depth_required else [])]
+    missing = wait_for_topic_publishers(node, calibration_topics, CALIBRATION_READY_TIMEOUT_S)
+    if missing:
+        if CAMERA_INFO_TOPIC in missing:
+            node.errors.append('RGB calibration readiness timed out')
+        if node.depth_required and DEPTH_INFO_TOPIC in missing:
+            node.errors.append('depth calibration readiness timed out')
+        return
+    node.subscribe_calibration()
+    spin_until(ready, max(0.0, ready_deadline - time.monotonic()))
     if not ready():
         if not node.calibrations:
             node.errors.append('RGB calibration readiness timed out')

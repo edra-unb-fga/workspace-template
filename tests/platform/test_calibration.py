@@ -1,15 +1,23 @@
 from types import SimpleNamespace
 
+import pytest
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, ReliabilityPolicy
 
-from camera_tools.probe import CAMERA_INFO_QOS, analyze_association, calibration_error, unmatched_frames
+from camera_tools.probe import (
+    ASSOCIATION_TOLERANCE_NS,
+    CAMERA_INFO_QOS,
+    analyze_association,
+    calibration_error,
+    unmatched_frames,
+)
 
 
 def test_camera_info_must_match_dimensions_and_image_time():
-    assert CAMERA_INFO_QOS.reliability == ReliabilityPolicy.BEST_EFFORT
+    assert CAMERA_INFO_QOS.reliability == ReliabilityPolicy.BEST_AVAILABLE
     assert CAMERA_INFO_QOS.durability == DurabilityPolicy.VOLATILE
     assert CAMERA_INFO_QOS.history == HistoryPolicy.KEEP_LAST
     assert CAMERA_INFO_QOS.depth == 128
+    assert ASSOCIATION_TOLERANCE_NS == 50_000_000
     assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_010_000_000, 640, 480)]) == 0
     # Exact 50 ms boundary passes without float rounding error; 50 ms + 1 ns fails.
     assert unmatched_frames([(1_000_000_000, 640, 480)], [(1_050_000_000, 640, 480)]) == 0
@@ -123,13 +131,20 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
         rgb_drain_timed_out=False,
         depth_drain_timed_out=False,
     )
+    discovered = [False]
+    node.get_publishers_info_by_topic.side_effect = lambda _topic: ['publisher'] if discovered[0] else []
     now = [0.0]
     monkeypatch.setattr(probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(probe.rclpy, 'ok', lambda: True)
 
     def spin(node, timeout_sec):
         now[0] += timeout_sec
-        if not node.calibrations:
+        if not discovered[0]:
+            # CameraInfo must not be subscribed (BEST_AVAILABLE would resolve BEST_EFFORT) before discovery.
+            node.subscribe_calibration.assert_not_called()
+            discovered[0] = True
+        elif not node.calibrations:
+            node.subscribe_calibration.assert_called_once_with()
             node.create_subscription.assert_not_called()
             node.calibrations.append((1_000_000_000, 640, 480))
             node.depth_calibrations.append((1_000_000_000, 320, 240))
@@ -150,6 +165,10 @@ def test_probe_brackets_images_with_calibration_without_skipping_bad_frames(monk
 
     monkeypatch.setattr(probe.rclpy, 'spin_once', spin)
     probe.observe(node, 0.1)
+    assert {call.args[0] for call in node.get_publishers_info_by_topic.call_args_list} == {
+        '/camera/camera_info',
+        '/camera/depth/camera_info',
+    }
     assert node.errors == []
     assert node.rgb_drain_timed_out is False
     assert node.depth_drain_timed_out is False
@@ -171,12 +190,38 @@ def test_probe_reports_readiness_and_drain_timeouts(monkeypatch):
     monkeypatch.setattr(probe.rclpy, 'ok', lambda: True)
     monkeypatch.setattr(probe.rclpy, 'spin_once', lambda _node, timeout_sec: now.__setitem__(0, now[0] + timeout_sec))
 
-    # Missing calibration aborts before opening Image subscriptions.
+    assert probe.CALIBRATION_READY_TIMEOUT_S == 5.0
+
+    # Publishers that never appear abort before any subscription, within the single readiness deadline.
     missing = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[], errors=[])
+    missing.get_publishers_info_by_topic.return_value = []
     probe.observe(missing, 0.5)
-    assert now[0] == probe.CALIBRATION_READY_TIMEOUT_S == 5.0
+    assert now[0] == pytest.approx(5.0)
+    missing.subscribe_calibration.assert_not_called()
     missing.create_subscription.assert_not_called()
     assert missing.errors == ['RGB calibration readiness timed out', 'depth calibration readiness timed out']
+
+    # Partial discovery: RGB publisher present, depth publisher missing -> reports only depth timeout.
+    now[0] = 0.0
+    partial = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[], errors=[])
+    partial.get_publishers_info_by_topic.side_effect = (
+        lambda topic: ['publisher'] if topic == '/camera/camera_info' else []
+    )
+    probe.observe(partial, 0.5)
+    assert now[0] == pytest.approx(5.0)
+    partial.subscribe_calibration.assert_not_called()
+    partial.create_subscription.assert_not_called()
+    assert partial.errors == ['depth calibration readiness timed out']
+
+    # Publishers discovered late but silent: discovery and message wait share one 5 s deadline.
+    now[0] = 0.0
+    silent = Mock(depth_required=True, images=[], depth_images=[], calibrations=[], depth_calibrations=[], errors=[])
+    silent.get_publishers_info_by_topic.side_effect = lambda _topic: ['publisher'] if now[0] >= 3.0 else []
+    probe.observe(silent, 0.5)
+    assert now[0] == pytest.approx(5.0)
+    silent.subscribe_calibration.assert_called_once_with()
+    silent.create_subscription.assert_not_called()
+    assert silent.errors == ['RGB calibration readiness timed out', 'depth calibration readiness timed out']
 
     # Calibration present initially but never catches up to trailing image -> drain_timed_out flags set.
     now[0] = 0.0
@@ -191,3 +236,40 @@ def test_probe_reports_readiness_and_drain_timeouts(monkeypatch):
     probe.observe(stalled, 0.1)
     assert stalled.rgb_drain_timed_out is True
     assert stalled.depth_drain_timed_out is True
+
+
+def test_wait_for_topic_publishers_returns_missing_topics_after_deadline(monkeypatch):
+    from unittest.mock import Mock
+
+    from camera_tools import probe
+
+    now = [0.0]
+    monkeypatch.setattr(probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(probe.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(probe.rclpy, 'spin_once', lambda _node, timeout_sec: now.__setitem__(0, now[0] + timeout_sec))
+    node = Mock()
+    node.get_publishers_info_by_topic.side_effect = lambda topic: ['p'] if topic == '/a' or now[0] >= 1.0 else []
+    assert probe.wait_for_topic_publishers(node, ['/a', '/b'], 2.0) == set()
+    assert 1.0 <= now[0] < 1.2  # polled in 0.1 s steps until the late publisher appeared
+    now[0] = 0.0
+    node.get_publishers_info_by_topic.side_effect = lambda topic: ['p'] if topic == '/a' else []
+    assert probe.wait_for_topic_publishers(node, ['/a', '/b'], 2.0) == {'/b'}
+    assert now[0] == pytest.approx(2.0)
+
+
+def test_probe_defers_camera_info_subscriptions_until_requested(monkeypatch):
+    from unittest.mock import Mock
+
+    from camera_tools import probe
+
+    monkeypatch.setattr(probe.Node, '__init__', lambda self, name: None)
+    node = probe.Probe('camera_optical_frame', depth=True)
+    node.create_subscription = Mock()
+    assert node.create_subscription.call_count == 0
+    node.subscribe_calibration()
+    node.subscribe_calibration()  # idempotent
+    assert [call.args[1] for call in node.create_subscription.call_args_list] == [
+        '/camera/camera_info',
+        '/camera/depth/camera_info',
+    ]
+    assert all(call.args[3] is CAMERA_INFO_QOS for call in node.create_subscription.call_args_list)

@@ -41,14 +41,29 @@ different times. A single image without a matching sample at either window edge
 failed the whole probe. Aggregate counts alone cannot locate the missing pair.
 
 The software-rendered CI job now requests `--camera-resolution 360p` for this
-mission, as it does for ArUco. The probe uses integer-nanosecond timestamps and
-subscribes to `CameraInfo` with a dedicated best-effort, volatile, depth-128 QoS
-profile so small calibration messages are not evicted by bursty scheduling. The
-ArUco evaluator uses the same profile. The probe waits up to five wall seconds
-for initial calibration. If calibration is missing, the probe reports a readiness
-timeout without opening image subscriptions. Otherwise, it buffers calibration
-for half a second before subscribing to images and allows one second for
-calibration to catch up after closing the image window. Every
+mission, as it does for ArUco. Later hosted failures (`downstream_example` at
+1280×960 and `mission_multi_flight` at 640×360) each lost one interior
+`CameraInfo` (132 ms and 164 ms gaps) on best-effort UDPv4, and an ArUco run with
+`dropped_frames=0` matched only 165 of 278 observer frames. The cause was heavy
+uncorrelated UDPv4 fragment loss under the default 208 KiB receive buffer, so
+`docker/env.sh` now requests 4 MiB Fast DDS sockets
+(`UDPv4?sockets_size=4MB`, see [camera.md](camera.md#transport-and-qos)). The
+bridge publishes `CameraInfo` as `RELIABLE`, `VOLATILE`, `KEEP_LAST(128)` and keeps
+`SENSOR_DATA` for images.
+
+The probe uses integer-nanosecond timestamps and subscribes to `CameraInfo` with a
+`BEST_AVAILABLE`, volatile, depth-128 QoS profile, so it negotiates `RELIABLE` with
+the bridge and `BEST_EFFORT` with a real camera. `BEST_AVAILABLE` resolves at
+subscription time, so the probe subscribes only after the calibration publisher is
+discovered. One five-second wall-clock deadline covers publisher discovery and the
+first calibration messages. If either calibration publisher is not discovered or no
+calibration arrives, the probe reports a readiness timeout without opening image
+subscriptions. Otherwise, it buffers calibration for half a second before
+subscribing to images and allows one second for calibration to catch up after
+closing the image window. The ArUco evaluator waits up to five seconds for the
+`CameraInfo` publisher before subscribing (it subscribes either way, so a missing
+camera still fails through its normal report), then starts its measurement window.
+It reads images with a depth-32 best-effort profile. Every
 measured RGB and depth frame must still match its own calibration dimensions and
 timestamp within `50_000_000` ns (inclusive); any failure emits bounded
 per-stream diagnostics (`rgb_association_diag` / `depth_association_diag`). The
