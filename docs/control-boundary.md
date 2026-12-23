@@ -58,7 +58,7 @@ and `STATUS_RELEASED`. The executor fails that mission.
 
 The executor prefixes the ExecuteTree result message with the runtime execution
 ID. Each `tools/demo mission` or `tools/demo verify` invocation creates a private file in `.runtime`
-and names it in the client's `EDRA_LAUNCHER_TOKEN` variable.
+and passes its name to the client. An image built before this option existed refuses to start the mission, so rebuild it.
 On SIGINT, SIGTERM, SIGQUIT or SIGHUP (a closed terminal) the launcher removes that file and keeps Compose attached.
 The client checks for removal while waiting for readiness, immediately before
 dispatch, and while awaiting acceptance or completion. Before dispatch it exits

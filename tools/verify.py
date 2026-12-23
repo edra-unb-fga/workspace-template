@@ -15,9 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario import verify_mission_timeout_s
 
 
-def interrupted():
-    token = os.environ.get('EDRA_LAUNCHER_TOKEN')
-    return bool(token) and not (Path('/run/reference') / token).exists()
+def interrupted(token):
+    return token is not None and not (Path('/run/reference') / token).exists()
 
 
 def verify_sim(data, deadline):
@@ -43,7 +42,7 @@ def verify_sim(data, deadline):
         raise SystemExit('base x500 unexpectedly exposes a camera image')
 
 
-def verify_core(data, deadline):
+def verify_core(data, deadline, token=None):
     camera = data['camera']
     probe = None
     required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
@@ -54,7 +53,7 @@ def verify_core(data, deadline):
             required_topics.add(camera['depth_topic'])
             required_topics.add(camera['depth_info_topic'])
     while time.monotonic() < deadline:
-        if interrupted():
+        if interrupted(token):
             raise SystemExit('Interrupted before dispatch. Mission not sent.')
         try:
             actions = set(
@@ -83,6 +82,8 @@ def verify_core(data, deadline):
         sys.executable,
         str(Path(os.environ.get('REFERENCE_PLATFORM_ROOT') or '/opt/reference') / 'tools/run_mission.py'),
     ]
+    if token is not None:
+        command += ['--launcher-token', token]
     verification = data.get('verification', {'expect_flight': True})
     if verification['expect_flight']:
         command.append('--verify-flight')
@@ -108,7 +109,7 @@ def verify_core(data, deadline):
             timeout=verify_mission_timeout_s(data['mission']['parameters']),
             check=False,
         )
-        if interrupted():
+        if interrupted(token):
             raise SystemExit(130)
         camera_code = probe.wait(timeout=45) if probe is not None else 0
     finally:
@@ -132,6 +133,7 @@ def main():
     mode.add_argument(
         '--core-only', action='store_true', help='verify only ROS flight actions, camera topics, probe, and mission'
     )
+    parser.add_argument('--launcher-token', help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     data = json.loads(Path('/run/reference/scenario.json').read_text())
@@ -139,7 +141,7 @@ def main():
     if not args.core_only:
         verify_sim(data, deadline)
     if not args.sim_only:
-        verify_core(data, deadline)
+        verify_core(data, deadline, args.launcher_token)
     return 0
 
 

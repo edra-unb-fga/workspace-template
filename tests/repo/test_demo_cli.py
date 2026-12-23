@@ -949,10 +949,10 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
 
     subprocess.run([tools / 'demo', 'verify'], capture_output=True, text=True, check=True)
     calls = (tmp_path / 'calls').read_text().splitlines()
-    exec_calls = [re.sub(r' -e EDRA_LAUNCHER_TOKEN=mission-\w+', ' TOKEN', c) for c in calls if ' exec ' in c]
+    exec_calls = [re.sub(r'mission-\w+$', 'TOKEN', c) for c in calls if ' exec ' in c]
     assert exec_calls == [
         f'{_compose(tmp_path)} exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
-        f'{_compose(tmp_path)} exec -T TOKEN core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
+        f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only --launcher-token TOKEN',
     ]
     assert calls.index(f'{_compose(tmp_path)} ps -a -q sim core') < calls.index(exec_calls[0])
 
@@ -1644,14 +1644,17 @@ def flying_client(saved_stack, tmp_path):
     docker = tmp_path / 'tools/docker'
     docker.write_text("""#!/usr/bin/env python3
 import os, pathlib, sys, time
-if 'exec' not in sys.argv or 'sim' in sys.argv:
-    sys.exit()
 name = os.environ['CLIENT']
-token = next((a.split('=')[1] for a in sys.argv if a.startswith('EDRA_LAUNCHER_TOKEN=')), None)
+if 'exec' not in sys.argv:
+    sys.exit()
+if 'sim' in sys.argv:
+    pathlib.Path(name + '-sim').touch()
+    time.sleep(float(os.environ.get('SIM_CHECK_S', 0)))
+    sys.exit()
 pathlib.Path(name).touch()
-if token is None:
+if '--launcher-token' not in sys.argv:
     sys.exit(0)
-token = pathlib.Path('.runtime') / token
+token = pathlib.Path('.runtime') / sys.argv[sys.argv.index('--launcher-token') + 1]
 deadline = time.monotonic() + 4
 while token.exists():
     assert time.monotonic() < deadline
@@ -1710,6 +1713,21 @@ def test_interrupt_only_stops_own_client(flying_client, tmp_path, sig, command):
                 process.wait(timeout=5)
 
 
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'])
+def test_verify_interrupted_during_the_simulator_check_never_flies(flying_client, tmp_path, sig):
+    process = subprocess.Popen(
+        [tmp_path / 'tools/demo', 'verify'],
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ | {'CLIENT': 'client', 'SIM_CHECK_S': '0.5'},
+    )
+    flying_client('client-sim')
+    process.send_signal(getattr(signal, sig))
+    _, error = process.communicate(timeout=5)
+    assert process.returncode == 128 + getattr(signal, sig) and 'Mission not sent' in error
+    assert not (tmp_path / 'client').exists()
+
+
 def test_closed_terminal_waits_for_recovery(flying_client, tmp_path):
     pid, terminal = pty.fork()
     if pid == 0:
@@ -1745,4 +1763,4 @@ def test_cancel_does_not_need_a_launcher_token(saved_stack, tmp_path):
     finally:
         runtime.chmod(0o700)
     assert result.returncode == 0, result.stderr
-    assert 'run_mission.py --cancel' in calls and 'EDRA_LAUNCHER_TOKEN' not in calls
+    assert 'run_mission.py --cancel' in calls and '--launcher-token' not in calls

@@ -960,8 +960,7 @@ def test_main_watches_the_launcher_token(monkeypatch, tmp_path, ready):
     token.touch()
     (tmp_path / 'scenario.json').write_text('{"mission": {"tree": "Tree", "parameters": {}}}')
     monkeypatch.setattr(run_mission, 'Path', lambda path: tmp_path / Path(path).relative_to('/run/reference'))
-    monkeypatch.setenv('EDRA_LAUNCHER_TOKEN', token.name)
-    monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py'])
+    monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py', '--launcher-token', token.name])
     monkeypatch.setattr(run_mission, 'rclpy', Mock(**{'ok.return_value': True}))
     monkeypatch.setattr(run_mission, 'ActionClient', Mock())
     flight = SimpleNamespace(active=False, recovering=False, fault=False, ready=ready)
@@ -1003,7 +1002,8 @@ def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, di
     monkeypatch.setattr(verify.subprocess, 'run', run)
     monkeypatch.setattr(verify.subprocess, 'Popen', Mock(return_value=probe))
     with pytest.raises(SystemExit):
-        verify.verify_core(data, verify.time.monotonic() + 2)
+        verify.verify_core(data, verify.time.monotonic() + 2, 'mission-token')
     assert run.call_count == (3 if dispatched else 0)
     if dispatched:
+        assert run.call_args.args[0][-3:] == ['--launcher-token', 'mission-token', '--verify-flight']
         probe.wait.assert_called_once_with(timeout=5)

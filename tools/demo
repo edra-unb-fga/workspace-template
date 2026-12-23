@@ -16,7 +16,7 @@ REFERENCE_GID="$(id -g)"
 export REFERENCE_UID REFERENCE_GID
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
-if [[ "$action" == mission && " $* " != *' --cancel '* ]]; then
+if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* ) ]]; then
   for signal in INT TERM HUP QUIT; do
     # shellcheck disable=SC2064
     trap "echo 'Interrupted before launch. Mission not sent.' >&2; exit $((128 + $(kill -l "$signal")))" "$signal"
@@ -368,16 +368,16 @@ _require_running_stack() {
 
 # Runs a client that flies the drone, and replaces this shell. A terminal signal
 # removes this client's own token, which also reaches a client that is still
-# starting. The launcher stays until the client has finished.
+# starting. The launcher stays until the client has finished. The token is an
+# argument, so an older image without this support refuses to fly.
 _run_flying_client() {
-  local script="$1" token; shift
-  token="$(mktemp -p .runtime mission-XXXXXXXX)"
-  exec python3 - "$token" "${compose[@]}" exec -T -e "EDRA_LAUNCHER_TOKEN=${token##*/}" core \
+  local script="$1"; shift
+  exec python3 - "${compose[@]}" exec -T core \
     bash "$root/tools/inside.sh" python3 "$root/tools/$script" "$@" <<'PY'
-import contextlib, os, signal, subprocess, sys, threading
+import contextlib, os, signal, subprocess, sys, threading, uuid
 from pathlib import Path
 
-token = Path(sys.argv[1])
+token = Path('.runtime') / f'mission-{uuid.uuid4().hex}'
 interrupted = None
 
 def write(target, data):
@@ -404,9 +404,17 @@ for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     if signal.getsignal(signum) is not signal.SIG_IGN:
         signal.signal(signum, stop)
 try:
+    token.touch(mode=0o600)
+    if interrupted:
+        write(2, b'Mission not sent.\n')
+        sys.exit(128 + interrupted)
     # The client writes to pipes, because a closed terminal would end Compose.
     client = subprocess.Popen(
-        sys.argv[2:], start_new_session=True, bufsize=0, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [*sys.argv[1:], '--launcher-token', token.name],
+        start_new_session=True,
+        bufsize=0,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     relays = [threading.Thread(target=relay, args=pair) for pair in ((client.stdout, 1), (client.stderr, 2))]
     for thread in relays:

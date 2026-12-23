@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import json
 import math
-import os
 import sys
 import time
 import uuid
@@ -327,11 +326,11 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--launcher-token', help=argparse.SUPPRESS)
     parser.add_argument('--cancel', action='store_true')
     parser.add_argument('--verify-flight', action='store_true')
     args = parser.parse_args()
-    token_name = os.environ.get('EDRA_LAUNCHER_TOKEN')
-    token = Path('/run/reference') / token_name if token_name else None
+    token = Path('/run/reference') / args.launcher_token if args.launcher_token else None
     check_interrupt(token)
     data = json.loads(Path('/run/reference/scenario.json').read_text())
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
