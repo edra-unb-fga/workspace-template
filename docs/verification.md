@@ -30,44 +30,56 @@ All four trials require control through the trial's Land action. An earlier
 loss of control fails even if the adapter stays silent. After an observed
 takeover, either a later command stamp or a later receipt counts against
 silence. Older recordings have only source stamps. The first PX4 Land command
-after takeoff must be the final output, including heartbeats. The observer
-cannot know when the adapter processed a status or detect every DDS loss.
+after takeoff must be the final output. ROS can deliver different topics in
+either order on the same clock tick, so only a repeated Land counts against
+silence on that tick. The observer cannot know when the adapter processed
+a status or detect every DDS loss.
 
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
 east at a nominal 2 m/s. The current action cannot express speed or heading,
 so these are test expectations. Heading error uses PX4's estimate relative
 to east during the final settle second. Cancellation triggers at 3 m/s
-horizontal speed. The climb and descent change height by 5 m over 12 m,
+horizontal speed. Its time is the later of the simulation clock and the
+triggering sample's stamp. Landing status uses the later of its source and
+receipt times. The climb and descent change height by 5 m over 12 m,
 requiring 1.25 m/s vertically on the line. The report checks the direction
 at cancel and measures height excursion without a limit in those two cases.
-During braking, heading must remain within 6° of the estimate at cancel.
 Landing in response to cancellation fails.
 
 ### Proposed report tolerances pending approval
 
 These checks supplement the contract. They are grouped in `tools/flight_report.py`.
 
-- Allow 0.4 m sideways during vertical takeoff and 0.4 m from the finite
-  3D route segment through arrival or cancel.
+- At takeoff allow 0.4 m of sideways drift. A height error over 1 m at
+  handoff flags a gross error. Measure the 0.4 m route corridor from the
+  actual position at GoTo to the requested target.
+- During braking allow 6° from the heading estimate at cancel. This is
+  independent of the contract's 6° tolerance for a requested heading.
 - From the first speed below 0.3 m/s until the trial requests Land, stay
   within 0.4 m of that first slow position. For level cancellation also
-  keep height within 0.4 m of the height at cancel during braking.
-- Touch down within 0.4 m horizontally of the position at the first Land
-  command. On flat ground the first descent to within 5 cm of the initial
-  height approximates contact. The body up axis must point upward at the end.
+  keep height within 0.4 m of the height at cancel during braking. For climb
+  and descent the sideways tolerance still applies, and height may range
+  between the cancel and first slow heights with 0.4 m beyond either end.
+- Use the position at the earlier of the Land goal and PX4 Land command.
+  Stay within 0.4 m in 3D until the command. From touchdown to the end stay
+  within 0.4 m horizontally of the same position. On flat ground the first
+  descent to within 5 cm of the initial height approximates contact. The
+  body up axis must point upward at the end.
+- Count any output received more than 0.5 s after receipt of Land, even
+  with an old source stamp. This requires a recording with receipt times.
 - Allow at most 0.1 s between truth samples during the flight and 1 s between
   heartbeats from the first heartbeat through Land or takeover. Gaps before
   takeoff do not count.
 
 ### Known results with the current adapter
 
-All four software-rendered x500 trials failed. The 12 m leg reached 7.216 m/s
-and 43.161° of tilt, with 90.594° heading error. The adapter sent seven more
+All four software-rendered x500 trials failed. The 12 m leg reached 7.212 m/s
+and 43.098° of tilt, with 90.621° heading error. The adapter sent seven more
 commands after Land. Earlier 1× and 0.5× recordings both fail on replay.
 
 | Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) | Outputs after Land |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Level | 3.196 | +0.115 | 48.146 | 8.429 | 5.006 | 10 |
+| Level | 3.088 | +0.134 | 45.115 | 8.137 | 4.802 | 10 |
 | Climbing | 3.127 | +3.465 | 37.357 | 6.610 | 0.304 | 20 |
 | Descending | 3.131 | −1.318 | 50.874 | 8.499 | 2.812 | 10 |
 
