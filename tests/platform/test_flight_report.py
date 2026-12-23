@@ -20,8 +20,9 @@ def trial(case='leg'):
         'status': [],
         'landed': [],
         'commands': [{'kind': k, 't': 2} for k in ('command', 'heartbeat', 'setpoint')],
-        'command_count': 3,
+        'command_count': 4,
     }
+    data['commands'].append({'kind': 'command', 'code': 21, 't': 13})
     if case != 'leg':
         data['cancel'] = 7
     for i in range(171):
@@ -79,7 +80,7 @@ def test_takeover_latches(kind):
     data['command_count'] += 2
     metrics, failures = judge(data)
     assert failures == ['commands_after_takeover']
-    assert metrics['commands_after_takeover'] == 1
+    assert metrics['commands_after_takeover'] == 2
 
 
 @pytest.mark.parametrize('stream', ['truth', 'estimate', 'status', 'landed', 'commands'])
@@ -127,3 +128,27 @@ def test_startup_requires_advancing_samples(stream):
     assert not streams_ready(data, 17)
     data[stream].clear()
     assert not streams_ready(data, 17)
+
+
+def test_adapter_initiated_landing_is_not_pilot_takeover():
+    data = trial('cancel')
+    del data['land']
+    data['commands'].extend([{'kind': 'command', 'code': 21, 't': 7}, {'kind': 'command', 'code': 21, 't': 9}])
+    data['command_count'] += 2
+    for row in data['status'][71:]:
+        row.update(landing=True, offboard=False)
+    assert judge(data)[1] == ['stay airborne']
+
+
+def test_takeover_before_land_request():
+    data = trial()
+    data['status'][80].update(landing=True, offboard=False)
+    data['commands'].append({'kind': 'command', 'code': 21, 't': 9})
+    data['command_count'] += 1
+    assert judge(data)[1] == ['commands_after_takeover']
+
+
+def test_repeated_status_preserves_first_observation():
+    data = trial()
+    data['status'].insert(81, dict(data['status'][80], seen=8.05))
+    assert judge(data)[1] == []

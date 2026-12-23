@@ -65,7 +65,10 @@ def judge(data):
         raise ValueError('invalid trial')
     for name, gap in GAPS.items():
         rows = data[name]
+        # PX4 can resend an unchanged status. Receipt time never refreshes its source stamp.
         stamps = [r['t'] for r in rows]
+        if name == 'status':
+            stamps = [stamp for stamp, _ in itertools.groupby(stamps)]
         if (
             not stamps
             or stamps[0] > start
@@ -149,11 +152,13 @@ def judge(data):
     commands = data['commands']
     if not {'heartbeat', 'command', 'setpoint'} <= {r['kind'] for r in commands if start <= r['t'] <= cut}:
         raise ValueError('missing commands')
+    # MAV_CMD_NAV_LAND can also be sent by the adapter during recovery.
+    land_sent = min((r['t'] for r in commands if r.get('code') == 21), default=math.inf)
     controlled = False
     late = 0
     for r in window(data['status'], start, end):
         controlled |= r['offboard'] and r['armed']
-        expected = (r['landing'] or not r['armed']) and r['seen'] >= data.get('land', math.inf)
+        expected = (r['landing'] or not r['armed']) and r['seen'] >= land_sent
         if controlled and not expected and (r['failsafe'] or not r['offboard'] or not r['armed']):
             late = sum(c['t'] > r['seen'] for c in commands)
             break

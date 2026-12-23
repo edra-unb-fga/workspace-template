@@ -9,6 +9,7 @@ from geometry_msgs.msg import Point
 from rclpy.action import ActionClient
 
 from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, DEFAULT_SPEED, SETTLE
+from run_mission import released_by
 
 
 def fly(node, data, now, wait, ready):
@@ -16,7 +17,7 @@ def fly(node, data, now, wait, ready):
     state = []
 
     def observe(msg):
-        state.append((msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9, msg.ready))
+        state.append((msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9, msg))
 
     node.create_subscription(FlightState, '/flight/state', observe, 10)
     begin = node.create_client(BeginExecution, '/flight/begin_execution')
@@ -29,7 +30,7 @@ def fly(node, data, now, wait, ready):
         lambda: ready()
         and len(state) > 1
         and state[-2][0] < state[-1][0]
-        and state[-1][1]
+        and state[-1][1].ready
         and 0 <= now() - state[-1][0] < 1
         and begin.service_is_ready()
         and finish.service_is_ready()
@@ -84,5 +85,7 @@ def fly(node, data, now, wait, ready):
         reply = answer(
             finish.call_async(FinishExecution.Request(execution_id=owner, success=success, reason='flight report'))
         )
-        if not reply.safe or not reply.accepted:
+        if reply.accepted and reply.status == FinishExecution.Response.STATUS_RECOVERING:
+            wait(lambda: released_by(state[-1][1], owner), 15)
+        elif not reply.safe or not reply.accepted:
             raise RuntimeError(reply.message)
