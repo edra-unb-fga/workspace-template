@@ -99,8 +99,8 @@ positive-control gate requires `truth_coverage >= 0.8`, `observer_frame_ratio >=
 `eligible_frames >= 20`, `visible_target_recall >= 0.95`, at least 20 unique aligned poses,
 p95 position error `< 0.15 m`, and p95 orientation error `< 15` degrees.
 
-The recall gate follows the camera mount: one value when the optical axis looks along body
-`+X` (front), another for every other mount (down). `--min-visible-recall` overrides both.
+The recall gate follows the camera mount: one value when the optical axis is within 60° of
+body `+X` (front), another for every other mount (down). `--min-visible-recall` overrides both.
 Both are 0.95, each from at least three software-rendered runs with at least 400 eligible frames:
 
 | Camera, fixtures, resolution | Recall with corner refinement | Without |
@@ -118,8 +118,9 @@ the command line, with a window long enough for the mission:
 ```bash
 tools/demo up aruco_poses --camera-resolution 360p    # aruco_front_inspection: stock
 tools/demo evaluate-aruco --seconds 110 --min-eligible-frames 400 &   # front: 120
+evaluation_pid=$!
 tools/demo mission
-wait
+wait "$evaluation_pid"
 tools/demo down
 ```
 

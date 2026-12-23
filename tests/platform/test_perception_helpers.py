@@ -1,5 +1,6 @@
 """Camera observer contracts independent of executors and live camera streams."""
 
+import math
 import sys
 import threading
 from dataclasses import FrozenInstanceError
@@ -791,9 +792,19 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     app.rclpy.init.assert_called_once()
 
 
-def test_recall_gate_depends_on_camera_mount():
-    down = {'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673]}
-    front = {'rotation_xyzw': [-0.5, 0.5, -0.5, 0.5]}
-    assert default_min_visible_recall(down) == DEFAULT_MIN_VISIBLE_RECALL == 0.95
-    assert default_min_visible_recall(front) == FRONT_MIN_VISIBLE_RECALL
-    assert default_min_visible_recall(None) == DEFAULT_MIN_VISIBLE_RECALL
+def test_recall_gate_depends_on_camera_mount(monkeypatch):
+    assert DEFAULT_MIN_VISIBLE_RECALL == FRONT_MIN_VISIBLE_RECALL == 0.95
+    # The shipped values are equal today, so only distinct ones show which was chosen.
+    monkeypatch.setattr('evaluate_aruco.DEFAULT_MIN_VISIBLE_RECALL', 0.1)
+    monkeypatch.setattr('evaluate_aruco.FRONT_MIN_VISIBLE_RECALL', 0.2)
+
+    def pitched(degrees):
+        # Optical-to-body rotation of a forward camera pitched down by this angle.
+        half = math.radians(degrees) / 2
+        w, x, y, z = 0.5, -0.5, 0.5, -0.5
+        c, s = math.cos(half), math.sin(half)
+        return {'rotation_xyzw': [c * x + s * z, c * y + s * w, c * z - s * x, c * w - s * y]}
+
+    expected = {0: 0.2, 45: 0.2, 55: 0.2, 65: 0.1, 90: 0.1}
+    assert {angle: default_min_visible_recall(pitched(angle)) for angle in expected} == expected
+    assert default_min_visible_recall(None) == 0.1

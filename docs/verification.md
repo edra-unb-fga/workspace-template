@@ -96,7 +96,7 @@ Wave 1.6 completed with squash-merge `d4bcc4b698a95f23ab3e8e730d7f18e31430a9b4` 
 ### ArUco corner refinement and per-camera recall gates (2026-12-23, Issue #84)
 
 Source overlay (`--platform-dev --software`) on local `reference-core:local`
-`sha256:319318e7d5de…` and `reference-sim:local` `sha256:d44d4f3ee097…`. Each row is one
+`sha256:319318e7d5de…` and `reference-sim:local` `sha256:d44d4f3ee097…`. Each run is one
 flight ending in confirmed landing and disarm; recall is `matched/eligible` frames.
 
 | Scenario and resolution | Runs: recall | Position / orientation error p95, worst run |
@@ -112,7 +112,8 @@ flight ending in confirmed landing and disarm; recall is `matched/eligible` fram
 
 Before the front fixture climbed to 2.4 m it produced no eligible frame at stock
 resolution (`0` of `1912`; `865` rejected as `steep_incidence`). Not verified: hosted
-runners, GPU rendering, or hardware at these gates.
+runners, GPU rendering, or hardware at these gates. The three front runs were judged with
+the old `0.60` limit; their recall of `1.0` is what set the new one.
 
 ### ArUco visible-target recall & absent-target negative control (2026-12-21, Issue #64)
 

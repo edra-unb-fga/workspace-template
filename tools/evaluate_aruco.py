@@ -290,7 +290,7 @@ def deduplicate_stamps(stamps):
 
 
 def default_min_visible_recall(extrinsics):
-    """Recall gate for the camera mount: the front value only when the optical axis looks along body +X."""
+    """Recall gate for the camera mount: the front value when the optical axis is within 60 degrees of body +X."""
     forward = bool(extrinsics) and rotation(extrinsics['rotation_xyzw'])[0, 2] > 0.5
     return FRONT_MIN_VISIBLE_RECALL if forward else DEFAULT_MIN_VISIBLE_RECALL
 
