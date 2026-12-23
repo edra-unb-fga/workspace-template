@@ -7,6 +7,7 @@ digest code and the real scenario resolver against them.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -212,3 +213,15 @@ def test_dev_mode_refuses_edits_the_overlay_does_not_replace(checkout):
         _edit(checkout, name)
         _refused(checkout('up', 'x500_down', '--dev', '--software'), name, 'tools/demo build --core')
 
+
+def test_documented_compose_build_commands_select_the_build_file():
+    """compose.yaml has no build sections, so a bare `docker compose build` succeeds and does nothing."""
+    pattern = re.compile(r'docker[ -]compose\b[^`\n]*?\sbuild\b[^`\n]*')
+    documents = [ROOT / 'README.md', ROOT / 'AGENTS.md', *sorted((ROOT / 'docs').glob('*.md'))]
+    bare = [
+        f'{Path(path).relative_to(ROOT)}: {command}'
+        for path in documents
+        for command in pattern.findall(path.read_text())
+        if 'compose.build.yaml' not in command
+    ]
+    assert not bare, bare

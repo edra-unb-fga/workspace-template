@@ -6,7 +6,9 @@ The split `core` (`reference-core:local`) and `sim` (`reference-sim:local`) imag
 tools/demo build          # builds --target core (reference-core:local), then --target sim (reference-sim:local)
 tools/demo build --core   # rebuilds only core
 tools/demo build --sim    # rebuilds only sim
-# With Buildx installed, show BuildKit progress: docker compose --progress plain build core sim
+tools/demo build --no-cache   # recompiles everything; rarely needed
+# With Buildx installed, show BuildKit progress (name both Compose files: compose.yaml alone builds nothing):
+#   docker compose -f compose.yaml -f compose.build.yaml --progress plain build core sim
 # Without Compose:
 #   docker build --target core -f docker/Dockerfile -t reference-core:local .
 #   docker build --target sim  -f docker/Dockerfile -t reference-sim:local .
@@ -31,7 +33,7 @@ tools/demo verify
 tools/demo down
 ```
 
-Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless overridden; see [graphics](graphics.md). For clean-image execution, source edits require rebuilding the affected target (`--core` or `--sim`) and restarting. For development, use the source overlay below. Avoid editing generated `.runtime/scenario.json`; select a versioned scenario and restart instead. `docker compose build --no-cache core sim` deliberately recompiles everything and is usually unnecessary. Retain the [dependency pins](dependencies.md) and image digests.
+Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless overridden; see [graphics](graphics.md). For clean-image execution, source edits require rebuilding the affected target (`--core` or `--sim`) and restarting. For development, use the source overlay below. Avoid editing generated `.runtime/scenario.json`; select a versioned scenario and restart instead. Retain the [dependency pins](dependencies.md) and image digests.
 
 ## Which code runs
 
