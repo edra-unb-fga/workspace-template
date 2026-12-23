@@ -1252,7 +1252,8 @@ static void recordLogFile(
 
 TEST(FlightPluginTest, PluginsWithTheSameClassNameRunTheirOwnCode)
 {
-  BT::RosNodeParams params(std::make_shared<rclcpp::Node>("plugin_copies"));
+  auto node = std::make_shared<rclcpp::Node>("plugin_copies");
+  BT::RosNodeParams params(node);
   const auto previous_handler = rcutils_logging_get_output_handler();
   for (const std::string copy : {"a", "b"}) {
     BT::BehaviorTreeFactory factory;
