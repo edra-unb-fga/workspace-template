@@ -371,7 +371,7 @@ case "$action" in
     dev=0; platform_dev=0; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
     for arg in "$@"; do
       case "$arg" in
-        --dev) dev=1;;
+        --dev) dev=1; ((consumer)) || platform_dev=1;;
         --platform-dev) dev=1; platform_dev=1;;
         --restart) restart=1;;
         --dri|--nvidia|--software|--no-dri)
@@ -893,7 +893,7 @@ PY
       case "$arg" in
         --) seen_dd=1; pytest_args+=("--");;
         --all) run_all=1;;
-        --dev) dev_flag=1;;
+        --dev) if ((consumer)); then dev_flag=1; else dev_flag=2; fi;;
         --platform-dev) dev_flag=2;;
         --platform-only) platform_only=1;;
         -m) prev_m=1; pytest_args+=("$arg");;

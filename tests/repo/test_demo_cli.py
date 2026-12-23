@@ -123,8 +123,9 @@ esac
             assert (metadata.read_bytes() if metadata.exists() else None) == previous
             if calls.exists() and docker_inspect is None and inspect_rc == 0:
                 assert len(calls.read_text().splitlines()) == (2 if output == VALID and rc == 0 else 1)
+                root = '/workspace' if '--dev' in args or '--platform-dev' in args else '/opt/reference'
                 assert (
-                    ' run --rm -T --no-deps --entrypoint bash core /opt/reference/tools/inside.sh python3 '
+                    f' run --rm -T --no-deps --entrypoint bash core {root}/tools/inside.sh python3 '
                     in calls.read_text()
                 )
         return result
@@ -184,7 +185,7 @@ def test_auto_falls_back_on_nvidia(launch, tmp_path):
 
 
 @pytest.mark.parametrize('flag', ['-h', '--help'])
-@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/opt/reference')])
+@pytest.mark.parametrize('options,root', [((), '/opt/reference'), (('--dev',), '/workspace')])
 def test_help_does_not_require_overlays_or_restart(launch, flag, options, root, tmp_path):
     result = launch(*options, flag, output='usage: scenario.py\n')
     assert result.returncode == 0
@@ -246,8 +247,8 @@ def test_missing_dev_build_precedes_both_preflight_phases(launch, tmp_path, miss
     assert ok.returncode == 0, ok.stderr
     calls = (tmp_path / 'calls').read_text()
     assert (
-        calls.index('/opt/reference/tools/scenario.py')
-        < calls.index('/opt/reference/tools/prepare_sim.py --check')
+        calls.index('/workspace/tools/scenario.py')
+        < calls.index('/workspace/tools/prepare_sim.py --check')
         < calls.index(' ps ')
         < calls.index('--cancel')
         < calls.index(' down ')
