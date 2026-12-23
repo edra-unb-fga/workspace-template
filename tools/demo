@@ -1446,8 +1446,8 @@ Usage (from repository root):
   tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
---dev runs this checkout (source, scenarios, profiles, tools) over the built images; dev-build first.
-test and up --dev stop when an image or development build is older than the checkout.
+In a source checkout, --dev runs its source, scenarios, profiles and tools over the built images (after
+dev-build), and test and up --dev stop when an image or development build is older than the checkout.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP
