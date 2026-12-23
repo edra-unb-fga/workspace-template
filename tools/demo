@@ -346,6 +346,32 @@ PY
   done
 }
 
+# Results must describe the code in this checkout. Published-image consumers pin their
+# platform on purpose, so only a source checkout is compared with its images and builds.
+source_checkout=0
+if ((!consumer)) && [[ -f "$PLATFORM_DIR/docker/Dockerfile" ]]; then source_checkout=1; fi
+
+_require_current() { # <core|sim> <image> [--overlay]
+  ((source_checkout)) || return 0
+  local helper="$PLATFORM_DIR/tools/image_fingerprint.py" status=0
+  python3 -I "$helper" check-image "$PLATFORM_DIR" "$2" "$1" "${@:3}" || status=2
+  if [[ "${3:-}" == --overlay ]]; then
+    python3 -I "$helper" check-build "$PLATFORM_DIR" "$1" || status=2
+  fi
+  return "$status"
+}
+
+_require_current_tests() { # <core|sim> [running container]
+  local image overlay=()
+  if [[ "$test_root" == /workspace ]]; then overlay=(--overlay); fi
+  if [[ "$1" == core ]]; then image="$REFERENCE_CORE_IMAGE"; else image="$REFERENCE_SIM_IMAGE"; fi
+  # A live container keeps its image even after the tag has been rebuilt.
+  if ((source_checkout)) && [[ -n "${2:-}" ]]; then image=$(docker inspect --format '{{.Image}}' "$2") || exit 2; fi
+  _require_current "$1" "$image" "${overlay[@]}" && return 0
+  if [[ -n "${2:-}" ]]; then echo "The running $1 container was checked; tools/demo down replaces it." >&2; fi
+  exit 2
+}
+
 _run_in_service() {
   local service="$1"; shift
   if [[ -z "${DEMO_FORCE_RUN:-}" ]]; then
@@ -356,10 +382,12 @@ _run_in_service() {
     fi
     if [[ -n "$running_svc" ]]; then
       _verify_project_ownership "exec ${service}"
+      _require_current_tests "$service" "$running_svc"
       "${compose[@]}" exec -T "$service" bash "$root/tools/inside.sh" "$@"
       return
     fi
   fi
+  _require_current_tests "$service"
   "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" "$@"
 }
 
@@ -461,6 +489,10 @@ case "$action" in
           fi
         done
       done
+      stale=0
+      _require_current core "$REFERENCE_CORE_IMAGE" --overlay || stale=2
+      _require_current sim "$REFERENCE_SIM_IMAGE" --overlay || stale=2
+      ((stale == 0)) || exit "$stale"
     fi
     # A second launch must not replace the candidate between preflight and startup.
     _lock_runtime
@@ -833,11 +865,17 @@ except (OSError, ValueError) as exc:
     sys.exit(2)
 PY
       ) || exit 2
+      if ((source_checkout)); then
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PLATFORM_DIR" "$service"
+      fi
       build_args=(--log-base "log-$service" build --base-paths "${pkg_paths[@]}"
                   --build-base "build-$service" --install-base "install-$service"
                   --symlink-install --event-handlers console_direct+ "${colcon_args[@]}")
       if ((!has_pkg_filter)); then build_args+=(--packages-select "${packages[@]}"); fi
       "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" colcon "${build_args[@]}"
+      if ((source_checkout)); then
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PLATFORM_DIR" "$service"
+      fi
       if [[ -n "$stamp" ]]; then
         python3 - "$service" "$stamp" <<'PY'
 import sys, tempfile
@@ -1408,6 +1446,8 @@ Usage (from repository root):
   tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
+--dev runs this checkout (source, scenarios, profiles, tools) over the built images; dev-build first.
+test and up --dev stop when an image or development build is older than the checkout.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP

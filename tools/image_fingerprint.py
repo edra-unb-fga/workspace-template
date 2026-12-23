@@ -7,6 +7,9 @@ blob digest differ across identical rebuilds or GHA cache reloads. This helper
 hashes only execution-relevant fields (architecture, OS, ordered RootFS layer
 diff IDs, Env, Entrypoint, Cmd, WorkingDir, and User), ignoring creation
 timestamps, history, labels, and other volatile metadata.
+
+It also compares source files with what a local image or development build was
+made from, so that ``tools/demo`` never reports a result for older code unannounced.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 SHA256_RE = re.compile(r'\Asha256:[0-9a-f]{64}\Z')
@@ -37,6 +42,25 @@ ACCEPT_MANIFEST_HEADER = ', '.join(
     )
 )
 _CONFIRMED_MISSING_CODES = frozenset({'MANIFEST_UNKNOWN', 'NAME_UNKNOWN'})
+
+SOURCES_FILENAME = '.edra-sources'
+# What the development overlay takes from the checkout instead of the image.
+_OVERLAID_PATHS = (
+    'docker/entrypoint-core.sh',
+    'docker/entrypoint-sim.sh',
+    'docker/env.sh',
+    'docs',
+    'profiles',
+    'pytest.ini',
+    'scenarios',
+    'tests',
+    'tools',
+)
+# --symlink-install links these, so an edit applies when the process restarts.
+_LINKED_SUFFIXES = ('.md', '.py', '.xml', '.yaml', '.yml')
+_BUILD_DESCRIPTIONS = frozenset({'package.xml', 'setup.py'})
+# Editing one of these in a dependency means its dependents have to be rebuilt as well.
+_INTERFACE_SUFFIXES = ('.action', '.h', '.hpp', '.idl', '.msg', '.srv')
 
 
 def _require_non_empty_str(value: Any, field: str) -> str:
@@ -565,8 +589,223 @@ def _parse_verify_registry_args(rest: list[str]) -> tuple[str, str | None, dict[
     return None
 
 
+def _is_source(name: str) -> bool:
+    """Skip interpreter caches and editor files, which are not edits to the code."""
+    return not (name.startswith('.') or name.endswith(('~', '.pyc')) or name == '__pycache__')
+
+
+def source_digests(paths: list[str]) -> dict[str, str]:
+    """Hash every source file at or below the paths. A path that does not exist contributes nothing."""
+    files: list[str] = []
+    for top in paths:
+        if os.path.isdir(top) and not os.path.islink(top):
+            for directory, names, entries in os.walk(top):
+                links = [name for name in names if os.path.islink(os.path.join(directory, name))]
+                names[:] = [name for name in names if _is_source(name)]
+                files.extend(os.path.join(directory, name) for name in (*entries, *links) if _is_source(name))
+        elif os.path.lexists(top):
+            files.append(top)
+    digests = {}
+    for path in files:
+        data = os.fsencode(os.readlink(path)) if os.path.islink(path) else Path(path).read_bytes()
+        digests[path] = hashlib.sha256(data).hexdigest()
+    return digests
+
+
+def image_sources(root: Path, service: str) -> list[tuple[str, str]]:
+    """List (checkout path, image path) for everything the Dockerfile copies into a service image."""
+    stages: dict[str, tuple[str, list[list[str]]]] = {}
+    copies: list[list[str]] = []
+    for line in (root / 'docker/Dockerfile').read_text(encoding='utf-8').replace('\\\n', ' ').splitlines():
+        words = line.split()
+        if words[:1] == ['FROM']:
+            copies = []
+            stages[words[-1]] = (words[-3], copies)
+        elif words[:1] == ['COPY'] and not any(word.startswith('--from=') for word in words):
+            copies.append([word for word in words[1:] if not word.startswith('--')])
+    pairs = []
+    stage = service
+    while stage in stages:
+        stage, instructions = stages[stage]
+        for *sources, target in instructions:
+            for source in sources:
+                if (root / source).is_dir():
+                    pairs.append((source, target.rstrip('/')))
+                elif target.endswith('/') or len(sources) > 1:
+                    pairs.append((source, f'{target.rstrip("/")}/{Path(source).name}'))
+                else:
+                    pairs.append((source, target))
+    return pairs
+
+
+def _within(path: str, parents: tuple[str, ...]) -> bool:
+    return any(path == parent or path.startswith(parent + '/') for parent in parents)
+
+
+def _differences(built: dict[str, str], current: dict[str, str]) -> list[tuple[str, str]]:
+    changes = []
+    for name in sorted(set(built) | set(current)):
+        if built.get(name) != current.get(name):
+            kind = 'added' if name not in built else 'deleted' if name not in current else 'changed'
+            changes.append((kind, name))
+    return changes
+
+
+def _report(title: str, changes: list[tuple[str, str]], fix: str, limit: int = 10) -> None:
+    lines = [title, *(f'  {kind:8} {name}' for kind, name in changes[:limit])]
+    if len(changes) > limit:
+        lines.append(f'  ... and {len(changes) - limit} more')
+    print('\n'.join([*lines, fix]), file=sys.stderr)
+
+
+def _local_packages(root: Path):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import packages
+
+    return packages.discover(root)
+
+
+def check_image(root: Path, ref: str, service: str, *, overlay: bool = False) -> bool:
+    """Compare the files an image holds with the checkout. ``overlay`` skips what development mode replaces."""
+    pairs = image_sources(root, service)
+    if overlay:
+        replaced = _OVERLAID_PATHS + tuple(pkg.path for pkg in _local_packages(root) if pkg.service != 'core-vision')
+        pairs = [(source, target) for source, target in pairs if not _within(source, replaced)]
+    # This same file runs in the image, so both sides hash in exactly one way.
+    command = ['docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--entrypoint', 'python3']
+    command += [ref, '-I', '-', 'digests', *(target for _, target in pairs)]
+    result = subprocess.run(command, input=Path(__file__).read_bytes(), capture_output=True, check=False)
+    if result.returncode:
+        sys.stderr.write(result.stderr.decode(errors='replace'))
+        print(f'Cannot read {ref}. If it does not exist yet, run tools/demo build --{service}.', file=sys.stderr)
+        return False
+    image = json.loads(result.stdout)
+    built, current = {}, {}
+    for source, target in pairs:
+        for path, digest in image.items():
+            if _within(path, (target,)):
+                built[source + path[len(target) :]] = digest
+        for path, digest in source_digests([str(root / source)]).items():
+            current[source + path[len(str(root / source)) :]] = digest
+    changes = _differences(built, current)
+    if changes:
+        fix = f'Run tools/demo build --{service}'
+        if not overlay:
+            fix += ', or run the source overlay: tools/demo dev-build, then add --dev'
+        _report(f'{ref} is out of date with this checkout:', changes, fix + '.')
+    return not changes
+
+
+def build_inputs(root: Path, service: str) -> dict[str, dict[str, str]]:
+    """Describe what each package of a service is built from. Linked files count by name only."""
+    local = {pkg.name: pkg for pkg in _local_packages(root)}
+    files = {
+        name: {
+            Path(path).relative_to(root).as_posix(): digest
+            for path, digest in source_digests([str(root / pkg.path)]).items()
+        }
+        for name, pkg in local.items()
+    }
+    depends = {
+        name: {
+            (element.text or '').strip()
+            for element in ET.parse(root / pkg.path / 'package.xml').getroot()
+            if element.tag in ('depend', 'build_depend', 'build_export_depend')
+        }
+        & set(local)
+        for name, pkg in local.items()
+    }
+    inputs = {}
+    for name, pkg in local.items():
+        if pkg.service != service:
+            continue
+        inputs[name] = {
+            path: '' if path.endswith(_LINKED_SUFFIXES) and Path(path).name not in _BUILD_DESCRIPTIONS else digest
+            for path, digest in files[name].items()
+        }
+        pending, seen = list(depends[name]), {name}
+        while pending:
+            dependency = pending.pop()
+            if dependency in seen:
+                continue
+            seen.add(dependency)
+            pending.extend(depends[dependency])
+            inputs[name].update(
+                (path, digest) for path, digest in files[dependency].items() if path.endswith(_INTERFACE_SUFFIXES)
+            )
+    return inputs
+
+
+def begin_build(root: Path, service: str) -> None:
+    """Set the record aside before building, so that a failed build leaves nothing that looks current."""
+    install = root / f'install-{service}'
+    record = install / SOURCES_FILENAME
+    pending = {
+        'previous': json.loads(record.read_text()) if record.is_file() else {},
+        'inputs': build_inputs(root, service),
+    }
+    record.unlink(missing_ok=True)
+    (install / f'{SOURCES_FILENAME}.pending').write_text(json.dumps(pending))
+
+
+def record_build(root: Path, service: str) -> None:
+    """Record the sources of the packages colcon built; the others keep what they were built from."""
+    install = root / f'install-{service}'
+    pending_path = install / f'{SOURCES_FILENAME}.pending'
+    pending = json.loads(pending_path.read_text())
+    started = pending_path.stat().st_mtime_ns
+    record = {}
+    for name, inputs in pending['inputs'].items():
+        result = root / f'build-{service}' / name / 'colcon_build.rc'
+        if result.is_file() and result.stat().st_mtime_ns >= started:
+            record[name] = inputs
+        elif name in pending['previous']:
+            record[name] = pending['previous'][name]
+    (install / SOURCES_FILENAME).write_text(json.dumps(record))
+    pending_path.unlink()
+
+
+def check_build(root: Path, service: str) -> bool:
+    """Report development packages whose sources changed since tools/demo dev-build built them."""
+    record = root / f'install-{service}' / SOURCES_FILENAME
+    fix = f'Run tools/demo dev-build --{service}.'
+    inputs_by_package = build_inputs(root, service)
+    if not inputs_by_package:
+        return True
+    if not record.is_file():
+        print(f'install-{service} has no record of a completed development build.\n{fix}', file=sys.stderr)
+        return False
+    built = json.loads(record.read_text())
+    changes: list[tuple[str, str]] = []
+    stale = []
+    for name, inputs in inputs_by_package.items():
+        differences = _differences(built.get(name, {}), inputs)
+        if differences:
+            stale.append(name)
+            changes.extend(change for change in differences if change not in changes)
+    if stale:
+        _report(f'install-{service} is out of date for {", ".join(stale)}:', changes, fix)
+    return not stale
+
+
+def _source_command(command: str, args: list[str]) -> int:
+    if command == 'digests':
+        print(json.dumps(source_digests(args)))
+        return 0
+    root = Path(args[0]).resolve()
+    if command == 'check-image':
+        overlay = args[3:] == ['--overlay']
+        return 0 if check_image(root, args[1], args[2], overlay=overlay) else 2
+    if command == 'check-build':
+        return 0 if check_build(root, args[1]) else 2
+    {'begin-build': begin_build, 'record-build': record_build}[command](root, args[1])
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] in ('digests', 'check-image', 'check-build', 'begin-build', 'record-build'):
+        return _source_command(args[0], args[1:])
     if len(args) == 2 and args[0] == 'local':
         print(local_fingerprint(args[1]))
         return 0
@@ -601,7 +840,10 @@ def main(argv: list[str] | None = None) -> int:
         'Usage:\n'
         '  image_fingerprint.py local <image-ref>\n'
         '  image_fingerprint.py verify-local <image-ref> <expected-sha256>\n'
-        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> [<expected-sha256>] [--require-label KEY=VALUE ...]',
+        '  image_fingerprint.py verify-registry <registry/repo@sha256:...> [<expected-sha256>] [--require-label KEY=VALUE ...]\n'
+        '  image_fingerprint.py check-image <checkout> <image-ref> <core|sim> [--overlay]\n'
+        '  image_fingerprint.py check-build|begin-build|record-build <checkout> <core|sim>\n'
+        '  image_fingerprint.py digests <path>...',
         file=sys.stderr,
     )
     return 2

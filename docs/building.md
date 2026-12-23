@@ -33,6 +33,16 @@ tools/demo down
 
 Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automatic unless overridden; see [graphics](graphics.md). For clean-image execution, source edits require rebuilding the affected target (`--core` or `--sim`) and restarting. For development, use the source overlay below. Avoid editing generated `.runtime/scenario.json`; select a versioned scenario and restart instead. `docker compose build --no-cache core sim` deliberately recompiles everything and is usually unnecessary. Retain the [dependency pins](dependencies.md) and image digests.
 
+## Which code runs
+
+| Command | Runs | Stops, naming the files, when |
+| --- | --- | --- |
+| `tools/demo test` | the built images | an image holds other source, scenarios, profiles, tools or tests than the checkout |
+| `tools/demo test --dev`, `up --dev`, `gui --dev` | this checkout over the built images | a `dev-build` is older than the checkout, or the image differs in something the overlay does not replace (Docker dependency inputs, `core-vision` packages) |
+| `tools/demo up`, `gui` without `--dev` | the built images | never: rebuild first if you edited anything |
+
+The message names the fix: `tools/demo build --core|--sim` or `tools/demo dev-build --core|--sim`. The comparison takes about a second, reads file contents (so a dirty checkout is fine) and never builds anything. It covers the files that `docker/Dockerfile` copies into the images, not the Dockerfile's own instructions: rebuild after editing those. Launchers of published images (`EDRA_PLATFORM_JSON`) are not compared with a checkout.
+
 ## Graphics hardware
 
 The image build is the same for Intel, AMD, and NVIDIA hosts. Gazebo and RViz choose hardware at **run time**. The [graphics guide](graphics.md) is the source of truth for host drivers, `/dev/dri`, NVIDIA Container Toolkit, runtime flags, and validation. The [performance guide](performance.md) records the tested Intel baseline.
@@ -58,10 +68,13 @@ tools/demo down
 
 The test tree is split by ownership under `tests/`: `tests/platform/` (reusable platform contracts, auto-marked `platform`), `tests/reference/` (named template scenarios, markers, and ArUco examples, auto-marked `reference`), and `tests/repo/` (Docker, CI, lint, and CLI checks, marked `repo`). Shared pytest hooks and `repo_root()` live in `tools/edra_pytest.py` (loaded by `tests/conftest.py`). Use `tools/demo test --platform-only` to run only `tests/platform/` via explicit directory selection.
 
-The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
+`--dev` runs the whole checkout: packages from the overlay, and `tools/`, `scenarios/`, `profiles/` and the container entrypoint scripts straight from the mounted files (`--platform-dev` is the same option under its older name). The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
 
-Python edits are linked in a qualified `--symlink-install` build; restart processes to
-load them. Rebuild after changing entrypoints, dependencies or resource installation.
+Python, XML and YAML edits are linked in a qualified `--symlink-install` build; restart
+processes to load them. Rebuild after changing compiled code, interfaces, entrypoints,
+dependencies or resource installation, and after adding, renaming or deleting a file in a
+package. `dev-build` records what each package was built from, which is what `--dev`
+compares; run it once after `down` if the overlay predates this record.
 The colcon-compatible setuptools pin is necessary: newer setuptools changed editable
 installation behavior and left stale copied Python code during qualification.
 
