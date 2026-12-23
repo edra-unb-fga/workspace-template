@@ -1,0 +1,126 @@
+"""Record an isolated x500 trial on the simulator clock and judge it."""
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
+
+from flight_report import CLOCK_STOPPED, GAPS, body_position, report, streams_ready
+from flight_trial import fly
+from px4_flight_adapter import topics
+
+
+def record(node, data):
+    def now():
+        return node.get_clock().now().nanoseconds / 1e9
+
+    def pose(msg):
+        stamp = msg.header.stamp
+        t = stamp.sec + stamp.nanosec / 1e9
+        p, q = msg.pose.position, msg.pose.orientation
+        attitude = [q.x, q.y, q.z, q.w]
+        xyz = body_position([p.x, p.y, p.z], attitude)
+        rows = data['truth']
+        if rows:
+            dt = t - rows[-1]['t']
+            if dt <= 0:
+                raise RuntimeError('truth clock did not advance')
+            velocity = [(a - b) / dt for a, b in zip(xyz, rows[-1]['p'], strict=True)]
+        else:
+            velocity = None
+        rows.append({'t': t, 'p': xyz, 'q': attitude, 'v': velocity})
+
+    def position(m):
+        data['estimate'].append(
+            {
+                't': m.timestamp / 1e6,
+                'speed': math.hypot(m.vx, m.vy),
+                'heading': 90 - math.degrees(m.heading),
+                'valid': m.v_xy_valid and m.xy_valid and m.z_valid,
+            }
+        )
+
+    def status(m):
+        data['status'].append(
+            {
+                't': m.timestamp / 1e6,
+                'seen': now(),
+                'mode': m.nav_state,
+                'armed': m.arming_state == m.ARMING_STATE_ARMED,
+                'failsafe': m.failsafe,
+                'offboard': m.nav_state == m.NAVIGATION_STATE_OFFBOARD,
+                'landing': m.nav_state in (m.NAVIGATION_STATE_AUTO_LAND, m.NAVIGATION_STATE_DESCEND),
+            }
+        )
+
+    def landed(m):
+        data['landed'].append({'t': m.timestamp / 1e6, 'value': m.landed})
+
+    node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', pose, 100)
+    node.create_subscription(
+        topics.VehicleLocalPosition, topics.VEHICLE_LOCAL_POSITION_TOPIC, position, qos_profile_sensor_data
+    )
+    node.create_subscription(topics.VehicleStatus, topics.VEHICLE_STATUS_TOPIC, status, qos_profile_sensor_data)
+    node.create_subscription(
+        topics.VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, landed, qos_profile_sensor_data
+    )
+
+    def command(kind):
+        def receive(m):
+            data['commands'].append({'t': m.timestamp / 1e6, 'kind': kind, 'code': getattr(m, 'command', None)})
+
+        return receive
+
+    node.create_subscription(topics.VehicleCommand, topics.VEHICLE_COMMAND_TOPIC, command('command'), 100)
+    node.create_subscription(topics.OffboardControlMode, topics.OFFBOARD_CONTROL_MODE_TOPIC, command('heartbeat'), 100)
+    node.create_subscription(topics.TrajectorySetpoint, topics.TRAJECTORY_SETPOINT_TOPIC, command('setpoint'), 100)
+
+    def wait(predicate, seconds):
+        start = last = now()
+        tick = time.monotonic()
+        while not predicate():
+            rclpy.spin_once(node, timeout_sec=0.1)
+            t = now()
+            if t < last or time.monotonic() - tick > CLOCK_STOPPED:
+                raise RuntimeError('simulation clock stopped or reversed')
+            if t != last:
+                tick = time.monotonic()
+                last = t
+            if t - start > seconds:
+                raise RuntimeError(f'trial timeout, samples: {[(k, len(data[k])) for k in GAPS]}')
+
+    fly(node, data, now, wait, lambda: streams_ready(data, now()))
+    data['command_count'] = len(data['commands'])
+    data['end'] = now()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('case', choices=['leg', 'cancel', 'climb', 'descend'], nargs='?', default='leg')
+    case = parser.parse_args().case
+    path = Path(f'/artifacts/flight-{case}.json')
+    if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
+        raise SystemExit('flight-report needs ground truth. Start flight_report')
+    data = {k: [] for k in GAPS}
+    data.update(case=case, commands=[])
+    rclpy.init()
+    node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
+    try:
+        record(node, data)
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+        path.write_text(json.dumps(data))
+        print(path)
+    return report(data)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
