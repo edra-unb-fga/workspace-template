@@ -17,7 +17,7 @@ export REFERENCE_UID REFERENCE_GID
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if [[ "$action" == mission ]]; then
-  trap 'echo "Interrupted before launch. Mission not sent." >&2; exit 130' INT TERM
+  trap 'echo "Interrupted before launch. Mission not sent." >&2; exit 130' INT TERM HUP
 fi
 if (($#)); then shift; fi
 export REFERENCE_PLATFORM_ROOT=/opt/reference EDRA_SKIP_DEV_OVERLAY=0
@@ -534,8 +534,7 @@ PY
         echo 'Failed to list running compose project containers; refusing startup.' >&2
         exit 2
       fi
-      stopped_ids="$("${compose[@]}" ps -q --status exited --status dead sim core)"
-      if [[ -n "$local_running_ids" || -n "$stopped_ids" ]]; then
+      if [[ -n "$local_running_ids" ]]; then
         _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
@@ -889,17 +888,25 @@ with tempfile.NamedTemporaryFile(dir='.runtime', prefix='mission-', delete=False
     token = Path(marker.name)
 interrupted = None
 
+def say(text):
+    try:
+        os.write(2, text)
+    except OSError:
+        pass  # The terminal is gone. Keep waiting for the client.
+
 def stop(signum, frame):
     global interrupted
     if interrupted is None:
         interrupted = signum
         token.unlink(missing_ok=True)
-        os.write(2, b'Stop requested. Waiting for mission client.\n')
+        say(b'Stop requested. Waiting for mission client.\n')
     else:
-        os.write(2, b'Still waiting. Safe landing unconfirmed.\n')
+        say(b'Still waiting. Safe landing unconfirmed.\n')
 
-signal.signal(signal.SIGINT, stop)
-signal.signal(signal.SIGTERM, stop)
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    # Closing the terminal stops the mission too, unless started with nohup.
+    if signal.getsignal(signum) is not signal.SIG_IGN:
+        signal.signal(signum, stop)
 try:
     result = subprocess.run([*sys.argv[1:], '--launcher-token', token.name], start_new_session=True)
 finally:

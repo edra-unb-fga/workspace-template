@@ -1623,7 +1623,7 @@ def test_up_reports_dead_service(launch, tmp_path, existing, dead):
     assert 'tools/demo logs' in result.stderr and 'mission to run again' not in result.stderr
 
 
-@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM'])
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP'])
 def test_interrupt_only_stops_own_client(saved_stack, tmp_path, sig):
     import signal
     import time
@@ -1667,7 +1667,7 @@ sys.exit(130)
         if sig == 'SIGINT':
             os.killpg(first.pid, signal.SIGINT)
         else:
-            first.terminate()
+            first.send_signal(getattr(signal, sig))
         assert first.stdout.readline().strip() == 'received cancellation'
         os.killpg(first.pid, signal.SIGINT)
         output, error = first.communicate(timeout=5)

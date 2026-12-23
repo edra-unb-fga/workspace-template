@@ -58,7 +58,7 @@ and `STATUS_RELEASED`. The executor fails that mission.
 
 The executor prefixes the ExecuteTree result message with the runtime execution
 ID. Each `tools/demo mission` invocation creates a private file in `.runtime`.
-On SIGINT or SIGTERM the launcher removes that file and keeps Compose attached.
+On SIGINT, SIGTERM or SIGHUP (a closed terminal) the launcher removes that file and keeps Compose attached.
 The client checks for removal while waiting for readiness, immediately before
 dispatch, and while awaiting acceptance or completion. Before dispatch it exits
 without sending a goal. After dispatch it cancels the assigned goal UUID and
