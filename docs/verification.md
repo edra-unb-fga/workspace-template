@@ -18,52 +18,63 @@ its own JSON file. Replay needs only Python. A failed check, missing stream,
 interrupted recording or incomplete flight returns nonzero. This is separate
 from `verify` and CI until #92.
 
-The recorder waits for advancing pose, PX4 local position, status, land
-detection and ready adapter state before reserving a flight. It records
-simulated seconds, ENU base positions, xyzw attitudes, velocity, PX4 estimates,
-goals, mode observations and adapter command stamps. It rotates the 0.24 m
-x500 body offset before differencing positions so tilt alone adds no speed.
-The clock watchdog alone uses wall time. A takeover latches on the first
-observed loss of armed Offboard control or failsafe, allowing expected landing.
-The observer sees status delivery to its own callback. It cannot know the exact
-instant the adapter processed the same sample or detect a lost DDS command.
+The recorder waits for a nonzero simulation clock and advancing pose, PX4
+local position, status, land detection and ready adapter state. Only the
+clock watchdog uses wall time. The recording contains ENU positions, xyzw
+attitudes, velocities, estimates, goals, control state, and command source
+and receipt times. The recorder rotates the x500's 0.24 m body offset before
+differencing positions so tilt alone adds no speed.
 
-The limits in `tools/flight_report.py` follow flight behaviour §§3, 4 and 7.
-The leg goes 12 m east at a nominal 2 m/s. The current action cannot express
-speed or yaw, so these are test expectations. Heading uses PX4's estimate
-relative to east over the last settle second. The report uses the 0.4 m
-arrival tolerance as a corridor around the finite segment because the
-contract gives no separate en-route tolerance. Touchdown uses the velocity
-at the first descent to within 5 cm of the original ground height, before
-the delayed landed flag. This assumes flat ground.
+Either `GotoSetpoint` or `TrajectorySetpoint` provides movement evidence.
+All four trials require control through the trial's Land action. An earlier
+loss of control fails even if the adapter stays silent. After an observed
+takeover, either a later command stamp or a later receipt counts against
+silence. Older recordings have only source stamps. The first PX4 Land command
+after takeoff must be the final output, including heartbeats. The observer
+cannot know when the adapter processed a status or detect every DDS loss.
 
-Cancel trials trigger at 3 m/s estimated horizontal speed. Climb and descent
-change the target height during the leg and require the corresponding sign
-of true vertical speed at cancellation. The report measures maximum horizontal
-displacement, time to slow, height excursion and estimated horizontal speed
-rise during braking. There is no separate vertical excursion limit. A cleanup
-Land after observation is allowed. Landing in response to cancel fails.
+Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
+east at a nominal 2 m/s. The current action cannot express speed or heading,
+so these are test expectations. Heading error uses PX4's estimate relative
+to east during the final settle second. Cancellation triggers at 3 m/s
+horizontal speed. The climb and descent change height by 5 m over 12 m,
+requiring 1.25 m/s vertically on the line. The report checks the direction
+at cancel and measures height excursion without a limit in those two cases.
+During braking, heading must remain within 6° of the estimate at cancel.
+Landing in response to cancellation fails.
+
+### Proposed report tolerances pending approval
+
+These checks supplement the contract. They are grouped in `tools/flight_report.py`.
+
+- Allow 0.4 m sideways during vertical takeoff and 0.4 m from the finite
+  3D route segment through arrival or cancel.
+- From the first speed below 0.3 m/s until the trial requests Land, stay
+  within 0.4 m of that first slow position. For level cancellation also
+  keep height within 0.4 m of the height at cancel during braking.
+- Touch down within 0.4 m horizontally of the position at the first Land
+  command. On flat ground the first descent to within 5 cm of the initial
+  height approximates contact. The body up axis must point upward at the end.
+- Allow at most 0.1 s between truth samples during the flight and 1 s between
+  heartbeats from the first heartbeat through Land or takeover. Gaps before
+  takeoff do not count.
 
 ### Known results with the current adapter
 
-Software-rendered x500 trials failed as expected. These are example observations,
-never thresholds. Both leg runs failed speed, tilt, route, arrival, settle speed
-and heading. All three cancels led to Land instead of a hold.
+All four software-rendered x500 trials failed. The 12 m leg reached 7.216 m/s
+and 43.161° of tilt, with 90.594° heading error. The adapter sent seven more
+commands after Land. Earlier 1× and 0.5× recordings both fail on replay.
 
-| Trial | Peak sideways speed (m/s) | Peak tilt (°) | Heading error (°) | Route error (m) |
-| --- | ---: | ---: | ---: | ---: |
-| Leg at 1× | 7.196 | 43.040 | 90.526 | 0.447 |
-| Leg at 0.5× | 7.195 | 43.117 | 90.571 | 0.413 |
+| Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) | Outputs after Land |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Level | 3.196 | +0.115 | 48.146 | 8.429 | 5.006 | 10 |
+| Climbing | 3.127 | +3.465 | 37.357 | 6.610 | 0.304 | 20 |
+| Descending | 3.131 | −1.318 | 50.874 | 8.499 | 2.812 | 10 |
 
-| Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Level | 3.011 | +0.135 | 44.194 | 8.052 | 4.616 |
-| Climbing | 3.133 | +3.496 | 34.928 | 6.197 | 0.261 |
-| Descending | 3.064 | −1.300 | 51.239 | 8.550 | 3.060 |
-
-The current adapter can continue accelerating after cancellation. Excursion
-includes that movement, even if the vehicle later returns toward the goal.
-These trials are for isolated simulation only.
+All cancels triggered landing and continued acceleration. A small displacement
+after slowing can reflect a vehicle already on the ground. An earlier descent
+trial with a 7 m height change ended upside down (179.949° final tilt).
+The 5 m descent ended upright. These observations are for isolated simulation.
 
 ## What a headless run verifies
 
