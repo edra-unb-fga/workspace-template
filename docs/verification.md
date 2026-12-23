@@ -1,5 +1,70 @@
 # Verification and evidence
 
+## Flight behaviour report
+
+Use a fresh, isolated simulator for each trial. The `flight_report`
+scenario supplies the x500 ground-truth pose bridge. The probe flies its own
+actions, so do not run a mission alongside it.
+
+```bash
+tools/demo up flight_report --software
+tools/demo flight-report leg  # or cancel, climb, descend
+tools/demo down
+python3 tools/flight_report.py artifacts/flight-leg.json
+```
+
+Add `--max-rtf 0.5` to `up` to repeat at half speed. Each trial overwrites
+its own JSON file. Replay needs only Python. A failed check, missing stream,
+interrupted recording or incomplete flight returns nonzero. This is separate
+from `verify` and CI until #92.
+
+The recorder waits for advancing pose, PX4 local position, status, land
+detection and ready adapter state before reserving a flight. It records
+simulated seconds, ENU base positions, xyzw attitudes, velocity, PX4 estimates,
+goals, mode observations and adapter command stamps. It rotates the 0.24 m
+x500 body offset before differencing positions so tilt alone adds no speed.
+The clock watchdog alone uses wall time. A takeover latches on the first
+observed loss of armed Offboard control or failsafe, allowing expected landing.
+The observer sees status delivery to its own callback. It cannot know the exact
+instant the adapter processed the same sample or detect a lost DDS command.
+
+The limits in `tools/flight_report.py` follow flight behaviour §§3, 4 and 7.
+The leg goes 12 m east at a nominal 2 m/s. The current action cannot express
+speed or yaw, so these are test expectations. Heading uses PX4's estimate
+relative to east over the last settle second. The report uses the 0.4 m
+arrival tolerance as a corridor around the finite segment because the
+contract gives no separate en-route tolerance. Touchdown uses the velocity
+at the first descent to within 5 cm of the original ground height, before
+the delayed landed flag. This assumes flat ground.
+
+Cancel trials trigger at 3 m/s estimated horizontal speed. Climb and descent
+change the target height during the leg and require the corresponding sign
+of true vertical speed at cancellation. The report measures maximum horizontal
+displacement, time to slow, height excursion and estimated horizontal speed
+rise during braking. There is no separate vertical excursion limit. A cleanup
+Land after observation is allowed. Landing in response to cancel fails.
+
+### Known results with the current adapter
+
+Software-rendered x500 trials failed as expected. These are example observations,
+never thresholds. Both leg runs failed speed, tilt, route, arrival, settle speed
+and heading. All three cancels led to Land instead of a hold.
+
+| Trial | Peak sideways speed (m/s) | Peak tilt (°) | Heading error (°) | Route error (m) |
+| --- | ---: | ---: | ---: | ---: |
+| Leg at 1× | 7.196 | 43.040 | 90.526 | 0.447 |
+| Leg at 0.5× | 7.195 | 43.117 | 90.571 | 0.413 |
+
+| Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Level | 3.011 | +0.135 | 44.194 | 8.052 | 4.616 |
+| Climbing | 3.133 | +3.496 | 34.928 | 6.197 | 0.261 |
+| Descending | 3.064 | −1.300 | 51.239 | 8.550 | 3.060 |
+
+The current adapter can continue accelerating after cancellation. Excursion
+includes that movement, even if the vehicle later returns toward the goal.
+These trials are for isolated simulation only.
+
 ## What a headless run verifies
 
 Run `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
