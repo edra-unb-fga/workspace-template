@@ -68,11 +68,14 @@ DEFAULT_RECOVERY_TIMEOUT_S = 65.0
 # demo.launch.py gives the flight adapter this much less than recovery_timeout_s.
 RECOVERY_HEAD_START_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
-PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, used below MPC_LAND_ALT2
-PX4_LAND_SPEED_BELOW_M = 5.0  # MPC_LAND_ALT2
-PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_V_AUTO_DN, the fastest automatic descent
+PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2
+PX4_LAND_SPEED_UP_TO_M = 5.0  # MPC_LAND_ALT2
+PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, from MPC_LAND_ALT1; linear in between
+PX4_DESCENT_SPEED_FROM_M = 10.0  # MPC_LAND_ALT1
 PX4_TOUCHDOWN_DETECT_S = 1.0  # multicopter land detector
 PX4_DISARM_AFTER_LAND_S = 2.0  # COM_DISARM_LAND
+# Braking and starting the descent. No parameter states it; SITL cancels from 2 m and 12 m took 0.6 to 1 s.
+PX4_DESCENT_START_S = 1.0
 
 
 class ScenarioError(ValueError):
@@ -98,18 +101,23 @@ def verify_mission_timeout_s(params):
     )
 
 
-def minimum_recovery_timeout_s(params, max_rtf):
-    """Shortest recovery_timeout_s (wall seconds) that lets the adapter land from the mission's height."""
+def px4_landing_s(height):
+    """Simulated seconds from a Land command at `height` until PX4 has disarmed."""
+    ramp_m = PX4_DESCENT_SPEED_FROM_M - PX4_LAND_SPEED_UP_TO_M
+    gain = (PX4_DESCENT_SPEED_M_S - PX4_LAND_SPEED_M_S) / ramp_m
+    in_ramp = min(max(height - PX4_LAND_SPEED_UP_TO_M, 0.0), ramp_m)
+    descent_s = (
+        min(height, PX4_LAND_SPEED_UP_TO_M) / PX4_LAND_SPEED_M_S
+        + math.log1p(gain * in_ramp / PX4_LAND_SPEED_M_S) / gain
+        + max(height - PX4_DESCENT_SPEED_FROM_M, 0.0) / PX4_DESCENT_SPEED_M_S
+    )
+    return PX4_DESCENT_START_S + descent_s + PX4_TOUCHDOWN_DETECT_S + PX4_DISARM_AFTER_LAND_S
+
+
+def mission_height_m(params):
     heights = [params.get('takeoff_m', 0.0)]
     heights += [params[key][2] for key in ('waypoint_enu_m', 'route_waypoint_enu_m') if key in params]
-    height = max(heights)
-    landing_s = (
-        min(height, PX4_LAND_SPEED_BELOW_M) / PX4_LAND_SPEED_M_S
-        + max(height - PX4_LAND_SPEED_BELOW_M, 0.0) / PX4_DESCENT_SPEED_M_S
-        + PX4_TOUCHDOWN_DETECT_S
-        + PX4_DISARM_AFTER_LAND_S
-    )
-    return RECOVERY_HEAD_START_S + landing_s / max_rtf, height
+    return max(heights)
 
 
 def known_fields(mapping, allowed, path=''):
@@ -642,7 +650,9 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
         raise ScenarioError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
     if 'recovery_timeout_s' in params:
-        minimum, height = minimum_recovery_timeout_s(params, cap)
+        height = mission_height_m(params)
+        # The adapter counts wall seconds; a capped simulator needs more of them to land.
+        minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
         if params['recovery_timeout_s'] < minimum:
             where = (
                 'mission.parameters'
@@ -651,9 +661,9 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
             )
             raise ScenarioError(
                 f'{where}.recovery_timeout_s: {params["recovery_timeout_s"]:g} s is too short to land from '
-                f'{height:g} m at max_rtf {cap:g}; use at least {math.ceil(minimum)} s (PX4 needs {height:g} m of '
-                f'descent, {PX4_TOUCHDOWN_DETECT_S:g} s to detect touchdown and {PX4_DISARM_AFTER_LAND_S:g} s to '
-                f'disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
+                f'{height:g} m at max_rtf {cap:g}; use at least {math.ceil(minimum)} s (PX4 takes '
+                f'{px4_landing_s(height):.1f} simulated s to descend, touch down and disarm, and the flight adapter '
+                f'gets {RECOVERY_HEAD_START_S:g} s less than this value)'
             )
     if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
         warnings.warn(

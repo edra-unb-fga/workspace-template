@@ -791,11 +791,11 @@ def _recovery(tmp_path, value, **fields):
 @pytest.mark.parametrize(
     'parameters,max_rtf,minimum',
     [
-        ({}, 1.0, 11),  # 5 + 2 m / 0.7 + 1 + 2 = 10.86
-        ({}, 0.25, 29),
-        ({'takeoff_m': 12.0}, 1.0, 20),  # 5 + 5 / 0.7 + 7 / 1.5 + 3 = 19.81
-        ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 16),
-        ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 14),
+        ({}, 1.0, 12),  # 5 + (1 start + 2 m / 0.7 + 1 touchdown + 2 disarm) = 11.86
+        ({}, 0.25, 33),
+        ({'takeoff_m': 12.0}, 1.0, 23),  # 1 + 5 / 0.7 + 4.76 in the 5-10 m ramp + 2 / 1.5 + 3 = 17.24
+        ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 17),
+        ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 15),
     ],
 )
 def test_recovery_timeout_must_leave_time_to_land(tmp_path, monkeypatch, parameters, max_rtf, minimum):

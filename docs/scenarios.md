@@ -14,11 +14,11 @@ and `launch.file` are looked up the way `ros2 launch` does in the `core` contain
 file must be valid Python.
 
 A mission that declares `recovery_timeout_s` must leave time to land. The flight adapter
-gets 5 seconds less than the value, in wall time, and PX4 needs the descent from the
-mission's highest configured altitude (0.7 m/s below 5 m, at most 1.5 m/s above), 1 s to
-detect touchdown and 2 s to disarm, all in simulated time, so a lower `max_rtf` raises the
-minimum. From 2 m that is 11 s at `max_rtf` 1 and 29 s at 0.25. This is a floor, not a
-recommendation: a slow host needs more.
+gets 5 seconds less than the value, in wall time. PX4 needs about 1 s to start down, the
+descent from the mission's highest configured altitude (0.7 m/s up to 5 m, rising to 1.5 m/s
+from 10 m), 1 s to detect touchdown and 2 s to disarm, all in simulated time, so a lower
+`max_rtf` raises the minimum. From 2 m that is 12 s at `max_rtf` 1 and 33 s at 0.25. This
+is a floor, not a recommendation: a slow host needs more.
 
 `tools/demo up` and `tools/demo gui` also accept a runtime-only `--max-rtf` value from 0.25 to 1.0. The selected cap is recorded in `.runtime/scenario.json` and applied through Gazebo's physics service after startup; it does not alter the versioned YAML mission or asset contract. GPU selection is also a runtime choice; see [graphics setup](graphics.md) and [performance](performance.md).
 
