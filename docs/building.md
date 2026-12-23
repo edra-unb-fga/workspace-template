@@ -75,9 +75,10 @@ Python, XML and YAML edits are linked in a qualified `--symlink-install` build; 
 processes to load them. Rebuild after changing compiled code, interfaces, entrypoints,
 dependencies or resource installation, and after adding, renaming or deleting a file in a
 package. `--dev` compares against what the last full `dev-build` of each service was built
-from. A `dev-build` with package filters or colcon options (`--packages-select`,
-`--cmake-args`, ...) clears that record, so run `tools/demo dev-build` without them before
-the next `--dev` command; it is incremental. Do the same once after `down` if the overlay
+from. A `dev-build` with package filters (`--packages-select`, ...) clears that record, so
+run a plain `tools/demo dev-build` before the next `--dev` command; it is incremental. After
+other colcon options (`--cmake-args`, ...) it has to be `tools/demo dev-build --clean`,
+because CMake remembers them. Run a plain `dev-build` once after `down` if the overlay
 predates this record.
 The colcon-compatible setuptools pin is necessary: newer setuptools changed editable
 installation behavior and left stale copied Python code during qualification.

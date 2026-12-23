@@ -872,6 +872,10 @@ PY
       ) || exit 2
       if ((source_checkout)); then
         python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PLATFORM_DIR" "$service"
+        # CMake remembers options in the build directory, so only --clean makes a later build a full one again.
+        for arg in "${colcon_args[@]}"; do
+          if [[ "$arg" == -* && "$arg" != --packages-* ]]; then touch "install-$service/.edra-options"; fi
+        done
       fi
       build_args=(--log-base "log-$service" build --base-paths "${pkg_paths[@]}"
                   --build-base "build-$service" --install-base "install-$service"
@@ -879,10 +883,12 @@ PY
       if ((!has_pkg_filter)); then build_args+=(--packages-select "${packages[@]}"); fi
       "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" colcon "${build_args[@]}"
       # --dev trusts only a full build: a package filter or colcon option can leave parts of it unbuilt.
-      if ((source_checkout && ${#colcon_args[@]} == 0)); then
+      if ((source_checkout)) && [[ -e "install-$service/.edra-options" ]]; then
+        echo "Built with colcon options: before using --dev, run tools/demo dev-build --$service --clean." >&2
+      elif ((source_checkout && ${#colcon_args[@]} == 0)); then
         python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PLATFORM_DIR" "$service"
       elif ((source_checkout)); then
-        echo "Partial build: before using --dev, run tools/demo dev-build --$service without filters or colcon options." >&2
+        echo "Partial build: before using --dev, run tools/demo dev-build --$service without filters." >&2
       fi
       if [[ -n "$stamp" ]]; then
         python3 - "$service" "$stamp" <<'PY'

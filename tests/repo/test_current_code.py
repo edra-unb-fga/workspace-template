@@ -46,6 +46,9 @@ if args[0] == 'run':  # the source digest container
     print(json.dumps({key.removeprefix(str(image)): value for key, value in json.loads(out).items()}))
 elif 'colcon' in args:
     service = args[args.index('--install-base') + 1].removeprefix('install-')
+    if os.environ.get('STUB_EDIT_DURING_BUILD'):
+        with open(os.environ['STUB_EDIT_DURING_BUILD'], 'a') as edited:
+            edited.write('// edited\n')
     if '--packages-select' in args:
         names = args[args.index('--packages-select') + 1:]
         (checkout / f'install-{service}/local_setup.bash').touch()
@@ -261,6 +264,23 @@ def test_partial_dev_build_is_not_recorded(checkout, arguments):
     _edit(checkout, FLIGHT_NODES)
     built = _passes(checkout('dev-build', *arguments))
     assert 'tools/demo dev-build --core' in built.stderr, built.stderr
+    _refused(checkout('test', '--dev', '-m', 'core'), 'install-core', 'tools/demo dev-build --core')
+
+
+def test_build_options_need_a_clean_build_afterwards(checkout):
+    _passes(checkout('dev-build'))
+    _passes(checkout('dev-build', '--core', '--cmake-args', '-DBUILD_TESTING=OFF'))
+    # CMake keeps the option in the build directory, so this one does not build everything either.
+    _passes(checkout('dev-build', '--core'))
+    _refused(checkout('test', '--dev', '-m', 'core'), 'install-core', 'tools/demo dev-build --core --clean')
+    _passes(checkout('dev-build', '--core', '--clean'))
+    _passes(checkout('test', '--dev', '-m', 'core'))
+
+
+def test_edit_during_a_build_is_not_accepted_after_reverting_it(checkout):
+    original = (checkout.root / FLIGHT_NODES).read_text()
+    _passes(checkout('dev-build', STUB_EDIT_DURING_BUILD=str(checkout.root / FLIGHT_NODES)))
+    (checkout.root / FLIGHT_NODES).write_text(original)
     _refused(checkout('test', '--dev', '-m', 'core'), 'install-core', 'tools/demo dev-build --core')
 
 

@@ -752,20 +752,25 @@ def begin_build(root: Path, service: str) -> None:
     """Drop the record before building, so only a completed full build leaves one."""
     install = root / f'install-{service}'
     (install / SOURCES_FILENAME).unlink(missing_ok=True)
-    # Read the sources now: an edit made while colcon runs must not count as built.
+    # Read the sources before and after: an edit made while colcon runs must not count as built.
     (install / f'{SOURCES_FILENAME}.pending').write_text(json.dumps(build_inputs(root, service)))
 
 
 def record_build(root: Path, service: str) -> None:
     """Keep what begin_build() read. Only for a build of every package of the service without colcon options."""
     install = root / f'install-{service}'
-    (install / f'{SOURCES_FILENAME}.pending').replace(install / SOURCES_FILENAME)
+    pending = install / f'{SOURCES_FILENAME}.pending'
+    if json.loads(pending.read_text()) != build_inputs(root, service):
+        print(f'Sources changed during the build. Run tools/demo dev-build --{service} again.', file=sys.stderr)
+        return
+    pending.replace(install / SOURCES_FILENAME)
 
 
 def check_build(root: Path, service: str) -> bool:
     """Report development packages whose sources changed since tools/demo dev-build built them."""
     record = root / f'install-{service}' / SOURCES_FILENAME
-    fix = f'Run tools/demo dev-build --{service}.'
+    clean = ' --clean' if (root / f'install-{service}/.edra-options').exists() else ''
+    fix = f'Run tools/demo dev-build --{service}{clean}.'
     inputs_by_package = build_inputs(root, service)
     if not inputs_by_package:
         return True
