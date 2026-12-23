@@ -15,6 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario import verify_mission_timeout_s
 
 
+def interrupted():
+    token = os.environ.get('EDRA_LAUNCHER_TOKEN')
+    return bool(token) and not (Path('/run/reference') / token).exists()
+
+
 def verify_sim(data, deadline):
     topics = ''
     model = data['vehicle'].removeprefix('gz_')
@@ -49,6 +54,8 @@ def verify_core(data, deadline):
             required_topics.add(camera['depth_topic'])
             required_topics.add(camera['depth_info_topic'])
     while time.monotonic() < deadline:
+        if interrupted():
+            raise SystemExit('Interrupted before dispatch. Mission not sent.')
         try:
             actions = set(
                 subprocess.run(
@@ -101,6 +108,8 @@ def verify_core(data, deadline):
             timeout=verify_mission_timeout_s(data['mission']['parameters']),
             check=False,
         )
+        if interrupted():
+            raise SystemExit(130)
         camera_code = probe.wait(timeout=45) if probe is not None else 0
     finally:
         if probe is not None and probe.poll() is None:

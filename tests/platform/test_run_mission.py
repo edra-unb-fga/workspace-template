@@ -1,6 +1,7 @@
 """Verify goal-UUID cancellation and reconciliation in tools/run_mission.py."""
 
 import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -913,3 +914,96 @@ def test_interrupted_before_dispatch_never_sends_goal(tmp_path, capsys):
         run_mission.execute_mission(Mock(), client, object(), {}, state)
     client.send_goal_async.assert_not_called()
     assert 'not sent' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('accepted', [False, True])
+def test_removed_token_cancels_the_running_mission(monkeypatch, terminal, tmp_path, accepted):
+    token = tmp_path / 'token'
+    token.touch()
+    handle = Mock(accepted=True)
+    handle.get_result_async.return_value = Future()
+    send_future = Future()
+    if accepted:
+        send_future.set_result(handle)
+    client = Mock()
+    client.send_goal_async.return_value = send_future
+    cancelled = Future()
+    cancelled.set_result(CancelGoal.Response(return_code=CancelGoal.Response.ERROR_NONE))
+    handle.cancel_goal_async.return_value = cancelled
+    cancel_by_uuid = Mock(return_value=cancelled.result())
+    state = _fresh_state() | {'launcher_token': token}
+    spins = []
+
+    def spin_once(*_args, **_kwargs):
+        spins.append(1)
+        assert len(spins) < 20, 'the client never noticed the removed token'
+        if len(spins) == 3:
+            token.unlink()
+
+    def landed(*_args):
+        run_mission.record_flight_state(state, _safe_msg())
+        return _terminal()
+
+    terminal.side_effect = landed
+    monkeypatch.setattr(run_mission.rclpy, 'ok', lambda: True)
+    monkeypatch.setattr(run_mission.rclpy, 'spin_once', spin_once)
+    with pytest.raises(KeyboardInterrupt):
+        run_mission.execute_mission(Mock(), client, object(), {'mission_timeout_s': 60}, state, cancel_by_uuid)
+    assert len(spins) == 3
+    assert handle.cancel_goal_async.called is accepted
+    assert cancel_by_uuid.called is not accepted
+
+
+@pytest.mark.parametrize('ready', [False, True])
+def test_main_watches_the_launcher_token(monkeypatch, tmp_path, ready):
+    token = tmp_path / 'mission-token'
+    token.touch()
+    (tmp_path / 'scenario.json').write_text('{"mission": {"tree": "Tree", "parameters": {}}}')
+    monkeypatch.setattr(run_mission, 'Path', lambda path: tmp_path / Path(path).relative_to('/run/reference'))
+    monkeypatch.setenv('EDRA_LAUNCHER_TOKEN', token.name)
+    monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py'])
+    monkeypatch.setattr(run_mission, 'rclpy', Mock(**{'ok.return_value': True}))
+    monkeypatch.setattr(run_mission, 'ActionClient', Mock())
+    flight = SimpleNamespace(active=False, recovering=False, fault=False, ready=ready)
+    mission = SimpleNamespace(mission='Tree', state='ready')
+
+    def subscribe(_type, topic, callback, _qos):
+        callback(flight if topic == '/flight/state' else mission)
+
+    run_mission.rclpy.create_node.return_value.create_subscription.side_effect = subscribe
+    run_mission.rclpy.spin_once.side_effect = None if ready else lambda *_args, **_kwargs: token.unlink()
+    execute = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(run_mission, 'execute_mission', execute)
+    with pytest.raises(KeyboardInterrupt):
+        run_mission.main()
+    if ready:
+        assert execute.call_args.args[4]['launcher_token'] == token
+    else:
+        execute.assert_not_called()
+
+
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, dispatched):
+    import verify
+
+    data = {
+        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'mission': {'parameters': {'mission_timeout_s': 60}},
+    }
+    run = Mock(
+        side_effect=[
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/clock\n/rgb\n/info\n'),
+            SimpleNamespace(returncode=130),
+        ]
+    )
+    probe = Mock()
+    probe.poll.return_value = None
+    monkeypatch.setattr(verify, 'interrupted', Mock(side_effect=[not dispatched, True]))
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    monkeypatch.setattr(verify.subprocess, 'Popen', Mock(return_value=probe))
+    with pytest.raises(SystemExit):
+        verify.verify_core(data, verify.time.monotonic() + 2)
+    assert run.call_count == (3 if dispatched else 0)
+    if dispatched:
+        probe.wait.assert_called_once_with(timeout=5)

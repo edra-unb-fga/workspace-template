@@ -3,9 +3,12 @@
 import hashlib
 import json
 import os
+import pty
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +53,7 @@ echo "$*" >> calls
 case " $* " in
   *" compose "*" ps --services "*) echo "${STUB_SERVICES:-core
 sim}";;
+  *" compose "*" ps -a "*) echo "${STUB_PS_ALL-${STUB_PS-running}}";;
   *" compose "*" ps "*) echo "${STUB_PS-running}";;
   *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
   *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
@@ -945,10 +949,10 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
 
     subprocess.run([tools / 'demo', 'verify'], capture_output=True, text=True, check=True)
     calls = (tmp_path / 'calls').read_text().splitlines()
-    exec_calls = [c for c in calls if ' exec ' in c]
+    exec_calls = [re.sub(r' -e EDRA_LAUNCHER_TOKEN=mission-\w+', ' TOKEN', c) for c in calls if ' exec ' in c]
     assert exec_calls == [
         f'{_compose(tmp_path)} exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
-        f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
+        f'{_compose(tmp_path)} exec -T TOKEN core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
     ]
     assert calls.index(f'{_compose(tmp_path)} ps -a -q sim core') < calls.index(exec_calls[0])
 
@@ -1623,21 +1627,31 @@ def test_up_reports_dead_service(launch, tmp_path, existing, dead):
     assert 'tools/demo logs' in result.stderr and 'mission to run again' not in result.stderr
 
 
-@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP'])
-def test_interrupt_only_stops_own_client(saved_stack, tmp_path, sig):
-    import signal
-    import time
+def test_up_starts_a_stack_whose_containers_have_all_exited(launch, tmp_path):
+    result = subprocess.run(
+        [tmp_path / 'tools/demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'STUB_PS': '', 'STUB_PS_ALL': 'exited-core'},
+    )
+    assert result.returncode == 0, result.stderr
+    assert ' up -d --no-build sim core' in (tmp_path / 'calls').read_text()
 
-    # Emulate exec in a separate session. Keep the other client waiting.
+
+@pytest.fixture
+def flying_client(saved_stack, tmp_path):
+    """Replace Docker with a client that recovers slowly once its token is removed."""
     docker = tmp_path / 'tools/docker'
     docker.write_text("""#!/usr/bin/env python3
 import os, pathlib, sys, time
-if 'exec' not in sys.argv:
+if 'exec' not in sys.argv or 'sim' in sys.argv:
     sys.exit()
-pathlib.Path(os.environ['CLIENT']).touch()
-if '--launcher-token' not in sys.argv:
+name = os.environ['CLIENT']
+token = next((a.split('=')[1] for a in sys.argv if a.startswith('EDRA_LAUNCHER_TOKEN=')), None)
+pathlib.Path(name).touch()
+if token is None:
     sys.exit(0)
-token = pathlib.Path('.runtime') / sys.argv[sys.argv.index('--launcher-token') + 1]
+token = pathlib.Path('.runtime') / token
 deadline = time.monotonic() + 4
 while token.exists():
     assert time.monotonic() < deadline
@@ -1645,12 +1659,25 @@ while token.exists():
 print('received cancellation', flush=True)
 time.sleep(0.3)
 print('finished recovery', flush=True)
+pathlib.Path(name + '-recovered').touch()
 sys.exit(130)
 """)
 
+    def started(name):
+        deadline = time.monotonic() + 5
+        while not (tmp_path / name).exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    return started
+
+
+@pytest.mark.parametrize('command', ['mission', 'verify'])
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'])
+def test_interrupt_only_stops_own_client(flying_client, tmp_path, sig, command):
     def start(name):
         return subprocess.Popen(
-            [tmp_path / 'tools/demo', 'mission'],
+            [tmp_path / 'tools/demo', command],
             start_new_session=True,
             text=True,
             stdout=subprocess.PIPE,
@@ -1660,10 +1687,8 @@ sys.exit(130)
 
     first, second = start('first'), start('second')
     try:
-        deadline = time.monotonic() + 5
-        while not all((tmp_path / name).exists() for name in ('first', 'second')):
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+        flying_client('first')
+        flying_client('second')
         if sig == 'SIGINT':
             os.killpg(first.pid, signal.SIGINT)
         else:
@@ -1683,3 +1708,41 @@ sys.exit(130)
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=5)
+
+
+def test_closed_terminal_waits_for_recovery(flying_client, tmp_path):
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve(tmp_path / 'tools/demo', ['demo', 'mission'], os.environ | {'CLIENT': 'client'})
+    flying_client('client')
+    os.close(terminal)  # The kernel sends SIGHUP, and every later write fails.
+    _, status = os.waitpid(pid, 0)
+    assert (tmp_path / 'client-recovered').exists()
+    assert os.waitstatus_to_exitcode(status) == 128 + signal.SIGHUP
+
+
+def test_closed_pipe_waits_for_recovery(flying_client, tmp_path):
+    # Ctrl-C on "tools/demo mission 2>&1 | tee log" also ends tee.
+    process = subprocess.Popen(
+        [tmp_path / 'tools/demo', 'mission'],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=os.environ | {'CLIENT': 'client'},
+    )
+    flying_client('client')
+    process.stdout.close()
+    process.send_signal(signal.SIGINT)
+    assert process.wait(timeout=5) == 128 + signal.SIGINT
+    assert (tmp_path / 'client-recovered').exists()
+
+
+def test_cancel_does_not_need_a_launcher_token(saved_stack, tmp_path):
+    _, run = saved_stack
+    runtime = tmp_path / '.runtime'
+    runtime.chmod(0o500)
+    try:
+        result, calls = run('mission', '--cancel')
+    finally:
+        runtime.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    assert 'run_mission.py --cancel' in calls and 'EDRA_LAUNCHER_TOKEN' not in calls
