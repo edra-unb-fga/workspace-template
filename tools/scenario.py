@@ -224,13 +224,16 @@ def validate_launch(launch):
 
     try:
         path = get_share_file_path_from_package(package_name=launch['package'], file_name=launch['file'])
+    except PackageNotFoundError as exc:
+        raise ScenarioError(f'launch.package: package {launch["package"]} is not installed') from exc
+    except (OSError, ValueError, MultipleLaunchFilesError) as exc:
+        raise ScenarioError(f'launch.file: {" ".join(str(exc).split())}') from exc
+    try:
         # stdout carries the resolved scenario, and the file may print while loading.
         with contextlib.redirect_stdout(sys.stderr):
             module = load_python_launch_file_as_module(path)
-    except PackageNotFoundError as exc:
-        raise ScenarioError(f'launch.package: package {launch["package"]} is not installed') from exc
-    except (OSError, SyntaxError, ValueError, MultipleLaunchFilesError) as exc:
-        raise ScenarioError(f'launch.file: {" ".join(str(exc).split())}') from exc
+    except Exception as exc:  # This runs the user's file, which can fail in any way.
+        raise ScenarioError(f'launch.file: {launch["file"]}: {" ".join(str(exc).split())}') from exc
     # generate_launch_description() is not called: it may read the run record, which is not written yet.
     if not callable(getattr(module, 'generate_launch_description', None)):
         raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')

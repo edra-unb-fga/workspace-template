@@ -778,6 +778,21 @@ def test_launch_preflight_finds_and_parses_the_selected_file(tmp_path, monkeypat
         scenario.validate_launch({'package': 'own_bringup', 'file': 'own.launch.py'})
 
 
+@pytest.mark.parametrize(
+    'content,reason',
+    [
+        ('import missing_module\n', "No module named 'missing_module'"),
+        ('undefined\n', "name 'undefined' is not defined"),
+    ],
+)
+def test_launch_file_that_fails_to_load_is_a_user_error(tmp_path, monkeypatch, content, reason):
+    _install_launch_package(tmp_path, content)
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    with pytest.raises(scenario.ScenarioError, match=r'^launch\.file: own\.launch\.py: ') as failure:
+        scenario.validate_launch({'package': 'own_bringup', 'file': 'own.launch.py'})
+    assert reason in str(failure.value)
+
+
 def _declared_recovery(monkeypatch, **parameters):
     declared = {'takeoff_m': 2.0, 'mission_timeout_s': 60.0, 'recovery_timeout_s': 65.0} | parameters
     definition = {'tree': 'Hover', 'plugins': [], 'parameters': declared}
