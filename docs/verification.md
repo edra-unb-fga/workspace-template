@@ -109,6 +109,7 @@ flight ending in confirmed landing and disarm; recall is `matched/eligible` fram
 | Refinement removed, `aruco_poses` 360p | `561/617` (fails the gate) | `0.116 m` / `20.5 deg` (fails) |
 | Refinement removed, `aruco_front_inspection` stock | `672/672` (passes the gate) | `0.102 m` / `1.1 deg` |
 | `aruco_front_inspection` 360p | no eligible frame in `2017` (`668` `out_of_margin`, `225` `steep_incidence`) | n/a |
+
 Before the front fixture climbed to 2.4 m it produced no eligible frame at stock
 resolution (`0` of `1912`; `865` rejected as `steep_incidence`). Not verified: hosted
 runners, GPU rendering, or hardware at these gates.
