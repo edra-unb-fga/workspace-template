@@ -222,7 +222,9 @@ def validate_launch(launch):
         from ament_index_python.packages import PackageNotFoundError
         from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
         from ros2launch.api import MultipleLaunchFilesError, get_share_file_path_from_package
-    except ImportError:
+    except ImportError as exc:
+        if os.environ.get('ROS_DISTRO'):
+            raise ScenarioError(f'launch.file: cannot check it, this ROS installation is incomplete: {exc}') from exc
         # Only outside the containers; tools/demo always resolves inside core.
         print('ROS is not installed here, so the launch file was not checked', file=sys.stderr)
         return

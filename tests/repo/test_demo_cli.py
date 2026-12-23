@@ -244,11 +244,19 @@ def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_pa
     assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
 
 
-def test_scenario_resolves_on_a_host_without_ros():
-    env = {key: value for key, value in os.environ.items() if key not in ('PYTHONPATH', 'AMENT_PREFIX_PATH')}
+@pytest.mark.parametrize('sourced', [False, True])
+def test_scenario_resolves_on_a_host_without_ros_but_not_with_an_incomplete_one(sourced):
+    ros = ('PYTHONPATH', 'AMENT_PREFIX_PATH', 'ROS_DISTRO')
+    env = {key: value for key, value in os.environ.items() if key not in ros}
+    if sourced:
+        env['ROS_DISTRO'] = 'lyrical'
     result = subprocess.run(
         ['python3', ROOT / 'tools/scenario.py', 'x500'], capture_output=True, text=True, env=env, cwd=ROOT
     )
+    if sourced:
+        assert result.returncode == 2 and result.stdout == ''
+        assert 'launch.file: cannot check it, this ROS installation is incomplete' in result.stderr
+        return
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)['name'] == 'x500'
     assert 'launch file was not checked' in result.stderr and 'Traceback' not in result.stderr
