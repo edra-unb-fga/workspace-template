@@ -12,6 +12,8 @@ mission:
   name: hover
   package: reference_missions
   parameters:
+    # At 2.0 m the marker sits at the evaluator's 60 degree incidence limit and no frame is eligible.
+    takeoff_m: 2.4
     hold_s: 20.0
 perception:
   kind: aruco
