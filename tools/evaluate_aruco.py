@@ -544,15 +544,13 @@ def main():
         if pose is None:
             if 'offset_enu_m' not in marker:
                 raise SystemExit('run record has no marker position; start the scenario with tools/demo')
-            position = np.add(data['spawn_pose_enu'][:3], marker['offset_enu_m'])
-            pose = [*position, 0.0, 0.0, marker['yaw_rad']]
-        world_marker = np.asarray(pose[:3], dtype=np.float64)
-        roll, pitch, yaw = (float(angle) / 2.0 for angle in pose[3:])
-        world_marker_rotation = (
-            rotation([0.0, 0.0, math.sin(yaw), math.cos(yaw)])
-            @ rotation([0.0, math.sin(pitch), 0.0, math.cos(pitch)])
-            @ rotation([math.sin(roll), 0.0, 0.0, math.cos(roll)])
-        )
+            half_yaw = float(marker.get('yaw_rad', 0.0)) / 2.0
+            pose = {
+                'translation': np.add(data['spawn_pose_enu'][:3], marker['offset_enu_m']),
+                'rotation_xyzw': [0.0, 0.0, math.sin(half_yaw), math.cos(half_yaw)],
+            }
+        world_marker = np.asarray(pose['translation'], dtype=np.float64)
+        world_marker_rotation = rotation(pose['rotation_xyzw'])
         marker_size_m = float(marker.get('size_m', data['perception'].get('marker_size_m', 0.5)))
 
     camera_cfg = data.get('camera', {})

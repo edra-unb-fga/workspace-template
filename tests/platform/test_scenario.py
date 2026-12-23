@@ -487,6 +487,7 @@ def test_marker_and_observer_defaults_and_negative_control(tmp_path):
         'id': 7,
         'dictionary': 'DICT_4X4_50',
         'size_m': 0.5,
+        'required': True,
     }
     params = {'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5}
     assert data['perception'] == {
@@ -793,7 +794,7 @@ def _recovery(tmp_path, value, **fields):
     [
         ({}, 1.0, 12),  # 5 + (1 start + 2 m / 0.7 + 1 touchdown + 2 disarm) = 11.86
         ({}, 0.25, 33),
-        ({'takeoff_m': 12.0}, 1.0, 23),  # 1 + 5 / 0.7 + 4.76 in the 5-10 m ramp + 2 / 1.5 + 3 = 17.24
+        ({'takeoff_m': 12.0}, 1.0, 25),  # 5 + (1 + 10 / 0.7 + 2 / 1.5 + 1 + 2) = 24.62
         ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 17),
         ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 15),
     ],
@@ -841,15 +842,104 @@ def test_marker_placement_and_presence_requests(tmp_path):
     assert named['required'] and 'offset_enu_m' not in named and 'yaw_rad' not in named
     placed = _variant(tmp_path, **external, marker={'offset_enu_m': [1, 0, 0]})['marker']
     assert placed['offset_enu_m'] == [1, 0, 0] and placed['required']
-    for world in ('default', 'aruco'):
+    for world in ('default', 'aruco', 'marker', 'benchmark_yard'):
         assert _variant(tmp_path, world=world, marker={'id': 3})['marker']['required']
-    for world in scenario.MARKER_WORLDS:
-        assert 'required' not in _variant(tmp_path, world=world, marker={'id': 3})['marker']
     fixture = _variant(tmp_path, world='default')['marker']
     assert fixture['offset_enu_m'] == [0, 0, 0.001] and 'required' not in fixture
 
 
-def test_marker_world_list_matches_the_project_worlds():
-    worlds = ROOT / 'src/reference_sim/gz/worlds'
-    with_marker = {path.stem for path in worlds.glob('*.sdf') if 'model://reference_marker' in path.read_text()}
-    assert with_marker == scenario.MARKER_WORLDS
+@pytest.mark.parametrize(
+    'content,message',
+    [
+        ('VALUE = 1\n', 'own.launch.py has no generate_launch_description\\(\\) function'),
+        ('generate_launch_description = 5\n', 'own.launch.py has no generate_launch_description\\(\\) function'),
+    ],
+)
+def test_launch_file_without_an_entry_point_is_refused(tmp_path, monkeypatch, content, message):
+    _install_launch_package(tmp_path, content)
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    with pytest.raises(scenario.ScenarioError, match=rf'^launch\.file: {message}'):
+        scenario.validate_launch({'package': 'own_bringup', 'file': 'own.launch.py'})
+
+
+def test_loading_a_launch_file_keeps_stdout_for_the_resolved_scenario(tmp_path, monkeypatch, capsys):
+    _install_launch_package(tmp_path, "print('loading')\ndef generate_launch_description():\n    pass\n")
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    scenario.validate_launch({'package': 'own_bringup', 'file': 'own.launch.py'})
+    output = capsys.readouterr()
+    assert output.out == '' and output.err == 'loading\n'
+
+
+def test_default_recovery_timeout_is_checked_like_a_written_one(tmp_path, monkeypatch):
+    definition = {'tree': 'Hover', 'plugins': [], 'parameters': {'takeoff_m': 20.0, 'mission_timeout_s': 60.0}}
+    monkeypatch.setattr(scenario, 'mission_resource', lambda _package, _name: copy.deepcopy(definition))
+    assert _variant(tmp_path, mission={'name': 'hover'})
+    with pytest.raises(scenario.ScenarioError) as failure:
+        _variant(tmp_path, mission={'name': 'hover'}, max_rtf=0.25)
+    message = 'reference_missions/config/hover.yaml: parameters.recovery_timeout_s: the default 65 s is too short'
+    assert message in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    'fields,path',
+    [
+        ({'mission': {'package': '_foo', 'name': 'waypoint'}}, 'mission.package'),
+        ({'perception': {'package': '_foo', 'executable': 'detect'}}, 'perception.package'),
+        ({'perception': {'kind': 'custom', 'nodes': [NODE | {'package': 'x'}]}}, 'perception.nodes[0].package'),
+        ({'launch': {'package': '_foo', 'file': 'a.launch.py'}}, 'launch.package'),
+        ({'world': {'package': '_foo', 'name': 'yard'}}, 'world.package'),
+        ({'rviz_config': {'package': 'caf\u00e9', 'name': 'camera'}}, 'rviz_config.package'),
+    ],
+)
+def test_package_name_ros_rejects_names_its_field(tmp_path, fields, path):
+    data = _base_scenario(kind='mono') | fields
+    file = _write_scenario(tmp_path, data)
+    result = _run_cli(tmp_path, data['name'])
+    assert result.returncode == 2 and result.stderr.count('\n') == 1, result.stderr
+    assert result.stderr.startswith(f'{file}: {path}: not a valid ROS package name'), result.stderr
+
+
+def test_unknown_field_in_a_mission_resource(tmp_path, monkeypatch):
+    (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
+    (tmp_path / 'share/ament_index/resource_index/packages/own_missions').write_text('')
+    (tmp_path / 'share/own_missions/config').mkdir(parents=True)
+    (tmp_path / 'share/own_missions/config/own.yaml').write_text(
+        'tree: Own\nplguins: [own_missions/plugins]\nparameters: {mission_timeout_s: 60.0}\n'
+    )
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    with pytest.raises(scenario.ScenarioError) as failure:
+        _variant(tmp_path, mission={'package': 'own_missions', 'name': 'own'})
+    assert 'own_missions/config/own.yaml: plguins: unknown field (did you mean plugins?)' in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    'content,message',
+    [
+        (
+            'schema: 1\nname: odd\ncamera_resolution: stock\nshadow: true\n',
+            'profiles/odd.yaml: shadow: unknown field (did you mean shadows?)',
+        ),
+        ('- schema: 1\n', 'invalid graphics profile'),
+    ],
+)
+def test_broken_graphics_profile_is_a_user_error(tmp_path, monkeypatch, content, message):
+    (tmp_path / 'profiles').mkdir()
+    (tmp_path / 'profiles/odd.yaml').write_text(content)
+    monkeypatch.setattr(scenario, '__file__', str(tmp_path / 'tools/scenario.py'))
+    with pytest.raises(scenario.ScenarioError) as failure:
+        _variant(tmp_path, graphics={'profile': 'odd'})
+    assert message in str(failure.value)
+
+
+def test_overridden_world_is_still_checked(tmp_path):
+    data = _base_scenario() | {'world': {'package': 'training', 'name': 'yard', 'path': 'x'}}
+    _write_scenario(tmp_path, data)
+    with pytest.raises(scenario.ScenarioError, match=r'world\.path: unknown field'):
+        scenario.load_scenario(data['name'], world='marker', root=tmp_path)
+
+
+def test_misspelled_camera_kind_is_named(tmp_path):
+    camera = _base_scenario()['camera']
+    camera['knid'] = camera.pop('kind')
+    with pytest.raises(scenario.ScenarioError, match=r'camera\.knid: unknown field \(did you mean kind\?\)'):
+        _variant(tmp_path, camera=camera)

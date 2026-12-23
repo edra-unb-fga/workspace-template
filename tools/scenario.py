@@ -2,11 +2,14 @@
 """Resolve versioned scenario composition before starting Docker."""
 
 import argparse
+import contextlib
 import copy
 import difflib
 import json
 import math
 import os
+import re
+import sys
 import warnings
 from pathlib import Path
 
@@ -45,8 +48,6 @@ SCENARIO_FIELDS = (
     'max_rtf',
 )
 MARKER_FIELDS = ('dictionary', 'id', 'size_m', 'offset_enu_m', 'yaw_rad')
-# Project worlds that include `reference_marker`; a test compares this with the SDF files.
-MARKER_WORLDS = {'marker', 'benchmark_yard'}
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
@@ -68,10 +69,9 @@ DEFAULT_RECOVERY_TIMEOUT_S = 65.0
 # demo.launch.py gives the flight adapter this much less than recovery_timeout_s.
 RECOVERY_HEAD_START_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
-PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2
-PX4_LAND_SPEED_UP_TO_M = 5.0  # MPC_LAND_ALT2
-PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, from MPC_LAND_ALT1; linear in between
-PX4_DESCENT_SPEED_FROM_M = 10.0  # MPC_LAND_ALT1
+PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2 (5 m)
+PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, above MPC_LAND_ALT1
+PX4_LAND_ALT1_M = 10.0  # PX4 speeds up between the two; counting that stretch as slow errs on the safe side
 PX4_TOUCHDOWN_DETECT_S = 1.0  # multicopter land detector
 PX4_DISARM_AFTER_LAND_S = 2.0  # COM_DISARM_LAND
 # Braking and starting the descent. No parameter states it; SITL cancels from 2 m and 12 m took 0.6 to 1 s.
@@ -103,13 +103,8 @@ def verify_mission_timeout_s(params):
 
 def px4_landing_s(height):
     """Simulated seconds from a Land command at `height` until PX4 has disarmed."""
-    ramp_m = PX4_DESCENT_SPEED_FROM_M - PX4_LAND_SPEED_UP_TO_M
-    gain = (PX4_DESCENT_SPEED_M_S - PX4_LAND_SPEED_M_S) / ramp_m
-    in_ramp = min(max(height - PX4_LAND_SPEED_UP_TO_M, 0.0), ramp_m)
     descent_s = (
-        min(height, PX4_LAND_SPEED_UP_TO_M) / PX4_LAND_SPEED_M_S
-        + math.log1p(gain * in_ramp / PX4_LAND_SPEED_M_S) / gain
-        + max(height - PX4_DESCENT_SPEED_FROM_M, 0.0) / PX4_DESCENT_SPEED_M_S
+        min(height, PX4_LAND_ALT1_M) / PX4_LAND_SPEED_M_S + max(height - PX4_LAND_ALT1_M, 0.0) / PX4_DESCENT_SPEED_M_S
     )
     return PX4_DESCENT_START_S + descent_s + PX4_TOUCHDOWN_DETECT_S + PX4_DISARM_AFTER_LAND_S
 
@@ -146,6 +141,12 @@ def identifier(value, label):
     return value
 
 
+def package_name(value, field):
+    # ament answers other names with a ValueError, and only once something looks the package up.
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z]\w+', value, re.ASCII):
+        raise ScenarioError(f'{field}: not a valid ROS package name: {value!r}')
+
+
 def marker_identity(data, id_key, label):
     dictionary = data['dictionary']
     value = data[id_key]
@@ -163,7 +164,7 @@ def package_resource(resource, label):
         known_fields(resource, ('package', 'name'), f'{label}.')
     if not isinstance(resource, dict) or set(resource) != {'package', 'name'}:
         raise ScenarioError(f'{label} requires exactly package and name')
-    identifier(resource['package'], f'{label} package')
+    package_name(resource['package'], f'{label}.package')
     identifier(resource['name'], f'{label} name')
     return resource
 
@@ -172,7 +173,7 @@ def perception_node(node, path):
     if not isinstance(node, dict):
         raise ScenarioError('invalid perception node')
     known_fields(node, ('package', 'executable', 'parameters'), path)
-    identifier(node.get('package'), 'perception package')
+    package_name(node.get('package'), f'{path}package')
     identifier(node.get('executable'), 'perception executable')
     if (node['package'], node['executable']) in CRITICAL_NODES:
         raise ScenarioError('perception cannot start a second instance of a critical node')
@@ -216,17 +217,23 @@ def validate_perception_executables(nodes):
 
 
 def validate_launch(launch):
-    """Find the file the way `ros2 launch <package> <file>` will in the core container."""
+    """Find and load the file the way `ros2 launch <package> <file>` will in the core container."""
     from ament_index_python.packages import PackageNotFoundError
+    from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
     from ros2launch.api import MultipleLaunchFilesError, get_share_file_path_from_package
 
     try:
         path = get_share_file_path_from_package(package_name=launch['package'], file_name=launch['file'])
-        compile(Path(path).read_bytes(), path, 'exec')
+        # stdout carries the resolved scenario, and the file may print while loading.
+        with contextlib.redirect_stdout(sys.stderr):
+            module = load_python_launch_file_as_module(path)
     except PackageNotFoundError as exc:
         raise ScenarioError(f'launch.package: package {launch["package"]} is not installed') from exc
     except (OSError, SyntaxError, ValueError, MultipleLaunchFilesError) as exc:
         raise ScenarioError(f'launch.file: {" ".join(str(exc).split())}') from exc
+    # generate_launch_description() is not called: it may read the run record, which is not written yet.
+    if not callable(getattr(module, 'generate_launch_description', None)):
+        raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')
 
 
 def aruco_identity(config, marker):
@@ -320,7 +327,7 @@ def resolve_evaluation(config, aruco):
 
 
 def mission_resource(package, name):
-    identifier(package, 'mission package')
+    package_name(package, 'mission.package')
     identifier(name, 'mission name')
     try:
         from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
@@ -335,6 +342,8 @@ def mission_resource(package, name):
     if not path.is_file():
         raise ScenarioError(f'mission resource unavailable: {package}/config/{name}.yaml')
     definition = read_yaml(path, 'mission resource')
+    if isinstance(definition, dict):
+        known_fields(definition, ('tree', 'package', 'parameters', 'plugins'), f'{package}/config/{name}.yaml: ')
     if (
         not isinstance(definition, dict)
         or not isinstance(definition.get('tree'), str)
@@ -383,32 +392,8 @@ def scenario_label(path):
     return str(path.relative_to(root) if path.is_relative_to(root) else path)
 
 
-def load_scenario(
-    name,
-    vehicle=None,
-    world=None,
-    root=None,
-    max_rtf=None,
-    mission=None,
-    profile=None,
-    camera_resolution=None,
-    shadows=None,
-    gui_size=None,
-    rviz=None,
-    preflight=False,
-):
+def load_scenario(name, *, root=None, preflight=False, **overrides):
     """Resolve a scenario. `preflight` also looks up what only the installed core packages know."""
-    overrides = {
-        'vehicle': vehicle,
-        'world': world,
-        'max_rtf': max_rtf,
-        'mission': mission,
-        'profile': profile,
-        'camera_resolution': camera_resolution,
-        'shadows': shadows,
-        'gui_size': gui_size,
-        'rviz': rviz,
-    }
     identifier(name, 'scenario name')
     path = _scenario_file(name, root)
     label = scenario_label(path)
@@ -423,7 +408,20 @@ def load_scenario(
     return resolved
 
 
-def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resolution, shadows, gui_size, rviz):
+def _resolve(
+    name,
+    data,
+    *,
+    vehicle=None,
+    world=None,
+    max_rtf=None,
+    mission=None,
+    profile=None,
+    camera_resolution=None,
+    shadows=None,
+    gui_size=None,
+    rviz=None,
+):
     if not isinstance(data, dict) or data.get('schema') not in (1, 2) or data.get('name') != name:
         raise ScenarioError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)
@@ -439,6 +437,9 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
     data['vehicle'] = vehicle or data.get('vehicle')
     if not isinstance(data['vehicle'], str) or data['vehicle'] not in VEHICLES:
         raise ScenarioError('unknown vehicle')
+    # The scenario's own world is checked even when --world replaces it.
+    if isinstance(data.get('world'), dict):
+        known_fields(data['world'], ('package', 'name'), 'world.')
     selected_world = world if world is not None else data.get('world')
     if isinstance(selected_world, dict):
         resource = package_resource(selected_world, 'world')
@@ -452,14 +453,13 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
         data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config'
     )
     camera = data.get('camera')
+    mono_fields = ('kind', 'gazebo_rgb_sensor', 'expected_frame', 'image_topic', 'info_topic')
+    depth_fields = (*mono_fields, 'gazebo_depth_topic', 'gazebo_depth_info_topic', 'depth_topic', 'depth_info_topic')
+    if isinstance(camera, dict):
+        known_fields(camera, depth_fields, 'camera.')  # a misspelled `kind` is named, not reported as a mismatch
     if not isinstance(camera, dict) or camera.get('kind') != CAMERAS[data['vehicle']]:
         raise ScenarioError('camera contract does not match vehicle; choose another scenario')
-    camera_fields = ['kind']
-    if camera['kind'] != 'none':
-        camera_fields += ['gazebo_rgb_sensor', 'expected_frame', 'image_topic', 'info_topic']
-    if camera['kind'] == 'depth':
-        camera_fields += ['gazebo_depth_topic', 'gazebo_depth_info_topic', 'depth_topic', 'depth_info_topic']
-    known_fields(camera, camera_fields, 'camera.')
+    known_fields(camera, {'none': ('kind',), 'mono': mono_fields, 'depth': depth_fields}[camera['kind']], 'camera.')
     if camera['kind'] != 'none':
         for field, expected in CAMERA_FIELDS.items():
             if field.startswith('depth_') and camera['kind'] != 'depth':
@@ -571,7 +571,7 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
     if not isinstance(data['launch'], dict):
         raise ScenarioError('launch must be a mapping')
     known_fields(data['launch'], ('package', 'file'), 'launch.')
-    identifier(data['launch'].get('package'), 'launch package')
+    package_name(data['launch'].get('package'), 'launch.package')
     launch_file = data['launch'].get('file')
     if not isinstance(launch_file, str) or '/' in launch_file or not launch_file.endswith('.launch.py'):
         raise ScenarioError('launch file must be a package-local .launch.py resource')
@@ -595,7 +595,7 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
         marker.setdefault('offset_enu_m', [0, 0, 0.001])
         marker.setdefault('yaw_rad', 0.0)
     # The sim preflight reads the SDF; tell it when a configured marker must exist there.
-    if configured_marker and not (data['world_package'] == 'reference_sim' and data['world'] in MARKER_WORLDS):
+    if configured_marker:
         marker['required'] = True
     marker_identity(marker, 'id', 'marker')
     positive(marker.get('size_m'), 'marker size_m')
@@ -649,22 +649,20 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 1:
         raise ScenarioError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
-    if 'recovery_timeout_s' in params:
-        height = mission_height_m(params)
-        # The adapter counts wall seconds; a capped simulator needs more of them to land.
-        minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
-        if params['recovery_timeout_s'] < minimum:
-            where = (
-                'mission.parameters'
-                if 'recovery_timeout_s' in overrides
-                else f'{package}/config/{name}.yaml: parameters'
-            )
-            raise ScenarioError(
-                f'{where}.recovery_timeout_s: {params["recovery_timeout_s"]:g} s is too short to land from '
-                f'{height:g} m at max_rtf {cap:g}; use at least {math.ceil(minimum)} s (PX4 takes '
-                f'{px4_landing_s(height):.1f} simulated s to descend, touch down and disarm, and the flight adapter '
-                f'gets {RECOVERY_HEAD_START_S:g} s less than this value)'
-            )
+    height = mission_height_m(params)
+    recovery = recovery_timeout_s(params)
+    # The adapter counts wall seconds; a capped simulator needs more of them to land.
+    minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
+    if recovery < minimum:
+        where = (
+            'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
+        )
+        value = f'{recovery:g} s' if 'recovery_timeout_s' in params else f'the default {recovery:g} s'
+        raise ScenarioError(
+            f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
+            f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
+            f'touch down and disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
+        )
     if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
         warnings.warn(
             f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
@@ -675,12 +673,15 @@ def _resolve(name, data, vehicle, world, max_rtf, mission, profile, camera_resol
     scenario_graphics = data.get('graphics', {})
     if not isinstance(scenario_graphics, dict):
         raise ScenarioError('graphics must be a mapping')
-    known_fields(scenario_graphics, ('profile', 'camera_resolution', 'shadows', 'gui_size', 'rviz'), 'graphics.')
+    graphics_fields = ('camera_resolution', 'shadows', 'gui_size', 'rviz')
+    known_fields(scenario_graphics, ('profile', *graphics_fields), 'graphics.')
     profile = profile or scenario_graphics.get('profile', 'normal')
     identifier(profile, 'graphics profile')
     profile_path = Path(__file__).resolve().parents[1] / 'profiles' / f'{profile}.yaml'
     settings = read_yaml(profile_path, 'graphics.profile')
-    if settings.get('schema') != 1 or settings.get('name') != profile:
+    if isinstance(settings, dict):
+        known_fields(settings, ('schema', 'name', *graphics_fields), f'profiles/{profile}.yaml: ')
+    if not isinstance(settings, dict) or settings.get('schema') != 1 or settings.get('name') != profile:
         raise ScenarioError('invalid graphics profile')
     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     graphics.update(data.get('graphics', {}))
@@ -722,8 +723,8 @@ if __name__ == '__main__':
     try:
         data = load_scenario(
             args.name,
-            args.vehicle,
-            args.world,
+            vehicle=args.vehicle,
+            world=args.world,
             max_rtf=args.max_rtf,
             mission=args.mission,
             profile=args.profile,

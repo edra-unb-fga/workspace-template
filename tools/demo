@@ -491,21 +491,20 @@ PY
     fi
     marker_record=$("${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp)
     # The sim preflight reports where the world's marker really is; keep that in the run record.
-    if [[ -n "$marker_record" ]]; then
-      python3 - "$marker_record" <<'PY' || exit 2
+    # Overlay setup files may print to the same stream, so only the labelled line is read.
+    python3 - "$marker_record" <<'PY' || exit 2
 import json, sys
 from pathlib import Path
 path = Path('.runtime/scenario.json.tmp')
-try:
-    pose = json.loads(sys.argv[1]).get('marker_world_pose_enu')
-except (ValueError, AttributeError):
-    raise SystemExit(f'Invalid output from the sim preflight: {sys.argv[1][:200]!r}')
-if pose is not None:
-    scenario = json.loads(path.read_text())
-    scenario['marker']['world_pose_enu'] = pose
-    path.write_text(json.dumps(scenario, sort_keys=True) + '\n')
+for line in sys.argv[1].splitlines():
+    other, label, pose = line.partition('edra-marker-pose: ')
+    if other:
+        print(other, file=sys.stderr)
+    if label:
+        scenario = json.loads(path.read_text())
+        scenario['marker']['world_pose_enu'] = json.loads(pose)
+        path.write_text(json.dumps(scenario, sort_keys=True) + '\n')
 PY
-    fi
     _check_foreign_edra_instances
     if ((restart)); then
       _verify_project_ownership restart

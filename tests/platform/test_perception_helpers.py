@@ -1,6 +1,5 @@
 """Camera observer contracts independent of executors and live camera streams."""
 
-import math
 import sys
 import threading
 from dataclasses import FrozenInstanceError
@@ -790,8 +789,16 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     app.rclpy.init.assert_called_once()
 
 
-@pytest.mark.parametrize('marker', [{'world_pose_enu': [0.0, 0.0, 0.001, 0.3, 0.0, 0.0]}, {}])
-def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, marker):
+@pytest.mark.parametrize(
+    'marker,orientation_error_deg',
+    [
+        ({'world_pose_enu': {'translation': [0.0, 0.0, 0.001], 'rotation_xyzw': [-0.5, 0.5, 0.5, 0.5]}}, 120.0),
+        # Records without the world's pose: spawn + offset, flat.
+        ({'offset_enu_m': [-10.0, 4.0, -0.499]}, 0.0),
+        ({}, None),
+    ],
+)
+def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, marker, orientation_error_deg):
     import json
     from unittest.mock import Mock
 
@@ -852,11 +859,11 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         )
 
     ros.spin_once.side_effect = deliver
-    if not marker:
+    if orientation_error_deg is None:
         with pytest.raises(SystemExit, match='no marker position'):
             evaluate_aruco.main()
         return
     evaluate_aruco.main()
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['position_error_m']['p95'] == pytest.approx(0.0, abs=1e-6)
-    assert report['orientation_error_deg']['p95'] == pytest.approx(math.degrees(0.3), abs=1e-6)
+    assert report['orientation_error_deg']['p95'] == pytest.approx(orientation_error_deg, abs=1e-5)
