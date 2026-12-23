@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -28,6 +29,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/wait_for_message.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <rcutils/logging.h>
 
 #include "mission_executor/mission_executor.hpp"
 
@@ -1234,6 +1236,42 @@ TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
     return status != BT::NodeStatus::RUNNING;
   }));
   EXPECT_EQ(status, BT::NodeStatus::SUCCESS);
+}
+
+// Source files of the log statements that ran, to tell which library's code was executed.
+static std::vector<std::string> logged_files;
+
+static void recordLogFile(
+  const rcutils_log_location_t * location, int, const char *, rcutils_time_point_value_t,
+  const char *, va_list *)
+{
+  if (location) {
+    logged_files.emplace_back(location->file_name);
+  }
+}
+
+TEST(FlightPluginTest, PluginsWithTheSameClassNameRunTheirOwnCode)
+{
+  BT::RosNodeParams params(std::make_shared<rclcpp::Node>("plugin_copies"));
+  const auto previous_handler = rcutils_logging_get_output_handler();
+  for (const std::string copy : {"a", "b"}) {
+    BT::BehaviorTreeFactory factory;
+    RegisterRosNode(factory, copy == "a" ? EXAMPLE_COPY_a : EXAMPLE_COPY_b, params);
+    auto tree = factory.createTreeFromText(R"(
+      <root BTCPP_format="4">
+        <BehaviorTree ID="TestCopy">
+          <ReportExecution execution_id="test" label="copy"/>
+        </BehaviorTree>
+      </root>)");
+    logged_files.clear();
+    rcutils_logging_set_output_handler(recordLogFile);
+    const auto status = tree.tickExactlyOnce();
+    rcutils_logging_set_output_handler(previous_handler);
+    EXPECT_EQ(status, BT::NodeStatus::SUCCESS);
+    ASSERT_EQ(logged_files.size(), 1u);
+    EXPECT_NE(logged_files.front().find("example_copy_" + copy + ".cpp"), std::string::npos)
+      << "copy " << copy << " ran the code in " << logged_files.front();
+  }
 }
 
 int main(int argc, char ** argv)

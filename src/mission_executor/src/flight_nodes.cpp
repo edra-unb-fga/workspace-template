@@ -6,6 +6,10 @@
 #include <flight_interfaces/action/land.hpp>
 #include <flight_interfaces/srv/begin_execution.hpp>
 
+// Private to this file, so another plugin's class with the same name cannot replace these.
+namespace
+{
+
 template <class Action>
 class FlightAction : public BT::RosActionNode<Action>
 {
@@ -108,6 +112,9 @@ public:
     return reply->accepted ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
 };
+
+}  // namespace
+
 BT_REGISTER_ROS_NODES(factory, params)
 {
   factory.registerNodeType<TakeoffNode>("Takeoff", params);

@@ -40,6 +40,20 @@ if(BUILD_TESTING)
   target_include_directories(test_mission_executor PRIVATE include)
   add_dependencies(test_mission_executor flight_nodes)
   target_compile_definitions(test_mission_executor PRIVATE FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>")
+  # Two identical copies of the example plugin, as two teams would have after copying it.
+  foreach(copy a b)
+    configure_file(../downstream_example/src/report_execution.cpp example_copy_${copy}.cpp COPYONLY)
+    add_library(example_copy_${copy} SHARED ${CMAKE_CURRENT_BINARY_DIR}/example_copy_${copy}.cpp)
+    target_compile_definitions(example_copy_${copy} PRIVATE BT_PLUGIN_EXPORT)
+    target_link_libraries(example_copy_${copy}
+      rclcpp::rclcpp
+      behaviortree_ros2::behaviortree_ros2
+      behaviortree_cpp::behaviortree_cpp
+    )
+    add_dependencies(test_mission_executor example_copy_${copy})
+    target_compile_definitions(test_mission_executor PRIVATE
+      EXAMPLE_COPY_${copy}="$<TARGET_FILE:example_copy_${copy}>")
+  endforeach()
   target_link_libraries(test_mission_executor
     Boost::headers
     rclcpp::rclcpp
