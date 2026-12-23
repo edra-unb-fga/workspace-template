@@ -218,9 +218,14 @@ def validate_perception_executables(nodes):
 
 def validate_launch(launch):
     """Find and load the file the way `ros2 launch <package> <file>` will in the core container."""
-    from ament_index_python.packages import PackageNotFoundError
-    from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
-    from ros2launch.api import MultipleLaunchFilesError, get_share_file_path_from_package
+    try:
+        from ament_index_python.packages import PackageNotFoundError
+        from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
+        from ros2launch.api import MultipleLaunchFilesError, get_share_file_path_from_package
+    except ImportError:
+        # Only outside the containers; tools/demo always resolves inside core.
+        print('ROS is not installed here, so the launch file was not checked', file=sys.stderr)
+        return
 
     try:
         path = get_share_file_path_from_package(package_name=launch['package'], file_name=launch['file'])

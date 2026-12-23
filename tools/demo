@@ -475,16 +475,22 @@ case "$action" in
     trap 'rm -f .runtime/scenario.json.tmp' EXIT
     "${scenario_command[@]}" > .runtime/scenario.json.tmp
     if ! python3 - <<'PY'
-import json
+import json, sys
 from pathlib import Path
 
+path = Path('.runtime/scenario.json.tmp')
 required = ('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')
 try:
-    scenario = json.loads(Path('.runtime/scenario.json.tmp').read_text())
+    # Overlay setup files may print to the same stream; the resolved scenario is the last line.
+    *other, resolved = path.read_text().splitlines() or ['']
+    scenario = json.loads(resolved)
 except (OSError, ValueError) as exc:
     raise SystemExit(f'Invalid scenario JSON from preflight: {exc}')
 if not isinstance(scenario, dict) or not all(key in scenario for key in required):
     raise SystemExit('Invalid scenario JSON from preflight: expected an object with all required keys')
+if other:
+    print(*other, sep='\n', file=sys.stderr)
+    path.write_text(resolved + '\n')
 PY
     then
       exit 2

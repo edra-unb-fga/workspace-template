@@ -238,6 +238,22 @@ def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_pat
     assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
 
 
+def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_path):
+    result = launch(output=f'sourced my overlay\n{VALID}\n')
+    assert result.returncode == 0 and 'sourced my overlay' in result.stderr, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+
+
+def test_scenario_resolves_on_a_host_without_ros():
+    env = {key: value for key, value in os.environ.items() if key not in ('PYTHONPATH', 'AMENT_PREFIX_PATH')}
+    result = subprocess.run(
+        ['python3', ROOT / 'tools/scenario.py', 'x500'], capture_output=True, text=True, env=env, cwd=ROOT
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['name'] == 'x500'
+    assert 'launch file was not checked' in result.stderr and 'Traceback' not in result.stderr
+
+
 @pytest.mark.parametrize('output', ['', 'junk', '{}', '[]', 'null', VALID + 'junk'])
 def test_invalid_preflight_does_not_restart(launch, output):
     result = launch(output=output)
