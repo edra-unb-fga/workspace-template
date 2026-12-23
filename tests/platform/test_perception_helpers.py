@@ -1,5 +1,6 @@
 """Camera observer contracts independent of executors and live camera streams."""
 
+import math
 import sys
 import threading
 from dataclasses import FrozenInstanceError
@@ -787,3 +788,75 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
     assert app.main() == 1  # No observations in the test window.
     app.rclpy.init.assert_called_once()
+
+
+@pytest.mark.parametrize('marker', [{'world_pose_enu': [0.0, 0.0, 0.001, 0.3, 0.0, 0.0]}, {}])
+def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, marker):
+    import json
+    from unittest.mock import Mock
+
+    from flight_interfaces.msg import FlightState
+    from geometry_msgs.msg import PoseStamped
+    from sensor_msgs.msg import CameraInfo, Image
+    from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
+
+    import evaluate_aruco
+
+    scenario = {
+        'world': 'yard',
+        'evaluation': {'ground_truth': True},
+        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'camera': {
+            'extrinsics': {
+                'translation': [0.0, 0.0, -0.14],
+                'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
+            }
+        },
+        # The drone's takeoff point is nowhere near the world's marker.
+        'spawn_pose_enu': [10.0, -4.0, 0.5, 0.0, 0.0, 0.0],
+        'marker': {'size_m': 0.5, **marker},
+    }
+    paths = Mock()
+    paths.return_value.read_text.return_value = json.dumps(scenario)
+    monkeypatch.setattr(evaluate_aruco, 'Path', paths)
+    monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1'])
+    clock = iter([0.0, 0.0, 1.0, 1.4])
+    monkeypatch.setattr(evaluate_aruco, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
+    ros = Mock()
+    monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
+    callbacks = {}
+    ros.create_node.return_value.create_subscription.side_effect = lambda _t, name, cb, _q: callbacks.setdefault(
+        name, cb
+    )
+
+    def deliver(_node, timeout_sec):
+        if not callbacks or getattr(deliver, 'done', False):
+            return
+        deliver.done = True
+        header = Header(stamp=Time(nanosec=100_000_000), frame_id='camera_optical_frame')
+        pose = PoseStamped(header=Header(stamp=header.stamp, frame_id='yard'))
+        pose.pose.position.z = 2.0
+        pose.pose.orientation.w = 1.0
+        callbacks['/evaluation/vehicle_pose'](pose)
+        callbacks['/flight/state'](FlightState(header=Header(stamp=header.stamp), armed=True, landed=False))
+        callbacks['/camera/camera_info'](
+            CameraInfo(header=header, width=640, height=360, k=[554.25, 0.0, 320.0, 0.0, 554.25, 180.0, 0.0, 0.0, 1.0])
+        )
+        callbacks['/camera/image_raw'](Image(header=header, width=640, height=360))
+        hypothesis = ObjectHypothesisWithPose()
+        hypothesis.pose.pose.position.z = -2.239
+        hypothesis.pose.pose.orientation.w = 1.0
+        detection = Detection3D(id='7', results=[hypothesis])
+        callbacks['/perception/aruco/body'](
+            Detection3DArray(header=Header(stamp=header.stamp, frame_id='base_link'), detections=[detection])
+        )
+
+    ros.spin_once.side_effect = deliver
+    if not marker:
+        with pytest.raises(SystemExit, match='no marker position'):
+            evaluate_aruco.main()
+        return
+    evaluate_aruco.main()
+    report = json.loads(paths.return_value.write_text.call_args.args[0])
+    assert report['position_error_m']['p95'] == pytest.approx(0.0, abs=1e-6)
+    assert report['orientation_error_deg']['p95'] == pytest.approx(math.degrees(0.3), abs=1e-6)

@@ -64,6 +64,7 @@ case " $* " in
     ;;
   *"/prepare_sim.py "*)
     test -s .runtime/scenario.json.tmp || exit 90
+    echo -n "${SIM_RECORD:-}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
@@ -217,6 +218,16 @@ def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
     calls = (tmp_path / 'calls').read_text()
     assert 'prepare_sim.py --check /run/reference/scenario.json.tmp' in calls
     assert all(action not in calls for action in (' ps ', ' inspect ', '--cancel', ' down ', ' up '))
+
+
+def test_run_record_states_where_the_world_placed_the_marker(launch, tmp_path):
+    scenario = json.loads(VALID) | {'marker': {'id': 7}}
+    pose = [6.0, 3.0, 1.5, 0.0, 0.0, 0.7]
+    record = json.dumps({'marker_world_pose_enu': pose})
+    result = launch(output=json.dumps(scenario), extra_env={'SIM_RECORD': record})
+    assert result.returncode == 0, result.stderr
+    written = json.loads((tmp_path / '.runtime/scenario.json').read_text())
+    assert written['marker'] == {'id': 7, 'world_pose_enu': pose}
 
 
 @pytest.mark.parametrize('output', ['', 'junk', '{}', '[]', 'null', VALID + 'junk'])

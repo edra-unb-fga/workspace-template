@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -84,6 +85,31 @@ def _contains_reference_marker(world):
     return any(model.get('name') == 'reference_marker' for model in world.findall('.//model'))
 
 
+def include_pose(include):
+    """World pose [x, y, z, roll, pitch, yaw] of a top-level <include>, in metres and radians."""
+    element = include.find('pose')
+    if element is None or not (element.text or '').strip():
+        return [0.0] * 6
+    if element.get('relative_to') not in (None, '', 'world'):
+        raise ValueError('reference_marker pose must be relative to the world, not to another frame')
+    values = [float(item) for item in element.text.split()]
+    if element.get('rotation_format') == 'quat_xyzw':
+        px, py, pz, x, y, z, w = values
+        return [
+            px,
+            py,
+            pz,
+            math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
+            math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x)))),
+            math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
+        ]
+    if len(values) != 6:
+        raise ValueError('reference_marker pose must have six values')
+    if element.get('degrees') in ('true', '1'):
+        values[3:] = map(math.radians, values[3:])
+    return values
+
+
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
     source, resource_paths = resolve_world(data, upstream)
     validate_rviz(data['rviz_config'])
@@ -100,6 +126,11 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     reference_include = next(
         (item for item in world.findall('include') if item.findtext('name') == 'reference_marker'), None
     )
+    if reference_include is None and data.get('marker', {}).get('required'):
+        raise ValueError(
+            f'scenarios/{data.get("name")}.yaml: marker: world {name} has no <include> named reference_marker; '
+            'remove `marker` or choose a world that places one'
+        )
     perception = data.get('perception', {})
     target_id = perception.get('target_id')
     target_dict = perception.get('dictionary')
@@ -181,12 +212,19 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         model_tree = ET.parse(model / 'model.sdf')
         model_tree.getroot().find('.//plane/size').text = f'{marker["size_m"] * 1.25} {marker["size_m"] * 1.25}'
         model_tree.write(model / 'model.sdf')
-        offset = marker['offset_enu_m']
-        pose = [spawn[i] + offset[i] for i in range(3)] + [0, 0, marker['yaw_rad']]
-        element = reference_include.find('pose')
-        if element is None:
-            element = ET.SubElement(reference_include, 'pose')
-        element.text = ' '.join(map(str, pose))
+        # Only a scenario that states a position or yaw moves a marker the world already placed.
+        if 'offset_enu_m' in marker or 'yaw_rad' in marker:
+            if 'offset_enu_m' in marker:
+                offset = marker['offset_enu_m']
+                pose = [spawn[i] + offset[i] for i in range(3)] + [0, 0, marker.get('yaw_rad', 0.0)]
+            else:
+                pose = [*include_pose(reference_include)[:5], marker['yaw_rad']]
+            element = reference_include.find('pose')
+            if element is None:
+                element = ET.SubElement(reference_include, 'pose')
+            element.attrib.clear()
+            element.text = ' '.join(map(str, pose))
+        marker['world_pose_enu'] = include_pose(reference_include)
     for index, distractor in enumerate(data.get('distractors', [])):
         model_name = f'reference_distractor_{index}'
         target = models / model_name
@@ -279,6 +317,10 @@ def main(argv=None):
         if args.check:
             with tempfile.TemporaryDirectory() as output:
                 prepare(data, output)
+            # tools/demo copies this into the run record; scenario.py cannot read the world.
+            pose = data.get('marker', {}).get('world_pose_enu')
+            if pose is not None:
+                print(json.dumps({'marker_world_pose_enu': pose}))
         else:
             print(prepare(data))
     except (OSError, ValueError, LookupError, ET.ParseError, cv2.error) as exc:

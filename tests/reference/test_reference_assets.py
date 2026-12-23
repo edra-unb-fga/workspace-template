@@ -209,3 +209,90 @@ def test_check_cli_keeps_live_reference_assets_untouched(tmp_path):
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode != 0 and 'reference_marker' in result.stderr
     assert snapshot() == before
+
+
+def _place_marker(share, include_body='', snippet=None):
+    if snippet is None:
+        snippet = (
+            '<include><name>reference_marker</name><uri>model://reference_marker</uri>' + include_body + '</include>'
+        )
+    (share / 'gz/worlds/yard.sdf').write_text(f'<sdf version="1.9"><world name="yard">{snippet}</world></sdf>')
+
+
+def _marker_pose_element(world):
+    include = next(i for i in ET.parse(world).findall('world/include') if i.findtext('name') == 'reference_marker')
+    return include.find('pose')
+
+
+@pytest.mark.parametrize(
+    'pose,expected',
+    [
+        ('<pose>6 3 1.5 0 1.5707 0.7</pose>', [6, 3, 1.5, 0, 1.5707, 0.7]),
+        ('<pose degrees="true">6 3 1.5 0 90 0</pose>', [6, 3, 1.5, 0, np.pi / 2, 0]),
+        ('<pose rotation_format="quat_xyzw">6 3 1.5 0 0 0.7071068 0.7071068</pose>', [6, 3, 1.5, 0, 0, np.pi / 2]),
+        ('', [0, 0, 0, 0, 0, 0]),
+    ],
+)
+def test_marker_placed_by_an_external_world_stays_and_is_recorded(custom_aruco_scene, tmp_path, pose, expected):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, pose)
+    original = _marker_pose_element(share / 'gz/worlds/yard.sdf')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5}, spawn_pose_enu=[10, -4, 0.5, 0, 0, 0])
+    world = sim.prepare(data, tmp_path / 'output')
+    assert data['marker']['world_pose_enu'] == pytest.approx(expected, abs=1e-6)
+    written = _marker_pose_element(world)
+    assert (original is None and written is None) or (
+        written.text == original.text and written.attrib == original.attrib
+    )
+    resolved = json.loads((tmp_path / 'output/resolved.json').read_text())
+    assert resolved['scenario']['marker']['world_pose_enu'] == data['marker']['world_pose_enu']
+
+
+@pytest.mark.parametrize(
+    'marker,expected',
+    [
+        ({'offset_enu_m': [1, 2, 0.5]}, [11, -2, 1.0, 0, 0, 0]),
+        ({'offset_enu_m': [1, 2, 0.5], 'yaw_rad': 0.4}, [11, -2, 1.0, 0, 0, 0.4]),
+        ({'yaw_rad': 0.4}, [6, 3, 1.5, 0, np.pi / 2, 0.4]),
+    ],
+)
+def test_scenario_placement_moves_an_external_marker(custom_aruco_scene, tmp_path, marker, expected):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, '<pose degrees="true">6 3 1.5 0 90 0</pose>')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5, **marker})
+    data['spawn_pose_enu'] = [10, -4, 0.5, 0, 0, 0]
+    element = _marker_pose_element(sim.prepare(data, tmp_path / 'output'))
+    assert element.attrib == {}
+    assert [float(item) for item in element.text.split()] == pytest.approx(expected)
+    assert data['marker']['world_pose_enu'] == pytest.approx(expected)
+
+
+def test_marker_pose_in_another_frame_is_refused(custom_aruco_scene, tmp_path):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, '<pose relative_to="pad">1 0 0 0 0 0</pose>')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5})
+    with pytest.raises(ValueError, match='relative to the world'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+def test_configured_marker_needs_a_world_that_places_one(custom_aruco_scene, tmp_path, capsys):
+    sim, data, share = custom_aruco_scene
+    scenario = tmp_path / 'scenario.json.tmp'
+    data.update(evaluation={'ground_truth': False}, distractors=[])
+    data['marker'] = {'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5, 'required': True}
+    scenario.write_text(json.dumps(data))
+    with pytest.raises(SystemExit) as failure:
+        sim.main(['--check', str(scenario)])
+    error = capsys.readouterr().err
+    assert failure.value.code == 1 and error.count('\n') == 1
+    assert 'scenarios/aruco_inspection.yaml: marker: world yard has no <include> named reference_marker' in error
+
+    # A default marker nobody configured is not an error, and no position is claimed for it.
+    del data['marker']['required']
+    scenario.write_text(json.dumps(data))
+    sim.main(['--check', str(scenario)])
+    assert capsys.readouterr().out == ''
+
+    _place_marker(share, '<pose>6 3 1.5 0 0 0</pose>')
+    sim.main(['--check', str(scenario)])
+    assert json.loads(capsys.readouterr().out) == {'marker_world_pose_enu': [6, 3, 1.5, 0, 0, 0]}
