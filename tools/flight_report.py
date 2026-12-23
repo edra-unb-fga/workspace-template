@@ -23,6 +23,9 @@ CLOCK_STOPPED = 10
 
 # Proposed report tolerances, pending approval. These are not contract limits.
 ROUTE_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
+TAKEOFF_HEIGHT_M = 1.0
+BRAKE_HEADING = 6
+LAND_RECEIPT_GRACE = 0.5
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
 
@@ -64,8 +67,13 @@ def tilt(row):
     return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
 
 
-def hold_error(rows):
-    return max(math.dist(rows[0]['p'], r['p']) for r in rows)
+def hold_error(rows, cancel_height=None):
+    first = rows[0]['p']
+    if cancel_height is None:
+        return max(math.dist(first, r['p']) for r in rows)
+    # During vertical braking, returning to the cancellation height is allowed.
+    low, high = sorted((first[2], cancel_height))
+    return max(max(math.dist(first[:2], r['p'][:2]), low - r['p'][2], r['p'][2] - high) for r in rows)
 
 
 def check_control(data, check, failures):
@@ -87,9 +95,10 @@ def check_control(data, check, failures):
     takeover = math.inf
     for r in window(data['status'], start, end):
         controlled |= r['offboard'] and r['armed']
-        expected = (r['landing'] or not r['armed']) and r['seen'] >= sent
+        observed = max(r['t'], r['seen'])
+        expected = (r['landing'] or not r['armed']) and observed >= sent
         if controlled and (r['failsafe'] or not r['offboard'] or not r['armed']):
-            if r['seen'] < planned and 'lost control' not in failures:
+            if observed < planned and 'lost control' not in failures:
                 failures.append('lost control')
             if not expected:
                 takeover = r['seen']
@@ -100,13 +109,15 @@ def check_control(data, check, failures):
     if not land:
         failures.append('missing Land')
     else:
-        # Source stamps can tie at one simulation tick. Preserve callback order there.
-        first = commands.index(land)
-        check(
-            'commands_after_land',
-            sum(c['t'] > sent or (c['t'] == sent and i > first) for i, c in enumerate(commands)),
-            0,
+        # Cross-topic callback order says nothing about sends on the same tick.
+        deadline = land.get('seen', math.inf) + LAND_RECEIPT_GRACE
+        late = sum(
+            c['t'] > sent
+            or (c['t'] == sent and c['kind'] == 'command' and c.get('code') == 21)
+            or c.get('seen', 0) > deadline
+            for c in data['commands']
         )
+        check('commands_after_land', late - 1, 0)  # Exclude the first Land itself.
     until = min(sent, takeover, end)
     beats = sorted(c['t'] for c in commands if c['kind'] == 'heartbeat' and c['t'] <= until)
     if not beats:
@@ -165,14 +176,19 @@ def judge(data):
     if (dx, dy) != (12, 0) or data['heading_deg'] != 0:
         raise ValueError('expected 12 m east trial')
 
-    height = data['height']
-    rise = dz - height
+    departure = next(r['p'] for r in reversed(truth) if r['t'] <= go)
+    check('takeoff_height_m', abs(departure[2] - z - data['height']), TAKEOFF_HEIGHT_M)
+    target = (x + dx, y + dy, z + dz)
+    direction = [a - b for a, b in zip(target, departure, strict=True)]
+    length_sq = sum(v * v for v in direction)
+    if not length_sq:
+        raise ValueError('empty route')
 
     def route_error(r):
-        a, b, c = r['p']
-        fraction = ((a - x) * dx + (c - z - height) * rise) / (dx * dx + rise * rise)
+        offset = [a - b for a, b in zip(r['p'], departure, strict=True)]
+        fraction = sum(a * b for a, b in zip(offset, direction, strict=True)) / length_sq
         u = min(1, max(0, fraction))
-        return math.dist((a, b, c), (x + dx * u, y, z + height + rise * u))
+        return math.dist(offset, [u * v for v in direction])
 
     metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
     metrics['tilt_deg'] = max(map(tilt, leg))
@@ -183,7 +199,7 @@ def judge(data):
         check('speed_m_s', metrics['speed_m_s'], TEST_LEG_PEAK)
         check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
         settled = window(leg, cut - SETTLE, cut)
-        check('arrival_m', max(math.dist(r['p'], (x + dx, y + dy, z + dz)) for r in settled), ARRIVAL)
+        check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
         check('settle_m_s', max(math.hypot(*r['v']) for r in settled), math.nextafter(SLOW, 0))
         check(
             'heading_deg',
@@ -205,7 +221,8 @@ def judge(data):
             failures.append('braking limit')
         else:
             metrics['slow_s'] = slow - cut
-            check('hold_m', hold_error(window(truth, slow, data.get('land', end))), HOLD_M)
+            hold = window(truth, slow, data.get('land', end))
+            check('hold_m', hold_error(hold, before['p'][2] if case in ('climb', 'descend') else None), HOLD_M)
         check('stop_m', max(math.dist(before['p'][:2], r['p'][:2]) for r in brake), STOP_DISTANCE)
         metrics['height_excursion_m'] = max(abs(r['p'][2] - before['p'][2]) for r in brake)
         if case == 'cancel':
@@ -216,7 +233,7 @@ def judge(data):
             max(
                 abs(math.remainder(r['heading'] - at_cancel['heading'], 360)) for r in window(estimate, cut, brake_end)
             ),
-            REQUESTED_HEADING,
+            BRAKE_HEADING,
         )
         speed = at_cancel['speed']
         metrics['cancel_m_s'] = speed
@@ -227,7 +244,7 @@ def judge(data):
             'land' not in data
             or any(r['value'] for r in window(data['landed'], cut, brake_end))
             or any(
-                (r['landing'] or not r['armed']) and r['seen'] < data['land']
+                (r['landing'] or not r['armed']) and max(r['t'], r['seen']) < data['land']
                 for r in window(data['status'], cut, brake_end)
             )
         ):
@@ -244,8 +261,11 @@ def judge(data):
     if touch is None:
         raise ValueError('missing touchdown')
     if math.isfinite(sent):
-        at_land = next(r for r in reversed(truth) if r['t'] <= sent)
-        check('landing_error_m', math.dist(at_land['p'][:2], truth[touch]['p'][:2]), LANDING_M)
+        requested = min(data.get('land', sent), sent)
+        at_land = next(r['p'] for r in reversed(truth) if r['t'] <= requested)
+        waiting = max((math.dist(at_land, r['p']) for r in truth if requested < r['t'] <= sent), default=0)
+        grounded = max(math.dist(at_land[:2], r['p'][:2]) for r in truth[touch:])
+        check('landing_error_m', max(waiting, grounded), LANDING_M)
     check('final_tilt_deg', tilt(truth[-1]), math.nextafter(90, 0))
     impact = truth[touch]['v']
     check('touchdown_down_m_s', -impact[2], TOUCHDOWN_DOWN)
