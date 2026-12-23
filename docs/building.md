@@ -41,9 +41,9 @@ Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automati
 | --- | --- | --- |
 | `tools/demo test` | the built images | an image holds other source, scenarios, profiles, tools or tests than the checkout |
 | `tools/demo test --dev`, `up --dev`, `gui --dev` | this checkout over the built images | a `dev-build` is older than the checkout, or the image differs in something the overlay does not replace (Docker dependency inputs, `core-vision` packages) |
-| `tools/demo up`, `gui` without `--dev` | the built images | never: it starts, and warns when an image differs from the checkout |
+| `tools/demo up`, `gui` without `--dev` | the built images | an image cannot be read; one that merely differs from the checkout starts with a warning |
 
-The message names the fix: `tools/demo build --core|--sim` or `tools/demo dev-build --core|--sim`. The comparison takes about a second, reads file contents (so a dirty checkout is fine) and never builds anything. It covers the files that `docker/Dockerfile` copies into the images, not the Dockerfile's own instructions: rebuild after editing those. Launchers of published images (`EDRA_PLATFORM_JSON`) are not compared with a checkout.
+The message names the fix: `tools/demo build --core|--sim` or `tools/demo dev-build --core|--sim`. The comparison takes about a second, reads file contents (so a dirty checkout is fine) and never builds anything. It covers the files that `docker/Dockerfile` copies into the images, not the Dockerfile's own instructions: rebuild after editing those. Nor are changes to file permissions alone, a deleted `docker/Dockerfile`, or `REFERENCE_SCENARIO_PATH` and `REFERENCE_CORE_OVERLAYS` when you point them into the image yourself. Launchers of published images (`EDRA_PLATFORM_JSON`) are not compared with a checkout.
 
 ## Graphics hardware
 
@@ -58,8 +58,7 @@ After a clean `tools/demo build`, build the mounted overlays separately (`instal
 
 ```bash
 tools/demo dev-build
-# Or rebuild only one service/subset:
-# tools/demo dev-build --core --packages-up-to px4_flight_adapter
+# Or rebuild only one service:
 # tools/demo dev-build --sim
 tools/demo up x500_down --dev
 # For graphical inspection: tools/demo gui x500_down --dev
@@ -75,8 +74,11 @@ The test tree is split by ownership under `tests/`: `tests/platform/` (reusable 
 Python, XML and YAML edits are linked in a qualified `--symlink-install` build; restart
 processes to load them. Rebuild after changing compiled code, interfaces, entrypoints,
 dependencies or resource installation, and after adding, renaming or deleting a file in a
-package. `dev-build` records what each package was built from, which is what `--dev`
-compares; run it once after `down` if the overlay predates this record.
+package. `--dev` compares against what the last full `dev-build` of each service was built
+from. A `dev-build` with package filters or colcon options (`--packages-select`,
+`--cmake-args`, ...) clears that record, so run `tools/demo dev-build` without them before
+the next `--dev` command; it is incremental. Do the same once after `down` if the overlay
+predates this record.
 The colcon-compatible setuptools pin is necessary: newer setuptools changed editable
 installation behavior and left stale copied Python code during qualification.
 

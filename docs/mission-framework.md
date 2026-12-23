@@ -90,7 +90,7 @@ tools/demo up downstream_example --dev
 tools/demo verify                     # custom plugin, hover and safe landing
 tools/demo down
 # After editing src/downstream_example/src/report_execution.cpp:
-tools/demo dev-build --packages-select downstream_example
+tools/demo dev-build --core
 tools/demo up downstream_example --dev
 tools/demo mission
 tools/demo down

@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,9 @@ if args[:2] == ['image', 'inspect']:
 with (images / 'calls').open('a') as calls:
     calls.write(' '.join(args) + '\n')
 if args[0] == 'run':  # the source digest container
+    if 'STUB_PROBE_OUTPUT' in os.environ:
+        print(os.environ['STUB_PROBE_OUTPUT'])
+        sys.exit(int(os.environ.get('STUB_PROBE_RC', '0')))
     image = images / ('core' if 'core' in args[args.index('-I') - 1] else 'sim')
     paths = [str(image) + path for path in args[args.index('digests') + 1:]]
     out = subprocess.run([sys.executable, '-I', '-', 'digests', *paths], input=sys.stdin.buffer.read(),
@@ -156,6 +160,53 @@ def test_plain_up_starts_the_image_and_warns_about_edits(checkout):
     assert ' up -d ' in edited.calls
 
 
+@pytest.mark.parametrize(
+    'probe',
+    [
+        {'STUB_PROBE_OUTPUT': '', 'STUB_PROBE_RC': '125'},  # no such image
+        {'STUB_PROBE_OUTPUT': 'not json'},
+        {'STUB_PROBE_OUTPUT': '[]'},
+    ],
+)
+@pytest.mark.parametrize('command', [('up', 'x500_down', '--software'), ('test', '-m', 'core')])
+def test_unreadable_image_stops_every_mode(checkout, command, probe):
+    result = checkout(*command, **probe)
+    _refused(result, 'Cannot read reference-core:local', 'tools/demo build --core')
+    assert 'Traceback' not in result.stderr and 'Warning' not in result.stderr, result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+
+
+def test_missing_docker_is_reported_in_one_line(checkout, tmp_path):
+    helper = checkout.root / 'tools/image_fingerprint.py'
+    result = subprocess.run(
+        [sys.executable, '-I', helper, 'check-image', checkout.root, 'reference-core:local', 'core'],
+        text=True,
+        capture_output=True,
+        env={'PATH': str(tmp_path)},
+        check=False,
+    )
+    assert result.returncode not in (0, 3), result.stderr
+    assert 'Cannot read reference-core:local' in result.stderr and 'docker' in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1, result.stderr
+
+
+def test_lowercase_dockerfile_instructions_are_compared(checkout):
+    dockerfile = checkout.root / 'docker/Dockerfile'
+    lowered = re.sub(r'(?m)^(FROM|COPY)\b', lambda match: match[1].lower(), dockerfile.read_text())
+    dockerfile.write_text(lowered.replace(' AS ', ' as '))
+    _passes(checkout('test', '-m', 'core'))
+    _edit(checkout, ADAPTER)
+    _refused(checkout('test', '-m', 'core'), ADAPTER, 'tools/demo build --core')
+
+
+def test_dockerfile_with_nothing_to_compare_is_an_error(checkout):
+    dockerfile = checkout.root / 'docker/Dockerfile'
+    dockerfile.write_text(dockerfile.read_text().replace('COPY ', 'ADD '))
+    result = checkout('up', 'x500_down', '--software')
+    _refused(result, 'docker/Dockerfile', 'core image')
+    assert 'Traceback' not in result.stderr, result.stderr
+
+
 def test_dev_mode_runs_edited_python_and_scenarios(checkout):
     _refused(checkout('up', 'x500_down', '--dev', '--software'), 'dev-build', 'tools/demo dev-build')
     _passes(checkout('dev-build'))
@@ -188,7 +239,7 @@ def test_dev_mode_refuses_a_stale_cpp_build(checkout, command):
 
     # Rebuilding another package does not make this one current; a failed build does not either.
     _passes(checkout('dev-build', '--core', '--packages-select', 'camera_tools'))
-    _refused(checkout(*command), FLIGHT_NODES, 'tools/demo dev-build --core')
+    _refused(checkout(*command), 'install-core', 'tools/demo dev-build --core')
     assert checkout('dev-build', STUB_COLCON_RC='1').returncode == 1
     # It may have compiled the edit before failing, so undoing the edit is not enough either.
     (checkout.root / FLIGHT_NODES).write_text(original)
@@ -198,11 +249,34 @@ def test_dev_mode_refuses_a_stale_cpp_build(checkout, command):
     _passes(checkout(*command))
 
 
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        ('--core', '--cmake-target', 'mission_runner', '--packages-select', 'mission_executor'),
+        ('--core', '--packages-select', 'mission_executor'),
+    ],
+)
+def test_partial_dev_build_is_not_recorded(checkout, arguments):
+    _passes(checkout('dev-build'))
+    _edit(checkout, FLIGHT_NODES)
+    built = _passes(checkout('dev-build', *arguments))
+    assert 'tools/demo dev-build --core' in built.stderr, built.stderr
+    _refused(checkout('test', '--dev', '-m', 'core'), 'install-core', 'tools/demo dev-build --core')
+
+
+def test_dev_build_in_the_wrong_order_is_not_accepted(checkout):
+    _passes(checkout('dev-build'))
+    message = next((checkout.root / 'src/flight_interfaces/msg').glob('*.msg')).relative_to(checkout.root)
+    _edit(checkout, str(message))
+    for package in ('mission_executor', 'flight_interfaces'):
+        _passes(checkout('dev-build', '--core', '--packages-select', package))
+    _refused(checkout('test', '--dev', '-m', 'core'), 'install-core', 'tools/demo dev-build --core')
+
+
 def test_interface_change_marks_dependent_packages_stale(checkout):
     _passes(checkout('dev-build'))
     message = next((checkout.root / 'src/flight_interfaces/msg').glob('*.msg')).relative_to(checkout.root)
     _edit(checkout, str(message))
-    _passes(checkout('dev-build', '--core', '--packages-select', 'flight_interfaces'))
     result = checkout('test', '--dev', '-m', 'core')
     _refused(result, str(message), 'tools/demo dev-build --core')
     assert 'mission_executor' in result.stderr

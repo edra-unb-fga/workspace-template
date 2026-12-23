@@ -618,10 +618,11 @@ def image_sources(root: Path, service: str) -> list[tuple[str, str]]:
     copies: list[list[str]] = []
     for line in (root / 'docker/Dockerfile').read_text(encoding='utf-8').replace('\\\n', ' ').splitlines():
         words = line.split()
-        if words[:1] == ['FROM']:
+        instruction = words[0].upper() if words else ''
+        if instruction == 'FROM':
             copies = []
             stages[words[-1]] = (words[-3], copies)
-        elif words[:1] == ['COPY'] and not any(word.startswith('--from=') for word in words):
+        elif instruction == 'COPY' and not any(word.startswith('--from=') for word in words):
             copies.append([word for word in words[1:] if not word.startswith('--')])
     pairs = []
     stage = service
@@ -635,6 +636,10 @@ def image_sources(root: Path, service: str) -> list[tuple[str, str]]:
                     pairs.append((source, f'{target.rstrip("/")}/{Path(source).name}'))
                 else:
                     pairs.append((source, target))
+    if not pairs:
+        raise SystemExit(
+            f'docker/Dockerfile copies nothing into the {service} image, so it cannot be compared with this checkout.'
+        )
     return pairs
 
 
@@ -666,7 +671,10 @@ def _local_packages(root: Path):
 
 
 def check_image(root: Path, ref: str, service: str, *, overlay: bool = False) -> bool:
-    """Compare the files an image holds with the checkout. ``overlay`` skips what development mode replaces."""
+    """Compare the files an image holds with the checkout. ``overlay`` skips what development mode replaces.
+
+    An image that cannot be read ends the process: that is not the same answer as one that differs.
+    """
     pairs = image_sources(root, service)
     if overlay:
         replaced = _OVERLAID_PATHS + tuple(pkg.path for pkg in _local_packages(root) if pkg.service != 'core-vision')
@@ -674,12 +682,16 @@ def check_image(root: Path, ref: str, service: str, *, overlay: bool = False) ->
     # This same file runs in the image, so both sides hash in exactly one way.
     command = ['docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--entrypoint', 'python3']
     command += [ref, '-I', '-', 'digests', *(target for _, target in pairs)]
-    result = subprocess.run(command, input=Path(__file__).read_bytes(), capture_output=True, check=False)
-    if result.returncode:
-        sys.stderr.write(result.stderr.decode(errors='replace'))
-        print(f'Cannot read {ref}. If it does not exist yet, run tools/demo build --{service}.', file=sys.stderr)
-        return False
-    image = json.loads(result.stdout)
+    unreadable = f'Cannot read {ref}. If it does not exist yet, run tools/demo build --{service}.'
+    try:
+        result = subprocess.run(command, input=Path(__file__).read_bytes(), capture_output=True, check=False)
+        image = None if result.returncode else json.loads(result.stdout)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f'{unreadable} ({exc})') from None
+    if not isinstance(image, dict):
+        if result.returncode:
+            sys.stderr.write(result.stderr.decode(errors='replace'))
+        raise SystemExit(unreadable)
     built, current = {}, {}
     for source, target in pairs:
         for path, digest in image.items():
@@ -737,32 +749,17 @@ def build_inputs(root: Path, service: str) -> dict[str, dict[str, str]]:
 
 
 def begin_build(root: Path, service: str) -> None:
-    """Set the record aside before building, so that a failed build leaves nothing that looks current."""
+    """Drop the record before building, so only a completed full build leaves one."""
     install = root / f'install-{service}'
-    record = install / SOURCES_FILENAME
-    pending = {
-        'previous': json.loads(record.read_text()) if record.is_file() else {},
-        'inputs': build_inputs(root, service),
-    }
-    record.unlink(missing_ok=True)
-    (install / f'{SOURCES_FILENAME}.pending').write_text(json.dumps(pending))
+    (install / SOURCES_FILENAME).unlink(missing_ok=True)
+    # Read the sources now: an edit made while colcon runs must not count as built.
+    (install / f'{SOURCES_FILENAME}.pending').write_text(json.dumps(build_inputs(root, service)))
 
 
 def record_build(root: Path, service: str) -> None:
-    """Record the sources of the packages colcon built; the others keep what they were built from."""
+    """Keep what begin_build() read. Only for a build of every package of the service without colcon options."""
     install = root / f'install-{service}'
-    pending_path = install / f'{SOURCES_FILENAME}.pending'
-    pending = json.loads(pending_path.read_text())
-    started = pending_path.stat().st_mtime_ns
-    record = {}
-    for name, inputs in pending['inputs'].items():
-        result = root / f'build-{service}' / name / 'colcon_build.rc'
-        if result.is_file() and result.stat().st_mtime_ns >= started:
-            record[name] = inputs
-        elif name in pending['previous']:
-            record[name] = pending['previous'][name]
-    (install / SOURCES_FILENAME).write_text(json.dumps(record))
-    pending_path.unlink()
+    (install / f'{SOURCES_FILENAME}.pending').replace(install / SOURCES_FILENAME)
 
 
 def check_build(root: Path, service: str) -> bool:
@@ -773,7 +770,7 @@ def check_build(root: Path, service: str) -> bool:
     if not inputs_by_package:
         return True
     if not record.is_file():
-        print(f'install-{service} has no record of a completed development build.\n{fix}', file=sys.stderr)
+        print(f'install-{service} has no record of a completed full development build.\n{fix}', file=sys.stderr)
         return False
     built = json.loads(record.read_text())
     changes: list[tuple[str, str]] = []
@@ -790,12 +787,15 @@ def check_build(root: Path, service: str) -> bool:
 
 def _source_command(command: str, args: list[str]) -> int:
     if command == 'digests':
-        print(json.dumps(source_digests(args)))
+        try:
+            print(json.dumps(source_digests(args)))
+        except OSError as exc:
+            raise SystemExit(str(exc)) from None
         return 0
     root = Path(args[0]).resolve()
     if command == 'check-image':
         overlay = args[3:] == ['--overlay']
-        return 0 if check_image(root, args[1], args[2], overlay=overlay) else 2
+        return 0 if check_image(root, args[1], args[2], overlay=overlay) else 3
     if command == 'check-build':
         return 0 if check_build(root, args[1]) else 2
     {'begin-build': begin_build, 'record-build': record_build}[command](root, args[1])
