@@ -12,6 +12,10 @@ from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, trial_ro
 from run_mission import released_by
 
 
+def cancel_time(now, sample):
+    return max(now, sample['t'])
+
+
 def fly(node, data, now, wait, ready):
     owner = f'report-{uuid.uuid4()}'
     state = []
@@ -70,7 +74,7 @@ def fly(node, data, now, wait, ready):
             complete(send(land, Land.Goal(**args), 'land'))
         else:
             wait(lambda: data['estimate'][-1]['speed'] >= CANCEL_SPEED, 20)
-            data['cancel'] = now()
+            data['cancel'] = cancel_time(now(), data['estimate'][-1])
             if not answer(handle.cancel_goal_async()).goals_canceling:
                 raise RuntimeError('cancel rejected')
             wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT or not data['status'][-1]['armed'], 15)
