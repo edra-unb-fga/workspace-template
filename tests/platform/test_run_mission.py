@@ -258,7 +258,7 @@ def test_send_goal_interrupt_cancels_by_assigned_uuid(monkeypatch, capsys, termi
         state = _fresh_state()
         orig_wait = run_mission.wait
 
-        def interrupting_wait(_node, future, _seconds):
+        def interrupting_wait(_node, future, _seconds, launcher_token=None):
             raise KeyboardInterrupt()
 
         monkeypatch.setattr(run_mission, 'wait', interrupting_wait)
@@ -374,7 +374,7 @@ def test_accepted_goal_result_interrupt_cancels_and_warns_when_unconfirmed(monke
 
         orig_wait = run_mission.wait
 
-        def selective_interrupt_wait(n, future, seconds):
+        def selective_interrupt_wait(n, future, seconds, launcher_token=None):
             if future is result_future:
                 raise KeyboardInterrupt()
             return orig_wait(n, future, seconds)
@@ -451,7 +451,7 @@ def test_interrupt_inside_send_uses_same_uuid_for_late_cancel_and_result(monkeyp
         state = _fresh_state()
         node.create_timer(0.01, lambda: run_mission.record_flight_state(state, _safe_msg(release)))
         with pytest.raises(KeyboardInterrupt):
-            run_mission.execute_mission(node, client, object(), {}, state, cancel)
+            run_mission.execute_mission(node, client, object(), {'recovery_timeout_s': 0.12}, state, cancel)
         assert len(sent) == 1 and any(sent[0].uuid)
         assert [call.args[1] for call in cancel.call_args_list] == sent * 2
         terminal.assert_called_once_with(node, sent[0], 0.12)
@@ -882,3 +882,34 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
         probe.wait.assert_called_with()
     else:
         probe.kill.assert_not_called()
+
+
+def test_interrupt_waits_for_recovery_and_reports_outcome(monkeypatch, terminal, capsys):
+    node = Mock()
+    state = _fresh_state()
+    client = Mock()
+    client.send_goal_async.side_effect = KeyboardInterrupt
+    cancel = Mock(return_value=CancelGoal.Response(return_code=CancelGoal.Response.ERROR_NONE))
+
+    def landed(*_args):
+        run_mission.record_flight_state(state, _safe_msg())
+        return _terminal()
+
+    terminal.side_effect = landed
+    monkeypatch.setattr(run_mission.rclpy, 'ok', lambda: True)
+    with pytest.raises(KeyboardInterrupt):
+        run_mission.execute_mission(node, client, object(), {'recovery_timeout_s': 72}, state, cancel)
+    assert terminal.call_args.args[2] == 72
+    output = capsys.readouterr().err
+    assert 'waiting' in output and '72' in output
+    assert 'cancelled' in output and 'landed and disarmed confirmed' in output
+
+
+def test_interrupted_before_dispatch_never_sends_goal(tmp_path, capsys):
+    client = Mock()
+    state = _fresh_state() | {'launcher_token': tmp_path / 'removed'}
+    client.send_goal_async.side_effect = AssertionError('dispatched after interrupt')
+    with pytest.raises(KeyboardInterrupt):
+        run_mission.execute_mission(Mock(), client, object(), {}, state)
+    client.send_goal_async.assert_not_called()
+    assert 'not sent' in capsys.readouterr().err

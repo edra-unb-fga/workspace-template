@@ -1621,3 +1621,65 @@ def test_up_reports_dead_service(launch, tmp_path, existing, dead):
     )
     assert result.returncode != 0 and f'{dead} is not running' in result.stderr
     assert 'tools/demo logs' in result.stderr and 'mission to run again' not in result.stderr
+
+
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM'])
+def test_interrupt_only_stops_own_client(saved_stack, tmp_path, sig):
+    import signal
+    import time
+
+    # Emulate exec in a separate session. Keep the other client waiting.
+    docker = tmp_path / 'tools/docker'
+    docker.write_text("""#!/usr/bin/env python3
+import os, pathlib, sys, time
+if 'exec' not in sys.argv:
+    sys.exit()
+pathlib.Path(os.environ['CLIENT']).touch()
+if '--launcher-token' not in sys.argv:
+    sys.exit(0)
+token = pathlib.Path('.runtime') / sys.argv[sys.argv.index('--launcher-token') + 1]
+deadline = time.monotonic() + 4
+while token.exists():
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+print('received cancellation', flush=True)
+time.sleep(0.3)
+print('finished recovery', flush=True)
+sys.exit(130)
+""")
+
+    def start(name):
+        return subprocess.Popen(
+            [tmp_path / 'tools/demo', 'mission'],
+            start_new_session=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ | {'CLIENT': name},
+        )
+
+    first, second = start('first'), start('second')
+    try:
+        deadline = time.monotonic() + 5
+        while not all((tmp_path / name).exists() for name in ('first', 'second')):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        if sig == 'SIGINT':
+            os.killpg(first.pid, signal.SIGINT)
+        else:
+            first.terminate()
+        assert first.stdout.readline().strip() == 'received cancellation'
+        os.killpg(first.pid, signal.SIGINT)
+        output, error = first.communicate(timeout=5)
+        assert 'finished recovery' in output and first.returncode == 128 + getattr(signal, sig)
+        assert 'Safe landing unconfirmed' in error
+        assert second.poll() is None
+        second.terminate()
+        output, _ = second.communicate(timeout=5)
+        assert 'finished recovery' in output and second.returncode != 0
+        assert not list((tmp_path / '.runtime').glob('mission-*'))
+    finally:
+        for process in (first, second):
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)

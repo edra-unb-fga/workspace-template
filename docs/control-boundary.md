@@ -57,8 +57,15 @@ release, a request to finish successfully receives `accepted=false`, `safe=true`
 and `STATUS_RELEASED`. The executor fails that mission.
 
 The executor prefixes the ExecuteTree result message with the runtime execution
-ID. After an interrupt or timeout, the CLI cancels the assigned goal UUID and
-queries that UUID's terminal result. It requires fresh safe state naming the
+ID. Each `tools/demo mission` invocation creates a private file in `.runtime`.
+On SIGINT or SIGTERM the launcher removes that file and keeps Compose attached.
+The client checks for removal while waiting for readiness, immediately before
+dispatch, and while awaiting acceptance or completion. Before dispatch it exits
+without sending a goal. After dispatch it cancels the assigned goal UUID and
+queries that UUID's terminal result. This also applies to a request timeout.
+The cancellation RPC has a five-second budget. After cancellation the client
+allows the scenario's recovery timeout (65 wall seconds by default) for the
+terminal result and landing evidence. It requires fresh safe state naming the
 same released execution. An explicit cancellation before the BeginExecution
 node starts has no reservation to release. Missing identity or release evidence
 produces an unresolved warning. The isolated failsafe test resumes its adapter

@@ -47,6 +47,8 @@ tools/demo measure                   # save one CPU, memory, and Gazebo-stat sna
 
 The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The center is the body-frame 3D view: TF axes are shown there, and an ArUco scenario adds a green pose marker. The default flight scenario has no perception node, so no green marker is expected. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: landed and disarmed confirmed` after success. Status 5 means cancelled; its detail still states whether recovery confirmed landing. A mission slowed by the speed cap takes longer in wall time, and flight actions still have bounded wall-clock deadlines from the scenario.
 
+To stop your own mission, press Ctrl-C in its terminal or send SIGTERM to the `tools/demo mission` process. Before dispatch, this prevents the flight. During a mission it cancels the whole tree, including any remaining flights. Wait for the final message. The launcher exits with 130 for Ctrl-C or 143 for SIGTERM. A second Ctrl-C keeps waiting. If landing is unconfirmed, check `/flight/state` before doing anything else. Use `tools/demo mission --cancel` from another terminal only when you intend to cancel whichever mission is active.
+
 For a repeatable headless flight and camera check instead of the GUI session:
 
 ```bash

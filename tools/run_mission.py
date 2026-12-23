@@ -37,14 +37,22 @@ MISSION_STATE_QOS = QoSProfile(
 IDLE_MISSION_STATES = frozenset({'ready', 'succeeded', 'failed', 'cancelled', 'recovery_unconfirmed'})
 FLIGHT_READY_MAX_AGE_S = 3.0
 SERVICE_WAIT_TIMEOUT_S = 5.0
-MISSION_LATE_ACCEPT_WAIT_S = 2.0
+MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # Adapter publishes at 5 Hz on a steady timer.
 STATE_WAIT_S = 3.0
 
 
-def wait(node, future, seconds):
+def check_interrupt(token, *, dispatched=False):
+    if token is not None and not token.exists():
+        if not dispatched:
+            print('Interrupted before dispatch. Mission not sent.', file=sys.stderr, flush=True)
+        raise KeyboardInterrupt
+
+
+def wait(node, future, seconds, launcher_token=None):
     end = time.monotonic() + seconds
     while rclpy.ok() and not future.done() and time.monotonic() < end:
+        check_interrupt(launcher_token, dispatched=True)
         rclpy.spin_once(node, timeout_sec=0.1)
     if not future.done():
         raise TimeoutError('ROS request timed out')
@@ -232,13 +240,22 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     if not execution_id:
         return False
     if detail == 'cancelled before BeginExecution; no reservation':
-        return reply.status == GoalStatus.STATUS_CANCELED
+        if reply.status != GoalStatus.STATUS_CANCELED:
+            return False
+        print(f'{execution_id}: {detail}', file=sys.stderr, flush=True)
+        return True
     while rclpy.ok():
         if (
             state.get('seq', 0) > seq
             and time.monotonic() - state.get('at', 0.0) < 3.0
             and released_by(state.get('msg'), execution_id)
         ):
+            outcome = {
+                GoalStatus.STATUS_CANCELED: 'cancelled',
+                GoalStatus.STATUS_ABORTED: 'aborted',
+                GoalStatus.STATUS_SUCCEEDED: 'completed',
+            }[reply.status]
+            print(f'{execution_id}: {outcome}, landed and disarmed confirmed', file=sys.stderr, flush=True)
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -264,7 +281,7 @@ def cancel_dispatched(node, goal_uuid, send_future, cancel_by_uuid_fn):
         code = getattr(response, 'return_code', None)
         if attempt or code not in (None, CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID):
             return code, False
-        deadline = time.monotonic() + min(MISSION_LATE_ACCEPT_WAIT_S, MISSION_CANCEL_TIMEOUT_S)
+        deadline = time.monotonic() + MISSION_LATE_ACCEPT_WAIT_S
         while rclpy.ok() and time.monotonic() < deadline:
             if send_future is not None and send_future.done():
                 break
@@ -274,19 +291,27 @@ def cancel_dispatched(node, goal_uuid, send_future, cancel_by_uuid_fn):
 def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_goal_by_uuid):
     goal_uuid = UUID(uuid=list(uuid.uuid4().bytes))
     send_future = None
+    token = state.get('launcher_token')
+    check_interrupt(token)
     try:
         send_future = client.send_goal_async(goal, goal_uuid=goal_uuid)
-        handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S)
+        handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S, token)
         if handle.accepted:
-            return wait(node, handle.get_result_async(), mission_result_timeout_s(params))
-    except (TimeoutError, KeyboardInterrupt, RuntimeError) as exc:
+            return wait(node, handle.get_result_async(), mission_result_timeout_s(params), token)
+    except (TimeoutError, KeyboardInterrupt, RuntimeError):
+        seconds = recovery_timeout_s(params)
+        print(
+            f'Cancelling mission, waiting up to {seconds:g} s after cancellation for landing and disarming.',
+            file=sys.stderr,
+            flush=True,
+        )
         reconciled = False
         try:
             code, rejected = cancel_dispatched(node, goal_uuid, send_future, cancel_by_uuid_fn)
             if rejected:
+                print('Mission rejected before acceptance.', file=sys.stderr, flush=True)
                 reconciled = True
             elif code in (CancelGoal.Response.ERROR_NONE, CancelGoal.Response.ERROR_GOAL_TERMINATED):
-                seconds = MISSION_CANCEL_TIMEOUT_S if isinstance(exc, KeyboardInterrupt) else recovery_timeout_s(params)
                 reconciled = reconcile_result(node, goal_uuid, state, seconds)
         except Exception:
             pass  # Preserve the original failure and report the unresolved UUID.
@@ -299,9 +324,12 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--launcher-token', help=argparse.SUPPRESS)
     parser.add_argument('--cancel', action='store_true')
     parser.add_argument('--verify-flight', action='store_true')
     args = parser.parse_args()
+    token = Path('/run/reference') / args.launcher_token if args.launcher_token else None
+    check_interrupt(token)
     data = json.loads(Path('/run/reference/scenario.json').read_text())
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node('mission_cli')
@@ -316,7 +344,7 @@ def main():
             return 0 if response.return_code == 0 else 1
         target_tree = data['mission']['tree']
         params = data['mission']['parameters']
-        state = {'msg': None, 'seq': 0}
+        state = {'msg': None, 'seq': 0, 'launcher_token': token}
         mission_state = {'msg': None}
         # Discover all three endpoints in parallel within one readiness budget.
         node.create_subscription(
@@ -329,6 +357,7 @@ def main():
         flight_ready = server_ready = mission_ready = False
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while rclpy.ok() and time.monotonic() < deadline:
+            check_interrupt(token)
             rclpy.spin_once(node, timeout_sec=0.2)
             flight = state['msg']
             mission = mission_state['msg']
