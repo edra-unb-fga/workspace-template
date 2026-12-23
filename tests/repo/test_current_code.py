@@ -148,6 +148,14 @@ def test_plain_test_reports_added_and_deleted_files(checkout):
     assert ADAPTER in result.stderr
 
 
+def test_plain_up_starts_the_image_and_warns_about_edits(checkout):
+    assert 'Warning' not in _passes(checkout('up', 'x500_down', '--software')).stderr
+    _edit(checkout, ADAPTER)
+    edited = _passes(checkout('up', 'x500_down', '--software', '--restart'))
+    assert ADAPTER in edited.stderr and 'Warning: starting the image as built' in edited.stderr
+    assert ' up -d ' in edited.calls
+
+
 def test_dev_mode_runs_edited_python_and_scenarios(checkout):
     _refused(checkout('up', 'x500_down', '--dev', '--software'), 'dev-build', 'tools/demo dev-build')
     _passes(checkout('dev-build'))

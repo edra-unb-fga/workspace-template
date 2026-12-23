@@ -41,7 +41,7 @@ Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automati
 | --- | --- | --- |
 | `tools/demo test` | the built images | an image holds other source, scenarios, profiles, tools or tests than the checkout |
 | `tools/demo test --dev`, `up --dev`, `gui --dev` | this checkout over the built images | a `dev-build` is older than the checkout, or the image differs in something the overlay does not replace (Docker dependency inputs, `core-vision` packages) |
-| `tools/demo up`, `gui` without `--dev` | the built images | never: rebuild first if you edited anything |
+| `tools/demo up`, `gui` without `--dev` | the built images | never: it starts, and warns when an image differs from the checkout |
 
 The message names the fix: `tools/demo build --core|--sim` or `tools/demo dev-build --core|--sim`. The comparison takes about a second, reads file contents (so a dirty checkout is fine) and never builds anything. It covers the files that `docker/Dockerfile` copies into the images, not the Dockerfile's own instructions: rebuild after editing those. Launchers of published images (`EDRA_PLATFORM_JSON`) are not compared with a checkout.
 

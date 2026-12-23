@@ -489,11 +489,13 @@ case "$action" in
           fi
         done
       done
-      stale=0
-      _require_current core "$REFERENCE_CORE_IMAGE" --overlay || stale=2
-      _require_current sim "$REFERENCE_SIM_IMAGE" --overlay || stale=2
-      ((stale == 0)) || exit "$stale"
     fi
+    overlay=(); if ((dev)); then overlay=(--overlay); fi
+    stale=0
+    _require_current core "$REFERENCE_CORE_IMAGE" "${overlay[@]}" || stale=1
+    _require_current sim "$REFERENCE_SIM_IMAGE" "${overlay[@]}" || stale=1
+    if ((stale && dev)); then exit 2; fi
+    if ((stale)); then echo 'Warning: starting the image as built, without these edits.' >&2; fi
     # A second launch must not replace the candidate between preflight and startup.
     _lock_runtime
     if [[ "$action" == gui ]]; then
@@ -1448,6 +1450,7 @@ Usage (from repository root):
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
 In a source checkout, --dev runs its source, scenarios, profiles and tools over the built images (after
 dev-build), and test and up --dev stop when an image or development build is older than the checkout.
+Plain up and gui only warn about it.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP
