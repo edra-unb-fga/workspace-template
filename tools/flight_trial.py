@@ -8,7 +8,7 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from geometry_msgs.msg import Point
 from rclpy.action import ActionClient
 
-from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, DEFAULT_SPEED, SETTLE
+from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, trial_route
 from run_mission import released_by
 
 
@@ -55,11 +55,8 @@ def fly(node, data, now, wait, ready):
             raise RuntimeError(result.message)
 
     case = data['case']
-    height = 10.0 if case == 'descend' else 3.0
-    target = [12.0, 0.0, {'climb': 10.0, 'descend': 3.0}.get(case, height)]
-    data.update(
-        height=height, target=target, heading_deg=0.0, speed_m_s=DEFAULT_SPEED if case == 'leg' else CANCEL_SPEED
-    )
+    height, target = trial_route(case)
+    data.update(height=height, target=target, heading_deg=0.0)
     args = {'execution_id': owner, 'timeout_s': 300.0}
     if not answer(begin.call_async(BeginExecution.Request(execution_id=owner))).accepted:
         raise RuntimeError('reservation rejected')
