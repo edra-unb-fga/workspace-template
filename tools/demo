@@ -534,8 +534,8 @@ PY
         echo 'Failed to list running compose project containers; refusing startup.' >&2
         exit 2
       fi
-      existing_ids="$("${compose[@]}" ps -a -q sim core)"
-      if [[ -n "$local_running_ids" || -n "$existing_ids" ]]; then
+      stopped_ids="$("${compose[@]}" ps -q --status exited --status dead sim core)"
+      if [[ -n "$local_running_ids" || -n "$stopped_ids" ]]; then
         _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
