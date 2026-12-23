@@ -43,7 +43,7 @@ horizontal speed. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
 requiring 1.25 m/s vertically on the line. The report checks the direction
-at cancel and measures height excursion without a limit in those two cases.
+at cancel in those two cases.
 Landing in response to cancellation fails.
 
 ### Proposed report tolerances pending approval
@@ -60,6 +60,9 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
   keep height within 0.4 m of the height at cancel during braking. For climb
   and descent the sideways tolerance still applies, and height may range
   between the cancel and first slow heights with 0.4 m beyond either end.
+  While braking from a climb or descent, height may change by 1.5 m. This
+  is loose, because it has not been measured: it catches a drone that goes
+  on to its old target.
 - Use the position at the earlier of the Land goal and PX4 Land command.
   Stay within 0.4 m in 3D until the command. From touchdown to the end stay
   within 0.4 m horizontally of the same position. On flat ground the first

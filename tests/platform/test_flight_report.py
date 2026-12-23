@@ -306,6 +306,18 @@ def test_returns_to_cancel_height(case, sign):
     assert judge(data)[1] == ['hold_m']
 
 
+@pytest.mark.parametrize(('case', 'sign'), [('climb', 1), ('descend', -1)])
+def test_vertical_cancel_neither_drifts_nor_goes_on(case, sign):
+    data = trial(case)
+    data['truth'][70]['v'][2] = sign
+    data['truth'][100]['p'][1] += 0.41
+    assert judge(data)[1] == ['hold_m']
+    data['truth'][100]['p'][1] -= 0.41
+    for row in data['truth'][71:131]:
+        row['p'][2] += sign * 1.51
+    assert judge(data)[1] == ['height_excursion_m']
+
+
 def test_land_status_ahead_of_clock():
     data = trial('cancel')
     data['status'][130]['seen'] = 12.996

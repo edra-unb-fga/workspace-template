@@ -24,6 +24,7 @@ CLOCK_STOPPED = 10
 # Proposed report tolerances, pending approval. These are not contract limits.
 ROUTE_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
 TAKEOFF_HEIGHT_M = 1.0
+VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
 HEARTBEAT_GAP = 1.0
@@ -224,9 +225,11 @@ def judge(data):
             hold = window(truth, slow, data.get('land', end))
             check('hold_m', hold_error(hold, before['p'][2] if case in ('climb', 'descend') else None), HOLD_M)
         check('stop_m', max(math.dist(before['p'][:2], r['p'][:2]) for r in brake), STOP_DISTANCE)
-        metrics['height_excursion_m'] = max(abs(r['p'][2] - before['p'][2]) for r in brake)
-        if case == 'cancel':
-            check('height_excursion_m', metrics['height_excursion_m'], LEVEL_HEIGHT_M)
+        check(
+            'height_excursion_m',
+            max(abs(r['p'][2] - before['p'][2]) for r in brake),
+            LEVEL_HEIGHT_M if case == 'cancel' else VERTICAL_BRAKE_M,
+        )
         at_cancel = window(estimate, go, cut)[-1]
         check(
             'brake_heading_deg',
@@ -281,8 +284,6 @@ def report(data):
         print('FAIL recording:', exc)
         return 1
     print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))
-    if data['case'] in ('climb', 'descend'):
-        print('Height excursion is informational only (no limit).')
     print('FAIL' if failures else 'PASS', *failures)
     return int(bool(failures))
 
