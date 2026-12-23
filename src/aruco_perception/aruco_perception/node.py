@@ -60,7 +60,9 @@ class ArucoNode(Node):
         self.optical_frame = self.declare_parameter('optical_frame', OPTICAL_FRAME).value
         self.body_frame = self.declare_parameter('body_frame', 'base_link').value
         dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary_name))
-        self.detector = cv2.aruco.ArucoDetector(dictionary)
+        parameters = cv2.aruco.DetectorParameters()
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        self.detector = cv2.aruco.ArucoDetector(dictionary, parameters)
         self.bridge = CvBridge()
         self.latest = LatestSlot()
         self.infos = deque(maxlen=64)

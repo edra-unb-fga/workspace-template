@@ -13,12 +13,13 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import TransformException
+from vision_msgs.msg import Detection3DArray
 
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
-from aruco_perception.node import ArucoNode
+from aruco_perception.node import ArucoNode, clear_markers
 
 
 def test_diagnostics_serialize_and_stale_input_is_rejected():
@@ -599,3 +600,43 @@ def test_bad_stride_cannot_replace_pending_mono8_or_reach_decoder(observer_frame
         assert node.state == status.message
     finally:
         release.set()
+
+
+def test_detector_keeps_low_resolution_markers_unambiguous():
+    """Without corner refinement, many of these 360p views are rejected as ambiguous poses."""
+    import cv2
+
+    from aruco_perception.geometry import object_corners
+
+    rclpy.init(domain_id=181)
+    node = ArucoNode()
+    try:
+        width, height = 640, 360
+        focal = (width / 2) / np.tan(1.74 / 2)
+        k = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1]], dtype=np.float64)
+        info = CameraInfo(width=width, height=height, k=k.flatten().tolist())
+        transform = TransformStamped()
+        transform.transform.rotation.w = 1.0
+        node.tf.lookup_transform = Mock(return_value=transform)
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        paper = np.pad(cv2.aruco.generateImageMarker(dictionary, 7, 400), 50, constant_values=255)
+        paper_corners = np.float32([[50, 50], [450, 50], [450, 450], [50, 450]])
+        rng = np.random.default_rng(7)
+        states = []
+        for index in range(40):
+            spin = cv2.Rodrigues(np.array([0.0, 0.0, np.deg2rad(index * 9)]))[0]
+            tilt = cv2.Rodrigues(rng.normal(0.0, 0.015, size=3))[0]
+            rvec = cv2.Rodrigues(tilt @ np.diag([1.0, -1.0, -1.0]) @ spin)[0]
+            tvec = np.array([rng.uniform(-0.2, 0.2), rng.uniform(-0.15, 0.15), 2.1])
+            corners = cv2.projectPoints(object_corners(0.5), rvec, tvec, k, np.zeros(5))[0].reshape(4, 2)
+            warp = cv2.getPerspectiveTransform(paper_corners, np.float32(corners))
+            view = cv2.warpPerspective(paper, warp, (width, height), flags=cv2.INTER_AREA, borderValue=220)
+            view = np.clip(view + rng.normal(0.0, 1.5, view.shape), 0, 255).astype(np.uint8)
+            found, ids, _ = node.detector.detectMarkers(view)
+            assert ids is not None and ids.flatten().tolist() == [7]
+            optical, body = Detection3DArray(), Detection3DArray()
+            states.append(node._estimate_pose(found[0], info, optical, body, clear_markers())[0])
+        assert states.count('observed') >= 38, states
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
