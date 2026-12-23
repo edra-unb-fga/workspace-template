@@ -91,6 +91,12 @@ except (OSError, ValueError) as exc:
 PY
   fi
 
+  # Default Linux UDP receive buffers (208 KiB) drop fragments of multi-MiB BEST_EFFORT Image samples and
+  # tiny CameraInfo packets alike. Request 4 MB sockets for the bare compose default; custom values stay untouched.
+  if [[ "${FASTDDS_BUILTIN_TRANSPORTS:-}" == UDPv4 ]]; then
+    export FASTDDS_BUILTIN_TRANSPORTS='UDPv4?sockets_size=4MB'
+  fi
+
   source /opt/ros/lyrical/setup.bash || return
   for prefix in /opt/reference/vendor-install /opt/reference/install /opt/overlay/install; do
     if [[ -r "$prefix/local_setup.bash" ]]; then

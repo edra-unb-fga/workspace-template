@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+CAMERA_INFO_PUBLISHER_QUEUE = 128
+
 
 def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None, depth_info_topic='/camera_info'):
     if kind == 'none':
@@ -58,17 +60,23 @@ def select_topics(topics, vehicle, kind, rgb_sensor=None, depth_topic=None, dept
 
 
 def bridge_config(mappings):
-    return [
-        {
+    entries = []
+    for gz, ros, ros_type, gz_type in mappings:
+        entry = {
             'gz_topic_name': gz,
             'ros_topic_name': ros,
             'ros_type_name': ros_type,
             'gz_type_name': gz_type,
             'direction': 'GZ_TO_ROS',
-            'qos_profile': 'SENSOR_DATA',
         }
-        for gz, ros, ros_type, gz_type in mappings
-    ]
+        if ros_type == 'sensor_msgs/msg/CameraInfo':
+            # Default QoS is RELIABLE/VOLATILE; a deep queue keeps tiny calibration samples from being lost or
+            # evicted while multi-MiB BEST_EFFORT Image fragments share the same UDP sockets.
+            entry['publisher_queue'] = CAMERA_INFO_PUBLISHER_QUEUE
+        else:
+            entry['qos_profile'] = 'SENSOR_DATA'
+        entries.append(entry)
+    return entries
 
 
 def main():

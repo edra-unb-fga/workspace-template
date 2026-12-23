@@ -13,12 +13,21 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from flight_interfaces.msg import FlightState
 from geometry_msgs.msg import PoseStamped
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from vision_msgs.msg import Detection3DArray
 
-from camera_tools.probe import CAMERA_INFO_QOS
+from camera_tools.probe import CALIBRATION_READY_TIMEOUT_S, CAMERA_INFO_QOS, wait_for_topic_publishers
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
+
+# BEST_EFFORT stays RxO-compatible with the SENSOR_DATA Image publisher; the deeper queue absorbs Python
+# scheduling and GC pauses that would otherwise drop frames before the callback runs.
+CAMERA_IMAGE_EVAL_QOS = QoSProfile(
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    durability=DurabilityPolicy.VOLATILE,
+    history=HistoryPolicy.KEEP_LAST,
+    depth=32,
+)
 
 DEFAULT_MIN_POSITIONS = 20
 DEFAULT_MAX_POS_P95_M = 0.15
@@ -758,26 +767,33 @@ def main():
             else:
                 _record_ineligible(reason)
 
-    node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
-    node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
-    node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
-    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
     image_topic = camera_cfg.get('image_topic', CAMERA_IMAGE_TOPIC)
     info_topic = camera_cfg.get('info_topic', CAMERA_INFO_TOPIC)
-    node.create_subscription(Image, image_topic, camera_frame, qos_profile_sensor_data)
-    node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
-    deadline = time.monotonic() + args.seconds
-    now = time.monotonic()
     try:
+        # BEST_AVAILABLE resolves at subscription time, so wait (bounded) for CameraInfo discovery before creating
+        # any subscriptions. Subscribe either way so a missing camera still fails through the normal report path.
+        wait_for_topic_publishers(node, [info_topic], CALIBRATION_READY_TIMEOUT_S)
+        if not rclpy.ok():
+            return 1
+        node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
+        node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
+        node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
+        node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
+        node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)
+        node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
+        deadline = time.monotonic() + args.seconds
+        now = time.monotonic()
         while now < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
-            evaluate()
+            if pending_images or pending_poses:
+                evaluate()
             now = time.monotonic()
         draining = True
         drain_deadline = now + DRAIN_DIAGNOSTICS_S
         while now < drain_deadline:
             rclpy.spin_once(node, timeout_sec=min(0.05, drain_deadline - now))
-            evaluate()
+            if pending_images or pending_poses:
+                evaluate()
             now = time.monotonic()
         evaluate(flush=True)
         observer_alignment = match_unique_frames(seen_camera_stamps, seen_observer_stamps)
@@ -855,7 +871,7 @@ def main():
         )
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

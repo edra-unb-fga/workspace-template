@@ -38,3 +38,29 @@ def test_depth_model_name_does_not_hide_rgb_sensor():
     mapping = bridge.select_topics(topics, 'gz_x500_depth', 'depth', 'IMX214', '/depth_camera')
     assert len(mapping) == 4
     assert mapping[0][0] == p + '/image'
+
+
+def test_camera_info_is_reliable_with_deep_queue_while_images_stay_sensor_data():
+    bridge = _load_bridge()
+    p = '/world/marker/model/x500_depth_0/link/camera_link/sensor/IMX214'
+    mappings = bridge.select_topics(
+        [p + '/image', p + '/camera_info', '/depth_camera', '/camera_info'],
+        'gz_x500_depth',
+        'depth',
+        'IMX214',
+        '/depth_camera',
+    )
+    config = {entry['ros_topic_name']: entry for entry in bridge.bridge_config(mappings)}
+    assert set(config) == {
+        '/camera/image_raw',
+        '/camera/camera_info',
+        '/camera/depth/image_raw',
+        '/camera/depth/camera_info',
+    }
+    for topic in ('/camera/camera_info', '/camera/depth/camera_info'):
+        assert config[topic]['publisher_queue'] == 128
+        assert 'qos_profile' not in config[topic]
+        assert config[topic]['direction'] == 'GZ_TO_ROS'
+    for topic in ('/camera/image_raw', '/camera/depth/image_raw'):
+        assert config[topic]['qos_profile'] == 'SENSOR_DATA'
+        assert 'publisher_queue' not in config[topic]

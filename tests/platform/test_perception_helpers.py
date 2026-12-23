@@ -660,7 +660,7 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     from unittest.mock import Mock
 
     from diagnostic_msgs.msg import DiagnosticArray, KeyValue
-    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, ReliabilityPolicy
     from sensor_msgs.msg import CameraInfo, Image
     from vision_msgs.msg import Detection3DArray
 
@@ -684,10 +684,18 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     monkeypatch.setattr(evaluate_aruco, 'rclpy', ros)
     callbacks = {}
     delivered = [False]
+    events = []
+    discovery = Mock(return_value=set())
+    monkeypatch.setattr(
+        evaluate_aruco,
+        'wait_for_topic_publishers',
+        lambda node, topics, timeout: events.append(('wait', topics, timeout)) or discovery(),
+    )
 
     def subscribe(msg_type, name, callback, qos):
+        events.append(('subscribe', name))
         if name == topic:
-            assert msg_type is Image and qos is qos_profile_sensor_data
+            assert msg_type is Image and qos is evaluate_aruco.CAMERA_IMAGE_EVAL_QOS
         callbacks[name] = callback
 
     def deliver(node, timeout_sec):
@@ -716,7 +724,20 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     assert evaluate_aruco.main() == 1  # No aligned poses.
     subscriptions = ros.create_node.return_value.create_subscription.call_args_list
     assert [call.args[3] for call in subscriptions if call.args[0] is CameraInfo] == [CAMERA_INFO_QOS]
+    assert [call.args[3] for call in subscriptions if call.args[0] is Image] == [evaluate_aruco.CAMERA_IMAGE_EVAL_QOS]
+    assert CAMERA_INFO_QOS.reliability == ReliabilityPolicy.BEST_AVAILABLE
+    assert CAMERA_INFO_QOS.durability == DurabilityPolicy.VOLATILE
+    assert CAMERA_INFO_QOS.history == HistoryPolicy.KEEP_LAST
     assert CAMERA_INFO_QOS.depth == 128
+    image_qos = evaluate_aruco.CAMERA_IMAGE_EVAL_QOS
+    assert image_qos.reliability == ReliabilityPolicy.BEST_EFFORT
+    assert image_qos.durability == DurabilityPolicy.VOLATILE
+    assert image_qos.history == HistoryPolicy.KEEP_LAST
+    assert image_qos.depth == 32
+    info_topic = camera.get('info_topic', '/camera/camera_info')
+    wait = events.index(('wait', [info_topic], evaluate_aruco.CALIBRATION_READY_TIMEOUT_S))
+    assert evaluate_aruco.CALIBRATION_READY_TIMEOUT_S == 5.0
+    assert wait < events.index(('subscribe', info_topic)) and wait < events.index(('subscribe', topic))
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['camera_frames'] == 3
     assert report['raw_camera_frames'] == 3

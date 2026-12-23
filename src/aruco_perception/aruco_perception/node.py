@@ -63,7 +63,7 @@ class ArucoNode(Node):
         self.detector = cv2.aruco.ArucoDetector(dictionary)
         self.bridge = CvBridge()
         self.latest = LatestSlot()
-        self.infos = deque(maxlen=16)
+        self.infos = deque(maxlen=64)
         self._state_lock = threading.RLock()
         self._stopped = False
         self._last_error = float('inf')
