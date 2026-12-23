@@ -1,0 +1,1161 @@
+"""Every flight decision, as one state machine. PX4 data, requests and time go in, commands and answers come out.
+
+No ROS, no threads, no clock of its own. NOT IN USE YET: adapter.py still flies the drone.
+
+One call of ``step`` does four things, always in this order:
+
+1. take in PX4's data. A position jump corrects the stored numbers here, before anything can use them;
+2. remember orders to end the mission and cancelled goals, so nothing that happens now can swallow them;
+3. decide: ``_decide`` looks at the events in order of priority, and ``TABLE`` says what each one does;
+4. send what the phase that is left asks for.
+
+There is one ``state`` object. What only makes sense in one phase lives in it and disappears with it.
+Points are stored in the ``mission`` frame, so correcting a jump moves one thing: the origin of that frame.
+Frames and units are described in flight_types. "INTERPRETED" marks a place where the contract left a choice.
+"""
+
+import math
+from dataclasses import dataclass, field
+
+from .flight_types import (
+    Ack,
+    Arm,
+    AskToLand,
+    Battery,
+    BatteryLevel,
+    BeginMission,
+    Cancel,
+    Code,
+    Control,
+    Disarm,
+    EndMission,
+    Feedback,
+    GoTo,
+    GotoSetpoint,
+    Ground,
+    Heading,
+    Heartbeat,
+    Hold,
+    Land,
+    Landed,
+    LandNow,
+    Limits,
+    MissionProgress,
+    Nav,
+    Numbers,
+    Phase,
+    Position,
+    Reply,
+    Report,
+    RestartSetpoint,
+    Result,
+    SelectOffboard,
+    Sender,
+    Status,
+    Takeoff,
+    Tick,
+    VehicleState,
+    Why,
+)
+
+# What happens when. Rows are events, columns are phases, and the words are the contract's.
+# Normal, note, not ready, never and shift change no phase: _react has nothing to do for them.
+# fmt: off
+TABLE = {
+    #                    Idle         Waiting      Preparing         Taking off            Moving                Holding               Hovering      Landing     Handed over
+    'takeover':         ('SILENT',    'SILENT',    'SILENT',         'SILENT',             'SILENT',             'SILENT',             'SILENT',     'SILENT',   'note'),
+    'battery critical': ('not ready', 'not ready', 'fail, ground',   'SILENT',             'SILENT',             'SILENT',             'SILENT',     'SILENT',   'note'),
+    'data lost':        ('not ready', 'not ready', 'fail, ground',   'SILENT',             'SILENT',             'SILENT',             'SILENT',     'SILENT',   'note'),
+    'down':             ('normal',    'normal',    'normal',         'fail, ground',       'END, ground',        'END, ground',        'END, ground', 'done',    'release'),
+    'position lost':    ('not ready', 'not ready', 'fail, ground',   'SILENT',             'SILENT',             'SILENT',             'SILENT',     'SILENT',   'note'),
+    'land now':         ('note',      'end',       'end',            'LAND',               'LAND',               'LAND',               'LAND',       'final',    'refuse'),
+    'mission end':      ('note',      'end',       'end',            'LAND',               'LAND',               'LAND',               'LAND',       'final',    'note'),
+    'missed jump':      ('end',       'end',       'end',            'LAND',               'LAND',               'LAND',               'LAND',       'final',    'note'),
+    'large jump':       ('shift',     'shift',     'shift',          'shift, fail, hover', 'shift, fail, hover', 'shift, fail, hover', 'shift',      'shift',    'shift'),
+    'small jump':       ('shift',     'shift',     'shift',          'shift',              'shift',              'shift',              'shift',      'shift',    'shift'),
+    'mission dead':     ('never',     'end',       'end',            'LIMIT',              'LIMIT',              'LIMIT',              'LIMIT',      'final',    'never'),
+    'hovering too long': ('never',    'never',     'never',          'never',              'never',              'never',              'LIMIT',      'never',    'never'),
+    'cancel':           ('note',      'note',      'cancel, ground', 'cancel, hover',      'cancel, hover',      'cancel, hover',      'note',       'refuse',   'note'),
+    'too long':         ('never',     'never',     'fail, ground',   'fail, hover',        'fail, hover',        'never',              'never',      'log',      'never'),
+    'new goto or hold': ('refuse',    'refuse',    'refuse',         'refuse',             'replace',            'replace',            'start',      'refuse',   'refuse'),
+    'new takeoff':      ('refuse',    'start',     'refuse',         'refuse',             'refuse',             'refuse',             'refuse',     'refuse',   'refuse'),
+    'new land':         ('refuse',    'done',      'replace, done',  'replace',            'replace',            'replace',            'start',      'refuse',   'refuse'),
+    'battery low':      ('note',      'note',      'note',           'note',               'note',               'note',               'note',       'note',     'note'),
+    'refused by px4':   ('never',     'never',     'fail, ground',   'fail, ground',       'never',              'never',              'never',      'note',     'never'),
+    'no answer':        ('never',     'never',     'fail, ground',   'open arm',           'never',              'never',              'never',      'note',     'never'),
+    'not landing':      ('never',     'never',     'never',          'never',              'never',              'never',              'never',      'SILENT',   'never'),
+    'new mission':      ('start',     'refuse',    'refuse',         'refuse',             'refuse',             'refuse',             'refuse',     'refuse',   'refuse'),
+}
+# fmt: on
+
+PILOT_REASONS = (Why.STICK_GESTURE, Why.RC_SWITCH, Why.KILL_SWITCH, Why.RC_BUTTON)
+
+
+# ---- the state: one of these ----
+@dataclass
+class Stop:
+    """A stopping point in ``mission``. until: when braking gives up, None once it is over."""
+
+    point: tuple
+    until: float | None
+
+
+@dataclass
+class Idle:
+    phase = Phase.IDLE
+
+
+@dataclass
+class Waiting:
+    phase = Phase.WAITING
+
+
+@dataclass
+class Preparing:
+    phase = Phase.PREPARING
+    goal: Takeoff
+    climb_speed: float
+    timeout: float
+    heartbeat_since: float | None = None
+    asked_at: float | None = None  # for Offboard
+    asked_stamp: float = 0.0
+    answered: bool = False
+    ground: tuple | None = None  # where it stands, once PX4 accepts arming
+
+
+@dataclass
+class TakingOff:
+    phase = Phase.TAKING_OFF
+    goal: Takeoff
+    ground: tuple
+    target: tuple
+    climb_speed: float
+    timeout: float
+    settled_since: float | None = None
+
+
+@dataclass
+class Moving:
+    phase = Phase.MOVING
+    goal: GoTo
+    target: tuple
+    angle: float | None  # to face, in mission
+    face: tuple | None  # point to face, in mission
+    speeds: tuple  # sideways, vertical, turning
+    tolerance: float
+    settle_time: float
+    give_up_at: float = math.inf
+    settled_since: float | None = None
+
+
+@dataclass
+class Holding:
+    phase = Phase.HOLDING
+    goal: Hold
+    stop: Stop
+    ends_at: float | None = None  # None: still braking, or no time limit
+
+
+@dataclass
+class Hovering:
+    phase = Phase.HOVERING
+    stop: Stop
+    since: float
+    warned: bool = False
+
+
+@dataclass
+class Landing:
+    phase = Phase.LANDING
+    goal: Land | None
+    stop: Stop
+    since: float
+    asked_at: float | None = None  # from here on the adapter is silent
+    land_mode_seen: bool = False
+    logged: bool = False
+
+
+@dataclass
+class HandedOver:
+    phase = Phase.HANDED_OVER
+    quiet_for: float  # how long PX4 must have reported landed and disarmed
+    down_since: float | None = None
+
+
+@dataclass
+class Mission:
+    id: str
+    limits: Limits  # the ones in force, all filled in
+    origin: tuple  # of mission and takeoff, in map. Only a position jump moves it
+    heading: float  # of the takeoff frame
+    alive_at: float
+    ticks: int = 0
+    last_sequence: int = 0
+    cancelled_through: int = 0
+    cancelled: set = field(default_factory=set)
+    ending: tuple | None = None  # (code, text): why it ends. The first reason stays, except for a takeover
+    completed: bool = False
+
+    def has_cancelled(self, goal):
+        return goal.sequence <= self.cancelled_through or goal.sequence in self.cancelled
+
+
+@dataclass
+class OpenArm:
+    """An arm command that may still take effect. PX4's stamps are only compared with PX4's stamps."""
+
+    sent_at: float
+    after: float  # PX4's newest status stamp when it was sent
+    disarm_sent_at: float = -math.inf
+    disarm_after: float = math.inf
+    disarm_accepted: float | None = None
+
+
+class Refused(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+class FlightCore:
+    def __init__(self, numbers=None):
+        self.numbers = numbers or Numbers()
+        if self.numbers.supervisor != 'nobody':
+            raise ValueError(f"supervisor {self.numbers.supervisor!r} is not built yet: only 'nobody' is")
+        self.state = HandedOver(self.numbers.quiet_after_start)
+        self.mission = None
+        self.last_mission = ('', Code.OK)
+        self.used_ids = set()
+        self.arm = None  # an OpenArm, from sending it until PX4 settles it
+        self.armed_at = None  # when PX4 reported armed after our newest arm command. Until then "disarmed" is old news
+        self.heading = None  # the last one commanded in this flight, in map
+        # PX4's newest message of each kind.
+        self.status = self.landed = self.position = self.battery = None
+        self.epoch, self.last_jump, self.resets = 0, None, None
+        self.jump = None  # small, large or missed, during the step that brings it
+        self.restart = 0  # position messages left until goals flow again after a jump
+        self.refusal = None  # PX4's, during the step that brings it
+        self.now = self.real_when_moved = self.real = None
+        self.detail = 'waiting for PX4 to report landed and disarmed'
+        self.out = []
+
+    @property
+    def phase(self):
+        return self.state.phase
+
+    @property
+    def goal(self):
+        return getattr(self.state, 'goal', None)
+
+    # ---- one step ----
+    def step(self, clock, *inputs):
+        """Inputs given together happen together. Returns the outputs in the order they must be sent."""
+        self.out, self.jump, self.refusal = [], None, None
+        self._watch_clock(clock)
+        new_position = False
+        for item in inputs:
+            new_position |= self._take_in(item)
+        for item in inputs:
+            self._remember(item)
+        self._decide(inputs)
+        self._brake()
+        self._send(new_position, any(isinstance(item, Tick) for item in inputs))
+        return self.out
+
+    def _watch_clock(self, clock):
+        if self.now is not None and clock.now < self.now:
+            # What was measured before cannot be compared with what comes. Forgetting it is "data lost".
+            self.status = self.landed = self.position = None
+            if self.mission:
+                self.mission.alive_at = clock.now
+            if self.arm:
+                self.arm = OpenArm(clock.now, -math.inf)
+        if self.now is None or clock.now != self.now:
+            self.real_when_moved = clock.real
+        self.now, self.real = clock.now, clock.real
+
+    # ---- 1. PX4's data ----
+    def _take_in(self, item):
+        """Returns True for a new position."""
+        match item:
+            case Status() if self._is_new(self.status, item):
+                self.status = item
+                if self.arm and item.armed and item.stamp > self.arm.after:
+                    self.arm, self.armed_at = None, self.now
+                if isinstance(self.state, Landing) and self.state.asked_at is not None and item.nav == Nav.LAND:
+                    self.state.land_mode_seen = True
+            case Landed() if self._is_new(self.landed, item):
+                self.landed = item
+            case Position() if self._is_new(self.position, item):
+                self.position = item
+                self._correct_jump(item)
+                return True
+            case Battery() if self._is_new(self.battery, item):
+                low = item.level == BatteryLevel.LOW and (self.battery is None or self.battery.level != item.level)
+                self.battery = item
+                if low:
+                    self._report('warning', Code.OK, 'the battery is low')
+            case Ack():
+                self._take_answer(item)
+        return False
+
+    def _is_new(self, old, item):
+        # A repeated or older message must not make old news look fresh.
+        return (old is None or item.stamp > old.stamp) and item.stamp <= self.now + self.numbers.stamp_max_lead
+
+    def _take_answer(self, ack):
+        """The answer to "arm" only matters when it is a refusal: only an armed status proves that it worked."""
+        refused = ack.result in Ack.REFUSED
+        if ack.sender == Sender.ARM and self.arm and ack.stamp >= self.arm.after and refused:
+            self.arm = None
+            self.refusal = 'PX4 refused to arm'
+        elif ack.sender == Sender.OFFBOARD and isinstance(self.state, Preparing) and self.state.asked_at is not None:
+            if ack.stamp >= self.state.asked_stamp:
+                self.state.answered = True
+                self.refusal = 'PX4 refused to select Offboard' if refused else None
+        elif ack.sender == Sender.DISARM and self.arm and ack.stamp >= self.arm.disarm_after:
+            if ack.result == Ack.ACCEPTED:
+                self.arm.disarm_accepted = ack.stamp
+
+    def _correct_jump(self, new):
+        """PX4 corrected its estimate in one step. The drone did not move, the numbers did."""
+        resets, old = (new.sideways_resets, new.height_resets, new.heading_resets), self.resets
+        self.resets = resets
+        if old is None or resets == old:
+            return
+        self.epoch, self.last_jump = self.epoch + 1, new.stamp
+        sideways, height, heading = ((a - b) % 256 for a, b in zip(resets, old, strict=True))
+        dx, dy = new.sideways_delta if sideways else (0.0, 0.0)
+        dz = new.height_delta if height else 0.0
+        if sideways > 1 or height > 1 or not math.isfinite(dx + dy + dz):
+            self.jump = 'missed'
+        else:
+            n = self.numbers
+            large = above(math.hypot(dx, dy), n.small_jump_sideways) or above(abs(dz), n.small_jump_height)
+            self.jump = 'large' if large else 'small'
+            if self.mission:
+                self.mission.origin = add(self.mission.origin, (dx, dy, dz))
+        if self.jump == 'missed' and hasattr(self.state, 'stop'):
+            # Its place in the new numbers is unknown, so take another. The time limit goes on.
+            self.state.stop.point = self._stopping_point()
+        if heading and self.heading is not None:
+            # INTERPRETED: a missed heading jump does not spoil the map. Keep the direction the drone faces.
+            known = heading == 1 and math.isfinite(new.heading_delta)
+            self.heading = wrap(self.heading + new.heading_delta) if known else new.heading
+
+    # ---- 2. what must not be forgotten ----
+    def _remember(self, item):
+        mission = self.mission
+        if mission is None or isinstance(self.state, HandedOver):
+            return
+        match item:
+            case LandNow() if mission.ending is None:
+                mission.ending = (Code.LAND_NOW, f'land now: {item.reason or "no reason given"}')
+            case EndMission(mission_id=mission.id) if mission.ending is None:
+                mission.ending = (Code.MISSION_ENDED, f'the mission ended: {item.reason or "no reason given"}')
+                mission.completed = item.completed
+            case Cancel(mission_id=mission.id):
+                mission.cancelled.add(item.sequence)
+            case MissionProgress(mission_id=mission.id):
+                mission.cancelled_through = max(mission.cancelled_through, item.cancelled_through)
+                if item.completed_ticks > mission.ticks:
+                    mission.ticks, mission.alive_at = item.completed_ticks, self.now
+
+    # ---- 3. decide ----
+    def _decide(self, inputs):
+        """The one place that decides priority. Each event meets the phase that the ones above it left."""
+        n = self.numbers
+        if by := self._taken_over():
+            self._react('takeover', *by)
+        if self._battery_critical():
+            self._react('battery critical', Code.PX4_FAILSAFE, 'the battery is critical')
+        if why := self._data_lost():
+            self._react('data lost', Code.PX4_DATA_LOST, why)
+        if self._down():
+            in_takeoff = isinstance(self.state, TakingOff)
+            code = Code.DID_NOT_TAKE_OFF if in_takeoff else Code.LANDED_UNEXPECTEDLY
+            self._react('down', code, 'the drone is landed and disarmed')
+        if self._position_lost():
+            self._react('position lost', Code.POSITION_LOST, 'PX4 has no valid position, height, speed or heading')
+
+        # INTERPRETED: the contract's order does not name PX4's answers. They come before any order,
+        # so that a refused takeoff is over before the mission ends, and a landing that failed is not hidden.
+        if self.refusal:
+            self._react('refused by px4', Code.PREPARATION_FAILED, self.refusal)
+        self._watch_answers()
+
+        mission = self.mission
+        if mission and mission.ending:
+            self._react('land now' if mission.ending[0] == Code.LAND_NOW else 'mission end', *mission.ending)
+        if self.jump == 'missed':
+            # INTERPRETED: also not in the contract's order. It lands, as the event above it does.
+            self._react('missed jump', Code.MAP_LOST, 'a position jump was missed, so the map cannot be trusted')
+        elif self.jump:
+            self._react(f'{self.jump} jump', Code.POSITION_JUMP, 'the position jumped by more than a small step')
+        if self._mission_dead():
+            text = f'the mission program has made no progress for {n.mission_dead_after:g} s'
+            self._report('error', Code.MISSION_PROGRAM_DEAD, text)
+            self._react('mission dead', Code.MISSION_PROGRAM_DEAD, text)
+        self._watch_hovering()
+
+        if self._succeeded():
+            # Not in the table: the goal is answered and the drone hovers where it was sent.
+            self._result(self.goal, Code.OK, 'done')
+            self._hover_at(getattr(self.state, 'target', None))
+        if self.goal and self.mission.has_cancelled(self.goal):
+            self._react('cancel', Code.CANCELLED, 'cancelled by the mission')
+        self._watch_goal_time()
+
+        goals = [item for item in inputs if isinstance(item, Takeoff | GoTo | Hold | Land)]
+        for goal in sorted(goals, key=lambda goal: goal.sequence):
+            self._new_goal(goal)
+        for item in inputs:
+            self._answer_request(item)
+
+    def _react(self, event, code, text):
+        """Do what the table says for this event in the present phase."""
+        word = TABLE[event][self.phase]
+        match word:
+            case 'SILENT':
+                self._go_silent(code, text)
+            case 'LAND' | 'LIMIT':
+                self._land(code, text)
+                self._end_when_down(code, text)
+            case 'final':
+                self._end_when_down(code, text)
+            case 'end':
+                self._answer(code, text)
+                self._end_when_down(code, text)
+                self._release()
+            case 'END, ground':
+                self._answer(code, text)
+                self.mission.ending = (code, text)
+                self._release()
+            case 'fail, ground' | 'cancel, ground':
+                if isinstance(self.state, Preparing) and word == 'fail, ground':
+                    # INTERPRETED: codes from 300 mean that the mission is over, and here it goes on.
+                    code = Code.PREPARATION_FAILED
+                self._answer(code, text)
+                self._enter(Waiting(), text)
+            case 'fail, hover' | 'cancel, hover' | 'shift, fail, hover':
+                if isinstance(self.state, TakingOff) and self._touches_ground():
+                    self._land(code, text)
+                else:
+                    self._answer(code, text)
+                    self._enter(Hovering(self._stop(), self.now), text)
+            case 'open arm':
+                self._give_up_arming(code, text)
+            case 'done':
+                self._answer(Code.OK, 'landed and disarmed')
+                if self.mission.ending:
+                    self._release()
+                else:
+                    self._enter(Waiting(), 'landed and disarmed')
+            case 'release':
+                self._release()
+            case 'log':
+                self.state.logged = True
+                self._report('error', Code.TIMEOUT, text)
+
+    # ---- events ----
+    def _taken_over(self):
+        """The one place that notices that somebody else has the drone. Returns (code, text) or None."""
+        s, state = self.status, self.state
+        if s is None or isinstance(state, HandedOver):
+            return None
+        if isinstance(state, Idle | Waiting | Preparing):
+            return self._who('PX4 is armed, and the adapter did not ask', s.arm_reason) if s.armed else None
+        if self.armed_at is None:
+            return None  # this status is older than the effect of our arm command
+        if not s.armed:
+            if s.disarm_reason in (Why.LANDING, Why.UNUSED):
+                return None
+            return self._who('PX4 disarmed, and not because it landed', s.disarm_reason)
+        if isinstance(state, Landing) and state.asked_at is not None:
+            if s.nav == Nav.LAND or (s.nav == Nav.DESCEND and self._position_lost()):
+                return None
+            ours = s.nav == Nav.OFFBOARD and not state.land_mode_seen
+        else:
+            # INTERPRETED: while braking to land, Land mode is not expected yet, so it counts as a takeover.
+            ours = s.nav == Nav.OFFBOARD
+        if ours and not s.failsafe:
+            return None
+        return self._who(f'PX4 is in mode {s.nav}{" with a failsafe" if s.failsafe else ""}')
+
+    def _who(self, text, reason=None):
+        s = self.status
+        if reason in PILOT_REASONS or s.pilot_took_over:
+            return Code.PILOT_TOOK_OVER, text
+        if reason == Why.FAILSAFE or s.failsafe:
+            return Code.PX4_FAILSAFE, text
+        if reason is None and s.nav == s.selected_mode != Nav.OFFBOARD:
+            return Code.PILOT_TOOK_OVER, text
+        return Code.TAKEN_OVER, text
+
+    def _battery_critical(self):
+        return self.battery is not None and self.battery.level == BatteryLevel.CRITICAL
+
+    def _age(self, item):
+        return math.inf if item is None else self.now - item.stamp
+
+    def _data_lost(self):
+        """Returns what is missing, or an empty string."""
+        n = self.numbers
+        if self._clock_stopped():
+            return 'the flight clock has stopped'
+        if self._age(self.position) > n.position_max_age:
+            return 'no new position from PX4'
+        if self._age(self.status) > n.status_max_age:
+            return 'no new status from PX4'
+        if self._age(self.landed) > n.landed_max_age:
+            return 'no new landed report from PX4'
+        return ''
+
+    def _clock_stopped(self):
+        return self.real - self.real_when_moved >= self.numbers.clock_stopped_after
+
+    def _safe(self):
+        """Landed and disarmed, from fresh data alone. A position is not needed."""
+        n = self.numbers
+        return (
+            not self._clock_stopped()
+            and self._age(self.status) <= n.status_max_age
+            and self._age(self.landed) <= n.landed_max_age
+            and not self.status.armed
+            and self.landed.landed
+        )
+
+    def _down(self):
+        """Landed and disarmed, and it means something in this phase."""
+        safe, state = self._safe(), self.state
+        if isinstance(state, HandedOver):
+            if not safe:
+                state.down_since = None
+            elif state.down_since is None:
+                state.down_since = self.now
+            return safe and self.now - state.down_since >= state.quiet_for
+        if isinstance(state, TakingOff):
+            return safe and self.armed_at is not None
+        if isinstance(state, Landing):
+            return safe and self.arm is None  # it may have begun before PX4 answered "arm"
+        return safe
+
+    def _position_lost(self):
+        p = self.position
+        return p is not None and not (p.valid and all(map(math.isfinite, (*p.position, *p.velocity, p.heading))))
+
+    def _watch_answers(self):
+        """PX4 did not answer, or did not do what it was asked."""
+        n, state = self.numbers, self.state
+        if isinstance(state, Preparing) and state.asked_at is not None:
+            if not state.answered and not self._offboard_selected() and self.now - state.asked_at >= n.command_answer:
+                self._react('no answer', Code.PREPARATION_FAILED, 'PX4 did not answer the request for Offboard')
+        elif isinstance(state, TakingOff | Landing) and self._arm_overdue():
+            text = 'PX4 did not answer the arm command, so it may still take effect'
+            if isinstance(state, TakingOff):
+                self._react('no answer', Code.ARM_NOT_ANSWERED, text)
+            else:
+                # INTERPRETED: the table says "note" for a landing, which fits the command to land. An arm command
+                # that is still open when a takeoff turns into a landing needs the same care as in the takeoff.
+                self._give_up_arming(Code.ARM_NOT_ANSWERED, text)
+        elif isinstance(state, Landing) and state.asked_at is not None and not state.land_mode_seen:
+            still_flying = self.status is not None and self.status.armed
+            if still_flying and self.now - state.asked_at >= n.land_mode_limit:
+                self._react('not landing', Code.LAND_NOT_CONFIRMED, 'PX4 did not start to land')
+
+    def _arm_overdue(self):
+        return self.arm is not None and self.now - self.arm.sent_at >= self.numbers.command_answer
+
+    def _mission_dead(self):
+        limit, mission = self.numbers.mission_dead_after, self.mission
+        # INTERPRETED: a mission that is already ending may stop its program.
+        return limit is not None and mission and not mission.ending and self.now - mission.alive_at >= limit
+
+    def _watch_hovering(self):
+        limit, state = self.numbers.hover_limit, self.state
+        if limit is None or not isinstance(state, Hovering):
+            return
+        hovered = self.now - state.since
+        if hovered >= limit:
+            text = f'the drone hovered without a goal for {limit:g} s'
+            self._report('error', Code.HOVERED_TOO_LONG, text)
+            self._react('hovering too long', Code.HOVERED_TOO_LONG, text)
+        elif hovered >= self.numbers.hover_warning and not state.warned:
+            state.warned = True
+            self._report('warning', Code.HOVERED_TOO_LONG, f'no goal for {hovered:.0f} s: landing at {limit:g} s')
+
+    def _watch_goal_time(self):
+        n, state, code = self.numbers, self.state, Code.TIMEOUT
+        match state:
+            case Preparing() if state.asked_at is not None and self.now - state.asked_at >= n.prepare_limit:
+                text = f'PX4 did not accept arming within {n.prepare_limit:g} s: {self._why_px4_will_not_arm()}'
+                self._react('too long', code, text)
+            case TakingOff() if self.armed_at is not None and self.now - self.armed_at > state.timeout:
+                self._react('too long', code, f'the takeoff took more than {state.timeout:.0f} s')
+            case Moving() if self.now > state.give_up_at:
+                self._react('too long', code, 'the goal took too long')
+            case Landing() if self.now - state.since >= n.land_log_after and not state.logged:
+                self._react('too long', code, f'not landed after {n.land_log_after:g} s. The landing goes on')
+
+    def _succeeded(self):
+        state = self.state
+        match state:
+            case TakingOff():
+                arrived = not self._touches_ground() and self._near(state.target, self.numbers.tolerance)
+                return self._settled(arrived and self.armed_at is not None, self.numbers.settle_time)
+            case Moving():
+                heading, keeps = self._heading_to_command(), state.angle is None and state.face is None
+                turned = keeps or abs(wrap(heading - self.position.heading)) <= self.numbers.heading_tolerance
+                return self._settled(turned and self._near(state.target, state.tolerance), state.settle_time)
+            case Holding():
+                return state.ends_at is not None and self.now >= state.ends_at
+        return False
+
+    def _near(self, target, tolerance):
+        return self._slow() and math.dist(self._here(), target) <= tolerance
+
+    def _settled(self, arrived, settle_time):
+        if not arrived:
+            self.state.settled_since = None
+            return False
+        if self.state.settled_since is None:
+            self.state.settled_since = self.now
+        return self.now - self.state.settled_since >= settle_time
+
+    # ---- changing phase ----
+    def _enter(self, state, detail):
+        self.state, self.detail = state, detail
+        if isinstance(state, Waiting | Idle):
+            self.heading = None
+
+    def _go_silent(self, code, text):
+        self._answer(code, text)
+        if self.mission:
+            self.mission.ending = (code, text)
+        self._report('warning', code, f'{text}. The adapter is silent')
+        self._enter(HandedOver(quiet_for=0.0), text)
+
+    def _land(self, code, text):
+        """Brake, then land. The mission goes on unless it is told to end as well."""
+        self._answer(code, text)
+        self._enter(Landing(None, self._stop(), self.now), text)
+
+    def _end_when_down(self, code, text):
+        if self.mission and self.mission.ending is None:
+            self.mission.ending = (code, text)
+
+    def _give_up_arming(self, code, text):
+        self._answer(code, text)
+        self.mission.ending = (code, text)
+        self._report('warning', code, text)
+        self._release()  # self.arm stays, and keeps the drone from being prepared
+
+    def _release(self):
+        """The mission is over and the drone is on the ground."""
+        text = self.detail
+        if self.mission:
+            code, text = self.mission.ending
+            if code == Code.MISSION_ENDED and self.mission.completed:
+                code = Code.OK
+            self.last_mission = (self.mission.id, code)
+            self.mission = None
+        self._enter(Idle(), text)
+
+    def _hover_at(self, target):
+        stop = self.state.stop if target is None else Stop(target, None)
+        self._enter(Hovering(stop, self.now), 'hovering')
+
+    # ---- goals ----
+    def _new_goal(self, goal):
+        mission = self.mission
+        event = {Takeoff: 'new takeoff', Land: 'new land'}.get(type(goal), 'new goto or hold')
+        word = TABLE[event][self.phase]
+        try:
+            if mission is None or goal.mission_id != mission.id:
+                raise Refused(Code.WRONG_MISSION, f'{goal.mission_id!r} is not the current mission')
+            if goal.sequence <= mission.last_sequence:
+                raise Refused(Code.OUT_OF_ORDER, f'goal {goal.sequence} is not newer than {mission.last_sequence}')
+            mission.last_sequence = goal.sequence
+            if mission.has_cancelled(goal):
+                raise Refused(Code.CANCELLED, 'cancelled before it started')
+            if isinstance(self.state, HandedOver):
+                raise Refused(Code.NOT_IN_CONTROL, f'the adapter is silent: {self.detail}')
+            if word == 'refuse':
+                raise Refused(Code.WRONG_PHASE, f'not possible while {self.phase.name.lower().replace("_", " ")}')
+            state = self._plan(goal)
+        except Refused as refused:
+            self._result(goal, refused.code, str(refused))
+            return
+        self._answer(Code.REPLACED, f'replaced by goal {goal.sequence}')
+        self._enter(state, f'goal {goal.sequence}')
+        if word in ('done', 'replace, done'):
+            self._result(goal, Code.OK, 'already landed and disarmed')
+
+    def _plan(self, goal):
+        """The state that flies this goal. Raises Refused, and changes nothing."""
+        match goal:
+            case Takeoff():
+                return self._plan_takeoff(goal)
+            case GoTo():
+                return self._plan_goto(goal)
+            case Hold():
+                return self._plan_hold(goal)
+        if isinstance(self.state, Waiting | Preparing):
+            if not self._safe():
+                # INTERPRETED: "landed" is only ever claimed from fresh data.
+                raise Refused(Code.NOT_READY, 'PX4 does not report landed and disarmed')
+            return Waiting()
+        return Landing(goal, self._stop(), self.now)
+
+    def _plan_takeoff(self, goal):
+        n, limits = self.numbers, self.mission.limits
+        need_numbers(height=goal.height, max_climb_speed=goal.max_climb_speed, timeout=goal.timeout)
+        if goal.height < n.min_takeoff_height:
+            raise Refused(Code.INVALID_REQUEST, f'the height must be at least {n.min_takeoff_height:g} m')
+        speed = pick_speed('climb', goal.max_climb_speed, n.default_vertical_speed, limits.max_climb_speed)
+        if why := self._why_not_ready():
+            raise Refused(Code.NOT_READY, why)
+        self._check_space(add(self._here(), (0.0, 0.0, goal.height)))
+        return Preparing(goal, speed, goal.timeout or self._time_for(goal.height / speed, n.settle_time))
+
+    def _plan_goto(self, goal):
+        n, limits, here = self.numbers, self.mission.limits, self._here()
+        need_numbers(
+            heading=goal.heading,
+            max_horizontal_speed=goal.max_horizontal_speed,
+            max_vertical_speed=goal.max_vertical_speed,
+            max_yaw_rate=goal.max_yaw_rate,
+            tolerance=goal.tolerance,
+            settle_time=goal.settle_time,
+            timeout=goal.timeout,
+        )
+        target, turn = self._place(goal.target)
+        self._check_space(target)
+        x, y, z = sub(target, here)
+        vertical_limit = limits.max_climb_speed if z >= 0 else limits.max_descent_speed
+        speeds = (
+            pick_speed('sideways', goal.max_horizontal_speed, n.default_horizontal_speed, limits.max_horizontal_speed),
+            pick_speed('vertical', goal.max_vertical_speed, n.default_vertical_speed, vertical_limit),
+            pick_speed('turning', goal.max_yaw_rate, n.default_yaw_rate, limits.max_yaw_rate),
+        )
+        angle = face = None
+        match goal.heading_mode:
+            case Heading.KEEP:
+                pass
+            case Heading.ANGLE:
+                angle = wrap(turn + goal.heading)
+            case Heading.FACE_POINT:
+                face, _ = self._place(goal.face_point)
+            case Heading.FACE_PATH:
+                angle = math.atan2(y, x) if math.hypot(x, y) >= n.face_min_distance else None
+            case _:
+                raise Refused(Code.INVALID_REQUEST, f'unknown heading mode {goal.heading_mode}')
+        settle = goal.settle_time or n.settle_time
+        state = Moving(goal, target, angle, face, speeds, goal.tolerance or n.tolerance, settle)
+        turning = abs(wrap(self._heading_to_command(state) - self.position.heading))
+        needs = math.hypot(x, y) / speeds[0] + abs(z) / speeds[1] + turning / speeds[2]
+        state.give_up_at = self.now + (goal.timeout or self._time_for(needs, settle))
+        return state
+
+    def _plan_hold(self, goal):
+        if math.isnan(goal.duration) or goal.duration < 0 or math.isinf(goal.duration):
+            raise Refused(Code.INVALID_REQUEST, 'duration must be a number of seconds, not negative')
+        if (goal.duration > 0) == goal.until_replaced:
+            raise Refused(Code.INVALID_REQUEST, 'set exactly one of duration and until_replaced')
+        if goal.until_replaced and self.numbers.mission_dead_after is None:
+            text = 'until_replaced needs the limit for a dead mission program, and this vehicle turned it off'
+            raise Refused(Code.INVALID_REQUEST, text)
+        # The point it already has, and a braking limit that is running, stay.
+        state = Holding(goal, getattr(self.state, 'stop', None) or self._stop())
+        if state.stop.until is None:
+            self._start_counting(state)
+        return state
+
+    def _start_counting(self, state):
+        if not state.goal.until_replaced:
+            state.ends_at = self.now + state.goal.duration
+
+    def _time_for(self, seconds, settle_time):
+        # INTERPRETED: the times for distance, climb and turn are added up, not run side by side.
+        return self.numbers.timeout_factor * seconds + settle_time + self.numbers.timeout_extra
+
+    def _place(self, point):
+        """A point in ``mission``, and the angle of its frame's x axis there."""
+        mission, frame = self.mission, point.frame if point else ''
+        if frame == 'mission':
+            origin, turn = (0.0, 0.0, 0.0), 0.0
+        elif frame == 'takeoff':
+            origin, turn = (0.0, 0.0, 0.0), mission.heading
+        elif frame == 'body_level':
+            age = math.nan if point.stamp is None else self.now - point.stamp
+            if not 0 <= age < self.numbers.body_level_max_age:
+                raise Refused(Code.UNKNOWN_FRAME, 'body_level needs a time stamp less than 0.5 s old')
+            origin, turn = self._here(), self.position.heading
+        else:
+            raise Refused(Code.UNKNOWN_FRAME, f'unknown frame {frame!r}: use mission, takeoff or body_level')
+        if not all(map(math.isfinite, (point.x, point.y, point.z))):
+            raise Refused(Code.INVALID_REQUEST, 'a position must be finite')
+        c, s = math.cos(turn), math.sin(turn)
+        return add(origin, (c * point.x - s * point.y, s * point.x + c * point.y, point.z)), turn
+
+    def _check_space(self, target):
+        limits, (x, y, z) = self.mission.limits, target
+        if above(math.hypot(x, y), limits.max_radius):
+            text = f'{math.hypot(x, y):.1f} m from the start, max_radius is {limits.max_radius:g} m'
+        elif above(z, limits.max_height):
+            text = f'{z:.1f} m above the start, max_height is {limits.max_height:g} m'
+        elif above(limits.min_height, z):
+            text = f'{z:.1f} m above the start, min_height is {limits.min_height:g} m'
+        else:
+            return
+        raise Refused(Code.OUTSIDE_LIMITS, text)
+
+    # ---- other requests ----
+    def _answer_request(self, item):
+        phase, down = self.phase, self._safe() and isinstance(self.state, Idle | Waiting)
+        match item:
+            case BeginMission():
+                try:
+                    limits = self._begin(item)
+                    self._reply(item, True, Code.OK, 'the mission has started', on_ground=True, limits=limits)
+                except Refused as refused:
+                    self._reply(item, False, refused.code, str(refused), on_ground=down)
+            case EndMission():
+                # Safe to repeat: the last mission may be ended again.
+                known = item.mission_id in {self.mission and self.mission.id, self.last_mission[0]} - {None, ''}
+                text = self.detail if known else f'{item.mission_id!r} is not the current mission'
+                self._reply(item, known, Code.OK if known else Code.WRONG_MISSION, text, on_ground=down)
+            case LandNow():
+                refused = TABLE['land now'][phase] == 'refuse'
+                self._reply(item, not refused, Code.NOT_IN_CONTROL if refused else Code.OK, self.detail, on_ground=down)
+            case Cancel():
+                current = self.goal is not None and self.goal.sequence == item.sequence
+                if self.mission is None or item.mission_id != self.mission.id:
+                    self._reply(item, False, Code.WRONG_MISSION, f'{item.mission_id!r} is not the current mission')
+                elif current and TABLE['cancel'][phase] == 'refuse':
+                    self._reply(item, False, Code.WRONG_PHASE, 'a landing cannot be cancelled')
+                else:
+                    self._reply(item, True, Code.OK, f'goal {item.sequence} is cancelled, or was over already')
+
+    def _begin(self, request):
+        n, asked = self.numbers, request.limits
+        if not request.mission_id:
+            raise Refused(Code.INVALID_REQUEST, 'a mission needs an ID')
+        # INTERPRETED: only a mission that started uses up its ID, so a refused start may be tried again.
+        if request.mission_id in self.used_ids:
+            raise Refused(Code.WRONG_MISSION, f'{request.mission_id!r} was used before')
+        if TABLE['new mission'][self.phase] == 'refuse':
+            silent = isinstance(self.state, HandedOver)
+            raise Refused(Code.NOT_IN_CONTROL if silent else Code.WRONG_PHASE, f'not possible now: {self.detail}')
+        if why := self._why_not_ready():
+            raise Refused(Code.NOT_READY, why)
+        names = ('max_horizontal_speed', 'max_climb_speed', 'max_descent_speed', 'max_yaw_rate', 'max_radius')
+        need_numbers(**{name: getattr(asked, name) for name in names})
+        for name in names:
+            if above(getattr(asked, name), getattr(n, name)):
+                raise Refused(Code.OUTSIDE_LIMITS, f'{name} may be at most {getattr(n, name):g}')
+        low, high = (asked.min_height, asked.max_height) if asked.set_heights else (n.min_height, n.max_height)
+        if not (math.isfinite(low) and math.isfinite(high) and low <= high):
+            raise Refused(Code.INVALID_REQUEST, 'min_height must not be above max_height')
+        if above(n.min_height, low) or above(high, n.max_height):
+            raise Refused(Code.OUTSIDE_LIMITS, f'heights must stay within {n.min_height:g} to {n.max_height:g} m')
+        limits = Limits(*(getattr(asked, name) or getattr(n, name) for name in names), True, low, high)
+        self.mission = Mission(request.mission_id, limits, self.position.position, self.position.heading, self.now)
+        self.used_ids.add(request.mission_id)
+        self._enter(Waiting(), 'the mission has started')
+        return limits
+
+    # ---- on the ground ----
+    def _why_not_ready(self):
+        """Why the drone cannot be prepared for a takeoff, or an empty string."""
+        if why := self._data_lost():
+            return why
+        if not self._safe():
+            return 'PX4 does not report landed and disarmed'
+        if self.arm:
+            return 'an arm command is still open: PX4 has not answered it'
+        if self._position_lost():
+            return 'PX4 has no valid position, height, speed or heading'
+        if not self.position.heading_aligned:
+            return 'PX4 has not aligned its heading yet'
+        if self._battery_critical():
+            return 'the battery is critical'
+        return ''
+
+    def _offboard_selected(self):
+        s = self.status
+        return s is not None and s.nav == Nav.OFFBOARD and s.stamp > self.state.asked_stamp
+
+    def _why_px4_will_not_arm(self):
+        if why := self._why_not_ready():
+            return why
+        if self.state.asked_at is None or not self._offboard_selected():
+            return f'PX4 is in mode {self.status.nav}, not Offboard'
+        return '' if self.status.checks_pass else "PX4's own checks do not pass"
+
+    def _prepare(self, state):
+        """Heartbeat, Offboard, PX4's checks, a goal where it stands, arm. One step at a tick."""
+        self.out.append(Heartbeat())
+        if state.heartbeat_since is None:
+            state.heartbeat_since = self.now
+        elif state.asked_at is None:
+            if self.now - state.heartbeat_since >= self.numbers.heartbeat_before_offboard:
+                state.asked_at, state.asked_stamp = self.now, self.status.stamp
+                self.out.append(SelectOffboard())
+        elif self._why_px4_will_not_arm():
+            state.ground = None
+        elif state.ground is None:
+            state.ground = self._here()
+            self._send_goto(state.ground)
+        else:
+            self._send_goto(state.ground)
+            self.out.append(Arm())
+            self.arm, self.armed_at = OpenArm(self.now, self.status.stamp), None
+            target = add(state.ground, (0.0, 0.0, state.goal.height))
+            taking_off = TakingOff(state.goal, state.ground, target, state.climb_speed, state.timeout)
+            self._enter(taking_off, 'taking off')
+
+    def _settle_arm(self):
+        """Prove that an unanswered arm command is no longer on its way: PX4 handles commands in order."""
+        arm = self.arm
+        if self._data_lost():
+            arm.disarm_accepted, arm.disarm_after = None, math.inf  # the link was interrupted: ask again
+        elif arm.disarm_accepted is not None:
+            if self._safe() and min(self.status.stamp, self.landed.stamp) > arm.disarm_accepted:
+                self.arm, self.detail = None, 'the open arm command is settled'
+        elif self._arm_overdue() and self.now - arm.disarm_sent_at >= self.numbers.disarm_every:
+            # PX4 reports disarmed: an armed status would have closed the arm command.
+            arm.disarm_sent_at, arm.disarm_after = self.now, min(arm.disarm_after, self.status.stamp)
+            self.out.append(Disarm())
+
+    # ---- braking ----
+    def _stopping_point(self):
+        n, (vx, vy, _) = self.numbers, self.position.velocity
+        k = math.hypot(vx, vy) / n.brake_divisor + n.brake_lead
+        return add(self._here(), (vx * k, vy * k, 0.0))
+
+    def _stop(self):
+        """Begin to brake. Braking that is already going on keeps its point and its time limit."""
+        stop = getattr(self.state, 'stop', None)
+        if stop and stop.until is not None:
+            return stop
+        return Stop(self._stopping_point(), self.now + self.numbers.brake_limit)
+
+    def _brake(self):
+        """Braking ends the first moment the drone is slow, or at its limit. Then hold here, or ask to land."""
+        state = self.state
+        stop = getattr(state, 'stop', None)
+        if stop is None:
+            return
+        if stop.until is not None and (self._slow() or self.now >= stop.until):
+            stop.point, stop.until = self._here(), None
+            if isinstance(state, Holding):
+                self._start_counting(state)
+        if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self.arm is None:
+            self._ask_to_land(state)
+
+    def _ask_to_land(self, state):
+        """Once, and only while PX4 shows that we are in control. Otherwise our silence makes PX4 land."""
+        s = self.status
+        in_control = s.armed and s.nav == Nav.OFFBOARD and not s.failsafe
+        if in_control and self._age(s) < self.numbers.status_max_age_to_land:
+            self.out.append(AskToLand())
+        state.asked_at = self.now
+
+    # ---- 4. send ----
+    def _send(self, new_position, tick):
+        self._restart_after_jump(new_position)
+        if not tick:
+            return
+        if isinstance(self.state, Idle) and self.arm:
+            self._settle_arm()
+        elif isinstance(self.state, Preparing):
+            self._prepare(self.state)
+        elif self._steers():
+            self.out.append(Heartbeat())
+            if not self.restart:
+                self._send_target()
+        self._send_feedback()
+
+    def _steers(self):
+        """The adapter is the one that moves the drone now."""
+        state = self.state
+        if isinstance(state, TakingOff) and self.arm:
+            return True  # sent, and PX4 has not answered yet
+        flying = isinstance(state, TakingOff | Moving | Holding | Hovering)
+        braking = isinstance(state, Landing) and state.asked_at is None and self.arm is None
+        return (flying or braking) and self.status.armed
+
+    def _restart_after_jump(self, new_position):
+        """PX4 does not correct its smoother after a jump. Give it the present state with three position
+        messages, and no goal in between. The fourth brings whatever target is valid then."""
+        if not self._steers() or self._touches_ground():
+            self.restart = 0
+            return
+        if self.jump:
+            self.restart = 4
+        if self.restart and new_position:
+            self.restart -= 1
+            if self.restart:
+                p = self.position
+                self.out.append(RestartSetpoint(p.position, p.velocity, p.heading))
+            else:
+                self._send_target()
+
+    def _send_target(self):
+        state = self.state
+        match state:
+            case TakingOff():
+                on_ground = self._touches_ground()
+                heading = None if on_ground else self._heading_to_command()
+                target = state.ground if self.armed_at is None else state.target
+                self._send_goto(target, heading, max_vertical_speed=state.climb_speed)
+            case Moving():
+                self._send_goto(state.target, self._heading_to_command(), *state.speeds)
+            case _:
+                self._send_goto(state.stop.point, self._heading_to_command())
+
+    def _send_goto(self, point, heading=None, *speeds, max_vertical_speed=None):
+        limits = speeds or (None, max_vertical_speed, None)
+        self.heading = self.heading if heading is None else heading
+        self.out.append(GotoSetpoint(add(self.mission.origin, point), heading, *limits))
+
+    def _heading_to_command(self, state=None):
+        """Keep the last commanded heading, or the present one, unless the goal asks for another."""
+        state = state or self.state
+        angle, face = getattr(state, 'angle', None), getattr(state, 'face', None)
+        if face:
+            x, y, _ = sub(face, self._here())
+            angle = math.atan2(y, x) if math.hypot(x, y) >= self.numbers.face_min_distance else None
+        if angle is not None:
+            return angle
+        return self.position.heading if self.heading is None else self.heading
+
+    def _send_feedback(self):
+        state, speed = self.state, self._speed()
+        if self.goal is None or self.position is None:
+            return
+        height, values = self._here()[2], None
+        match state:
+            case TakingOff():
+                values = {'height': height - state.ground[2]}
+            case Moving():
+                values = {'distance_remaining': math.dist(self._here(), state.target), 'speed': speed}
+            case Holding():
+                left = state.goal.duration if state.ends_at is None else state.ends_at - self.now
+                values = {'remaining': -1.0 if state.goal.until_replaced else left, 'speed': speed}
+            case Landing():
+                values = {'height': height, 'descent_speed': -self.position.velocity[2]}
+        if values:
+            self.out.append(Feedback(self.goal, values))
+
+    # ---- facts about the drone ----
+    def _here(self):
+        """Its place in ``mission``."""
+        return sub(self.position.position, self.mission.origin)
+
+    def _speed(self):
+        return math.hypot(*self.position.velocity) if self.position else math.nan
+
+    def _slow(self):
+        return self._speed() < self.numbers.slow
+
+    def _touches_ground(self):
+        return self.landed is None or self.landed.landed
+
+    # ---- answers ----
+    def _answer(self, code, text):
+        """End the current goal, if there is one. Whoever calls this leaves the phase."""
+        if self.goal is not None:
+            self._result(self.goal, code, text)
+
+    def _result(self, goal, code, text):
+        pose = None
+        if self.mission and self.position and not self._position_lost():
+            pose = (*self._here(), self.position.heading)
+        self.out.append(Result(goal, code, text, pose))
+
+    def _reply(self, request, accepted, code, text, *, on_ground=False, limits=None):
+        self.out.append(Reply(request, accepted, code, text, on_ground, limits))
+
+    def _report(self, level, code, text):
+        self.out.append(Report(level, code, text))
+
+    def vehicle_state(self):
+        """What VehicleState says now. Call it after a step."""
+        s, p, mission, state = self.status, self.position, self.mission, self.state
+        fresh = self.now is not None and self._age(s) <= self.numbers.status_max_age
+        preparing = isinstance(state, Preparing)
+        why = 'nothing received from PX4' if self.now is None else self._why_not_ready()
+        if not why and isinstance(state, HandedOver):
+            why = f'the adapter is silent: {self.detail}'
+        if self.now is None or not self._safe():
+            ground = Ground.UNKNOWN
+        elif why:
+            ground = Ground.SAFE
+        else:
+            ready = preparing and not self._why_px4_will_not_arm()
+            ground = Ground.READY_TO_ARM if ready else Ground.CAN_BE_PREPARED
+        if not fresh:
+            control = Control.UNKNOWN
+        elif not s.armed:
+            control = Control.NOBODY
+        elif isinstance(state, HandedOver | Idle):
+            who = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}
+            control = who.get(self._who('')[0], Control.UNKNOWN)
+        else:
+            control = Control.ADAPTER
+        return VehicleState(
+            mission_id=mission.id if mission else '',
+            last_mission_id=self.last_mission[0],
+            last_mission_code=self.last_mission[1],
+            phase=self.phase,
+            mission_ending=bool(mission and mission.ending),
+            ground=ground,
+            not_ready_reason=self._why_px4_will_not_arm() if preparing and not why else why,
+            control=control,
+            px4_connected=self.now is not None and not self._data_lost(),
+            armed=bool(s and s.armed),
+            position_valid=p is not None
+            and not self._position_lost()
+            and self._age(p) <= self.numbers.position_max_age,
+            heading_valid=p is not None and math.isfinite(p.heading) and p.heading_aligned,
+            dead_reckoning=bool(p and p.dead_reckoning),
+            estimate_epoch=self.epoch,
+            last_jump=self.last_jump,
+            battery=self.battery.level if self.battery else BatteryLevel.UNKNOWN,
+            battery_remaining=self.battery.remaining if self.battery else math.nan,
+            last_sequence=mission.last_sequence if mission else 0,
+            detail=self.detail,
+        )
+
+
+# ---- small helpers ----
+def add(a, b):
+    return tuple(x + y for x, y in zip(a, b, strict=True))
+
+
+def sub(a, b):
+    return tuple(x - y for x, y in zip(a, b, strict=True))
+
+
+def wrap(angle):
+    return math.remainder(angle, 2 * math.pi)
+
+
+def above(value, limit):
+    """Messages carry 32-bit numbers, so a value equal to the limit may arrive a hair above it."""
+    return value > limit + 1e-6 * max(1.0, abs(limit))
+
+
+def need_numbers(**values):
+    """Refuse a field that is not finite, or negative where 0 means the default."""
+    for name, value in values.items():
+        if not math.isfinite(value) or (value < 0 and name != 'heading'):
+            raise Refused(Code.INVALID_REQUEST, f'{name} is {value}')
+
+
+def pick_speed(name, asked, default, limit):
+    if above(asked, limit):
+        raise Refused(Code.OUTSIDE_LIMITS, f'{name} speed {asked:g} is above the limit of {limit:g}')
+    return asked or min(default, limit)
