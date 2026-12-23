@@ -1,6 +1,7 @@
 """PX4 topic names qualified by the installed message versions."""
 
 from px4_msgs.msg import (
+    GotoSetpoint,
     OffboardControlMode,
     TrajectorySetpoint,
     VehicleCommand,
@@ -17,6 +18,7 @@ def versioned_px4_topic(base_topic, msg_cls):
 
 
 OFFBOARD_CONTROL_MODE_TOPIC = versioned_px4_topic('/fmu/in/offboard_control_mode', OffboardControlMode)
+GOTO_SETPOINT_TOPIC = versioned_px4_topic('/fmu/in/goto_setpoint', GotoSetpoint)
 TRAJECTORY_SETPOINT_TOPIC = versioned_px4_topic('/fmu/in/trajectory_setpoint', TrajectorySetpoint)
 VEHICLE_COMMAND_TOPIC = versioned_px4_topic('/fmu/in/vehicle_command', VehicleCommand)
 VEHICLE_COMMAND_ACK_TOPIC = versioned_px4_topic('/fmu/out/vehicle_command_ack', VehicleCommandAck)

@@ -6,18 +6,34 @@ import math
 import time
 from pathlib import Path
 
-import rclpy
-from geometry_msgs.msg import PoseStamped
-from rclpy.node import Node
-from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
-
 from flight_report import CLOCK_STOPPED, GAPS, body_position, report, streams_ready
-from flight_trial import fly
-from px4_flight_adapter import topics
+
+
+def wait_until(now, spin, predicate, seconds):
+    start = last = now()
+    tick = time.monotonic()
+    while not last or not predicate():
+        spin()
+        t = now()
+        if t < last or time.monotonic() - tick > CLOCK_STOPPED:
+            raise RuntimeError('simulation clock stopped or reversed')
+        if t != last:
+            tick = time.monotonic()
+            last = t
+        if not start:
+            start = t
+        if t - start > seconds:
+            raise RuntimeError('trial timeout')
 
 
 def record(node, data):
+    import rclpy
+    from geometry_msgs.msg import PoseStamped
+    from rclpy.qos import qos_profile_sensor_data
+
+    from flight_trial import fly
+    from px4_flight_adapter import topics
+
     def now():
         return node.get_clock().now().nanoseconds / 1e9
 
@@ -52,7 +68,6 @@ def record(node, data):
             {
                 't': m.timestamp / 1e6,
                 'seen': now(),
-                'mode': m.nav_state,
                 'armed': m.arming_state == m.ARMING_STATE_ARMED,
                 'failsafe': m.failsafe,
                 'offboard': m.nav_state == m.NAVIGATION_STATE_OFFBOARD,
@@ -74,7 +89,14 @@ def record(node, data):
 
     def command(kind):
         def receive(m):
-            data['commands'].append({'t': m.timestamp / 1e6, 'kind': kind, 'code': getattr(m, 'command', None)})
+            data['commands'].append(
+                {
+                    't': m.timestamp / 1e6,
+                    'seen': now(),
+                    'kind': kind,
+                    **({'code': m.command} if kind == 'command' else {}),
+                }
+            )
 
         return receive
 
@@ -82,26 +104,20 @@ def record(node, data):
     node.create_subscription(topics.OffboardControlMode, topics.OFFBOARD_CONTROL_MODE_TOPIC, command('heartbeat'), 100)
     node.create_subscription(topics.TrajectorySetpoint, topics.TRAJECTORY_SETPOINT_TOPIC, command('setpoint'), 100)
 
+    node.create_subscription(topics.GotoSetpoint, topics.GOTO_SETPOINT_TOPIC, command('goto'), 100)
+
     def wait(predicate, seconds):
-        start = last = now()
-        tick = time.monotonic()
-        while not predicate():
-            rclpy.spin_once(node, timeout_sec=0.1)
-            t = now()
-            if t < last or time.monotonic() - tick > CLOCK_STOPPED:
-                raise RuntimeError('simulation clock stopped or reversed')
-            if t != last:
-                tick = time.monotonic()
-                last = t
-            if t - start > seconds:
-                raise RuntimeError(f'trial timeout, samples: {[(k, len(data[k])) for k in GAPS]}')
+        wait_until(now, lambda: rclpy.spin_once(node, timeout_sec=0.1), predicate, seconds)
 
     fly(node, data, now, wait, lambda: streams_ready(data, now()))
-    data['command_count'] = len(data['commands'])
     data['end'] = now()
 
 
 def main():
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.parameter import Parameter
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case', choices=['leg', 'cancel', 'climb', 'descend'], nargs='?', default='leg')
     case = parser.parse_args().case
