@@ -48,7 +48,9 @@ def launch(tmp_path, monkeypatch):
 if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 case " $* " in
-  *" compose "*" ps "*) echo "${STUB_PS:-running}";;
+  *" compose "*" ps --services "*) echo "${STUB_SERVICES:-core
+sim}";;
+  *" compose "*" ps "*) echo "${STUB_PS-running}";;
   *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
   *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
   *" ps "*) echo "${STUB_DOCKER_PS:-}";;
@@ -454,6 +456,7 @@ echo "$*" >> calls
 echo "COMPOSE_REMOVE_ORPHANS=${COMPOSE_REMOVE_ORPHANS:-UNSET}" >> compose_env
 case " $* " in
   *" compose "*" ps -a -q sim core"*) echo "";;
+  *" compose "*" ps --services "*) echo core; echo sim;;
   *" compose "*" ps -q sim core"*) echo "";;
   *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
@@ -1327,6 +1330,9 @@ if args[:2] == ['image', 'inspect']:
         'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     print(json.dumps([image]))
+elif 'ps' in args and '--services' in args:
+    print('core')
+    print('sim')
 elif 'ps' in args and env.get('LIVE') and args[0] == 'compose':
     print('cid-core')
     print('cid-sim')
@@ -1591,3 +1597,27 @@ def test_mission_executor_cpp_prefers_project_root_build_core(tmp_path, monkeypa
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod._gtest_binary() == dev
+
+
+def test_unknown_command_fails(saved_stack):
+    _, run = saved_stack
+    result, calls = run('verfy')
+    assert result.returncode == 2 and 'verfy' in result.stderr and not calls
+    for args in [(), ('help',), ('--help',), ('-h',)]:
+        result, _ = run(*args)
+        assert result.returncode == 0 and 'Usage' in result.stdout
+
+
+@pytest.mark.parametrize('existing', [False, True])
+@pytest.mark.parametrize('dead', ['core', 'sim'])
+def test_up_reports_dead_service(launch, tmp_path, existing, dead):
+    live = 'sim' if dead == 'core' else 'core'
+    result = subprocess.run(
+        [tmp_path / 'tools/demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'STUB_PS': live if existing else '', 'STUB_SERVICES': live},
+    )
+    assert result.returncode != 0 and f'{dead} is not running' in result.stderr
+    assert 'tools/demo logs' in result.stderr and 'mission to run again' not in result.stderr

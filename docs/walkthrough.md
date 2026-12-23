@@ -31,6 +31,8 @@ tools/demo logs
 
 `gui` validates the selected [scenario](scenarios.md), opens Gazebo and RViz, and leaves the drone on the ground. The mission is never automatic. Press Ctrl-C to stop following logs without stopping the container. Wait for PX4's `Ready for takeoff!` message and the Gazebo vehicle. The selected world and stock model are visible in Gazebo's Entity Tree.
 
+Both `up` and `gui` check that `sim` and `core` are still running after startup. If either has exited, inspect `tools/demo logs` and retry with `--restart` after fixing the cause. The startup check only establishes that the containers are running. The mission client waits for flight readiness separately. Use `tools/demo help` to list commands. An unknown command exits with status 2.
+
 The default uses an accessible host Intel/AMD render device, otherwise warns and selects software. `--dri` requires device access; `--software` disables it. It raised this host's measured Gazebo speed substantially; the [graphics guide](graphics.md) explains host driver checks, the same AMD path, the NVIDIA profile, and fallback behavior. `--max-rtf 0.5` asks Gazebo to advance simulation at no more than approximately half wall-clock speed while keeping its 4 ms physics step. The achieved rate can be lower when hardware is overloaded; the option does not guarantee a smooth GUI. The supported range is 0.25–1.0. See [performance and speed control](performance.md). GPU selection and the speed cap also work with `tools/demo up` for a headless run.
 
 ## 3. Check the camera and fly

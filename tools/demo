@@ -346,6 +346,20 @@ PY
   done
 }
 
+_require_running_stack() {
+  local running service
+  if ! running="$("${compose[@]}" ps --services --status running sim core)"; then
+    echo 'Cannot check running services. Inspect tools/demo logs.' >&2
+    exit 2
+  fi
+  for service in sim core; do
+    if ! grep -Fxq "$service" <<< "$running"; then
+      echo "$service is not running. Inspect tools/demo logs, then retry with --restart." >&2
+      exit 2
+    fi
+  done
+}
+
 _run_in_service() {
   local service="$1"; shift
   if [[ -z "${DEMO_FORCE_RUN:-}" ]]; then
@@ -517,7 +531,9 @@ PY
         echo 'Failed to list running compose project containers; refusing startup.' >&2
         exit 2
       fi
-      if [[ -n "$local_running_ids" ]]; then
+      existing_ids="$("${compose[@]}" ps -a -q sim core)"
+      if [[ -n "$local_running_ids" || -n "$existing_ids" ]]; then
+        _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
     fi
@@ -537,7 +553,13 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
-    "${compose[@]}" up -d --no-build sim core
+    if ! "${compose[@]}" up -d --no-build sim core; then
+      echo 'Startup failed. Inspect tools/demo logs.' >&2
+      exit 2
+    fi
+    # Detached Compose returns before core has even loaded its entrypoint.
+    sleep 2
+    _require_running_stack
     ;;
   check)
     mode=ro
@@ -1392,7 +1414,7 @@ PY
       rm -f .runtime/launch.json
     fi
     ;;
-  *) cat <<'HELP'
+  help|-h|--help) cat <<'HELP'
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
@@ -1412,4 +1434,5 @@ GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP
     ;;
+  *) echo "Unknown command: $action. See tools/demo help." >&2; exit 2;;
 esac
