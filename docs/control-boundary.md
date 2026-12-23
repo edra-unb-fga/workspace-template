@@ -45,7 +45,8 @@ vehicle in Offboard without heartbeat, or in Position mode requiring RC input, e
 of which prevents this no-RC simulator from becoming ready for another execution.
 
 Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the executor) for fresh landed/
-disarmed telemetry. If confirmation is missing, the adapter reports a fault and rejects
+disarmed telemetry. A scenario with a `recovery_timeout_s` too short to land is refused
+before startup (see the [scenario contract](scenarios.md)). If confirmation is missing, the adapter reports a fault and rejects
 new actions; inspect `/flight/state` and reset the simulation with `--restart`. Estimator
 reset counters or a backwards simulation clock invalidate the coordinate context and
 trigger the same recovery. The starter cannot guarantee a landing if PX4 or simulation

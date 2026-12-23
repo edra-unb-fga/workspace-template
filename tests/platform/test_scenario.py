@@ -2,13 +2,18 @@
 
 import copy
 import importlib.util
+import json
+import os
+import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 import yaml
 
 import edra_pytest
 import yamlio
+from launch import LaunchContext
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 from camera_tools.topics import (
@@ -155,7 +160,7 @@ def test_explicit_profile_replaces_scenario_settings_and_rejects_typos(tmp_path)
     )
     data['graphics']['shadow'] = False
     _write_scenario(tmp_path, data)
-    with pytest.raises(ValueError, match='graphics fields'):
+    with pytest.raises(ValueError, match=r'graphics\.shadow: unknown field'):
         scenario.load_scenario(data['name'], root=tmp_path)
 
 
@@ -639,3 +644,212 @@ def test_scenario_search_path_rejects_shadowing_across_distinct_directories(tmp_
     with pytest.raises(ValueError, match=r'Duplicate scenario name.*shared'):
         scenario.load_scenario('custom')
     assert scenario.load_scenario('shared', root=platform)['name'] == 'shared'
+
+
+def _overlay(base, patch):
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _overlay(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+NODE = {'package': 'observers', 'executable': 'detect'}
+DISTRACTOR = {'id': 8, 'size_m': 0.3, 'offset_enu_m': [0, 1, 0.001]}
+
+
+@pytest.mark.parametrize(
+    'patch,message',
+    [
+        ({'wind': {'mean': 5}}, 'wind: unknown field'),
+        ({'cameras': ['a']}, 'cameras: unknown field (did you mean camera?)'),
+        ({'spawn_pose': [0] * 6}, 'spawn_pose: unknown field (did you mean spawn_pose_enu?)'),
+        ({'verificaton': {}}, 'verificaton: unknown field (did you mean verification?)'),
+        ({'parameters': {}}, 'parameters: unknown field'),
+        ({1: 2}, '1: unknown field'),
+        ({'mission': {'paramters': {}}}, 'mission.paramters: unknown field (did you mean parameters?)'),
+        ({'camera': {'extrinsics': [9, 9, 9]}}, 'camera.extrinsics: unknown field'),
+        ({'camera': {'noise': 0.1}}, 'camera.noise: unknown field'),
+        ({'camera': {'depth_topic': DEPTH_IMAGE_TOPIC}}, 'camera.depth_topic: unknown field'),
+        ({'marker': {'offset_enu': [3, 0, 0]}}, 'marker.offset_enu: unknown field (did you mean offset_enu_m?)'),
+        ({'marker': {'required': True}}, 'marker.required: unknown field'),
+        ({'distractors': [DISTRACTOR | {'yaw': 1}]}, 'distractors[0].yaw: unknown field (did you mean yaw_rad?)'),
+        ({'launch': {'package': 'p', 'file': 'a.launch.py', 'args': 1}}, 'launch.args: unknown field'),
+        ({'world': {'package': 'p', 'name': 'n', 'path': 'x'}}, 'world.path: unknown field'),
+        ({'rviz_config': {'package': 'p', 'name': 'n', 'path': 'x'}}, 'rviz_config.path: unknown field'),
+        ({'perception': NODE | {'params': {}}}, 'perception.params: unknown field'),
+        ({'perception': {'kind': 'none', 'nodes': []}}, 'perception.nodes: unknown field'),
+        ({'perception': {'kind': 'custom', 'nodes': [NODE], 'x': 1}}, 'perception.x: unknown field'),
+        ({'perception': {'kind': 'custom', 'nodes': [NODE, NODE | {'x': 1}]}}, 'perception.nodes[1].x: unknown field'),
+        ({'perception': {'kind': 'aruco', 'target': 7}}, 'perception.target: unknown field (did you mean target_id?)'),
+        ({'verification': {'expect_flight': True, 'why': 'x'}}, 'verification.why: unknown field'),
+        ({'evaluation': {'target': []}}, 'evaluation.target: unknown field (did you mean targets?)'),
+        ({'graphics': {'resolution': '360p'}}, 'graphics.resolution: unknown field'),
+    ],
+)
+def test_unknown_field_at_any_level_names_file_and_path(tmp_path, patch, message):
+    data = _overlay(_base_scenario(kind='mono'), patch)
+    path = _write_scenario(tmp_path, data)
+    with pytest.raises(scenario.ScenarioError) as failure:
+        scenario.load_scenario(data['name'], root=tmp_path)
+    assert str(failure.value).startswith(f'{path}: {message}')
+    assert '\n' not in str(failure.value)
+
+
+@pytest.mark.parametrize('launch', ['demo', {}, {'package': 'reference_missions'}, {'package': 'p', 'file': 5}])
+def test_malformed_launch_is_a_user_error(tmp_path, launch):
+    with pytest.raises(scenario.ScenarioError, match='launch'):
+        _variant(tmp_path, launch=launch)
+
+
+@pytest.mark.parametrize(
+    'fields',
+    [
+        {'vehicle': {'package': 'mine', 'name': 'hexa'}},
+        {'mission': {'package': 'missing_missions', 'name': 'waypoint'}},
+        {'graphics': {'profile': 'missing'}},
+    ],
+)
+def test_other_user_mistakes_are_not_crashes(tmp_path, fields):
+    with pytest.raises(scenario.ScenarioError):
+        _variant(tmp_path, **fields)
+
+
+def test_shipped_scenario_names_are_suggested():
+    with pytest.raises(scenario.ScenarioError, match=r"'x500_dwon' \(did you mean x500_down\?\); available: .*x500"):
+        scenario.load_scenario('x500_dwon')
+
+
+def _run_cli(tmp_path, *args):
+    env = os.environ | {'REFERENCE_SCENARIO_PATH': str(tmp_path)}
+    command = [sys.executable, str(ROOT / 'tools/scenario.py'), *args]
+    return subprocess.run(command, capture_output=True, text=True, env=env)
+
+
+@pytest.mark.parametrize(
+    'patch,message',
+    [
+        ({'camera': {'extrinsics': [1]}}, 'camera.extrinsics: unknown field'),
+        ({'launch': {'package': 'missing_pkg', 'file': 'a.launch.py'}}, 'launch.package: package missing_pkg'),
+        ({'launch': {'package': 'reference_missions', 'file': 'nope.launch.py'}}, "launch.file: file 'nope.launch.py'"),
+        ({'perception': {'package': 'camera_tools', 'executable': 'nope'}}, 'perception executable unavailable'),
+    ],
+)
+def test_command_line_reports_one_line_without_traceback(tmp_path, patch, message):
+    data = _overlay(_base_scenario(kind='mono'), patch)
+    path = _write_scenario(tmp_path, data)
+    result = _run_cli(tmp_path, data['name'])
+    assert result.returncode == 2 and result.stdout == ''
+    assert result.stderr.startswith(f'{path}: {message}'), result.stderr
+    assert result.stderr.count('\n') == 1, result.stderr
+
+
+def test_command_line_reports_broken_yaml_in_one_line(tmp_path):
+    (tmp_path / 'broken.yaml').write_text('schema: 2\nname: [broken\n')
+    result = _run_cli(tmp_path, 'broken')
+    assert result.returncode == 2 and result.stderr.count('\n') == 1, result.stderr
+    assert 'broken.yaml: cannot read' in result.stderr
+
+
+def test_bug_in_the_resolver_is_not_disguised_as_a_user_mistake(tmp_path, monkeypatch):
+    def broken(_config):
+        raise ValueError('internal bug')
+
+    monkeypatch.setattr(scenario, 'resolve_verification', broken)
+    with pytest.raises(ValueError, match=r'^internal bug$') as failure:
+        _variant(tmp_path)
+    assert not isinstance(failure.value, scenario.ScenarioError)
+
+
+def _install_launch_package(prefix, content):
+    (prefix / 'share/ament_index/resource_index/packages').mkdir(parents=True)
+    (prefix / 'share/ament_index/resource_index/packages/own_bringup').write_text('')
+    (prefix / 'share/own_bringup/launch').mkdir(parents=True)
+    (prefix / 'share/own_bringup/launch/own.launch.py').write_text(content)
+
+
+def test_launch_preflight_finds_and_parses_the_selected_file(tmp_path, monkeypatch):
+    _install_launch_package(tmp_path, 'def generate_launch_description(:\n')
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    scenario.validate_launch({'package': 'reference_missions', 'file': 'demo.launch.py'})
+    with pytest.raises(scenario.ScenarioError, match=r'^launch\.file: .*own\.launch\.py'):
+        scenario.validate_launch({'package': 'own_bringup', 'file': 'own.launch.py'})
+
+
+def _declared_recovery(monkeypatch, **parameters):
+    declared = {'takeoff_m': 2.0, 'mission_timeout_s': 60.0, 'recovery_timeout_s': 65.0} | parameters
+    definition = {'tree': 'Hover', 'plugins': [], 'parameters': declared}
+    monkeypatch.setattr(scenario, 'mission_resource', lambda _package, _name: copy.deepcopy(definition))
+
+
+def _recovery(tmp_path, value, **fields):
+    mission = {'name': 'hover', 'parameters': {'recovery_timeout_s': value}}
+    return _variant(tmp_path, mission=mission, **fields)
+
+
+@pytest.mark.parametrize(
+    'parameters,max_rtf,minimum',
+    [
+        ({}, 1.0, 11),  # 5 + 2 m / 0.7 + 1 + 2 = 10.86
+        ({}, 0.25, 29),
+        ({'takeoff_m': 12.0}, 1.0, 20),  # 5 + 5 / 0.7 + 7 / 1.5 + 3 = 19.81
+        ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 16),
+        ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 14),
+    ],
+)
+def test_recovery_timeout_must_leave_time_to_land(tmp_path, monkeypatch, parameters, max_rtf, minimum):
+    _declared_recovery(monkeypatch, **parameters)
+    assert _recovery(tmp_path, minimum, max_rtf=max_rtf)['mission']['parameters']['recovery_timeout_s'] == minimum
+    with pytest.raises(scenario.ScenarioError) as failure:
+        _recovery(tmp_path, minimum - 1, max_rtf=max_rtf)
+    assert f'mission.parameters.recovery_timeout_s: {minimum - 1} s is too short to land' in str(failure.value)
+    assert f'use at least {minimum} s' in str(failure.value)
+
+
+def test_short_recovery_timeout_in_the_mission_file_names_that_file(tmp_path, monkeypatch):
+    _declared_recovery(monkeypatch, recovery_timeout_s=5.0)
+    with pytest.raises(scenario.ScenarioError, match=r'reference_missions/config/hover\.yaml: parameters\.recovery'):
+        _variant(tmp_path, mission={'name': 'hover'})
+
+
+def test_recovery_head_start_matches_the_launch_file(tmp_path, monkeypatch):
+    spec_ = importlib.util.spec_from_file_location('demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py')
+    app = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(app)
+    data = _variant(tmp_path, kind='none')
+    data['mission']['parameters']['recovery_timeout_s'] = 40.0
+    scenario_file = tmp_path / 'scenario.json'
+    scenario_file.write_text(json.dumps(data))
+    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
+    node = Mock()
+    monkeypatch.setattr(app, 'Node', node)
+    monkeypatch.setattr(app, 'OnProcessExit', Mock())
+    monkeypatch.setattr(app, 'RegisterEventHandler', Mock())
+    context = LaunchContext()
+    context.launch_configurations['use_sim_time'] = 'false'
+    app._launch_nodes(context)
+    (adapter,) = [c.kwargs for c in node.call_args_list if c.kwargs['executable'] == 'flight_adapter']
+    assert adapter['parameters'][0]['recovery_timeout_s'] == 40.0 - scenario.RECOVERY_HEAD_START_S
+
+
+def test_marker_placement_and_presence_requests(tmp_path):
+    external = {'world': {'package': 'training', 'name': 'yard'}}
+    unplaced = _variant(tmp_path, **external)['marker']
+    assert unplaced == {'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5}
+    named = _variant(tmp_path, **external, marker={'id': 3})['marker']
+    assert named['required'] and 'offset_enu_m' not in named and 'yaw_rad' not in named
+    placed = _variant(tmp_path, **external, marker={'offset_enu_m': [1, 0, 0]})['marker']
+    assert placed['offset_enu_m'] == [1, 0, 0] and placed['required']
+    for world in ('default', 'aruco'):
+        assert _variant(tmp_path, world=world, marker={'id': 3})['marker']['required']
+    for world in scenario.MARKER_WORLDS:
+        assert 'required' not in _variant(tmp_path, world=world, marker={'id': 3})['marker']
+    fixture = _variant(tmp_path, world='default')['marker']
+    assert fixture['offset_enu_m'] == [0, 0, 0.001] and 'required' not in fixture
+
+
+def test_marker_world_list_matches_the_project_worlds():
+    worlds = ROOT / 'src/reference_sim/gz/worlds'
+    with_marker = {path.stem for path in worlds.glob('*.sdf') if 'model://reference_marker' in path.read_text()}
+    assert with_marker == scenario.MARKER_WORLDS

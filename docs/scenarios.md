@@ -4,8 +4,21 @@
 camera contract, launch resource, perception choice and mission configuration. Schema 1
 is accepted with a migration warning. The Docker backed launcher validates the file and
 optional `--vehicle`, `--world`, `--mission` and graphics overrides before starting a simulator.
-Vehicle overrides must retain the same camera contract. Unknown names and invalid
-numeric mission values fail early.
+Vehicle overrides must retain the same camera contract.
+
+A mistake stops startup before a running session is touched, with one line that names the
+file and field, for example `scenarios/foo.yaml: camera.extrinsics: unknown field`. Every
+mapping the platform reads accepts only the fields described here (a perception node's
+`parameters` are its own, and each mission declares its own parameters). `launch.package`
+and `launch.file` are looked up the way `ros2 launch` does in the `core` container, and the
+file must be valid Python.
+
+A mission that declares `recovery_timeout_s` must leave time to land. The flight adapter
+gets 5 seconds less than the value, in wall time, and PX4 needs the descent from the
+mission's highest configured altitude (0.7 m/s below 5 m, at most 1.5 m/s above), 1 s to
+detect touchdown and 2 s to disarm, all in simulated time, so a lower `max_rtf` raises the
+minimum. From 2 m that is 11 s at `max_rtf` 1 and 29 s at 0.25. This is a floor, not a
+recommendation: a slow host needs more.
 
 `tools/demo up` and `tools/demo gui` also accept a runtime-only `--max-rtf` value from 0.25 to 1.0. The selected cap is recorded in `.runtime/scenario.json` and applied through Gazebo's physics service after startup; it does not alter the versioned YAML mission or asset contract. GPU selection is also a runtime choice; see [graphics setup](graphics.md) and [performance](performance.md).
 
@@ -31,7 +44,16 @@ adapter.
 `spawn_pose_enu` is a six-element world pose `[x,y,z,roll,pitch,yaw]`, in metres/radians.
 `marker.offset_enu_m` is added to the spawn position along **world ENU axes**, independent
 of spawn yaw. `marker.yaw_rad` is a world yaw. Marker ID, dictionary and coded square size
-are explicit. Optional `distractors` use the same dictionary/ID/size/offset/yaw fields;
+are explicit. The marker is the world's `<include>` named `reference_marker`: a `marker:`
+section for a world without one is an error.
+
+An external world (`world: {package, name}`) keeps the pose its SDF gives `reference_marker`
+unless the scenario says otherwise: `offset_enu_m` places it flat at spawn + offset, and
+`yaw_rad` alone turns it where it is. Project and stock worlds use the spawn-relative
+position, `[0, 0, 0.001]` by default. `tools/demo` records the marker's real world pose as
+`marker.world_pose_enu` (`[x,y,z,roll,pitch,yaw]`) in `.runtime/scenario.json`, and the
+ground-truth evaluator scores against it. A world without the marker has no such field.
+The SDF pose must be relative to the world. Optional `distractors` use the same dictionary/ID/size/offset/yaw fields;
 each identity must differ from the configured target fixture. Their offsets also follow
 world ENU. `aruco_front_inspection` demonstrates a nonzero spawn and front-camera view.
 Startup generates run-local assets under `/tmp/reference-assets` and saves
