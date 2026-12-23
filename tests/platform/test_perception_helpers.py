@@ -22,7 +22,9 @@ from camera_tools.perception import (
 )
 from evaluate_aruco import (
     DEFAULT_MIN_VISIBLE_RECALL,
+    FRONT_MIN_VISIBLE_RECALL,
     deduplicate_stamps,
+    default_min_visible_recall,
     evaluate_marker_visibility,
     evaluate_report_pass,
     is_airborne_at,
@@ -787,3 +789,11 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
     assert app.main() == 1  # No observations in the test window.
     app.rclpy.init.assert_called_once()
+
+
+def test_recall_gate_depends_on_camera_mount():
+    down = {'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673]}
+    front = {'rotation_xyzw': [-0.5, 0.5, -0.5, 0.5]}
+    assert default_min_visible_recall(down) == DEFAULT_MIN_VISIBLE_RECALL == 0.95
+    assert default_min_visible_recall(front) == FRONT_MIN_VISIBLE_RECALL
+    assert default_min_visible_recall(None) == DEFAULT_MIN_VISIBLE_RECALL

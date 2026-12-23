@@ -35,9 +35,9 @@ DEFAULT_MAX_ORI_P95_DEG = 15.0
 DEFAULT_MIN_OBSERVER_FRAME_RATIO = 0.25
 DEFAULT_MIN_TRUTH_COVERAGE = 0.8
 DEFAULT_MIN_ELIGIBLE_FRAMES = 20
-# Empirically qualified on live 360p aruco_inspection runs (software: 0.8665, DRI: 0.8941);
-# leaves headroom for hosted CI CPU jitter and planar IPPE ambiguity while rejecting selective reporting.
-DEFAULT_MIN_VISIBLE_RECALL = 0.60
+# Per camera mount; the measurements behind both values are in docs/camera.md.
+DEFAULT_MIN_VISIBLE_RECALL = 0.95  # downward, and any mount that is not forward-looking
+FRONT_MIN_VISIBLE_RECALL = 0.95  # looking along body +X
 DEFAULT_MIN_CAMERA_FRAMES = 20
 DEFAULT_MIN_OBSERVER_FRAMES = 20
 DEFAULT_MAX_FALSE_POSITIVE_FRAMES = 0
@@ -289,6 +289,12 @@ def deduplicate_stamps(stamps):
     return sorted(seen), duplicates
 
 
+def default_min_visible_recall(extrinsics):
+    """Recall gate for the camera mount: the front value only when the optical axis looks along body +X."""
+    forward = bool(extrinsics) and rotation(extrinsics['rotation_xyzw'])[0, 2] > 0.5
+    return FRONT_MIN_VISIBLE_RECALL if forward else DEFAULT_MIN_VISIBLE_RECALL
+
+
 def match_unique_frames(eligible_stamps, observed_stamps, *, tolerance_ns=FRAME_MATCH_TOLERANCE_NS):
     """Perform 1-to-1 unique-timestamp matching within tolerance_ns (zero duplicate credit)."""
     unique_eligible, _ = deduplicate_stamps(eligible_stamps)
@@ -479,8 +485,8 @@ def main():
     parser.add_argument(
         '--min-visible-recall',
         type=float,
-        default=DEFAULT_MIN_VISIBLE_RECALL,
-        help='Minimum unique-frame recall over eligible visible camera frames',
+        default=None,
+        help='Minimum unique-frame recall over eligible visible camera frames (default depends on the camera mount)',
     )
     parser.add_argument('--min-positions', type=int, default=DEFAULT_MIN_POSITIONS)
     parser.add_argument('--max-pos-p95-m', type=float, default=DEFAULT_MAX_POS_P95_M)
@@ -497,7 +503,7 @@ def main():
         ('--min-truth-coverage', args.min_truth_coverage),
         ('--min-visible-recall', args.min_visible_recall),
     ):
-        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        if value is not None and (not math.isfinite(value) or not 0.0 <= value <= 1.0):
             parser.error(f'{flag} must be finite and between 0 and 1')
     for flag, value in (
         ('--max-pos-p95-m', args.max_pos_p95_m),
@@ -549,6 +555,9 @@ def main():
 
     camera_cfg = data.get('camera', {})
     extrinsics = camera_cfg.get('extrinsics')
+    min_visible_recall = args.min_visible_recall
+    if min_visible_recall is None:
+        min_visible_recall = default_min_visible_recall(extrinsics)
     expected_frame = camera_cfg.get('expected_frame', OPTICAL_FRAME) if 'expected_frame' in camera_cfg else None
 
     rclpy.init()
@@ -835,6 +844,7 @@ def main():
             'eligible_frames': match_summary['eligible_frames'],
             'matched_eligible_frames': match_summary['matched_eligible_frames'],
             'visible_target_recall': match_summary['visible_target_recall'],
+            'min_visible_recall': min_visible_recall if expect_target else None,
             'target_detection_frames': target_detection_frames,
             'raw_target_decode_frames': raw_target_decode_frames,
             'false_positive_frames': None if expect_target else target_detection_frames,
@@ -862,7 +872,7 @@ def main():
                 min_observer_frame_ratio=args.min_observer_frame_ratio,
                 min_truth_coverage=args.min_truth_coverage,
                 min_eligible_frames=args.min_eligible_frames,
-                min_visible_recall=args.min_visible_recall,
+                min_visible_recall=min_visible_recall,
                 min_camera_frames=args.min_camera_frames,
                 min_observer_frames=args.min_observer_frames,
                 max_false_positive_frames=args.max_false_positive_frames,
