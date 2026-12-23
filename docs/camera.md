@@ -59,7 +59,8 @@ tools/demo down
 `vision_msgs/Detection3DArray` observations at the original image timestamp.
 `/perception/aruco/markers` supplies RViz geometry; `/diagnostics` reports observed,
 missing, stale, mismatched calibration or rejected/ambiguous poses. The bounded worker
-keeps only the latest image, pairs CameraInfo within 50 ms, checks calibrated PnP
+keeps only the latest image, pairs CameraInfo within 50 ms, refines marker corners to
+subpixel precision (without it, many 360p views are rejected as ambiguous), checks calibrated PnP
 reprojection/positive depth, and rejects ambiguous orientations or duplicate target IDs.
 Diagnostics also list the last processed image’s visible marker IDs, including distractors. Marker size means the
 coded square, excluding its white margin. Scores are identification indicators rather
@@ -95,12 +96,35 @@ Target observations and pose error samples are deduplicated by observation heade
 (zero duplicate credit) and matched 1-to-1 against eligible timestamps within `<= 1 ms` to
 compute `visible_target_recall = matched_eligible_frames / eligible_frames`. The starter
 positive-control gate requires `truth_coverage >= 0.8`, `observer_frame_ratio >= 0.25`,
-`eligible_frames >= 20`, `visible_target_recall >= 0.60`, at least 20 unique aligned poses,
-p95 position error `< 0.15 m`, and p95 orientation error `< 15` degrees. The `0.60` default
-was qualified empirically on live 360p `aruco_inspection` flights (`0.8665`–`0.9018` recall
-on software rendering, `383/442` initial and `395/438` final; `0.8941`–`0.9093` on DRI,
-`397/444` initial and `401/441` final), leaving margin for hosted-CI CPU jitter and planar
-IPPE ambiguity while rejecting selective reporting.
+`eligible_frames >= 20`, `visible_target_recall >= 0.95`, at least 20 unique aligned poses,
+p95 position error `< 0.15 m`, and p95 orientation error `< 15` degrees.
+
+The recall gate follows the camera mount: one value when the optical axis looks along body
+`+X` (front), another for every other mount (down). `--min-visible-recall` overrides both.
+Both are 0.95, each from at least three software-rendered runs with at least 400 eligible frames:
+
+| Camera, fixtures, resolution | Recall with corner refinement | Without |
+|---|---|---|
+| Down, `aruco_inspection` and `aruco_poses`, 360p | 0.998 to 1.0 (six runs) | 0.894 and 0.909 |
+| Front, `aruco_front_inspection`, stock | 1.0 (three runs) | 1.0 (one run) |
+
+So the down gate fails without refinement, and the front gate does not: at stock resolution
+the front recall does not depend on it.
+
+The 0.95 gate tolerates about one missed frame in twenty. It does not cover other hosts,
+real lenses, motion blur or lighting. To repeat a measurement, require the frame count on
+the command line, with a window long enough for the mission:
+
+```bash
+tools/demo up aruco_poses --camera-resolution 360p    # aruco_front_inspection: stock
+tools/demo evaluate-aruco --seconds 110 --min-eligible-frames 400 &   # front: 120
+tools/demo mission
+wait
+tools/demo down
+```
+
+The front fixture needs stock resolution: at 16:9 its flat ground marker yields no eligible
+frame (0 of 2017 camera frames at 360p), so the evaluator fails on the frame count.
 
 Negative-control verification uses `scenarios/aruco_absent.yaml`, which runs the downward
 ArUco observer (`target_id: 7`) in the marker-free stock `default` world with a visible
@@ -156,8 +180,9 @@ The same camera may show only a uniform background when the aircraft is landed. 
 
 The downward fixture puts the 0.5 m coded ID 7 square at the configured spawn,
 plus a 0.3 m ID 8 distractor. The front fixture spawns at world `(1,-2,0)`,
-puts ID 7 at `(1,2,0.001)` and ID 8 at `(1.8,2,0.001)`, and holds for 20
-simulated seconds. Offsets follow world ENU axes, not body heading. The adapter’s
+puts ID 7 at `(1,2,0.001)` and ID 8 at `(1.8,2,0.001)`, climbs to 2.4 m and holds
+for 20 simulated seconds. `aruco_poses` is the downward fixture with a yawed marker and a
+route through offset positions up to 3.8 m, so recall is not judged from one hover pose. Offsets follow world ENU axes, not body heading. The adapter’s
 fixed NED yaw points the front camera toward world +Y during this fixture.
 Actual Gazebo model-pose queries verify placement separately from observations.
 

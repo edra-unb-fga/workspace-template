@@ -93,6 +93,26 @@ Wave 1.6 completed with squash-merge `d4bcc4b698a95f23ab3e8e730d7f18e31430a9b4` 
 - Hosted `reference-sim:ci`: `sha256:616cbbbb9a511527ba0635ac993bae397df38f3c166afa8e9331970549ffc7b8` (fingerprint `sha256:bb37d59a12f651c2cd40bd871cbd2e3bbff357dcd2fba11488518db6dda850cd`).
 - Local `reference-tools:61e5ae1de329`: `sha256:4af47b6aa42530133afb498c68a1d22a356a274ca6657667250fee0b1809f15b`.
 
+### ArUco corner refinement and per-camera recall gates (2026-12-23, Issue #84)
+
+Source overlay (`--platform-dev --software`) on local `reference-core:local`
+`sha256:319318e7d5de…` and `reference-sim:local` `sha256:d44d4f3ee097…`. Each row is one
+flight ending in confirmed landing and disarm; recall is `matched/eligible` frames.
+
+| Scenario and resolution | Runs: recall | Position / orientation error p95, worst run |
+|---|---|---|
+| `aruco_inspection` 360p | `439/439`, `444/445`, `447/447` | `0.032 m` / `5.0 deg` |
+| `aruco_poses` 360p | `620/620`, `611/611`, `623/623` | `0.082 m` / `2.5 deg` |
+| `aruco_front_inspection` stock | `658/658`, `662/662`, `642/642` | `0.084 m` / `0.24 deg` |
+| `aruco_absent` 360p | no target decode in `1353` frames, distractor decoded `449` times | n/a |
+| Refinement removed, `aruco_inspection` 360p | `397/444` (fails the gate) | `0.041 m` / `9.2 deg` |
+| Refinement removed, `aruco_poses` 360p | `561/617` (fails the gate) | `0.116 m` / `20.5 deg` (fails) |
+| Refinement removed, `aruco_front_inspection` stock | `672/672` (passes the gate) | `0.102 m` / `1.1 deg` |
+| `aruco_front_inspection` 360p | no eligible frame in `2017` (`668` `out_of_margin`, `225` `steep_incidence`) | n/a |
+Before the front fixture climbed to 2.4 m it produced no eligible frame at stock
+resolution (`0` of `1912`; `865` rejected as `steep_incidence`). Not verified: hosted
+runners, GPU rendering, or hardware at these gates.
+
 ### ArUco visible-target recall & absent-target negative control (2026-12-21, Issue #64)
 
 Live headless `--dev` 360p qualification on split `core` + `sim` overlays (`evaluate-aruco --seconds 60` + `mission`):
@@ -103,7 +123,7 @@ Live headless `--dev` 360p qualification on split `core` + `sim` overlays (`eval
 | `aruco_inspection --camera-resolution 360p` (DRI) | `camera_frames=1794`, `received_frames=1775` (`ratio=0.989`), `truth_coverage=1.0` | `eligible_frames=441`, `matched_eligible_frames=401`, `visible_target_recall=0.9093` (`0.8941` on initial DRI qualification); `405` unique poses (`pos p95=0.0389 m`, `ori p95=9.25 deg`, `duplicates=0`, `visible_ids=[7, 8]`, `errors=[]`) | `status=4: landed and disarmed confirmed` |
 | `aruco_absent --software --camera-resolution 360p` | `camera_frames=1405`, `received_frames=1396` (`ratio=0.994`), `truth_coverage=0.9993` | `expect_target=false`, `false_positive_frames=0`, `target_detection_frames=0`, `visible_ids=[8]`, `errors=[]` (distractor ID `8` actively decoded) | `status=4: landed and disarmed confirmed` |
 
-Based on the software-rendered 360p measurements (`0.8665`–`0.9018`), `--min-visible-recall` defaults to `0.60`, leaving margin for hosted-CI CPU jitter and planar IPPE ambiguity while rejecting selective reporting. Negative-control mode also requires configured same-dictionary `expected_distractor_ids` to appear in `observed_visible_marker_ids` and rejects `target_id` in `observed_visible_marker_ids` when `max_false_positive_frames == 0` (catching unseen distractors and pose-rejected false decodes).
+Based on the software-rendered 360p measurements (`0.8665`–`0.9018`), `--min-visible-recall` defaulted to `0.60` (superseded above), leaving margin for hosted-CI CPU jitter and planar IPPE ambiguity while rejecting selective reporting. Negative-control mode also requires configured same-dictionary `expected_distractor_ids` to appear in `observed_visible_marker_ids` and rejects `target_id` in `observed_visible_marker_ids` when `max_false_positive_frames == 0` (catching unseen distractors and pose-rejected false decodes).
 
 Latest status (2026-12-19, merged `main` at `8eeca7afcc599cc41848593202cff70edeecc724`, [PR #56](https://github.com/edra-unb-fga/workspace-template/pull/56) / [issue #24](https://github.com/edra-unb-fga/workspace-template/issues/24)): hosted GitHub Actions CI passed across PR #56 final [Run 50406944327](https://github.com/edra-unb-fga/workspace-template/actions/runs/50406944327) (`43d62da`, `5/5`: `17/17` C++ gtests, `195/195` split pytests, `x500_down`, `downstream_example`, `mission_route`, `mission_multi_flight`, calibrated `aruco_inspection --camera-resolution 360p`, native `arm64`), push-to-`main` [Run 50431945930](https://github.com/edra-unb-fga/workspace-template/actions/runs/50431945930) (`8eeca7a`, `5/5`), and manual `matrix.yaml` [Run 50439963529](https://github.com/edra-unb-fga/workspace-template/actions/runs/50439963529) (`8eeca7a`, `13m 50s`: `x500`, `x500_front`, `x500_down`, `x500_depth`, and `x500` failsafe with `gateway_mode_ipv4: isolated`). Prior local status (2026-12-18, PR 24b post-Astra Review v6 remediations): on the clean `52f5757` split images `reference-core:local` (`sha256:319318e7d5de005b7d4e111c54fa673324d23012ea1986db52e1c5614edad466`, `900,323,198` bytes content / `4.22 GB` disk) and `reference-sim:local` (`sha256:d44d4f3ee0978fff534019097fc24acf6b25185c4165db3c7f0cf8a2396e24af`, `3,761,406,192` bytes content / `12.3 GB` disk; identical `src/`, `docker/`, `scenarios/`, `profiles/`, and runtime stack), the post-v6 changes passed `tools/demo dev-build`, **`tools/demo test --dev` 182/182** (`96` `-m core` including `/workspace/build-core/mission_executor/test_mission_executor`, `44` `-m sim` against `/workspace/tests` and `/workspace/tools/benchmark_sim_sample.py`, `42` `-m repo` against `/workspace:ro`), clean `x500_down` (`29.5 fps`, `status=4`) plus standalone `bash tools/measure.sh` (`sim 180.63% / 852.6MiB`, `core 66.61% / 218.8MiB`, `RTF=0.998–1.000`) and `tools/demo logs` with shared ownership checks, and the live `--dev` 5s benchmark smoke exercising full-precision coverage fields (`RTF p10=0.999`, `camera=29.8 wall Hz`, `elapsed_s=4.9748s`, `rtf span=4.9071s / max_gap=0.1041s`, `gazebo_wall_hz span=4.3969s / max_gap=0.4096s`, `goal_status=5`). The clean `52f5757` build also passed fail-closed `dpkg-query -W` core isolation (`CORE_ISOLATION_OK`), `13/13` gtests, `x500_down --dev`, and independent `tools/demo restart-core`; the preceding `ec63762` images (identical `src/`, `scenarios/`, `profiles/`, and `compose*.yaml` runtime) passed the full 4-vehicle headless matrix, `x500` failsafe, calibrated `aruco_inspection --camera-resolution 360p`, and the clean-commit (`dirty: false`) 8-trial interleaved monolith-vs-split `benchmark_yard` comparison ([performance](performance.md#interleaved-monolith-bf4d445-vs-split-n2-ec63762-headless-benchmark)).
 
