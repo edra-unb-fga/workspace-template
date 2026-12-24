@@ -4,6 +4,7 @@ import importlib.util
 import math
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -15,6 +16,7 @@ from flight_interfaces.srv import LandNow
 from flight_stand_in import StandIn, ft
 from rclpy.action import ActionClient
 
+import edra_pytest
 from yamlio import load_unique
 
 MISSIONS = {
@@ -230,6 +232,47 @@ def test_land_now_ends_a_mission_that_does_not_look(world, program):
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'a visitor on the field' in message and '(code 306)' in message
     assert message.endswith('landed and disarmed confirmed')
+
+
+def demo_land(world):
+    """What tools/demo land runs in the core container."""
+    script = edra_pytest.repo_root() / 'tools/land_now.py'
+    process = subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        world.run(60.0, until=lambda: process.poll() is not None)
+        return process.returncode, process.stdout.read()
+    finally:
+        process.kill()
+
+
+def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    world.speed = 1.0  # the script has 5 s before the adapter lands because of the silence
+    running.process.send_signal(signal.SIGSTOP)
+    try:
+        code, said = demo_land(world)
+        assert code == 0 and said.startswith('land now accepted (code 0): '), said
+        world.run(60.0, until=world.phase('IDLE'))
+    finally:
+        running.process.send_signal(signal.SIGCONT)
+    assert world.state.last_mission_code == ft.Code.LAND_NOW
+    running.ends(GoalStatus.STATUS_ABORTED)
+
+
+def test_demo_land_says_that_a_pilot_flies_or_that_nobody_answers(world, program):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    world.px4.pilot_takes()
+    world.run(60.0, until=world.phase('HANDED_OVER'))
+    code, said = demo_land(world)
+    assert code == 1 and said.startswith('land now refused (code 107): '), said
+    world.flight_node.stop(signal.SIGKILL)
+    world.flight_node = None
+    code, said = demo_land(world)
+    assert code == 1 and 'the flight adapter is not running' in said, said
 
 
 @pytest.mark.parametrize('comes_back', [False, True])

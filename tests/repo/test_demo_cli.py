@@ -1049,6 +1049,7 @@ esac
         [tools / 'demo', 'mission', '--cancel'],
         [tools / 'demo', 'verify'],
         [tools / 'demo', 'failsafe'],
+        [tools / 'demo', 'land'],
         [tools / 'demo', 'aruco'],
         [tools / 'demo', 'camera-trace'],
         [tools / 'demo', 'shell', 'core'],
@@ -1525,6 +1526,7 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera',
         'camera-trace',
         'failsafe',
+        'land',
         'shell',
         'measure',
     ):
