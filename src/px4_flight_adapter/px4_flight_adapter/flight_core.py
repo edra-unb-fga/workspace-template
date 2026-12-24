@@ -249,6 +249,18 @@ class Refused(Exception):
         self.code = code
 
 
+DIVIDED_BY = (
+    'default_horizontal_speed',
+    'default_vertical_speed',
+    'default_yaw_rate',
+    'max_horizontal_speed',
+    'max_climb_speed',
+    'max_descent_speed',
+    'max_yaw_rate',
+    'brake_divisor',
+)
+
+
 class FlightCore:
     def __init__(self, numbers=None):
         self.numbers = numbers or Numbers()
@@ -258,8 +270,9 @@ class FlightCore:
             # No comparison with NaN is ever true, so it would turn its limit off.
             if isinstance(value, int | float) and not (math.isfinite(value) and value >= 0):
                 raise ValueError(f'{name} is {value}: it must be a finite number and not negative')
-        if not self.numbers.brake_divisor:
-            raise ValueError('brake_divisor is 0: the drone could not work out where it stops')
+        for name in DIVIDED_BY:
+            if not getattr(self.numbers, name):
+                raise ValueError(f'{name} is 0: the drone could not work out how long a goal takes, or where it stops')
         self.state = HandedOver(self.numbers.quiet_after_start)
         self.entered_at = 0.0  # when this phase or goal began
         self.mission = None

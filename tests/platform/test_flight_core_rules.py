@@ -1086,9 +1086,22 @@ def test_a_vehicle_with_a_number_that_is_none_does_not_start(name, value):
         Rig(ft.Numbers(**{name: value}))
 
 
-def test_a_vehicle_that_cannot_work_out_its_stop_does_not_start():
-    with pytest.raises(ValueError, match='brake_divisor is 0'):
-        Rig(ft.Numbers(brake_divisor=0.0))
+@pytest.mark.parametrize(
+    'name',
+    [
+        'brake_divisor',
+        'default_horizontal_speed',
+        'default_vertical_speed',
+        'default_yaw_rate',
+        'max_horizontal_speed',
+        'max_climb_speed',
+        'max_descent_speed',
+        'max_yaw_rate',
+    ],
+)
+def test_a_vehicle_that_cannot_work_out_a_time_or_a_stop_does_not_start(name):
+    with pytest.raises(ValueError, match=f'{name} is 0'):
+        Rig(ft.Numbers(**{name: 0.0}))
 
 
 @pytest.mark.parametrize('supervisor', ['radio', 'ground_station', ''])
