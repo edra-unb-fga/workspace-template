@@ -1550,6 +1550,21 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert launch['sim_overlays'] == ''
 
 
+@pytest.mark.parametrize('folders', [('vehicles',), ('scenarios', 'vehicles')])
+def test_consumer_vehicles_are_found_with_and_without_scenarios_of_its_own(consumer, folders):
+    _, project, run = consumer
+    shutil.rmtree(project / 'scenarios', ignore_errors=True)
+    for folder in folders:
+        (project / folder).mkdir()
+    launched, calls = run('up', '--software')
+    assert launched.returncode == 0, launched.stderr
+    args, env = next((a, e) for a, e in calls if '/opt/reference/tools/scenario.py' in a)
+    assert {arg for arg in args if ':/workspace/' in arg} == {
+        f'{project}/{folder}:/workspace/{folder}:ro' for folder in folders
+    }
+    assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
+
+
 def test_consumer_clean_rebuild_and_invalidation(consumer):
     _, project, run = consumer
     assert run('dev-build')[0].returncode == 0
