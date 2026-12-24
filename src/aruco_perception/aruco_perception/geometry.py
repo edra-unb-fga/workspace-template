@@ -37,6 +37,27 @@ def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0):
     return sorted(candidates, key=lambda value: value[0])
 
 
+def _corner_errors(corners, error):
+    """Pixel error of one corner, and covariance of (x1, y1, ... x4, y4). Measured, see docs/detections.md."""
+    sides = np.roll(corners, -1, axis=0) - corners
+    lengths = np.linalg.norm(sides, axis=1)
+    # Each corner by itself: less exact on small markers, and wherever the best fit is bad.
+    sigma = float(np.hypot(0.1 + 6.0 / min(lengths), np.sqrt(2.0) * error))
+    # All corners around the centre, because on small markers they stop at whole pixels.
+    arms = corners - corners.mean(axis=0)
+    arms /= np.linalg.norm(arms, axis=1)[:, None]
+    around = sigma * np.stack([-arms[:, 1], arms[:, 0]], axis=1)
+    # All four sides inward or outward: the white margin eats into the black square.
+    along = sides / lengths[:, None]
+    before = np.roll(along, 1, axis=0)
+    sine = before[:, 0] * along[:, 1] - before[:, 1] * along[:, 0]
+    grown = 0.4 * (before - along) / np.abs(sine)[:, None]
+    # The whole image: a calibration does not say if it counts from the centre or the edge of a pixel.
+    shifted = 0.5 * np.tile(np.eye(2), 4)
+    common = np.stack([around.reshape(8), grown.reshape(8), *shifted])
+    return sigma, sigma**2 * np.eye(8) + common.T @ common
+
+
 def pose_covariance(candidates, size, matrix, distortion):
     """Uncertainty of the best candidate: (x, y, z, rotation about the fixed camera axes).
 
@@ -54,18 +75,7 @@ def pose_covariance(candidates, size, matrix, distortion):
         # Rotating the points first makes the derivative the one about the camera's own axes.
         projected, jacobian = cv2.projectPoints(obj @ turn.T, np.zeros(3), translation, matrix, distortion)
         if index == 0:
-            corners = projected.reshape(4, 2)
-            edge = min(np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1))
-            # Measured with rendered markers (docs/detections.md): corners of small markers are
-            # found less exactly, and a bad fit shows an error that the size does not explain.
-            sigma = float(np.hypot(0.1 + 4.0 / edge, np.sqrt(2.0) * error))
-            # The corners also err together: all four inward, because the white margin eats into
-            # the black square, or all four around the centre, because they stop at whole pixels.
-            outward = corners - corners.mean(axis=0)
-            outward /= np.linalg.norm(outward, axis=1)[:, None]
-            around = np.stack([-outward[:, 1], outward[:, 0]], axis=1)
-            together = np.stack([outward.reshape(8), around.reshape(8)])
-            corner_covariance = sigma**2 * (np.eye(8) + together.T @ together)
+            sigma, corner_covariance = _corner_errors(projected.reshape(4, 2), error)
         inverse = np.linalg.pinv(np.hstack([jacobian[:, 3:6], jacobian[:, :3]]))
         change = np.concatenate([translation - best_translation, cv2.Rodrigues(turn @ best.T)[0].reshape(3)])
         weight = np.exp(-4 * (error**2 - best_error**2) / (2 * sigma**2))

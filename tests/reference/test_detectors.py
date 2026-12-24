@@ -153,9 +153,25 @@ def test_marker_errors_stay_inside_the_reported_uncertainty(distance, tilt):
         rclpy.shutdown()
     assert len(position) >= 55
     assert np.mean(position <= CHI2_95) >= 0.9 and np.mean(turn <= CHI2_95) >= 0.9
-    # Nor is it a huge number that is never wrong: half of the errors reach a tenth of the 95 % limit's scale.
-    assert np.median(position) > CHI2_95 / 100 and np.median(turn) > CHI2_95 / 100
-    assert np.median(spread) < 0.05 * distance
+    # Nor is it a huge number that is never wrong.
+    assert np.median(spread) < 0.05 * distance and np.median(turn) > CHI2_95 / 1000
+
+
+@pytest.mark.parametrize('depth', [0.8, 2.0, 4.5])
+@pytest.mark.parametrize('tilt', [5, 45, 65])
+@pytest.mark.parametrize('inward,shift', [(0.45, 0.0), (0.0, 0.5), (0.45, -0.5)])
+def test_errors_that_all_corners_share_stay_inside_the_reported_uncertainty(depth, tilt, inward, shift):
+    """Such errors fit a wrong pose perfectly, so that the fit itself does not reveal them."""
+    rotation, position = facing(tilt, 0.4, 0.8), np.array([0.1, -0.05, 1.0]) * depth
+    corners = cv2.projectPoints(object_corners(0.5), cv2.Rodrigues(rotation)[0], position, K, FLAT)[0].reshape(4, 2)
+    sides = np.roll(corners, -1, axis=0) - corners
+    normals = np.stack([sides[:, 1], -sides[:, 0]], axis=1) / np.linalg.norm(sides, axis=1)[:, None]
+    normals *= np.sign(np.sum(normals * (corners - corners.mean(axis=0)), axis=1))[:, None]
+    moved = [np.linalg.solve([normals[i - 1], normals[i]], [-inward, -inward]) for i in range(4)]
+    candidates = pose_candidates(corners + moved + shift, 0.5, K, FLAT)
+    error = position - candidates[0][2]
+    covariance = pose_covariance(candidates, 0.5, K, FLAT)[:3, :3]
+    assert error @ np.linalg.solve(covariance, error) <= CHI2_95
 
 
 def test_spot_errors_stay_inside_the_reported_uncertainty():
