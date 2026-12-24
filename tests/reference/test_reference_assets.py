@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -341,3 +342,133 @@ def test_configured_marker_needs_a_world_that_places_one(custom_aruco_scene, tmp
     prefix, _, record = capsys.readouterr().out.partition(' ')
     assert prefix == 'edra-marker-pose:'
     assert json.loads(record) == {'translation': [6, 3, 1.5], 'rotation_xyzw': [0, 0, 0, 1]}
+
+
+def _arena_scenario(*objects, world='default', package=None):
+    return {
+        'name': 'find',
+        'vehicle': 'gz_x500',
+        'world': world,
+        'world_package': package,
+        'camera': {'kind': 'none'},
+        'rviz_config': {'package': 'reference_bringup', 'name': 'camera'},
+        'evaluation': {'ground_truth': True, 'expect_target': False, 'targets': []},
+        'graphics': {},
+        'spawn_pose_enu': [50, 60, 0, 0, 0, 1],
+        'arena': {'name': 'field', 'objects': list(objects)},
+    }
+
+
+def _arena_object(name, east, north, height, yaw, **fields):
+    return {'name': name, 'position_enu_m': [east, north], 'height_m': height, 'yaw_rad': yaw, **fields}
+
+
+SEVEN = {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.4}
+ARENA_OBJECTS = [
+    _arena_object('flat', 3, 0, 0.02, 0.5, pad_size_m=1.0, marker=SEVEN),
+    _arena_object('raised', 0, 3, 0.6, -0.8, pad_size_m=1.0, marker=SEVEN),
+    _arena_object('bare', -3, 0, 0.3, 0, pad_size_m=0.7),
+    _arena_object('painted', 0, -3, 0.001, 0, marker=SEVEN | {'id': 8}),
+]
+
+
+def test_arena_objects_carry_their_own_marker(tmp_path):
+    _module('prepare_sim').prepare(_arena_scenario(*ARENA_OBJECTS), tmp_path)
+    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
+    textures = set()
+    for name, expected in (('flat', 7), ('raised', 7), ('painted', 8)):
+        model = ET.parse(tmp_path / f'models/arena_{name}/model.sdf')
+        assert model.findtext('.//plane/size') == '0.5 0.5'
+        uri = model.findtext('.//albedo_map').removeprefix('model://')
+        textures.add(Path(uri).name)
+        image = cv2.imread(str(tmp_path / 'models' / uri), cv2.IMREAD_GRAYSCALE)
+        assert detector.detectMarkers(image)[1].flatten().tolist() == [expected]
+        # Paint on a pad lies just above its surface; in the same plane both would flicker.
+        assert (model.findtext('.//visual/pose') == '0 0 0.001 0 0 0') == (name != 'painted')
+    assert len(textures) == 3  # Equal basenames are drawn as one texture.
+    assert ET.parse(tmp_path / 'models/arena_bare/model.sdf').find('.//plane') is None
+
+
+def test_arena_objects_stand_where_listed_and_pads_hold_a_load(tmp_path):
+    """Gazebo's own poses, and a dropped box that has to come to rest on each pad."""
+    world = _module('prepare_sim').prepare(_arena_scenario(*ARENA_OBJECTS), tmp_path)
+    tree = ET.parse(world)
+    for item in ARENA_OBJECTS:
+        east, north = item['position_enu_m']
+        inertia = ''.join(f'<{axis}>0.01</{axis}>' for axis in ('ixx', 'iyy', 'izz'))
+        shape = '<geometry><box><size>0.2 0.2 0.2</size></box></geometry>'
+        tree.getroot().find('world').append(
+            ET.fromstring(
+                f'<model name="load_{item["name"]}"><pose>{east} {north} {item["height_m"] + 0.2} 0 0 0</pose>'
+                f'<link name="link"><inertial><mass>2</mass><inertia>{inertia}</inertia></inertial>'
+                f'<collision name="collision">{shape}</collision></link></model>'
+            )
+        )
+    tree.write(world)
+    env = dict(
+        os.environ, GZ_PARTITION=uuid.uuid4().hex, GZ_SIM_RESOURCE_PATH=str(tmp_path / 'models'), HOME=str(tmp_path)
+    )
+
+    def pose(name):
+        out = subprocess.check_output(['gz', 'model', '-m', name, '-p'], env=env, text=True, timeout=15)
+        assert f'Name: {name}' in out, out
+        return [float(n) for line in out.strip().splitlines()[-2:] for n in line.strip(' []').split()]
+
+    server = subprocess.Popen(['gz', 'sim', '-s', '-r', str(world)], env=env, start_new_session=True)
+    try:
+        for item in ARENA_OBJECTS:
+            assert pose(item['name']) == pytest.approx(
+                [*item['position_enu_m'], item['height_m'], 0, 0, item['yaw_rad']], abs=1e-6
+            )
+        time.sleep(3)
+        for item in ARENA_OBJECTS:
+            # A marker without a pad is paint: the load rests on the ground.
+            top = item['height_m'] if 'pad_size_m' in item else 0
+            assert pose(f'load_{item["name"]}') == pytest.approx(
+                [*item['position_enu_m'], top + 0.1, 0, 0, 0], abs=2e-3
+            )
+    finally:
+        os.killpg(server.pid, signal.SIGKILL)
+        server.wait()
+
+
+@pytest.mark.parametrize('ground_truth', [False, True])
+def test_arena_world_must_not_bring_its_own_reference_marker(tmp_path, ground_truth):
+    data = _arena_scenario(*ARENA_OBJECTS, world='marker', package='reference_sim')
+    data['evaluation']['ground_truth'] = ground_truth
+    with pytest.raises(
+        ValueError, match=r'^scenarios/arenas/field\.yaml: world: marker brings its own reference_marker'
+    ):
+        _module('prepare_sim').prepare(data, tmp_path)
+
+
+def test_worlds_offered_for_arenas_are_those_without_a_reference_marker():
+    sim, scenario = _module('prepare_sim'), _module('scenario')
+    without = set()
+    for name in scenario.WORLDS:
+        package = None if name == 'default' else 'reference_sim'
+        source, _ = sim.resolve_world({'world': name, 'world_package': package}, Path('/opt/px4/Tools/simulation/gz'))
+        if not sim._contains_reference_marker(ET.parse(source).getroot().find('world')):
+            without.add(name)
+    assert without == scenario.ARENA_WORLDS
+
+
+@pytest.mark.parametrize('name', ['ground_plane', 'world', '__pad__', 'x500_0'])
+def test_arena_object_cannot_take_a_name_gazebo_needs(tmp_path, name):
+    data = _arena_scenario(ARENA_OBJECTS[0], ARENA_OBJECTS[1] | {'name': name})
+    with pytest.raises(ValueError, match=rf'field\.yaml: objects\[1\]\.name: {name} is reserved or already'):
+        _module('prepare_sim').prepare(data, tmp_path)
+
+
+def test_simulator_reads_the_objects_kept_out_of_the_run_record(tmp_path, monkeypatch):
+    sim = _module('prepare_sim')
+    data = _arena_scenario(ARENA_OBJECTS[0])
+    arena = data.pop('arena')
+    record = tmp_path / 'scenario.json'
+    record.write_text(json.dumps(data | {'arena': {'name': 'field'}}))
+    (tmp_path / 'evaluation').mkdir()
+    (tmp_path / 'evaluation/arena.json').write_text(json.dumps(arena))
+    seen = []
+    monkeypatch.setattr(sim, 'prepare', lambda data: seen.append(data['arena']))
+    sim.main([str(record)])
+    assert seen == [arena]

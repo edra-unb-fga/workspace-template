@@ -1,146 +1,56 @@
-# Replay the graphical reference examples
+# Every example and what to look for
 
-Run these commands from the repository root on a Linux X11 desktop with Docker,
-Compose and `xauth`. All ROS/PX4/Gazebo execution stays in containers. See the
-[Compose walkthrough](walkthrough.md) for host checks and [graphics](graphics.md)
-for Intel/AMD, software or NVIDIA setup.
-
-## Start, inspect, fly and repeat
+The [walkthrough](walkthrough.md) explains how to start, fly and stop one scenario. This page lists all of them. From the repository root:
 
 ```bash
-tools/demo build                         # cached clean build; no registry pull required
-# Start without flying; --restart replaces any previous reference session.
-tools/demo gui x500_down --restart
-# Replace x500_down with a scenario from the table below.
-# World alternative: append --world aruco or --world benchmark_yard.
-# Graphics alternative: append --profile fast or --max-rtf 0.5.
-# Intel/AMD rendering is automatic; --dri requires it, --software disables it.
-tools/demo verify                        # waits for startup, flies, checks actual camera frames
-# After confirmed landing:
-tools/demo mission                       # another explicit mission, with a fresh execution origin
-tools/demo down                          # stop Gazebo, PX4, Agent and ROS together
+tools/demo gui <arguments> --restart     # replaces a running session; does not fly
+tools/demo verify                        # flies, checks landing and camera
 ```
 
-`gui` opens Gazebo and RViz but does not arm. `verify` starts the selected mission
-and a 30-wall-second camera probe, checks the world/vehicle and confirms landing.
-`mission` flies without the camera probe. Success prints
-`mission status=4: landed and disarmed confirmed`. Do not start a second mission
-while the first is active. To switch scenarios, use another `gui ... --restart`;
-this retains old logs, attempts bounded cancellation and resets the whole simulator.
-
-The RViz image panel shows the actual camera stream. Its 3D panel uses `base_link`,
-so it shows aircraft-relative TF and, for ArUco scenarios, estimated target geometry.
-The default flight examples have no perception node and should not show a green
-ArUco target. A landed downward camera can look uniform because of its near clip;
-inspect it during takeoff. Gazebo's entity tree identifies the world/model/assets.
-Native GPU viewports may be omitted by X11 `xwd`; use the desktop compositor's
-window screenshot facility for visual evidence.
-
-## Select an example
-
-Use each row's startup arguments in `tools/demo gui <arguments> --restart`, then
-run `tools/demo verify`.
+The RViz image panel shows the real camera stream. The 3D panel is drawn relative to the drone, not to the world.
 
 | Startup arguments | What to inspect |
 |---|---|
-| `x500_down` | Default waypoint; downward RGB; lands at the waypoint |
-| `x500_front` | Same task with front RGB |
-| `x500_depth` | Front RGB plus real depth and depth CameraInfo; RGB/depth are not pixel-aligned |
-| `x500` | Camera-free vehicle; no image is expected |
-| `mission_route` | Two waypoints, second at 3 m above captured origin, return and land at start |
-| `mission_hover` | Takeoff, 8 simulated seconds of inspection hover, land at start |
-| `mission_multi_flight` | Land/rearm/takeoff within one execution and one captured origin |
-| `downstream_example` | Package-local BT plugin plus its own hover tree/configuration |
-| `aruco_inspection` | Downward calibrated target observations and an ID 8 distractor |
-| `aruco_front_inspection` | Front view at nonzero spawn, target/distractor and green body-relative pose |
-| `x500_down --world default` | Pinned upstream PX4 world with the regular waypoint mission |
-| `x500_down --world aruco` | Clearly renamed derivative world with the regular waypoint mission |
-| `x500_down --world benchmark_yard --profile fast` | Yard walls, helipad and parked models; 360p/shadows off |
-| `benchmark` | Stock-quality yard with a **200 simulated second** hover, followed by landing |
+| `x500_down` | One waypoint, camera pointing down. Lands at the waypoint |
+| `x500_front` | The same with a camera pointing forward |
+| `x500_depth` | Forward colour and depth images. Their pixels do not line up |
+| `x500` | The same without a camera |
+| `mission_route` | Two waypoints, the second at 3 m, then back to land at the start |
+| `mission_hover` | Hovers for 8 simulated seconds and lands at the start |
+| `mission_multi_flight` | Flies, lands, takes off again and returns, in one mission |
+| `downstream_example` | A mission and a tree node from a separate package |
+| `aruco_inspection` | Marker 7 below the drone, with a second marker that must be ignored |
+| `aruco_poses` | A route over a turned marker 7, seen from several places |
+| `aruco_front_inspection` | Marker 7 in front of the drone, which starts away from the origin |
+| `aruco_absent` | Only the wrong marker. No green square may appear |
+| `landing_flat_pad`, `landing_raised_pad` | An [arena](scenarios.md#arenas) with two pads that carry the same marker; lands on one of them |
+| `x500_down --world default` | PX4's own world |
+| `x500_down --world aruco` | PX4's marker world |
+| `x500_down --world benchmark_yard --profile fast` | Walls, a helipad covered by parked mowers, small images, no shadows |
+| `benchmark` | The yard with a hover of **200 simulated seconds**. Meant for `tools/demo benchmark`, which stops it early |
+| `flight_report` | No camera. Meant for `tools/demo flight-report` ([flight report](verification.md#flight-behaviour-report)) |
 
-The long `benchmark` mission is deliberate. The separate benchmark harness measures
-only a bounded portion of it and then cancels into confirmed landing. For a shorter
-ordinary yard flight, select `x500_down --world benchmark_yard` instead. At 0.25x,
-200 simulated seconds alone take 800 wall seconds, exceeding the adapter's 500-second
-limit for one action in this scenario. Use the bounded benchmark harness or deliberately
-adjust scenario deadlines before attempting that full slow-clock hover. The
-[performance guide](performance.md) explains repeat trials and their tradeoffs.
+At `--max-rtf 0.25` the `benchmark` hover alone takes 800 s, longer than its limit of 500 s for one action, so it fails.
 
-## Check perception during flight
+## Marker poses during a flight
 
-After starting an ArUco scenario and allowing Gazebo/PX4 to become ready:
+After starting an ArUco scenario other than `aruco_absent`:
 
 ```bash
-tools/demo aruco --seconds 60 &           # actual paired optical/body poses and diagnostics
+tools/demo aruco --seconds 60 &           # marker poses in the camera and body frame
 aruco_probe_pid=$!
 tools/demo verify
 wait "$aruco_probe_pid"
-# Repeat with aruco_front_inspection to inspect the other camera mounting.
 ```
 
-This is pose transport and rejection behavior, not world localization or
-vision-directed flight. See [camera/perception](camera.md) for accuracy fixtures,
-calibration, stale-target handling and a separate ground-truth evaluator.
+RViz shows a green square where the marker is estimated to be. This checks that poses arrive, not how accurate they are; [the camera page](camera.md) covers that.
 
-## Other checks
+## Earlier review, 2026-10-08
 
-From the host terminal, with a session running:
+**This review is of an older system**: one container, ROS 2 Jazzy, and two object-detection scenarios that no longer exist. All 13 scenarios of that time and three variants flew in the GUI on an Intel desktop, landed and delivered their camera images ([results](evidence/gui-2026-10-08.json)). The pictures show roughly what to expect:
 
-```bash
-tools/demo test                          # unit/ROS contract regressions in an isolated ROS domain
-tools/demo camera --seconds 10           # actual images/calibration; includes depth where selected
-tools/demo measure                       # one resource/RTF snapshot, not a controlled benchmark
-tools/demo mission --cancel              # cancel an active tree; its client reports recovery outcome
-tools/demo logs                          # Ctrl-C stops following logs, not the container
-tools/demo shell                         # opens a container shell for ROS graph/topic inspection
-```
+![Downward camera with both markers and the estimated pose](images/aruco-down-gui-2026-10-08.png)
 
-Inside that container shell, inspect `ros2 node list`, `ros2 action list -t`,
-`ros2 topic echo /mission/transitions` or the latest lifecycle with
-`ros2 topic echo --once /mission/state --qos-durability transient_local`.
-A cancelled mission normally exits its client with status 5 / shell exit 1;
-check the detail for confirmed landing rather than treating cancellation as success.
+![Front camera and the estimated pose](images/aruco-front-gui-2026-10-08.png)
 
-For the default headless gate, first stop the GUI, then use
-`tools/demo up x500_down`, `tools/demo verify`, and `tools/demo down`.
-`tools/demo failsafe` deliberately pauses the adapter to test PX4's configured
-Offboard-loss response; run it in a separate fresh default session with no
-concurrent mission. A full controlled resource comparison uses
-`tools/demo benchmark`; it takes three warm/measured trials by default and should
-run without other builds/simulators. [Verification](verification.md) records the
-qualified images and distinguishes these checks from unvalidated hardware paths.
-
-
-## Graphical inspection evidence
-
-The 2026-10-08 Intel desktop audit used the clean core/optional images recorded in
-[verification](verification.md). Native compositor captures show actual GPU
-viewports and camera pixels. These images are runtime evidence, not mockups.
-
-![Downward camera with target/distractor and body-relative pose](images/aruco-down-gui-2026-10-08.png)
-
-![Front camera at nonzero spawn and body-relative target pose](images/aruco-front-gui-2026-10-08.png)
-
-![Fast-profile benchmark yard during flight](images/yard-gui-2026-10-08.png)
-
-
-## Completed audit, 2026-10-08
-
-All 13 named scenarios and three extra world/profile variants completed GUI
-flight, confirmed landing and their expected actual camera streams. Base x500
-correctly had no camera. The unit suite passed 45 tests. A separate default
-headless gate received 548 RGB frames / 904 CameraInfo messages and landed.
-The separate GUI heartbeat-loss test entered PX4 AUTO_LAND (`nav_state=18`),
-landed, disarmed and released adapter ownership.
-
-The 60-wall-second ArUco probes received 204 paired poses downward and 399 front,
-with no errors. The CPU YOLO probes received 693 arrays at input 320 and 522 at
-640, with no errors. These startup-inclusive stock-resolution GUI observations
-are functional checks; they cannot be compared directly with the warmed 360p
-headless throughput benchmark or used as recognition accuracy.
-
-[Machine-readable results](evidence/gui-2026-10-08.json) record each case, exact
-image/application source and verification counts. Full local logs remain in
-`artifacts/gui-audit-2026-10-08/`. The audit checkout was `4e96b67` with only the
-new documentation/workflow edits; runtime images have application source
-`22cd03c`. No application implementation was changed in this GUI follow-up.
+![Benchmark yard with the fast profile](images/yard-gui-2026-10-08.png)

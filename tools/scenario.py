@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import warnings
 from pathlib import Path
@@ -19,6 +20,7 @@ import yamlio
 
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
+ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono', 'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 # scenario.py also runs without the core packages. EDRA005 checks every
 # entry in this mirror against camera_tools.topics.
@@ -33,6 +35,7 @@ SCENARIO_FIELDS = (
     'schema',
     'name',
     'vehicle',
+    'arena',
     'world',
     'rviz_config',
     'camera',
@@ -48,6 +51,13 @@ SCENARIO_FIELDS = (
     'max_rtf',
 )
 MARKER_FIELDS = ('dictionary', 'id', 'size_m', 'offset_enu_m', 'yaw_rad')
+# An arena says all of this for the scenarios that name it.
+ARENA_REPLACES = ('world', 'spawn_pose_enu', 'marker', 'distractors')
+DEFAULT_PAD_HEIGHT_M = 0.02
+PAINTED_MARKER_HEIGHT_M = 0.001
+PAPER_SCALE = 1.25  # The white paper around a marker, compared with its coded square.
+VEHICLE_RADIUS_M = 0.4  # x500 with propellers
+VEHICLE_FEET_M = 0.2  # From the x500's centre to the ends of its feet.
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
@@ -226,7 +236,7 @@ def validate_launch(launch):
         if os.environ.get('ROS_DISTRO'):
             raise ScenarioError(f'launch.file: cannot check it, this ROS installation is incomplete: {exc}') from exc
         # Only outside the containers; tools/demo always resolves inside core.
-        print('ROS is not installed here, so the launch file was not checked', file=sys.stderr)
+        print('ROS is not installed here, so the launch file was not checked, nor were the trees', file=sys.stderr)
         return
 
     try:
@@ -246,6 +256,31 @@ def validate_launch(launch):
         raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')
 
 
+def validate_mission(mission):
+    """Let the mission runner itself load and check the mission, as it will before it accepts a flight."""
+    try:
+        from ament_index_python.packages import get_package_prefix, get_package_share_directory
+        from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
+    except ImportError:
+        return  # validate_launch() has said so.
+    runner = Path(get_package_prefix('mission_executor')) / 'lib/mission_executor/mission_runner'
+    launch_file = Path(get_package_share_directory('reference_missions')) / 'launch/demo.launch.py'
+    launch = load_python_launch_file_as_module(str(launch_file))
+    parameters = launch._write_executor_params_file(launch._executor_parameters(mission))
+    try:
+        command = [runner, '--check', '--ros-args', '--log-level', 'error', '--params-file', parameters]
+        result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise ScenarioError(
+            f'{mission["package"]}/config/{mission["name"]}.yaml: the check of the mission did not end within 60 s'
+        ) from exc
+    finally:
+        os.unlink(parameters)
+    if result.returncode:
+        reason = result.stderr.strip() or f'mission_runner --check ended with {result.returncode}'
+        raise ScenarioError(f'{mission["package"]}/config/{mission["name"]}.yaml: the mission cannot fly\n{reason}')
+
+
 def aruco_identity(config, marker):
     params = {
         'dictionary': config.get('dictionary', DEFAULT_DICTIONARY),
@@ -255,7 +290,8 @@ def aruco_identity(config, marker):
     marker_identity(params, 'target_id', 'perception')
     positive(params['marker_size_m'], 'perception marker_size_m')
     params['marker_size_m'] = float(params['marker_size_m'])
-    if (
+    # An arena lists what is in the world; what the detector looks for is its own setting.
+    if marker is not None and (
         params['dictionary'] != marker['dictionary']
         or params['target_id'] != marker['id']
         or not math.isclose(params['marker_size_m'], float(marker['size_m']), rel_tol=0.0, abs_tol=1e-9)
@@ -352,8 +388,14 @@ def mission_resource(package, name):
     if not path.is_file():
         raise ScenarioError(f'mission resource unavailable: {package}/config/{name}.yaml')
     definition = read_yaml(path, 'mission resource')
+    label = f'{package}/config/{name}.yaml'
     if isinstance(definition, dict):
-        known_fields(definition, ('tree', 'package', 'parameters', 'plugins'), f'{package}/config/{name}.yaml: ')
+        if 'plugins' in definition:
+            raise ScenarioError(
+                f"{label}: plugins: remove it; the nodes of the mission's own package are always loaded, "
+                'and other packages go into `packages`'
+            )
+        known_fields(definition, ('tree', 'package', 'parameters', 'packages'), f'{label}: ')
     if (
         not isinstance(definition, dict)
         or not isinstance(definition.get('tree'), str)
@@ -361,43 +403,43 @@ def mission_resource(package, name):
     ):
         raise ScenarioError('invalid mission resource')
     identifier(definition['tree'], 'tree ID')
-    plugins = definition.setdefault('plugins', [])
-    if not isinstance(plugins, list):
-        raise ScenarioError('mission plugins must be package-local directories')
-    for plugin in plugins:
-        if not isinstance(plugin, str) or plugin.split('/') != [package, 'plugins']:
-            raise ScenarioError('mission plugins must be package-local directories')
+    packages = definition.setdefault('packages', [])
+    if not isinstance(packages, list):
+        raise ScenarioError(f'{label}: packages: must be a list of package names')
+    for item in packages:
+        package_name(item, f'{label}: packages')
     return definition
 
 
-def _scenario_file(name, root):
+def _find_file(name, root, kind='scenario'):
+    folder = 'arenas' if kind == 'arena' else ''
     if root is not None:
-        return Path(root) / f'{name}.yaml'
+        return Path(root) / folder / f'{name}.yaml'
     search = os.environ.get('REFERENCE_SCENARIO_PATH', '')
     directories = dict.fromkeys(Path(item).resolve() for item in search.split(os.pathsep) if item)
     if not directories:
-        shipped = Path(__file__).resolve().parents[1] / 'scenarios'
+        shipped = Path(__file__).resolve().parents[1] / 'scenarios' / folder
         if not (shipped / f'{name}.yaml').is_file():
-            raise unknown_scenario(name, [path.stem for path in shipped.glob('*.yaml')])
+            raise unknown_name(name, [path.stem for path in shipped.glob('*.yaml')], kind)
         return shipped / f'{name}.yaml'
-    scenarios = {}
+    files = {}
     for directory in directories:
-        for path in sorted(directory.glob('*.yaml')):
-            if path.stem in scenarios:
-                raise ScenarioError(f'Duplicate scenario name {path.stem!r}: {scenarios[path.stem]} and {path}')
-            scenarios[path.stem] = path
-    if name not in scenarios:
-        raise unknown_scenario(name, scenarios)
-    return scenarios[name]
+        for path in sorted((directory / folder).glob('*.yaml')):
+            if path.stem in files:
+                raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
+            files[path.stem] = path
+    if name not in files:
+        raise unknown_name(name, files, kind)
+    return files[name]
 
 
-def unknown_scenario(name, known):
+def unknown_name(name, known, kind):
     close = difflib.get_close_matches(name, known, n=1)
     hint = f' (did you mean {close[0]}?)' if close else ''
-    return ScenarioError(f'Unknown scenario {name!r}{hint}; available: {", ".join(sorted(known))}')
+    return ScenarioError(f'Unknown {kind} {name!r}{hint}; available: {", ".join(sorted(known))}')
 
 
-def scenario_label(path):
+def file_label(path):
     root = Path(__file__).resolve().parents[1]
     return str(path.relative_to(root) if path.is_relative_to(root) else path)
 
@@ -405,24 +447,258 @@ def scenario_label(path):
 def load_scenario(name, *, root=None, preflight=False, **overrides):
     """Resolve a scenario. `preflight` also looks up what only the installed core packages know."""
     identifier(name, 'scenario name')
-    path = _scenario_file(name, root)
-    label = scenario_label(path)
+    path = _find_file(name, root)
+    label = file_label(path)
     data = read_yaml(path, label)
+    if overrides.get('arena') is not None:
+        find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
     try:
-        resolved = _resolve(name, data, **overrides)
+        resolved = _resolve(name, data, root=root, **overrides)
         if preflight:
             validate_perception_executables(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
+            validate_mission(resolved['mission'])
     except ScenarioError as exc:
         raise ScenarioError(f'{label}: {exc}') from exc
     return resolved
+
+
+def finite_numbers(value, count):
+    return (
+        isinstance(value, list)
+        and len(value) == count
+        and not any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in value)
+    )
+
+
+def arena_place(item, path, default_height):
+    """Fill in and check where a takeoff point or an object is, in the arena's own frame."""
+    if not finite_numbers(item.get('position_enu_m'), 2):
+        raise ScenarioError(f'{path}position_enu_m: must be [east, north] in metres')
+    item.setdefault('height_m', default_height)
+    if not finite_numbers([item['height_m']], 1) or item['height_m'] < 0:
+        raise ScenarioError(f'{path}height_m: must be a number of metres, 0 or more')
+    item.setdefault('yaw_rad', 0.0)
+    if not finite_numbers([item['yaw_rad']], 1):
+        raise ScenarioError(f'{path}yaw_rad: must be an angle in radians')
+
+
+def arena_object(item, path):
+    if not isinstance(item, dict):
+        raise ScenarioError(f'{path[:-1]}: must be a mapping')
+    known_fields(item, ('name', 'position_enu_m', 'height_m', 'yaw_rad', 'pad_size_m', 'marker'), path)
+    identifier(item.get('name'), f'{path}name')
+    is_pad = 'pad_size_m' in item
+    if not is_pad and 'marker' not in item:
+        raise ScenarioError(f'{path}marker: an object needs a marker, a pad_size_m or both')
+    arena_place(item, path, DEFAULT_PAD_HEIGHT_M if is_pad else PAINTED_MARKER_HEIGHT_M)
+    if item['height_m'] == 0:
+        raise ScenarioError(f'{path}height_m: must be above 0; leave it out for an object on the ground')
+    if is_pad and (not finite_numbers([item['pad_size_m']], 1) or item['pad_size_m'] <= 0):
+        raise ScenarioError(f'{path}pad_size_m: must be a length above 0')
+    if 'marker' not in item:
+        return
+    marker = item['marker']
+    if not isinstance(marker, dict):
+        raise ScenarioError(f'{path}marker: must be a mapping')
+    known_fields(marker, ('dictionary', 'id', 'size_m'), f'{path}marker.')
+    marker.setdefault('dictionary', DEFAULT_DICTIONARY)
+    marker.setdefault('size_m', DEFAULT_MARKER_SIZE_M)
+    if 'id' not in marker:
+        raise ScenarioError(f'{path}marker.id: is required')
+    marker_identity(marker, 'id', f'{path}marker')
+    positive(marker['size_m'], f'{path}marker.size_m')
+    if is_pad and marker['size_m'] * PAPER_SCALE > item['pad_size_m'] + 1e-9:
+        raise ScenarioError(
+            f'{path}pad_size_m: a {marker["size_m"]:g} m marker and its white border need a pad of '
+            f'{marker["size_m"] * PAPER_SCALE:g} m or more'
+        )
+
+
+def _check_arena(name, arena):
+    if not isinstance(arena, dict):
+        raise ScenarioError('must be a mapping')
+    known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects'))
+    for field, expected in (('schema', 1), ('name', name)):
+        if arena.get(field) != expected:
+            raise ScenarioError(f'{field}: must be {expected}')
+    takeoff, objects = arena.get('takeoff'), arena.get('objects')
+    if not isinstance(takeoff, dict):
+        raise ScenarioError('takeoff: must be a mapping with position_enu_m')
+    known_fields(takeoff, ('position_enu_m', 'height_m', 'yaw_rad'), 'takeoff.')
+    arena_place(takeoff, 'takeoff.', 0.0)
+    if not isinstance(objects, list):
+        raise ScenarioError('objects: must be a list')
+    names = set()
+    for index, item in enumerate(objects):
+        arena_object(item, f'objects[{index}].')
+        if item['name'] in names:
+            raise ScenarioError(f'objects[{index}].name: {item["name"]} is used twice')
+        names.add(item['name'])
+
+
+def pad_offset(pad, position):
+    """How far a position is from the centre of a pad, along the pad's sides."""
+    east, north = (a - b for a, b in zip(position, pad['position_enu_m'], strict=True))
+    cos, sin = math.cos(pad['yaw_rad']), math.sin(pad['yaw_rad'])
+    return max(abs(east * cos + north * sin), abs(north * cos - east * sin))
+
+
+def pads_overlap(one, other):
+    # Two squares are apart when a line along a side of either one separates them. Touching is fine.
+    turn = one['yaw_rad'] - other['yaw_rad']
+    spread = abs(math.cos(turn)) + abs(math.sin(turn))
+    return all(
+        pad_offset(a, b['position_enu_m']) < (a['pad_size_m'] + b['pad_size_m'] * spread) / 2 - 1e-9
+        for a, b in ((one, other), (other, one))
+    )
+
+
+def check_objects(objects, flat_ground):
+    pads = []
+    for index, item in enumerate(objects):
+        if 'pad_size_m' not in item:
+            if flat_ground and item['height_m'] > PAINTED_MARKER_HEIGHT_M:
+                raise ScenarioError(
+                    f'objects[{index}].height_m: a marker without a pad would float here; '
+                    'add pad_size_m to raise it, or leave out height_m'
+                )
+            continue
+        for pad in pads:
+            if pads_overlap(pad, item):
+                raise ScenarioError(f'objects[{index}].position_enu_m: {item["name"]} overlaps {pad["name"]}')
+        pads.append(item)
+
+
+def check_takeoff(takeoff, objects, flat_ground):
+    """Refuse a start inside a pad, over its edge or in the air: the drone falls and can turn over."""
+    height = takeoff['height_m']
+    held = height == 0 or not flat_ground
+    for item in objects:
+        if 'pad_size_m' not in item:
+            continue
+        beyond_edge = pad_offset(item, takeoff['position_enu_m']) - item['pad_size_m'] / 2
+        on_top = beyond_edge <= -VEHICLE_FEET_M
+        if height < item['height_m'] and beyond_edge < VEHICLE_RADIUS_M:
+            advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
+            raise ScenarioError(f'takeoff.height_m: the drone would start inside {item["name"]}; {advice}')
+        held = held or (on_top and math.isclose(height, item['height_m']))
+    if not held:
+        raise ScenarioError(
+            f'takeoff.height_m: nothing holds the drone at {height:g} m; use the height of a pad and stay '
+            f'{VEHICLE_FEET_M:g} m or more inside its edge, or start on the ground'
+        )
+
+
+def find_arena(name, root, field):
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ScenarioError(f'{field}: must be the name of an arena without .yaml, such as pads')
+    try:
+        return _find_file(name, root, 'arena')
+    except ScenarioError as exc:
+        raise ScenarioError(f'{field}: {exc}') from exc
+
+
+def load_arena(name, root):
+    path = find_arena(name, root, 'arena')
+    label = file_label(path)
+    arena = read_yaml(path, label)
+    try:
+        _check_arena(name, arena)
+        arena['world'], arena['world_package'] = resolve_world(arena.get('world'), ARENA_WORLDS)
+        # Only an external world can have ground or buildings that hold something higher up.
+        flat_ground = arena['world_package'] in (None, 'reference_sim')
+        check_objects(arena['objects'], flat_ground)
+        check_takeoff(arena['takeoff'], arena['objects'], flat_ground)
+    except ScenarioError as exc:
+        raise ScenarioError(f'arena: {label}: {exc}') from exc
+    del arena['schema']
+    return arena
+
+
+def resolve_world(selected, available=WORLDS):
+    if isinstance(selected, dict):
+        resource = package_resource(selected, 'world')
+        return resource['name'], resource['package']
+    world = 'marker' if selected == 'edra_marker' else selected
+    if not isinstance(world, str) or world not in available:
+        known = isinstance(world, str) and world in WORLDS
+        problem = 'not for arenas, it brings its own marker:' if known else 'unknown world'
+        raise ScenarioError(f'world: {problem} {world!r}; available: {", ".join(sorted(available))}')
+    return world, None if world == 'default' else 'reference_sim'
+
+
+def resolve_marker(data):
+    configured_marker = 'marker' in data
+    marker = data.setdefault('marker', {})
+    if not isinstance(marker, dict):
+        raise ScenarioError('invalid marker configuration')
+    known_fields(marker, MARKER_FIELDS, 'marker.')
+    marker.setdefault('dictionary', DEFAULT_DICTIONARY)
+    marker.setdefault('id', DEFAULT_MARKER_ID)
+    marker.setdefault('size_m', DEFAULT_MARKER_SIZE_M)
+    # An external world places its own marker. Project and stock worlds keep the spawn-relative fixture.
+    if data['world_package'] in (None, 'reference_sim'):
+        marker.setdefault('offset_enu_m', [0, 0, 0.001])
+        marker.setdefault('yaw_rad', 0.0)
+    # The sim preflight reads the SDF; tell it when a configured marker must exist there.
+    if configured_marker:
+        marker['required'] = True
+    marker_identity(marker, 'id', 'marker')
+    positive(marker.get('size_m'), 'marker size_m')
+    offset = marker.get('offset_enu_m', [0, 0, 0])
+    if (
+        not isinstance(offset, list)
+        or len(offset) != 3
+        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in offset)
+    ):
+        raise ScenarioError('invalid marker offset_enu_m')
+    yaw = marker.get('yaw_rad', 0.0)
+    if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) or not math.isfinite(yaw):
+        raise ScenarioError('invalid marker yaw_rad')
+    return marker
+
+
+def check_distractors(data, marker, perception):
+    distractors = data.setdefault('distractors', [])
+    if not isinstance(distractors, list):
+        raise ScenarioError('distractors must be a list')
+    for index, item in enumerate(distractors):
+        if not isinstance(item, dict):
+            raise ScenarioError('invalid distractor')
+        known_fields(item, MARKER_FIELDS, f'distractors[{index}].')
+        item.setdefault('dictionary', DEFAULT_DICTIONARY)
+        if 'id' not in item:
+            raise ScenarioError('distractor id is required')
+        marker_identity(item, 'id', 'distractor')
+        if (
+            'target_id' in perception
+            and item['id'] == perception['target_id']
+            and item['dictionary'] == perception.get('dictionary')
+        ):
+            raise ScenarioError('distractor must not match perception target identity')
+        if item['id'] == marker['id'] and item['dictionary'] == marker['dictionary']:
+            raise ScenarioError('distractor must have a different marker identity')
+        positive(item.get('size_m'), 'distractor size_m')
+        xyz = item.get('offset_enu_m')
+        if (
+            not isinstance(xyz, list)
+            or len(xyz) != 3
+            or any(isinstance(x, bool) or not isinstance(x, (float, int)) or not math.isfinite(x) for x in xyz)
+        ):
+            raise ScenarioError('invalid distractor offset_enu_m')
+        angle = item.get('yaw_rad', 0.0)
+        if isinstance(angle, bool) or not isinstance(angle, (float, int)) or not math.isfinite(angle):
+            raise ScenarioError('invalid distractor yaw_rad')
 
 
 def _resolve(
     name,
     data,
     *,
+    root=None,
     vehicle=None,
+    arena=None,
     world=None,
     max_rtf=None,
     mission=None,
@@ -447,18 +723,26 @@ def _resolve(
     data['vehicle'] = vehicle or data.get('vehicle')
     if not isinstance(data['vehicle'], str) or data['vehicle'] not in VEHICLES:
         raise ScenarioError('unknown vehicle')
-    # The scenario's own world is checked even when --world replaces it.
-    if isinstance(data.get('world'), dict):
-        known_fields(data['world'], ('package', 'name'), 'world.')
-    selected_world = world if world is not None else data.get('world')
-    if isinstance(selected_world, dict):
-        resource = package_resource(selected_world, 'world')
-        data['world'], data['world_package'] = resource['name'], resource['package']
+    takeoff_height = 0.0
+    if 'arena' in data:
+        for field in ARENA_REPLACES:
+            if field in data:
+                raise ScenarioError(f'{field}: comes from the arena; remove it, or remove arena')
+        if world is not None:
+            raise ScenarioError('--world: this scenario names an arena, which has its own world')
+        data['arena'] = load_arena(data['arena'] if arena is None else arena, root)
+        data['world'] = data['arena'].pop('world')
+        data['world_package'] = data['arena'].pop('world_package')
+        takeoff = data['arena']['takeoff']
+        takeoff_height = takeoff['height_m']
+        data['spawn_pose_enu'] = [*takeoff['position_enu_m'], takeoff_height, 0, 0, takeoff['yaw_rad']]
+    elif arena is not None:
+        raise ScenarioError('--arena: this scenario names a world, not an arena')
     else:
-        data['world'] = 'marker' if selected_world == 'edra_marker' else selected_world
-        if not isinstance(data['world'], str) or data['world'] not in WORLDS:
-            raise ScenarioError('unknown world')
-        data['world_package'] = None if data['world'] == 'default' else 'reference_sim'
+        # The scenario's own world is checked even when --world replaces it.
+        if isinstance(data.get('world'), dict):
+            known_fields(data['world'], ('package', 'name'), 'world.')
+        data['world'], data['world_package'] = resolve_world(world if world is not None else data.get('world'))
     data['rviz_config'] = package_resource(
         data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config'
     )
@@ -575,7 +859,7 @@ def _resolve(
         'package': package,
         'tree': definition['tree'],
         'parameters': params,
-        'plugins': definition['plugins'],
+        'packages': definition['packages'],
     }
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     if not isinstance(data['launch'], dict):
@@ -592,74 +876,26 @@ def _resolve(
         or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in spawn)
     ):
         raise ScenarioError('invalid spawn_pose_enu')
-    configured_marker = 'marker' in data
-    marker = data.setdefault('marker', {})
-    if not isinstance(marker, dict):
-        raise ScenarioError('invalid marker configuration')
-    known_fields(marker, MARKER_FIELDS, 'marker.')
-    marker.setdefault('dictionary', DEFAULT_DICTIONARY)
-    marker.setdefault('id', DEFAULT_MARKER_ID)
-    marker.setdefault('size_m', DEFAULT_MARKER_SIZE_M)
-    # An external world places its own marker. Project and stock worlds keep the spawn-relative fixture.
-    if data['world_package'] in (None, 'reference_sim'):
-        marker.setdefault('offset_enu_m', [0, 0, 0.001])
-        marker.setdefault('yaw_rad', 0.0)
-    # The sim preflight reads the SDF; tell it when a configured marker must exist there.
-    if configured_marker:
-        marker['required'] = True
-    marker_identity(marker, 'id', 'marker')
-    positive(marker.get('size_m'), 'marker size_m')
-    offset = marker.get('offset_enu_m', [0, 0, 0])
-    if (
-        not isinstance(offset, list)
-        or len(offset) != 3
-        or any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in offset)
-    ):
-        raise ScenarioError('invalid marker offset_enu_m')
-    yaw = marker.get('yaw_rad', 0.0)
-    if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) or not math.isfinite(yaw):
-        raise ScenarioError('invalid marker yaw_rad')
+    marker = None if 'arena' in data else resolve_marker(data)
+    if marker is None and isinstance(data.get('evaluation'), dict):
+        for field in ('expect_target', 'targets'):
+            if field in data['evaluation']:
+                raise ScenarioError(f'evaluation.{field}: comes from the arena; only ground_truth can be set')
     perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
     if perception['nodes'] and camera['kind'] == 'none':
         raise ScenarioError('perception requires a camera')
     data['perception'] = perception
     data['verification'] = resolve_verification(data.get('verification', {'expect_flight': True}))
-    data['evaluation'] = resolve_evaluation(data.get('evaluation', {}), 'target_id' in perception)
-    distractors = data.setdefault('distractors', [])
-    if not isinstance(distractors, list):
-        raise ScenarioError('distractors must be a list')
-    for index, item in enumerate(distractors):
-        if not isinstance(item, dict):
-            raise ScenarioError('invalid distractor')
-        known_fields(item, MARKER_FIELDS, f'distractors[{index}].')
-        item.setdefault('dictionary', DEFAULT_DICTIONARY)
-        if 'id' not in item:
-            raise ScenarioError('distractor id is required')
-        marker_identity(item, 'id', 'distractor')
-        if (
-            'target_id' in perception
-            and item['id'] == perception['target_id']
-            and item['dictionary'] == perception.get('dictionary')
-        ):
-            raise ScenarioError('distractor must not match perception target identity')
-        if item['id'] == marker['id'] and item['dictionary'] == marker['dictionary']:
-            raise ScenarioError('distractor must have a different marker identity')
-        positive(item.get('size_m'), 'distractor size_m')
-        xyz = item.get('offset_enu_m')
-        if (
-            not isinstance(xyz, list)
-            or len(xyz) != 3
-            or any(isinstance(x, bool) or not isinstance(x, (float, int)) or not math.isfinite(x) for x in xyz)
-        ):
-            raise ScenarioError('invalid distractor offset_enu_m')
-        angle = item.get('yaw_rad', 0.0)
-        if isinstance(angle, bool) or not isinstance(angle, (float, int)) or not math.isfinite(angle):
-            raise ScenarioError('invalid distractor yaw_rad')
+    data['evaluation'] = resolve_evaluation(
+        data.get('evaluation', {}), 'target_id' in perception and marker is not None
+    )
+    if marker is not None:
+        check_distractors(data, marker, perception)
     cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.0)
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 1:
         raise ScenarioError('max_rtf must be between 0.25 and 1.0')
     data['max_rtf'] = cap
-    height = mission_height_m(params)
+    height = mission_height_m(params) + takeoff_height
     recovery = recovery_timeout_s(params)
     # The adapter counts wall seconds; a capped simulator needs more of them to land.
     minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
@@ -721,6 +957,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('name', nargs='?', default='x500_down')
     parser.add_argument('--vehicle', choices=sorted(VEHICLES))
+    parser.add_argument('--arena', help='Another arena for a scenario that names one')
     parser.add_argument('--world', choices=sorted(WORLDS | {'edra_marker'}))
     parser.add_argument('--mission', help='Installed mission configuration name')
     parser.add_argument('--max-rtf', type=float)
@@ -734,6 +971,7 @@ if __name__ == '__main__':
         data = load_scenario(
             args.name,
             vehicle=args.vehicle,
+            arena=args.arena,
             world=args.world,
             max_rtf=args.max_rtf,
             mission=args.mission,
