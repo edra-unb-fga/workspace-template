@@ -78,7 +78,8 @@ corrects action-handle initialization/assignment. The execution server and plugi
 in use. Nodes derive from [our own base classes](#write-a-node), not from the upstream
 `RosActionNode` and `RosServiceNode`: those wait inside a tick, up to twice the server timeout when
 they are stopped, and a result that arrives after that wait calls into the deleted node.
-`mission_executor/plugins` holds flight task plugins; XML uses
+`mission_executor/plugins` holds the flight nodes, and the target conditions and timers
+(`mission_nodes`); XML uses
 explicit ROS action/service names. `/mission/execute` is the upstream ExecuteTree action.
 The active scenario permits only its selected tree and an empty payload; it rejects overlap.
 The launch file sets `ros_plugins_timeout: 5000` (milliseconds) for ROS action and service
@@ -150,9 +151,13 @@ thread, so it needs no locks.
 
 | Base class | You write | You may also write |
 |---|---|---|
-| `ActionNode<ActionT>` | `setGoal(goal)` | `onResult(result)`, `onFeedback(feedback)` |
-| `ServiceNode<ServiceT>` | `setRequest(request)`, `onResponse(response)` | |
+| `ActionNode<ActionT>` | `setGoal(goal)` | `onResult(result)`, `onFeedback(feedback)`, `onFailure(failure)` |
+| `ServiceNode<ServiceT>` | `setRequest(request)`, `onResponse(response)` | `onFailure(failure)` |
 | `ConditionNode<MessageT>` | `check(message)` | |
+
+Each class brings the ports it needs itself: `action_name`, `service_name`, or `topic_name` and
+`max_age_s`. If your node has more ports, pass them through `providedBasicPorts` in
+`providedPorts`, as below.
 
 A complete plugin with one action node and one condition:
 
@@ -209,6 +214,12 @@ BT_REGISTER_ROS_NODES(factory, params)
 <OnGround topic_name="/flight/state" max_age_s="2"/>
 ```
 
+A service node names its server in the port `service_name`:
+
+```xml
+<BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
+```
+
 In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
 [the example](../src/downstream_example/CMakeLists.txt) does.
 
@@ -232,7 +243,9 @@ Anything else is an error that names the node and ends the mission.
 **A condition** looks at the newest message only. It is true while `check()` accepts that
 message and the message arrived at most `max_age_s` ago (default 0.5 s). Choose an age of
 several message periods, so that a tree that ticks faster than the messages arrive does not
-flicker. The name of the topic must be known when the tree is created.
+flicker. Write `topic_name` in the tree itself, not as a parameter of the mission: the node
+subscribes when the tree is created, and the parameters from the mission's YAML file arrive only
+after that.
 
 Two conditions for `vision_msgs/Detection3DArray` are included. Both have the port `topic_name`:
 
