@@ -19,6 +19,7 @@ import yamlio
 
 VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
+ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
 CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono', 'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 # scenario.py also runs without the core packages. EDRA005 checks every
 # entry in this mirror against camera_tools.topics.
@@ -418,6 +419,8 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     path = _find_file(name, root)
     label = file_label(path)
     data = read_yaml(path, label)
+    if overrides.get('arena') is not None:
+        find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
     try:
         resolved = _resolve(name, data, root=root, **overrides)
         if preflight:
@@ -502,6 +505,39 @@ def _check_arena(name, arena):
         names.add(item['name'])
 
 
+def pad_offset(pad, position):
+    """How far a position is from the centre of a pad, along the pad's sides."""
+    east, north = (a - b for a, b in zip(position, pad['position_enu_m'], strict=True))
+    cos, sin = math.cos(pad['yaw_rad']), math.sin(pad['yaw_rad'])
+    return max(abs(east * cos + north * sin), abs(north * cos - east * sin))
+
+
+def pads_overlap(one, other):
+    # Two squares are apart when a line along a side of either one separates them. Touching is fine.
+    turn = one['yaw_rad'] - other['yaw_rad']
+    spread = abs(math.cos(turn)) + abs(math.sin(turn))
+    return all(
+        pad_offset(a, b['position_enu_m']) < (a['pad_size_m'] + b['pad_size_m'] * spread) / 2 - 1e-9
+        for a, b in ((one, other), (other, one))
+    )
+
+
+def check_objects(objects, flat_ground):
+    pads = []
+    for index, item in enumerate(objects):
+        if 'pad_size_m' not in item:
+            if flat_ground and item['height_m'] > PAINTED_MARKER_HEIGHT_M:
+                raise ScenarioError(
+                    f'objects[{index}].height_m: a marker without a pad would float here; '
+                    'add pad_size_m to raise it, or leave out height_m'
+                )
+            continue
+        for pad in pads:
+            if pads_overlap(pad, item):
+                raise ScenarioError(f'objects[{index}].position_enu_m: {item["name"]} overlaps {pad["name"]}')
+        pads.append(item)
+
+
 def check_takeoff(takeoff, objects, flat_ground):
     """Refuse a start inside a pad, over its edge or in the air: the drone falls and can turn over."""
     height = takeoff['height_m']
@@ -509,9 +545,7 @@ def check_takeoff(takeoff, objects, flat_ground):
     for item in objects:
         if 'pad_size_m' not in item:
             continue
-        east, north = (a - b for a, b in zip(takeoff['position_enu_m'], item['position_enu_m'], strict=True))
-        cos, sin = math.cos(item['yaw_rad']), math.sin(item['yaw_rad'])
-        beyond_edge = max(abs(east * cos + north * sin), abs(north * cos - east * sin)) - item['pad_size_m'] / 2
+        beyond_edge = pad_offset(item, takeoff['position_enu_m']) - item['pad_size_m'] / 2
         on_top = beyond_edge <= -VEHICLE_FEET_M
         if height < item['height_m'] and beyond_edge < VEHICLE_RADIUS_M:
             advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
@@ -524,33 +558,41 @@ def check_takeoff(takeoff, objects, flat_ground):
         )
 
 
-def load_arena(name, root):
+def find_arena(name, root, field):
     if not isinstance(name, str) or not name.isidentifier():
-        raise ScenarioError('arena: must be the name of an arena file')
+        raise ScenarioError(f'{field}: must be the name of an arena without .yaml, such as pads')
     try:
-        path = _find_file(name, root, 'arena')
+        return _find_file(name, root, 'arena')
     except ScenarioError as exc:
-        raise ScenarioError(f'arena: {exc}') from exc
+        raise ScenarioError(f'{field}: {exc}') from exc
+
+
+def load_arena(name, root):
+    path = find_arena(name, root, 'arena')
     label = file_label(path)
     arena = read_yaml(path, label)
     try:
         _check_arena(name, arena)
-        arena['world'], arena['world_package'] = resolve_world(arena.get('world'))
-        # Only an external world can have ground or buildings that hold the drone higher up.
-        check_takeoff(arena['takeoff'], arena['objects'], arena['world_package'] in (None, 'reference_sim'))
+        arena['world'], arena['world_package'] = resolve_world(arena.get('world'), ARENA_WORLDS)
+        # Only an external world can have ground or buildings that hold something higher up.
+        flat_ground = arena['world_package'] in (None, 'reference_sim')
+        check_objects(arena['objects'], flat_ground)
+        check_takeoff(arena['takeoff'], arena['objects'], flat_ground)
     except ScenarioError as exc:
         raise ScenarioError(f'arena: {label}: {exc}') from exc
     del arena['schema']
     return arena
 
 
-def resolve_world(selected):
+def resolve_world(selected, available=WORLDS):
     if isinstance(selected, dict):
         resource = package_resource(selected, 'world')
         return resource['name'], resource['package']
     world = 'marker' if selected == 'edra_marker' else selected
-    if not isinstance(world, str) or world not in WORLDS:
-        raise ScenarioError(f'world: unknown world {world!r}; available: {", ".join(sorted(WORLDS))}')
+    if not isinstance(world, str) or world not in available:
+        known = isinstance(world, str) and world in WORLDS
+        problem = 'not for arenas, it brings its own marker:' if known else 'unknown world'
+        raise ScenarioError(f'world: {problem} {world!r}; available: {", ".join(sorted(available))}')
     return world, None if world == 'default' else 'reference_sim'
 
 
@@ -803,9 +845,9 @@ def _resolve(
     ):
         raise ScenarioError('invalid spawn_pose_enu')
     marker = None if 'arena' in data else resolve_marker(data)
-    if marker is None:
+    if marker is None and isinstance(data.get('evaluation'), dict):
         for field in ('expect_target', 'targets'):
-            if field in (data.get('evaluation') or ()):
+            if field in data['evaluation']:
                 raise ScenarioError(f'evaluation.{field}: comes from the arena; only ground_truth can be set')
     perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
     if perception['nodes'] and camera['kind'] == 'none':

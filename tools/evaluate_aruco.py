@@ -65,7 +65,7 @@ def arena_target(arena, perception):
         raise SystemExit(f'evaluation needs one object with marker {wanted[1]}; arena {arena["name"]} has {len(found)}')
     half_yaw = found[0]['yaw_rad'] / 2.0
     pose = {
-        'translation': [*found[0]['position_enu_m'], found[0]['height_m']],
+        'translation': [*found[0]['position_enu_m'], found[0]['height_m'] + (0.001 if 'pad_size_m' in found[0] else 0)],
         'rotation_xyzw': [0.0, 0.0, math.sin(half_yaw), math.cos(half_yaw)],
     }
     return {'size_m': found[0]['marker']['size_m'], 'world_pose_enu': pose}

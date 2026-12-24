@@ -149,6 +149,38 @@ def test_pad_may_be_exactly_as_wide_as_the_marker_needs(resolve, marker, pad):
     assert resolve(ARENA | {'objects': [item]})['arena']['objects'][0]['pad_size_m'] == pad
 
 
+def test_marker_without_a_pad_cannot_float_over_flat_ground(resolve):
+    marker = {'name': 'm', 'position_enu_m': [5, 5], 'height_m': 0.5, 'marker': {'id': 7}}
+    arena = ARENA | {'objects': [marker]}
+    assert 'objects[0].height_m: a marker without a pad would float here; add pad_size_m' in _error(resolve, arena)
+    assert resolve(arena | {'world': {'package': 'my_worlds', 'name': 'hill'}})
+
+
+@pytest.mark.parametrize(
+    'east,yaw,size,overlap',
+    [
+        (0, 0, 1.0, True),
+        (0, 0, 0.2, True),  # One inside the other.
+        (0.9, 0, 1.0, True),
+        (1.0, 0, 1.0, False),  # Side by side.
+        # A pad turned by 45 degrees reaches 0.707 m, not 0.5 m, towards its neighbour.
+        (1.15, 0.785398, 1.0, True),
+        (1.25, 0.785398, 1.0, False),
+    ],
+)
+def test_pads_must_not_overlap(resolve, east, yaw, size, overlap):
+    pads = [
+        {'name': 'one', 'position_enu_m': [5, 5], 'pad_size_m': 1.0},
+        {'name': 'two', 'position_enu_m': [5 + east, 5], 'yaw_rad': yaw, 'pad_size_m': size},
+    ]
+    for objects in (pads, pads[::-1]):
+        if overlap:
+            message = f'objects[1].position_enu_m: {objects[1]["name"]} overlaps {objects[0]["name"]}'
+            assert message in _error(resolve, ARENA | {'objects': objects})
+        else:
+            assert resolve(ARENA | {'objects': objects})
+
+
 def test_landing_time_counts_the_height_of_the_takeoff_point(resolve):
     slow = {'max_rtf': 0.25}
     resolve(options=slow)
@@ -163,8 +195,11 @@ def test_landing_time_counts_the_height_of_the_takeoff_point(resolve):
         ({'objekts': []}, 'objekts: unknown field (did you mean objects?)'),
         ({'schema': 2}, 'schema: must be 1'),
         ({'name': 'other'}, 'name: must be field'),
-        ({'world': 'moon'}, "world: unknown world 'moon'"),
         ({'world': None}, 'world: unknown world None'),
+        ({'world': []}, 'world: unknown world []'),
+        ({'world': 'moon'}, "world: unknown world 'moon'; available: aruco, default"),
+        ({'world': 'marker'}, "world: not for arenas, it brings its own marker: 'marker'; available: aruco, default"),
+        ({'world': 'benchmark_yard'}, 'world: not for arenas, it brings its own marker'),
         ({'world': {'package': 'p', 'name': 'n', 'path': 'x'}}, 'world.path: unknown field'),
         ({'takeoff': None}, 'takeoff: must be a mapping'),
         ({'takeoff': {}}, 'takeoff.position_enu_m: must be [east, north]'),
@@ -218,16 +253,21 @@ def test_object_needs_a_marker_or_a_pad(resolve):
         ({'spawn_pose_enu': [0] * 6}, {}, 'spawn_pose_enu: comes from the arena'),
         ({'marker': {}}, {}, 'marker: comes from the arena'),
         ({'distractors': []}, {}, 'distractors: comes from the arena'),
-        ({'arena': None}, {}, 'arena: must be the name of an arena file'),
-        ({'arena': '../field'}, {}, 'arena: must be the name of an arena file'),
+        ({'arena': None}, {}, 'arena: must be the name of an arena without .yaml'),
+        ({'arena': '../field'}, {}, 'arena: must be the name of an arena without .yaml'),
         ({}, {'world': 'marker'}, '--world: this scenario names an arena'),
         ({'evaluation': {'expect_target': False}}, {}, 'evaluation.expect_target: comes from the arena'),
         ({'evaluation': {'targets': ['near']}}, {}, 'evaluation.targets: comes from the arena'),
-        ({'evaluation': None}, {}, 'evaluation must be a mapping'),
+        *(({'evaluation': wrong}, {}, 'evaluation must be a mapping') for wrong in (None, True, 42, ['targets'])),
     ],
 )
 def test_scenario_cannot_contradict_its_arena(resolve, tmp_path, fields, options, message):
     assert _error(resolve, options=options, **fields).startswith(f'{tmp_path}/find.yaml: {message}')
+
+
+@pytest.mark.parametrize('name', ['field.yaml', 'arenas/field'])
+def test_wrong_arena_option_is_not_blamed_on_the_scenario(resolve, name):
+    assert _error(resolve, options={'arena': name}).startswith('--arena: must be the name of an arena without .yaml')
 
 
 def test_arena_option_needs_a_scenario_with_an_arena(tmp_path):
