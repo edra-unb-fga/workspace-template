@@ -151,13 +151,16 @@ public:
   /// Throws MissionError when the mission must not fly.
   void loadMission()
   {
-    for (const auto & unchecked : {"plugins", "behavior_trees"}) {
-      if (!node()->get_parameter(unchecked).as_string_array().empty()) {
-        throw mission_executor::MissionError(
-          std::string("parameter ") + unchecked +
-          " is not used: list packages in mission_packages");
-      }
+    const auto unchecked = refusal(node()->get_parameters({"plugins", "behavior_trees"}));
+    if (!unchecked.empty()) {
+      throw mission_executor::MissionError(unchecked);
     }
+    on_set_parameters_ = node()->add_on_set_parameters_callback([](const auto & parameters) {
+      rcl_interfaces::msg::SetParametersResult result;
+      result.reason = refusal(parameters);
+      result.successful = result.reason.empty();
+      return result;
+    });
     BT::RosNodeParams params(node());
     params.server_timeout = params.wait_for_server_timeout =
       std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
@@ -166,6 +169,8 @@ public:
     loader->registerTrees(factory());
     loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board, "check"); });
     loader_ = std::move(loader);
+    // hasMissionTree() must stay false until the server has registered them itself.
+    factory().clearRegisteredBehaviorTrees();
   }
 
   void shutdown()
@@ -188,8 +193,15 @@ protected:
   // server drops its trees first, but keeps the nodes.
   void registerNodesIntoFactory(BT::BehaviorTreeFactory & factory) override
   {
-    if (loader_) {
+    if (!loader_) {
+      return;
+    }
+    try {
       loader_->registerTrees(factory);
+    } catch (const mission_executor::MissionError & error) {
+      // A file changed since the check. This can run in the thread of a goal, which then fails.
+      RCLCPP_ERROR(node()->get_logger(), "%s", error.what());
+      factory.clearRegisteredBehaviorTrees();
     }
   }
 
@@ -344,6 +356,21 @@ protected:
   std::optional<std::string> onLoopFeedback() override { return id_ + " running " + treeName(); }
 
 private:
+  // The server would load these directories itself, without any of the checks.
+  static std::string refusal(const std::vector<rclcpp::Parameter> & parameters)
+  {
+    for (const auto & parameter : parameters) {
+      const auto & name = parameter.get_name();
+      if (
+        (name == "plugins" || name == "behavior_trees") &&
+        parameter.get_type() == rclcpp::ParameterType::PARAMETER_STRING_ARRAY &&
+        !parameter.as_string_array().empty()) {
+        return "parameter " + name + " is not used: list packages in mission_packages";
+      }
+    }
+    return "";
+  }
+
   void setMissionValues(BT::Blackboard & board, const std::string & execution_id) const
   {
     for (const auto & [key, value] : double_values_) {
@@ -592,6 +619,7 @@ private:
   std::string id_, mission_;
   std::vector<std::string> packages_;
   std::unique_ptr<mission_executor::MissionLoader> loader_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_parameters_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;

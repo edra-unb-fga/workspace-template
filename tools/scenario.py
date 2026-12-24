@@ -260,7 +260,11 @@ def validate_mission(mission):
     parameters = launch._write_executor_params_file(launch._executor_parameters(mission))
     try:
         command = [runner, '--check', '--ros-args', '--log-level', 'error', '--params-file', parameters]
-        result = subprocess.run(command, check=False, text=True, capture_output=True)
+        result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise ScenarioError(
+            f'{mission["package"]}/config/{mission["name"]}.yaml: the check of the mission did not end within 60 s'
+        ) from exc
     finally:
         os.unlink(parameters)
     if result.returncode:

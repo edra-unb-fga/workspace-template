@@ -49,8 +49,12 @@ std::string attribute(const XMLElement & element, const char * name)
 
 bool autoremaps(const XMLElement & call)
 {
-  const auto value = attribute(call, "_autoremap");
-  return !value.empty() && BT::convertFromString<bool>(value);
+  try {
+    return call.Attribute("_autoremap") &&
+           BT::convertFromString<bool>(attribute(call, "_autoremap"));
+  } catch (const std::exception &) {
+    return true;  // Creating the tree finds the same mistake, and check() names the file.
+  }
 }
 
 // The element and everything in it, parents first. A created tree has its nodes in this order.
@@ -331,7 +335,8 @@ size_t MissionLoader::readFile(const fs::path & path, const std::string & label)
   return index;
 }
 
-// Finds the same file as BehaviorTree.CPP, which would also take it from any other package.
+// Finds the same file as BehaviorTree.CPP, which would also take it from any other package. A
+// mistake counts only if the mission uses the file with the <include>.
 void MissionLoader::readInclude(size_t file, const XMLElement & include)
 {
   const auto where = position(file, include) + ": ";
@@ -340,7 +345,7 @@ void MissionLoader::readInclude(size_t file, const XMLElement & include)
   fs::path path = written;
   if (path.is_relative()) {
     if (!package.empty() && installed_.count(package) == 0) {
-      problems_.push_back(where + "package " + package + " is not installed");
+      files_[file].include_problems.push_back(where + "package " + package + " is not installed");
       return;
     }
     path =
@@ -356,13 +361,15 @@ void MissionLoader::readInclude(size_t file, const XMLElement & include)
     }
   }
   if (owner.empty()) {
-    problems_.push_back(where + "included file " + path.string() + " is not in a package");
+    files_[file].include_problems.push_back(
+      where + "included file " + path.string() + " is not in a package");
   } else if (!isDeclared(owner)) {
-    problems_.push_back(
+    files_[file].include_problems.push_back(
       where + "included file " + written + " is in " + owner +
       ", which the mission does not declare: add that package to `packages`");
   } else if (written.empty() || !fs::is_regular_file(path)) {
-    problems_.push_back(where + "included file '" + written + "' does not exist");
+    files_[file].include_problems.push_back(
+      where + "included file '" + written + "' does not exist");
   } else {
     const auto share = shareOf(installed_, owner);
     // Not in one expression with files_[file]: reading a file can move the others.
@@ -385,6 +392,8 @@ void MissionLoader::checkUsedFiles(
       continue;
     }
     open.insert(open.end(), files_[file].includes.begin(), files_[file].includes.end());
+    problems_.insert(
+      problems_.end(), files_[file].include_problems.begin(), files_[file].include_problems.end());
     for (const auto & [id, tree] : trees_) {
       if (tree.file != file) {
         continue;
@@ -448,7 +457,11 @@ void MissionLoader::checkSubtreeInputs()
     for (auto model = all ? all->FirstChildElement("SubTree") : nullptr; model;
          model = model->NextSiblingElement("SubTree")) {
       for (auto port = model->FirstChildElement(); port; port = port->NextSiblingElement()) {
-        Port declared{position(file, *port), port->Name(), std::nullopt};
+        const std::string kind = port->Name();
+        if (kind != "input_port" && kind != "output_port" && kind != "inout_port") {
+          continue;
+        }
+        Port declared{position(file, *port), kind, std::nullopt};
         if (port->Attribute("default")) {
           declared.fallback = attribute(*port, "default");
         }
@@ -488,7 +501,11 @@ void MissionLoader::checkSubtreeInputs()
 void MissionLoader::registerTrees(BT::BehaviorTreeFactory & factory) const
 {
   for (const size_t file : used_files_) {
-    factory.registerBehaviorTreeFromFile(files_[file].path);
+    try {
+      factory.registerBehaviorTreeFromFile(files_[file].path);
+    } catch (const std::exception & error) {
+      throw MissionError(files_[file].label + ": " + error.what());
+    }
   }
 }
 
@@ -565,10 +582,9 @@ void MissionLoader::check(
       } else {
         for (const auto & [port, value] : config.input_ports) {
           const auto key = BT::TreeNode::getRemappedKey(port, value);
-          const bool only_read =
-            config.manifest->ports.at(port).direction() == BT::PortDirection::INPUT;
           if (key) {
-            (only_read ? reads : writes).push_back({scope, node, std::string(key.value())});
+            // Also the ports that a node reads and writes: it needs a value to begin with.
+            reads.push_back({scope, node, std::string(key.value())});
           } else if (
             (self.registrationName() == "Script" && port == "code") ||
             (self.registrationName() == "ScriptCondition" && port == "code") ||
@@ -579,7 +595,8 @@ void MissionLoader::check(
           }
         }
         for (const auto & [port, value] : config.output_ports) {
-          if (const auto key = BT::TreeNode::getRemappedKey(port, value)) {
+          const auto key = BT::TreeNode::getRemappedKey(port, value);
+          if (key && config.input_ports.count(port) == 0) {
             writes.push_back({scope, node, std::string(key.value())});
           }
         }
@@ -644,6 +661,30 @@ void MissionLoader::check(
       problems.insert(
         where(missing) + ": {" + missing.key + "} is never set, but " + reader +
         " needs it: it is not a parameter of the mission, and no node writes it");
+    }
+  }
+  // _autoremap passes the caller's values, but BehaviorTree.CPP creates the tree before the mission
+  // or a node has set them, and then takes the default of the subtree's model instead.
+  for (const auto & [first, caller] : callers) {
+    const auto & call = *elements[caller.scope][caller.node];
+    if (!autoremaps(call)) {
+      continue;
+    }
+    for (size_t scope = 0; scope < scopes.size(); ++scope) {
+      if (scopes[scope]->nodes.front().get() != first) {
+        continue;
+      }
+      for (const auto & key : scopes[scope]->blackboard->getKeyNames()) {
+        const auto outer = scopes[caller.scope]->blackboard->getEntry(key);
+        if (
+          key.front() != '_' && !call.Attribute(key.c_str()) && outer &&
+          outer != scopes[scope]->blackboard->getEntry(key)) {
+          problems.insert(
+            where(caller) + ": subtree " + scopes[scope]->tree_ID + " has a default for " + key +
+            ", which _autoremap would use instead of the caller's value: pass " + key + "=\"{" +
+            key + "}\"");
+        }
+      }
     }
   }
   std::string all;

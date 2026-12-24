@@ -55,6 +55,7 @@ private:
     std::string label;  // package/trees/name.xml
     std::unique_ptr<tinyxml2::XMLDocument> xml;
     std::vector<size_t> includes;
+    std::vector<std::string> include_problems;
   };
   struct Definition
   {

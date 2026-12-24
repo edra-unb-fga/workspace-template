@@ -1401,6 +1401,22 @@ TEST(MissionPackagesTest, UncheckedDirectoriesAreRefused)
   }
 }
 
+TEST(MissionPackagesTest, UncheckedDirectoriesAreRefusedLater)
+{
+  Workspace workspace;
+  workspace.tree(
+    "team", "patrol.xml",
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Patrol"><AlwaysSuccess/></BehaviorTree></root>)");
+  auto params = baseParams("Patrol");
+  params.emplace_back("mission_packages", std::vector<std::string>{"team"});
+  ExecutorHarness harness(
+    params, "", [](int, const auto &, const auto &, FlightState &, std::mutex &) {});
+  for (const std::string name : {"plugins", "behavior_trees"}) {
+    const std::vector<std::string> directories{"team/trees"};
+    EXPECT_FALSE(harness.executor_node->set_parameter({name, directories}).successful);
+  }
+}
+
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
 {
   using Land = flight_interfaces::action::Land;

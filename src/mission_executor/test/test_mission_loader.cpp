@@ -153,6 +153,16 @@ TEST_F(MissionLoaderTest, OnlyFilesThatTheMissionUsesNeedTheirPackages)
   EXPECT_EQ(load({"team"}), "");
 }
 
+TEST_F(MissionLoaderTest, UnusedFileMayIncludeWhatIsNotThere)
+{
+  workspace.tree(
+    "places", "other.xml",
+    root(
+      "<include ros_pkg=\"absent\" path=\"a.xml\"/><include path=\"none.xml\"/>"
+      "<BehaviorTree ID=\"Other\"><AlwaysSuccess/></BehaviorTree>"));
+  EXPECT_EQ(loadPatrol(kSearch), "");
+}
+
 TEST_F(MissionLoaderTest, MissionMustBeInItsOwnPackage)
 {
   workspace.tree("team", "other.xml", tree("Other", "<AlwaysSuccess/>"));
@@ -360,6 +370,79 @@ TEST_F(MissionLoaderTest, DeclaredInputIsMissing)
     "declares");
 }
 
+TEST_F(MissionLoaderTest, ModelWithMoreThanPorts)
+{
+  workspace.tree(
+    "places", "search.xml",
+    root(
+      "<BehaviorTree ID=\"Search\"><FindPlace height=\"{height}\" "
+      "place=\"{found}\"/></BehaviorTree>"
+      "<TreeNodesModel><SubTree ID=\"Search\"><MetadataFields><Metadata a=\"b\"/></MetadataFields>"
+      "<input_port name=\"height\"/><output_port name=\"found\" default=\"{found}\"/></SubTree>"
+      "</TreeNodesModel>"));
+  EXPECT_EQ(loadPatrol(kSearch), "");
+}
+
+TEST_F(MissionLoaderTest, PortThatIsReadAndWrittenNeedsAValue)
+{
+  workspace.tree(
+    "places", "visit.xml",
+    tree(
+      "Visit",
+      "<LoopDouble queue=\"{heights}\" if_empty=\"SUCCESS\" "
+      "value=\"{h}\"><AlwaysSuccess/></LoopDouble>"));
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Visit\"/>"),
+    "team/trees/patrol.xml:3: subtree Visit is called without heights, which LoopDouble in "
+    "places/trees/visit.xml:3 needs");
+  EXPECT_EQ(loadPatrol("<SubTree ID=\"Visit\" heights=\"1;2\"/>"), "");
+  EXPECT_EQ(
+    loadPatrol(R"(<SetBlackboard output_key="{m}" value="1"/>)")
+      .rfind("team/trees/patrol.xml:3: {m} is never set", 0),
+    0u);
+}
+
+TEST_F(MissionLoaderTest, DefaultThatHidesTheValueOfTheCaller)
+{
+  workspace.tree(
+    "places", "climb.xml",
+    root(
+      "<BehaviorTree ID=\"Climb\"><FindPlace height=\"{takeoff_m}\" place=\"{p}\"/></BehaviorTree>"
+      "<TreeNodesModel><SubTree ID=\"Climb\"><input_port name=\"takeoff_m\" "
+      "default=\"9\"/></SubTree>"
+      "</TreeNodesModel>"));
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Climb\" _autoremap=\"true\"/>"),
+    "team/trees/patrol.xml:3: subtree Climb has a default for takeoff_m, which _autoremap would "
+    "use instead of the caller's value: pass takeoff_m=\"{takeoff_m}\"");
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Climb\" _autoremap=\"true\" takeoff_m=\"{takeoff_m}\"/>"), "");
+  EXPECT_EQ(loadPatrol("<SubTree ID=\"Climb\"/>"), "");
+}
+
+TEST_F(MissionLoaderTest, OtherWaysToNameAValue)
+{
+  // {=} is the entry with the name of the port, and @ means the blackboard above the mission's.
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Search\" height=\"{=}\"/>")
+      .rfind("team/trees/patrol.xml:3: {height} is never set", 0),
+    0u);
+  workspace.tree(
+    "places", "global.xml", tree("Global", "<IsPlace place=\"{@here}\" expected=\"1\"/>"));
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Global\"/>")
+      .rfind("places/trees/global.xml:3: {@here} is never set", 0),
+    0u);
+  EXPECT_EQ(
+    loadPatrol("<Sequence><Script code=\"@here := 1\"/><SubTree ID=\"Global\"/></Sequence>"), "");
+  // A condition of a call is read in the tree of the caller.
+  EXPECT_EQ(loadPatrol("<SubTree ID=\"Search\" height=\"1\" _skipIf=\"takeoff_m &lt; 1\"/>"), "");
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Search\" height=\"1\" _skipIf=\"low\"/>")
+      .rfind("team/trees/patrol.xml:3: {low} is never set", 0),
+    0u);
+}
+
 // ---- What BehaviorTree.CPP finds itself gets the name of the file. ----
 
 TEST_F(MissionLoaderTest, OtherMistakesNameTheFile)
@@ -374,6 +457,31 @@ TEST_F(MissionLoaderTest, OtherMistakesNameTheFile)
   workspace.tree("places", "search.xml", "<root>");
   EXPECT_EQ(loadPatrol(kSearch).rfind("places/trees/search.xml:1: not valid XML", 0), 0u)
     << loadPatrol(kSearch);
+}
+
+TEST_F(MissionLoaderTest, MistakesThatOnlyRegisteringFindsNameTheFile)
+{
+  const std::string model =
+    "<TreeNodesModel><SubTree ID=\"Search\"><input_port "
+    "name=\"height\"/></SubTree></TreeNodesModel>";
+  workspace.tree(
+    "team", "patrol.xml",
+    root(
+      model +
+      "<BehaviorTree ID=\"Patrol\"><SubTree ID=\"Search\" _autoremap=\"yes\"/></BehaviorTree>"));
+  EXPECT_EQ(load({"team", "places"}).rfind("team/trees/patrol.xml:2: ", 0), 0u);
+  workspace.tree(
+    "team", "patrol.xml",
+    root(
+      "<TreeNodesModel><SubTree ID=\"Search\"><input_port "
+      "default=\"1\"/></SubTree></TreeNodesModel>"
+      "<BehaviorTree ID=\"Patrol\"><AlwaysSuccess/></BehaviorTree>"));
+  EXPECT_EQ(load({"team"}).rfind("team/trees/patrol.xml: Missing attribute [name]", 0), 0u);
+  workspace.tree(
+    "team", "patrol.xml",
+    root(
+      "<include path=\"patrol.xml\"/><BehaviorTree ID=\"Patrol\"><AlwaysSuccess/></BehaviorTree>"));
+  EXPECT_EQ(load({"team"}).rfind("team/trees/patrol.xml: ", 0), 0u) << load({"team"});
 }
 
 TEST_F(MissionLoaderTest, LibraryThatRegistersNothing)

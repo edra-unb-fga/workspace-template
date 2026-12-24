@@ -74,8 +74,9 @@ outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fau
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
 with Lyrical `ros-lyrical-behaviortree-cpp` (`4.10.*` or `4.11.*`, enforced at build time by `docker/check-bt-version.sh` on both desktop and ARM64 images). A small tracked patch runs the completion hook on exceptions,
 joins `TreeExecutionServer`'s worker thread on destruction, and
-corrects action-handle initialization/assignment. The execution server and plugin loader remain
-in use. Nodes derive from [our own base classes](#write-a-node), not from the upstream
+corrects action-handle initialization/assignment. The execution server remains in use; the executor
+[loads plugins and trees itself](#use-trees-and-nodes-of-other-packages), because the upstream loader
+skips a file that fails. Nodes derive from [our own base classes](#write-a-node), not from the upstream
 `RosActionNode` and `RosServiceNode`: those wait inside a tick, up to twice the server timeout when
 they are stopped, and a result that arrives after that wait calls into the deleted node.
 `mission_executor/plugins` holds the flight nodes, and the target conditions and timers
@@ -182,16 +183,20 @@ This works the same way in another workspace that is built on top of the platfor
 
 ### What is checked before takeoff
 
-`mission_runner --check` loads the mission exactly as for a flight and stops there. `tools/demo up`
-and `tools/demo gui` run it before they start the simulator, and the runner repeats it when it
-starts. A mission is refused, with the file and mostly the line, if:
+`mission_runner --check` loads the mission as for a flight and stops there. `tools/demo up`
+and `tools/demo gui` run it before they start the simulator, with the parameters of the standard
+launch file, and the runner repeats it when it starts. A launch file of your own must give the
+runner `mission_packages`: the mission's own package first, then those in `packages`. A mission is refused, with the file and mostly the line, if:
 
 - a package is not installed, or has neither trees nor nodes;
 - a tree or node is in no declared package; the message names the installed package that has it;
 - two trees, or two nodes, of the declared packages have the same name. It does not matter whether
   the mission uses them. Otherwise the last one read would replace the other;
 - a subtree is called without a value that it reads, or anything else reads a value that is neither
-  a parameter of the mission nor written by a node or script;
+  a parameter of the mission nor written by a node or script. A port that a node both reads and
+  writes needs a value too;
+- a subtree called with `_autoremap` has a default for a value that the caller also has:
+  BehaviorTree.CPP would use the default. Pass that value explicitly;
 - a plugin library does not load, or a file has another mistake that BehaviorTree.CPP finds.
 
 ```text
@@ -200,8 +205,10 @@ own_missions/trees/patrol.xml:4: tree Search is in no package of this mission; s
 ```
 
 The check does not know the order in which nodes run: a value that is written too late still
-fails in flight. To the check, a node writes only its output ports, so declare them. If a
-subtree needs a value that it does not read through a port, declare it, and callers must give it:
+fails in flight. It also does not know which ports of a node are optional, so a port that a tree
+leaves out, such as `x` of `GoTo`, fails only when the node runs. To the check, a node writes only
+its output ports, so declare them. If a subtree needs a value that it does not read through a
+port, declare it, and callers without `_autoremap` must give it:
 
 ```xml
 <TreeNodesModel>
