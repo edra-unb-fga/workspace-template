@@ -6,6 +6,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,12 +35,13 @@ public:
   TransitionLogger(
     const BT::Tree & tree, rclcpp::Node::SharedPtr node,
     rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher, std::string id,
-    std::string name)
+    std::string name, std::shared_ptr<mission_executor::FlightMission> mission)
   : StatusChangeLogger(tree.rootNode()),
     node_(std::move(node)),
     id_(std::move(id)),
     tree_(std::move(name)),
-    pub_(std::move(publisher))
+    pub_(std::move(publisher)),
+    mission_(std::move(mission))
   {
   }
 
@@ -47,6 +49,9 @@ public:
     BT::Duration, const BT::TreeNode & node, BT::NodeStatus previous,
     BT::NodeStatus current) override
   {
+    if (current == BT::NodeStatus::SUCCESS) {
+      mission_->succeeded(node);
+    }
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp = node_->now();
     msg.execution_id = id_;
@@ -67,6 +72,7 @@ private:
   rclcpp::Node::SharedPtr node_;
   std::string id_, tree_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
+  std::shared_ptr<mission_executor::FlightMission> mission_;
 };
 
 class MissionExecutor : public BT::TreeExecutionServer
@@ -246,7 +252,8 @@ protected:
       root.haltNode();
       return BT::NodeStatus::FAILURE;
     });
-    logger_ = std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName());
+    logger_ =
+      std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName(), flight_);
     publish("running", "tree created");
   }
 
@@ -276,6 +283,14 @@ protected:
     const bool cancelled = halted && !stopped_;
     if (shutting_down_.load() && stop_reason_.empty()) {
       stop_reason_ = "the mission program was stopped";
+    }
+    // The base class calls this while it handles what the tree threw.
+    if (const auto error = std::current_exception()) {
+      try {
+        std::rethrow_exception(error);
+      } catch (const std::exception & thrown) {
+        stop_reason_ = std::string("the tree threw an error: ") + thrown.what();
+      }
     }
     if (!ending_) {
       endMission(false, cancelled ? "mission cancelled" : whyItFailed());
@@ -331,7 +346,7 @@ private:
   std::string whyMissionIsOver()
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (flight_->begin != FlightMission::Begin::kAccepted) {
+    if (flight_->begin != FlightMission::Begin::kAccepted && !seen_in_state_) {
       return "";
     }
     if (!isFreshLocked(std::chrono::steady_clock::now())) {
@@ -409,7 +424,7 @@ private:
     }
     ending_ = Ending::kDown;
     if (state_.last_mission_id != id_) {
-      if (stop_reason_.empty()) {
+      if (stop_reason_.empty() && flight_->begin == Begin::kAccepted) {
         stop_reason_ = "the flight adapter no longer knows this mission";
       }
       return false;

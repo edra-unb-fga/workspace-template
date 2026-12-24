@@ -374,13 +374,16 @@ def main():
             mission_ready = mission is not None and mission.state in IDLE_MISSION_STATES
             if flight_ready and server_ready and mission_ready:
                 break
+        why = flight.not_ready_reason if flight is not None else ''
         if not on_ground:
-            why = flight.not_ready_reason if flight is not None else ''
             raise RuntimeError(f'flight adapter not ready: {why or "inspect /flight/state or restart"}')
         if not server_ready:
             raise RuntimeError('mission executor unavailable')
         if not mission_ready:
-            raise RuntimeError('mission executor not ready for flight state; inspect /mission/state or restart')
+            # After a start it says "ready" only once the drone is ready too.
+            raise RuntimeError(
+                f'mission executor not ready for flight state: {why or "inspect /mission/state or restart"}'
+            )
         goal = ExecuteTree.Goal()
         goal.target_tree = target_tree
         if args.verify_flight:

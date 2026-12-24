@@ -39,10 +39,13 @@ The contract says what the drone does. This is what the mission program adds:
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
   and after 5 s the adapter lands the drone.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
-  `EndMission`: the first failure of a flight node with its code, such as
-  `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
-  A failure that ends the mission takes its place, and a node that fails and then works does not
-  count.
+  `EndMission`: an error that the tree threw, or the first failure of a flight node with its code,
+  such as `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
+  A failure does not count when a node above it succeeds, such as a `Fallback` that found another
+  way. One that ends the mission takes the place of an earlier one.
+- **Stopping the program** with SIGINT or SIGTERM ends the mission too. The program waits up to
+  500 ms for the answer to `EndMission` and not for the landing. If it dies without that, the
+  adapter misses its sign of life.
 
 The states in `/mission/state` are `failed` after a deadline or an error, and `cancelled` only when
 a client cancelled. `recovery_unconfirmed` means that nobody has confirmed "landed and disarmed".
@@ -140,8 +143,10 @@ for fresh flight readiness. This allows for a three-second Fast DDS discovery re
 The CLI discovers the action server and subscribes to both state topics in parallel.
 It requires a matching mission in `ready` or a terminal state and a ready `/flight/state`
 received within three wall seconds. An adapter with another mission blocks dispatch even when the
-executor retains a terminal state. If the drone stands on the ground and is still not ready when the
-wait ends, the mission is sent anyway, and the adapter's answer to `BeginMission` says why not.
+executor retains a terminal state. If the drone is still not ready when the wait ends, the error says
+why. When the executor has already run a mission and the drone is on the ground, the next one is sent
+anyway: the adapter's answer to `BeginMission` says why not, and it clears an old arm command only
+when it is asked.
 
 Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transition messages
 carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.

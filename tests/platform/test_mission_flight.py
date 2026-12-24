@@ -4,6 +4,7 @@ import importlib.util
 import math
 import signal
 import subprocess
+import time
 
 import pytest
 from action_msgs.msg import GoalStatus
@@ -154,6 +155,20 @@ def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program)
     assert math.dist(world.px4.place[:2], start[:2]) == pytest.approx(3.0, abs=0.5)
 
 
+def test_a_goal_that_the_tree_gives_up_makes_room_for_the_next(world, program):
+    # The time limit cancels the first goal in full flight. The second one is accepted while the drone still brakes.
+    running = program(
+        f'<Sequence>{BEGIN}{TAKEOFF}<ForceSuccess><TimeLimit seconds="3">{go_to(20, 0, 2)}</TimeLimit></ForceSuccess>'
+        f'{go_to(0, 3, 2)}{LAND}</Sequence>'
+    )
+    start, farthest = tuple(world.px4.place), []
+    world.on_step = lambda: farthest.append(world.px4.place[0] - start[0])
+    running.start_mission()
+    running.ends(GoalStatus.STATUS_SUCCEEDED)
+    assert 1.0 < max(farthest) < 15.0
+    assert math.dist(world.px4.place[:2], (start[0], start[1] + 3.0)) < 0.5
+
+
 def test_cancelling_the_mission_lands(world, program):
     running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
     running.start_mission()
@@ -178,6 +193,19 @@ def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, 
     assert running.process.wait(timeout=10) == 0
 
 
+def test_a_program_can_be_stopped_while_it_starts():
+    program = [get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner']
+    for delay in range(10, 90, 5):
+        process = subprocess.Popen(program, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(delay / 1000)
+            process.send_signal(signal.SIGINT)
+            # At first the signal still has its normal effect.
+            assert process.wait(timeout=5) in (0, -signal.SIGINT)
+        finally:
+            process.kill()
+
+
 def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, program):
     running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
     running.start_mission()
@@ -194,7 +222,7 @@ def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, progra
 def test_land_now_ends_a_mission_that_does_not_look(world, program):
     # Nothing in this tree waits for the adapter.
     running = program(
-        f'<Sequence>{BEGIN}<Fallback><Sequence>{TAKEOFF}<Sleep msec="600000"/></Sequence></Fallback></Sequence>'
+        f'<Sequence>{BEGIN}<Fallback><Sequence>{TAKEOFF}<Wait seconds="600"/></Sequence></Fallback></Sequence>'
     )
     running.start_mission()
     world.run(60.0, until=world.phase('HOVERING'))

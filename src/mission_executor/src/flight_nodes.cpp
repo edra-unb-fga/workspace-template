@@ -58,8 +58,11 @@ public:
       return false;
     }
     request.mission_id = mission().id;
-    if (mission().begin != Begin::kAccepted) {
-      mission().begin = Begin::kSent;
+    auto & begin = mission().begin;
+    if (begin == Begin::kSent) {
+      begin = Begin::kUnsure;
+    } else if (begin == Begin::kNotSent || begin == Begin::kRefused) {
+      begin = Begin::kSent;
     }
     return true;
   }

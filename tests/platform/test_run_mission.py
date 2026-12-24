@@ -783,6 +783,13 @@ def test_drone_that_is_not_ready(verify_execution, down):
     run_mission.execute_mission.assert_not_called()
 
 
+def test_reason_is_shown_before_the_first_mission(verify_execution):
+    """Until the drone is ready, a mission program that has just started says nothing."""
+    updates = [_sample(at, ground=VehicleState.GROUND_SAFE, not_ready_reason='no position') for at in range(10, 1000)]
+    with pytest.raises(RuntimeError, match='not ready for flight state: no position'):
+        verify_execution([], verify=False, flight_updates=updates, mission_state=None)
+
+
 def _flight(height=1.0, owner=RUN):
     return [
         (at, _sample(at, active=True, airborne=True, height=height, owner=owner))

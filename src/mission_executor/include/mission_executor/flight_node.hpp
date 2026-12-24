@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include <behaviortree_cpp/behavior_tree.h>
 #include <flight_interfaces_next/msg/flight_code.hpp>
 
 #include "mission_executor/ros_nodes.hpp"
@@ -27,7 +28,9 @@ constexpr int kNoCode = -1;  ///< the adapter gave no answer
 /// each mission. Only the thread that ticks the tree uses it.
 struct FlightMission
 {
-  enum class Begin { kNotSent, kSent, kAccepted, kRefused };
+  /// kUnsure: asked again after a request without an answer. The adapter may run the mission since
+  /// the first one, and then it refuses the second one.
+  enum class Begin { kNotSent, kSent, kUnsure, kAccepted, kRefused };
   struct Cause
   {
     uint16_t node;
@@ -56,18 +59,25 @@ struct FlightMission
   static bool isOver(int code) { return code >= FlightCode::PILOT_TOOK_OVER; }
 
   /// Keeps the first failure, because later ones mostly follow from it. Only one that ends the
-  /// mission takes its place.
+  /// mission takes its place. A goal that the tree itself replaced is no failure to blame, unless
+  /// nothing else fails.
   void failed(uint16_t node, int code, const std::string & text)
   {
-    if (!cause || (isOver(code) && !isOver(cause->code))) {
+    if (!cause || cause->code == FlightCode::REPLACED || (isOver(code) && !isOver(cause->code))) {
       cause = Cause{node, code, text};
     }
   }
-  /// A node that failed and was tried again, with success, is no cause any more.
-  void passed(uint16_t node)
+  /// A node that succeeds has dealt with every failure below it: a Fallback that found another
+  /// way, or a node that was tried again. Such a failure is no cause any more.
+  void succeeded(const BT::TreeNode & node)
   {
-    if (cause && cause->node == node && !isOver(cause->code)) {
-      cause.reset();
+    if (cause && !isOver(cause->code)) {
+      const auto failed_node = cause->node;
+      BT::applyRecursiveVisitor(&node, [&](const BT::TreeNode * child) {
+        if (child->UID() == failed_node) {
+          cause.reset();
+        }
+      });
     }
   }
 
@@ -113,7 +123,6 @@ protected:
   {
     if (code == FlightCode::OK) {
       this->setOutput("code", code);
-      mission().passed(this->UID());
     } else {
       code_ = code;  // the failure follows
     }

@@ -664,6 +664,30 @@ TEST(MissionExecutorLifecycleTest, BeginWithoutAnAnswerIsEndedToo)
     << result->result->return_message;
 }
 
+TEST(MissionExecutorLifecycleTest, BeginThatWasAskedAgainIsEndedToo)
+{
+  // The first answer was lost. The adapter runs the mission, so it refuses the second request.
+  ExecutorHarness h(sequence(
+    {"<ForceSuccess><RetryUntilSuccessful num_attempts=\"2\">" + kBegin +
+       "</RetryUntilSuccessful></ForceSuccess>",
+     kSleep}));
+  h.adapter->flyWhenBegun();
+  h.adapter->beginWithoutAnswer();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(handle);
+  EXPECT_FALSE(h.finish(handle, 3s));
+  EXPECT_EQ(h.adapter->begun().size(), 1u);
+  // What the adapter says about this mission counts, although no answer said that it began.
+  h.adapter->change([](VehicleState & s) { s.mission_ending = true; });
+  ASSERT_TRUE(h.waitForState("recovering"));
+  ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(h.lastDetail(), "landed and disarmed confirmed")) << h.lastDetail();
+}
+
 TEST(MissionExecutorLifecycleTest, TimeoutForcedAbortPublishesFailedNotCancelled)
 {
   ExecutorHarness h(sequence({kBegin, kSleep}), {{"mission_timeout_s", 0.25}});
@@ -804,6 +828,9 @@ TEST(MissionExecutorLifecycleTest, MistakeInAPluginEndsTheMissionAtTheAdapter)
   const auto ends = h.adapter->ends();
   ASSERT_EQ(ends.size(), 1u);
   EXPECT_FALSE(ends[0].completed);
+  EXPECT_TRUE(has(ends[0].reason, "onResult() must return")) << ends[0].reason;
+  EXPECT_TRUE(h.endedAs("failed"));
+  EXPECT_TRUE(has(h.lastDetail(), "onResult() must return")) << h.lastDetail();
 }
 
 // ---- What the adapter answers decides ----
@@ -832,8 +859,7 @@ TEST(MissionExecutorFlightTest, FirstCauseSurvivesWhatTheTreeDoesAboutIt)
   // The tree wants to go home after a failure, and that fails as well. A second failure is the
   // cause only if it ends the mission.
   const std::vector<std::tuple<uint16_t, std::string>> seconds = {
-    {Code::WRONG_PHASE, "it took too long (code 202)"},
-    {Code::LAND_NOW, "the second (code 306)"}};
+    {Code::WRONG_PHASE, "it took too long (code 202)"}, {Code::LAND_NOW, "the second (code 306)"}};
   for (const auto & [code, cause] : seconds) {
     ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(0) + "</Fallback>"}));
     StandInServer<GoTo> go_to("flight/go_to", true, true);
@@ -864,6 +890,44 @@ TEST(MissionExecutorFlightTest, RetryThatWorkedIsNoCause)
   ASSERT_TRUE(result);
   EXPECT_FALSE(has(result->result->return_message, "it took too long"))
     << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, FailureThatTheTreeDealtWithIsNoCause)
+{
+  // The Fallback finds another way. Later something else fails.
+  ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(2) + "</Fallback>", goTo(3)}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "too far"));
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  go_to.finish(1, go_to.kSucceeded);
+  ASSERT_TRUE(go_to.waitForGoals(3));
+  go_to.finish(2, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  const auto message = result->result->return_message;
+  EXPECT_TRUE(has(message, "it took too long (code 202)")) << message;
+  EXPECT_FALSE(has(message, "too far")) << message;
+}
+
+TEST(MissionExecutorFlightTest, GoalThatTheTreeReplacedIsNotToBlame)
+{
+  ExecutorHarness h(sequence(
+    {kBegin,
+     "<Parallel success_count=\"1\" failure_count=\"2\">" + kHold + goTo(1) + "</Parallel>"}));
+  StandInServer<Hold> hold("flight/hold", true, true);
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(hold.waitForGoals(1));
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  hold.finish(0, hold.kAborted, ending<Hold>(Code::REPLACED, "replaced by goal 2"));
+  EXPECT_FALSE(h.finish(handle, 300ms));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  const auto message = result->result->return_message;
+  EXPECT_TRUE(has(message, "it took too long (code 202)")) << message;
 }
 
 TEST(MissionExecutorFlightTest, MissionThatTheAdapterEndedStopsTheTree)
@@ -967,6 +1031,7 @@ TEST(MissionProgressTest, CarriesTheGoalThatTheTreeGaveUp)
   StandInServer<GoTo> go_to("flight/go_to", false, true);
   auto handle = h.sendGoal();
   ASSERT_TRUE(go_to.waitForGoals(1));
+  ASSERT_FALSE(h.adapter->progress().empty());
   EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, 0u);
   ASSERT_TRUE(go_to.waitForGoals(2));
   EXPECT_EQ(go_to.goal(0).sequence, 1u);
@@ -1002,6 +1067,7 @@ TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
   // A new mission has its own ID and counts its goals from 1 again.
   EXPECT_NE(takeoff.goal(1).mission_id, takeoff.goal(0).mission_id);
   EXPECT_EQ(takeoff.goal(1).sequence, 1u);
+  ASSERT_FALSE(h.adapter->progress().empty());
   EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, 0u);
   // The first takeoff ends only now, when the tree that sent it no longer exists.
   takeoff.finish(0, takeoff.kCanceled, ending<Takeoff>(Code::CANCELLED));

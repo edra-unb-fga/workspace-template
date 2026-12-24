@@ -75,10 +75,6 @@ node started has nothing to end. Missing identity or release evidence
 produces an unresolved warning. The isolated failsafe test resumes its adapter
 before targeted cancellation and bounded finish cleanup.
 
-On SIGINT or SIGTERM the mission program admits nothing more, sends `EndMission`
-for a running mission and waits up to 500 ms for the answer. It does not wait for
-the landing. If the program dies without that, the adapter misses its sign of life.
-
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.

@@ -1,6 +1,7 @@
+#include <chrono>
 #include <csignal>
+#include <future>
 #include <memory>
-#include <thread>
 
 #include <rclcpp/rclcpp.hpp>
 
@@ -20,12 +21,14 @@ int main(int argc, char ** argv)
   auto server = std::make_shared<MissionExecutor>(node);
   rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
   executor.add_node(node);
-  std::thread spinner([&executor] { executor.spin(); });
+  auto spinning = std::async(std::launch::async, [&executor] { executor.spin(); });
   int signal = 0;
   sigwait(&signals, &signal);
   server->shutdown();
-  executor.cancel();
-  spinner.join();
+  // A signal can arrive before spin() has begun, and then a single cancel() would be lost.
+  do {
+    executor.cancel();
+  } while (spinning.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready);
   server.reset();
   node.reset();
   rclcpp::shutdown();

@@ -267,9 +267,11 @@ public:
       "flight/begin_mission", [this](Header header, BeginMission::Request::SharedPtr request) {
         std::lock_guard<std::mutex> lock(mutex_);
         BeginMission::Response reply;
-        reply.accepted = refusal_ == Code::OK;
-        reply.code = refusal_;
-        reply.message = refusal_text_;
+        const bool used =
+          std::find(begun_.begin(), begun_.end(), request->mission_id) != begun_.end();
+        reply.code = used ? static_cast<uint16_t>(Code::WRONG_MISSION) : refusal_;
+        reply.accepted = reply.code == Code::OK;
+        reply.message = used ? "this mission ID was used before" : refusal_text_;
         if (reply.accepted) {
           begun_.push_back(request->mission_id);
           state_.mission_id = request->mission_id;
@@ -277,7 +279,7 @@ public:
           state_.ground = flies_ ? state_.GROUND_UNKNOWN : state_.GROUND_CAN_BE_PREPARED;
           publishLocked();
         }
-        if (answers_begin_) {
+        if (answers_begin_ || !reply.accepted) {
           begin_->send_response(*header, reply);
         }
       });
