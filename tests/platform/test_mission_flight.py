@@ -45,16 +45,18 @@ def launch_parameters(mission):
     return launch._write_executor_params_file(launch._executor_parameters(mission))
 
 
+def mission_runner(mission):
+    program = get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner'
+    return [program, '--ros-args', '--params-file', launch_parameters(mission)]
+
+
 class Program:
     """mission_runner, as the demo starts it."""
 
     def __init__(self, world, mission, env=None):
         self.world, self.tree = world, mission['tree']
         self.process = subprocess.Popen(
-            [
-                get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner',
-                *('--ros-args', '--params-file', launch_parameters(mission)),
-            ],
+            mission_runner(mission),
             env=env,
             stderr=subprocess.PIPE,
             text=True,
@@ -196,9 +198,10 @@ def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, 
 
 
 def test_a_program_can_be_stopped_while_it_starts():
-    program = [get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner']
-    for delay in range(10, 90, 5):
-        process = subprocess.Popen(program, stderr=subprocess.DEVNULL)
+    with open(f'{get_package_share_directory("reference_missions")}/config/hover.yaml', encoding='utf-8') as file:
+        mission = {'package': 'reference_missions', **load_unique(file)}
+    for delay in range(10, 250, 15):
+        process = subprocess.Popen(mission_runner(mission), stderr=subprocess.DEVNULL)
         try:
             time.sleep(delay / 1000)
             process.send_signal(signal.SIGINT)
