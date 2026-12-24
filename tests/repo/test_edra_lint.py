@@ -45,6 +45,7 @@ def write(root, name, body):
         ('EDRA009', 'src/bringup/flight.launch.py', 3),
         ('EDRA012', 'src/example_pkg/package.xml', 3),
         ('EDRA014', 'README.md', 3),
+        ('EDRA015', 'src/mission/src/nodes.cpp', 5),
     ],
 )
 def test_rule_fixtures(tmp_path, rule, name, count):

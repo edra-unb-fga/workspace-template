@@ -1,0 +1,607 @@
+#pragma once
+
+// Base classes for behavior tree nodes that use a ROS action, service or topic.
+//
+// A tick never waits. Answers arrive in callbacks on the threads that spin the ROS node, and
+// the next tick picks them up. All methods you override run in the tick, on the tree's thread.
+
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <behaviortree_cpp/action_node.h>
+#include <behaviortree_cpp/condition_node.h>
+#include <behaviortree_ros2/ros_node_params.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+
+#include "mission_executor/mission_timer.hpp"
+
+namespace mission_executor
+{
+
+/// Why a node failed.
+enum class Failure {
+  kInvalidInput,  ///< setGoal() or setRequest() returned false
+  kNoServer,      ///< no server appeared in time
+  kRefused,       ///< the server did not accept the goal
+  kTimedOut,      ///< the server did not answer in time
+  kAborted,       ///< the server gave up
+  kCancelled,     ///< the server ended the goal as cancelled, although the tree did not ask
+};
+
+namespace detail
+{
+
+inline const char * toString(Failure failure)
+{
+  switch (failure) {
+    case Failure::kInvalidInput:
+      return "invalid input";
+    case Failure::kNoServer:
+      return "no server";
+    case Failure::kRefused:
+      return "refused";
+    case Failure::kTimedOut:
+      return "timed out";
+    case Failure::kAborted:
+      return "aborted";
+    case Failure::kCancelled:
+      return "cancelled by the server";
+  }
+  return "unknown";
+}
+
+/// The text field `message` of a result or response, if its type has one.
+template <class T>
+auto messageOf(const T & reply, int) -> decltype(std::string(reply.message))
+{
+  return reply.message;
+}
+template <class T>
+std::string messageOf(const T &, long)
+{
+  return "";
+}
+
+inline rclcpp::Node::SharedPtr lockNode(const BT::RosNodeParams & params)
+{
+  auto node = params.nh.lock();
+  if (!node) {
+    throw BT::RuntimeError("the ROS node no longer exists");
+  }
+  return node;
+}
+
+template <class ActionT>
+struct ActionLink
+{
+  static constexpr const char * kNamePort = "action_name";
+  ActionLink(const rclcpp::Node::SharedPtr & node, const std::string & name)
+  : group(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
+    client(rclcpp_action::create_client<ActionT>(node, name, group))
+  {
+  }
+  bool ready() const { return client->action_server_is_ready(); }
+  rclcpp::CallbackGroup::SharedPtr group;
+  typename rclcpp_action::Client<ActionT>::SharedPtr client;
+};
+
+template <class ServiceT>
+struct ServiceLink
+{
+  static constexpr const char * kNamePort = "service_name";
+  ServiceLink(const rclcpp::Node::SharedPtr & node, const std::string & name)
+  : group(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
+    client(node->create_client<ServiceT>(name, rclcpp::ServicesQoS(), group))
+  {
+  }
+  bool ready() const { return client->service_is_ready(); }
+  rclcpp::CallbackGroup::SharedPtr group;
+  typename rclcpp::Client<ServiceT>::SharedPtr client;
+};
+
+/// One link per ROS node and name. It outlives the tree, so that a cancel still goes out after
+/// the mission ended, and the next tree does not have to find the server again.
+template <class LinkT>
+std::shared_ptr<LinkT> sharedLink(const rclcpp::Node::SharedPtr & node, const std::string & name)
+{
+  using Entry = std::pair<std::weak_ptr<rclcpp::Node>, std::shared_ptr<LinkT>>;
+  static std::mutex mutex;
+  // The node itself is the key, because two nodes can have the same name.
+  static std::map<std::pair<const rclcpp::Node *, std::string>, Entry> links;
+  std::lock_guard<std::mutex> lock(mutex);
+  for (auto it = links.begin(); it != links.end();) {
+    it = it->second.first.expired() ? links.erase(it) : std::next(it);
+  }
+  auto & [owner, link] = links[{node.get(), name}];
+  if (!link) {
+    link = std::make_shared<LinkT>(node, name);
+    owner = node;
+  }
+  return link;
+}
+
+/// What ActionNode and ServiceNode share: find the server, ask once, then wait for the answer.
+template <class LinkT>
+class ServerNode : public BT::StatefulActionNode
+{
+public:
+  ServerNode(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : StatefulActionNode(name, config),
+    logger_(lockNode(params)->get_logger()),
+    params_(params),
+    timer_(lockNode(params)->get_clock())
+  {
+    // Connect early, so that the server is known by the first tick. A name that comes from a
+    // blackboard entry may only be set later.
+    if (auto server = this->template getInput<std::string>(LinkT::kNamePort)) {
+      connect(server.value());
+    }
+  }
+
+  static BT::PortsList providedBasicPorts(BT::PortsList ports)
+  {
+    ports.insert(BT::InputPort<std::string>(LinkT::kNamePort, "", "Name of the server"));
+    return ports;
+  }
+  static BT::PortsList providedPorts() { return providedBasicPorts({}); }
+
+protected:
+  /// Called when the node fails, after the reason was logged. Return SUCCESS to go on anyway.
+  /// Like every hook with a status, it must return SUCCESS or FAILURE.
+  virtual BT::NodeStatus onFailure(Failure) { return BT::NodeStatus::FAILURE; }
+
+  /// Copies an input port into a message field. Logs what is wrong and returns false if it cannot.
+  template <class PortT, class FieldT>
+  bool read(const std::string & port, FieldT & field)
+  {
+    const auto value = this->template getInput<PortT>(port);
+    if (!value) {
+      RCLCPP_ERROR(logger_, "%s: %s", name().c_str(), value.error().c_str());
+      return false;
+    }
+    field = static_cast<FieldT>(value.value());
+    return true;
+  }
+
+  // The rest is for ActionNode and ServiceNode.
+  virtual bool ask() = 0;
+  virtual BT::NodeStatus poll() = 0;
+  virtual void forget() = 0;
+
+  BT::NodeStatus onStart() final
+  {
+    std::string server;
+    if (!read<std::string>(LinkT::kNamePort, server)) {
+      return fail(Failure::kInvalidInput);
+    }
+    connect(server);
+    asked_ = false;
+    timer_.restart();
+    return onRunning();
+  }
+
+  BT::NodeStatus onRunning() final
+  {
+    if (!rclcpp::ok()) {
+      forget();
+      return BT::NodeStatus::FAILURE;
+    }
+    if (asked_) {
+      return poll();
+    }
+    if (!link_->ready()) {
+      return expired(params_.wait_for_server_timeout) ? fail(Failure::kNoServer)
+                                                      : BT::NodeStatus::RUNNING;
+    }
+    if (!ask()) {
+      return fail(Failure::kInvalidInput);
+    }
+    asked_ = true;
+    timer_.restart();
+    return BT::NodeStatus::RUNNING;
+  }
+
+  void onHalted() final { forget(); }
+
+  bool answerExpired() { return expired(params_.server_timeout); }
+
+  BT::NodeStatus fail(Failure failure, const std::string & message = "")
+  {
+    logFailure(toString(failure) + (message.empty() ? "" : ": " + message));
+    forget();
+    return decided(onFailure(failure), "onFailure");
+  }
+
+  /// The status that a hook of the derived class made of a complete answer.
+  BT::NodeStatus finish(BT::NodeStatus status, const char * hook, const std::string & message)
+  {
+    forget();
+    if (decided(status, hook) == BT::NodeStatus::FAILURE) {
+      logFailure(message.empty() ? "the server reported a failure" : message);
+    }
+    return status;
+  }
+
+  std::shared_ptr<LinkT> link_;
+  rclcpp::Logger logger_;
+
+private:
+  // The goal is over, so the node cannot go on. The error ends the mission like any other.
+  BT::NodeStatus decided(BT::NodeStatus status, const char * hook)
+  {
+    if (!BT::isStatusCompleted(status)) {
+      throw BT::RuntimeError(
+        name(), ": ", hook, "() must return SUCCESS or FAILURE, not ", BT::toStr(status));
+    }
+    return status;
+  }
+
+  void connect(const std::string & port_value)
+  {
+    const auto & server = port_value.empty() ? params_.default_port_value : port_value;
+    if (server.empty()) {
+      throw BT::RuntimeError(name(), ": ", LinkT::kNamePort, " is empty");
+    }
+    if (server != server_) {
+      link_ = sharedLink<LinkT>(lockNode(params_), server);
+      server_ = server;
+    }
+  }
+
+  bool expired(std::chrono::milliseconds limit)
+  {
+    return timer_.seconds() > std::chrono::duration<double>(limit).count();
+  }
+
+  void logFailure(const std::string & reason)
+  {
+    RCLCPP_WARN(logger_, "%s (%s) failed: %s", name().c_str(), server_.c_str(), reason.c_str());
+  }
+
+  const BT::RosNodeParams params_;
+  MissionTimer timer_;
+  std::string server_;
+  bool asked_{false};
+};
+
+}  // namespace detail
+
+/// Sends one goal to an action server and waits for its result.
+///
+/// Stopping the node asks the server to cancel and forgets the goal at once. If the server
+/// accepts the goal only later, the cancel follows then.
+template <class ActionT>
+class ActionNode : public detail::ServerNode<detail::ActionLink<ActionT>>
+{
+  using Link = detail::ActionLink<ActionT>;
+  using Client = rclcpp_action::Client<ActionT>;
+  using GoalHandle = rclcpp_action::ClientGoalHandle<ActionT>;
+
+public:
+  using Goal = typename ActionT::Goal;
+  using Feedback = typename ActionT::Feedback;
+  using Result = typename ActionT::Result;
+
+  using detail::ServerNode<Link>::ServerNode;
+  ~ActionNode() override { forget(); }
+
+protected:
+  /// Fills in the goal. Return false if that is not possible.
+  virtual bool setGoal(Goal & goal) = 0;
+  /// The server finished the goal. Decides whether that is a success.
+  virtual BT::NodeStatus onResult(const Result &) { return BT::NodeStatus::SUCCESS; }
+  /// The newest feedback since the last tick.
+  virtual void onFeedback(const Feedback &) {}
+
+private:
+  // One goal. Callbacks know only this, never the node, so replies to an old goal cannot reach
+  // the next goal, nor a node that was deleted with its tree.
+  struct Attempt
+  {
+    std::mutex mutex;
+    bool forgotten{false};
+    bool answered{false};
+    typename GoalHandle::SharedPtr handle;  // stays null if the server refused
+    std::shared_ptr<const Feedback> feedback;
+    std::optional<typename GoalHandle::WrappedResult> result;
+  };
+
+  // Every goal is sent here and nowhere else.
+  bool ask() final
+  {
+    Goal goal;
+    if (!setGoal(goal)) {
+      return false;
+    }
+    attempt_ = std::make_shared<Attempt>();
+    typename Client::SendGoalOptions options;
+    std::weak_ptr<Client> client = this->link_->client;
+    options.goal_response_callback =
+      [attempt = attempt_, client, logger = this->logger_](typename GoalHandle::SharedPtr handle) {
+        {
+          std::lock_guard<std::mutex> lock(attempt->mutex);
+          attempt->answered = true;
+          attempt->handle = handle;
+          if (!attempt->forgotten) {
+            return;
+          }
+        }
+        if (handle) {
+          cancel(client.lock(), handle, logger);
+        }
+      };
+    std::weak_ptr<Attempt> weak = attempt_;
+    options.feedback_callback =
+      [weak](typename GoalHandle::SharedPtr, std::shared_ptr<const Feedback> feedback) {
+        if (auto attempt = weak.lock()) {
+          std::lock_guard<std::mutex> lock(attempt->mutex);
+          attempt->feedback = std::move(feedback);
+        }
+      };
+    options.result_callback = [weak](const typename GoalHandle::WrappedResult & result) {
+      if (auto attempt = weak.lock()) {
+        std::lock_guard<std::mutex> lock(attempt->mutex);
+        attempt->result = result;
+      }
+    };
+    this->link_->client->async_send_goal(goal, options);
+    return true;
+  }
+
+  BT::NodeStatus poll() final
+  {
+    bool answered, accepted;
+    std::shared_ptr<const Feedback> feedback;
+    std::optional<typename GoalHandle::WrappedResult> result;
+    {
+      std::lock_guard<std::mutex> lock(attempt_->mutex);
+      answered = attempt_->answered;
+      accepted = attempt_->handle != nullptr;
+      feedback = std::exchange(attempt_->feedback, nullptr);
+      result = attempt_->result;
+    }
+    if (!answered) {
+      return this->answerExpired() ? this->fail(Failure::kTimedOut) : BT::NodeStatus::RUNNING;
+    }
+    if (!accepted) {
+      return this->fail(Failure::kRefused);
+    }
+    if (feedback) {
+      onFeedback(*feedback);
+    }
+    if (!result) {
+      return BT::NodeStatus::RUNNING;
+    }
+    const auto message = detail::messageOf(*result->result, 0);
+    switch (result->code) {
+      case rclcpp_action::ResultCode::SUCCEEDED:
+        return this->finish(onResult(*result->result), "onResult", message);
+      case rclcpp_action::ResultCode::CANCELED:
+        return this->fail(Failure::kCancelled, message);
+      default:
+        return this->fail(Failure::kAborted, message);
+    }
+  }
+
+  // Every goal is given up here and nowhere else.
+  void forget() final
+  {
+    const auto attempt = std::exchange(attempt_, nullptr);
+    if (!attempt) {
+      return;
+    }
+    typename GoalHandle::SharedPtr handle;
+    {
+      std::lock_guard<std::mutex> lock(attempt->mutex);
+      attempt->forgotten = true;
+      handle = std::exchange(attempt->handle, nullptr);
+      if (attempt->result) {
+        return;
+      }
+    }
+    if (handle) {
+      cancel(this->link_->client, handle, this->logger_);
+    }
+  }
+
+  static void cancel(
+    const typename Client::SharedPtr & client, const typename GoalHandle::SharedPtr & handle,
+    const rclcpp::Logger & logger)
+  {
+    using Response = typename Client::CancelResponse;
+    if (!client) {
+      RCLCPP_WARN(logger, "Could not cancel a goal: its client no longer exists");
+      return;
+    }
+    try {
+      client->async_cancel_goal(handle, [logger](typename Response::SharedPtr reply) {
+        if (reply->return_code == Response::ERROR_REJECTED) {
+          RCLCPP_WARN(logger, "A server refused to cancel its goal");
+        }
+      });
+    } catch (const rclcpp_action::exceptions::UnknownGoalHandleError &) {
+      // The result arrived in the meantime, so there is nothing left to cancel.
+    } catch (const rclcpp::exceptions::RCLError & error) {
+      RCLCPP_WARN(logger, "Could not cancel a goal: %s", error.what());
+    }
+  }
+
+  std::shared_ptr<Attempt> attempt_;
+};
+
+/// Sends one request to a service and waits for the response. Stopping the node ignores it.
+template <class ServiceT>
+class ServiceNode : public detail::ServerNode<detail::ServiceLink<ServiceT>>
+{
+  using Link = detail::ServiceLink<ServiceT>;
+
+public:
+  using Request = typename ServiceT::Request;
+  using Response = typename ServiceT::Response;
+
+  using detail::ServerNode<Link>::ServerNode;
+  ~ServiceNode() override { forget(); }
+
+protected:
+  /// Fills in the request. Return false if that is not possible.
+  virtual bool setRequest(Request & request) = 0;
+  /// Decides whether the response is a success.
+  virtual BT::NodeStatus onResponse(const Response & response) = 0;
+
+private:
+  // Callbacks know only this, never the node. See ActionNode::Attempt.
+  struct Attempt
+  {
+    std::mutex mutex;
+    typename Response::SharedPtr response;
+  };
+
+  bool ask() final
+  {
+    auto request = std::make_shared<Request>();
+    if (!setRequest(*request)) {
+      return false;
+    }
+    attempt_ = std::make_shared<Attempt>();
+    request_id_ = this->link_->client
+                    ->async_send_request(
+                      request,
+                      [attempt = attempt_](typename rclcpp::Client<ServiceT>::SharedFuture reply) {
+                        std::lock_guard<std::mutex> lock(attempt->mutex);
+                        attempt->response = reply.get();
+                      })
+                    .request_id;
+    return true;
+  }
+
+  BT::NodeStatus poll() final
+  {
+    typename Response::SharedPtr response;
+    {
+      std::lock_guard<std::mutex> lock(attempt_->mutex);
+      response = attempt_->response;
+    }
+    if (response) {
+      return this->finish(onResponse(*response), "onResponse", detail::messageOf(*response, 0));
+    }
+    return this->answerExpired() ? this->fail(Failure::kTimedOut) : BT::NodeStatus::RUNNING;
+  }
+
+  void forget() final
+  {
+    if (std::exchange(attempt_, nullptr)) {
+      this->link_->client->remove_pending_request(request_id_);
+    }
+  }
+
+  std::shared_ptr<Attempt> attempt_;
+  int64_t request_id_{0};
+};
+
+namespace detail
+{
+
+/// A subscription with its own callback group, so that nothing else can hold up its messages.
+template <class MessageT>
+class TopicInput
+{
+public:
+  template <class CallbackT>
+  TopicInput(const rclcpp::Node::SharedPtr & node, const BT::TreeNode & owner, CallbackT callback)
+  : group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive))
+  {
+    // Messages count from the start of the mission, so the topic must be known by then.
+    const auto topic = owner.getInput<std::string>("topic_name");
+    if (!topic || topic->empty()) {
+      throw BT::RuntimeError(owner.name(), ": topic_name must be set when the tree is created");
+    }
+    rclcpp::SubscriptionOptions options;
+    options.callback_group = group_;
+    // This quality of service accepts every publisher, reliable or not.
+    subscription_ =
+      node->create_subscription<MessageT>(*topic, rclcpp::SensorDataQoS(), callback, options);
+  }
+
+private:
+  rclcpp::CallbackGroup::SharedPtr group_;
+  typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
+};
+
+}  // namespace detail
+
+/// True while the newest message on a topic says so. False before the first message, and when
+/// the newest one is older than the port `max_age_s` or its age is unknown, because the
+/// simulator's clock had not started when it arrived or went back since.
+template <class MessageT>
+class ConditionNode : public BT::ConditionNode
+{
+public:
+  ConditionNode(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : BT::ConditionNode(name, config),
+    clock_(detail::lockNode(params)->get_clock()),
+    inbox_(std::make_shared<Inbox>()),
+    topic_(
+      detail::lockNode(params), *this,
+      [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
+        std::lock_guard<std::mutex> lock(inbox->mutex);
+        inbox->received = missionTime(*clock);
+        inbox->newest = inbox->received == 0 ? nullptr : std::move(message);
+      })
+  {
+  }
+
+  static BT::PortsList providedBasicPorts(BT::PortsList ports)
+  {
+    ports.insert(BT::InputPort<std::string>("topic_name", "Topic to listen to"));
+    ports.insert(BT::InputPort<double>("max_age_s", 0.5, "Ignore a message older than this"));
+    return ports;
+  }
+  static BT::PortsList providedPorts() { return providedBasicPorts({}); }
+
+protected:
+  /// Decides whether this message makes the condition true.
+  virtual bool check(const MessageT & message) = 0;
+
+private:
+  struct Inbox
+  {
+    std::mutex mutex;
+    typename MessageT::ConstSharedPtr newest;
+    int64_t received{0};
+  };
+
+  BT::NodeStatus tick() final
+  {
+    const auto max_age = getInput<double>("max_age_s");
+    if (!max_age) {
+      throw BT::RuntimeError(name(), ": ", max_age.error());
+    }
+    typename MessageT::ConstSharedPtr message;
+    {
+      std::lock_guard<std::mutex> lock(inbox_->mutex);
+      const auto age = missionTime(*clock_) - inbox_->received;
+      if (age < 0 || !(static_cast<double>(age) * 1e-9 <= *max_age)) {
+        // For good: it must not become fresh again when the clock goes back. Written so that
+        // not-a-number means too old.
+        inbox_->newest = nullptr;
+      }
+      message = inbox_->newest;
+    }
+    return message && check(*message) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+
+  rclcpp::Clock::SharedPtr clock_;
+  std::shared_ptr<Inbox> inbox_;
+  detail::TopicInput<MessageT> topic_;
+};
+
+}  // namespace mission_executor

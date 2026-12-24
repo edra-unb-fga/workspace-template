@@ -78,6 +78,40 @@ def trees(files, report):
                         )
 
 
+PLUGIN = re.compile(r'\bBT_REGISTER(?:_ROS)?_NODES\s*\(')
+DIRECTIVE = re.compile(r'^[ \t]*#(?:[^\n]*\\\n)*[^\n]*', re.M)
+# Namespace and linkage blocks, other braces, and class definitions (not declarations or `enum class`).
+SCOPE = re.compile(
+    r'(?P<space>\b(?:namespace\b(?P<name>[\w\s:]*)|extern\s*)\{)'
+    r'|(?<!enum )\b(?:class|struct|union)\s+(?P<type>[A-Za-z_]\w*)(?=(?:\s+final)?\s*(?:\{|:(?!:)))'
+    r'|(?P<open>\{)|(?P<close>\})'
+)
+
+
+def plugin_classes(files, report):
+    """In a src/ file that registers BehaviorTree nodes, define every class, helpers included, inside an anonymous namespace. Plugins share one symbol table, so same-named visible classes run each other's code."""
+    for source in files.values():
+        if not (source.name.startswith('src/') and source.suffix in CPP and PLUGIN.search(source.cpp_code)):
+            continue
+        # For each open brace: None inside a class or function, else whether it is anonymous.
+        scopes = []
+        for match in SCOPE.finditer(DIRECTIVE.sub(blank, source.cpp_code)):
+            if match['space']:
+                scopes.append(match['name'] is not None and not match['name'].strip())
+            elif match['open']:
+                scopes.append(None)
+            elif match['close']:
+                if scopes:
+                    scopes.pop()
+            elif True not in scopes and None not in scopes:
+                report(
+                    source,
+                    source.location(match.start()),
+                    f'Plugin class {match["type"]!r} is visible outside this file',
+                    'Define it inside an anonymous namespace: namespace { ... }',
+                )
+
+
 def unique_yaml(files, report):
     """Parse every YAML, YML and RViz document safely. Reject duplicate keys before expanding merges, including repeated merge keys. Explicit overrides of inherited values are valid."""
     for source in files.values():

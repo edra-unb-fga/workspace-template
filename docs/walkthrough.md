@@ -31,6 +31,8 @@ tools/demo logs
 
 `gui` validates the selected [scenario](scenarios.md), opens Gazebo and RViz, and leaves the drone on the ground. The mission is never automatic. Press Ctrl-C to stop following logs without stopping the container. Wait for PX4's `Ready for takeoff!` message and the Gazebo vehicle. The selected world and stock model are visible in Gazebo's Entity Tree.
 
+Both `up` and `gui` check that `sim` and `core` are still running after startup. If either has exited, inspect `tools/demo logs` and retry with `--restart` after fixing the cause. The startup check only establishes that the containers are running. The mission client waits for flight readiness separately. Use `tools/demo help` to list commands. An unknown command exits with status 2.
+
 The default uses an accessible host Intel/AMD render device, otherwise warns and selects software. `--dri` requires device access; `--software` disables it. It raised this host's measured Gazebo speed substantially; the [graphics guide](graphics.md) explains host driver checks, the same AMD path, the NVIDIA profile, and fallback behavior. `--max-rtf 0.5` asks Gazebo to advance simulation at no more than approximately half wall-clock speed while keeping its 4 ms physics step. The achieved rate can be lower when hardware is overloaded; the option does not guarantee a smooth GUI. The supported range is 0.25–1.0. See [performance and speed control](performance.md). GPU selection and the speed cap also work with `tools/demo up` for a headless run.
 
 ## 3. Check the camera and fly
@@ -44,6 +46,8 @@ tools/demo measure                   # save one CPU, memory, and Gazebo-stat sna
 ```
 
 The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The center is the body-frame 3D view: TF axes are shown there, and an ArUco scenario adds a green pose marker. The default flight scenario has no perception node, so no green marker is expected. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: landed and disarmed confirmed` after success. Status 5 means cancelled; its detail still states whether recovery confirmed landing. A mission slowed by the speed cap takes longer in wall time, and flight actions still have bounded wall-clock deadlines from the scenario.
+
+To stop your own mission, press Ctrl-C in its terminal or send SIGTERM to the `tools/demo mission` process. The same works for `tools/demo verify`. Before dispatch, this prevents the flight. During a mission it cancels the whole tree, including any remaining flights. Wait for the final message. The launcher exits with 130 for Ctrl-C or 143 for SIGTERM. A second Ctrl-C keeps waiting. A script's background job (`tools/demo mission &`) ignores Ctrl-C, as shells arrange for every background job: stop it with SIGTERM. Closing the terminal also stops the mission. When you save the output, use `| tee -i mission.log`, because Ctrl-C ends plain `tee` and hides the final message. If landing is unconfirmed, check `/flight/state` before doing anything else. Use `tools/demo mission --cancel` from another terminal only when you intend to cancel whichever mission is active.
 
 For a repeatable headless flight and camera check instead of the GUI session:
 

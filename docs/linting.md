@@ -87,3 +87,7 @@ Declare exactly one valid <edra_service> (core, sim, or core-vision) inside <exp
 ### EDRA014 — orientation
 
 Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory.
+
+### EDRA015 — private-plugin-classes
+
+In a src/ file that registers BehaviorTree nodes, define every class, helpers included, inside an anonymous namespace. Plugins share one symbol table, so same-named visible classes run each other's code.

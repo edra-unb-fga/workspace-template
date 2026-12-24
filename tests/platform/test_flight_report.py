@@ -1,0 +1,367 @@
+import math
+
+import pytest
+
+from flight_report import body_position, judge, report, streams_ready
+
+
+def trial(case='leg'):
+    data = {
+        'case': case,
+        'takeoff': 1,
+        'goto': 5,
+        'land': 13,
+        'end': 17,
+        'height': 3,
+        'target': [12, 0, 3],
+        'heading_deg': 0,
+        'truth': [],
+        'estimate': [],
+        'status': [],
+        'landed': [],
+        'commands': [{'kind': k, 't': 2} for k in ('command', 'heartbeat', 'setpoint')],
+    }
+    data['commands'].extend({'kind': 'heartbeat', 't': t} for t in range(3, 13))
+    data['commands'].append({'kind': 'command', 'code': 21, 't': 13})
+    if case != 'leg':
+        data['cancel'] = 7
+    for i in range(171):
+        t = i / 10
+        air = 2 <= t < 16
+        armed = 1.5 <= t < 16.5
+        moving = 5 < t <= (11 if case == 'leg' else 7)
+        speed = (2 if case == 'leg' else 3) if moving else 0
+        pos = min(max(0, t - 5) * 2, 12) if case == 'leg' else min(max(0, t - 5) * 3, 6)
+        z = max(0, min(3, t - 1, 16 - t))
+        data['truth'].append({'t': t, 'p': [pos, 0, z], 'q': [0, 0, 0, 1], 'v': [speed, 0, -1 if 13 < t <= 16 else 0]})
+        data['estimate'].append({'t': t, 'heading': 360, 'speed': speed, 'valid': True})
+        data['status'].append(
+            {'t': t, 'seen': t, 'armed': armed, 'offboard': armed and t < 13, 'landing': t >= 13, 'failsafe': False}
+        )
+        data['landed'].append({'t': t, 'value': not air})
+    return data
+
+
+@pytest.mark.parametrize('case', ['leg', 'cancel', 'climb', 'descend'])
+def test_pass(case):
+    data = trial(case)
+    if case in ('climb', 'descend'):
+        from flight_report import trial_route
+
+        height, target = trial_route(case)
+        data.update(height=height, target=target)
+        for row in data['truth']:
+            x, _, z = row['p']
+            row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
+            if 5 < row['t'] <= 7:
+                row['v'][2] = (target[2] - height) / 4
+    assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize(
+    ('failure', 'stream', 'i', 'change'),
+    [
+        ('route_m', 'truth', 80, {'p': [6, 1, 3]}),
+        ('speed_m_s', 'truth', 80, {'v': [2.41, 0, 0]}),
+        ('tilt_deg', 'truth', 80, {'q': [0.5, 0, 0, math.sqrt(0.75)]}),
+        ('heading_deg', 'estimate', 125, {'heading': 90}),
+        ('arrival_m', 'truth', 125, {'p': [11, 0, 3]}),
+        ('settle_m_s', 'truth', 125, {'v': [0, 0, 0.3]}),
+        ('touchdown_down_m_s', 'truth', 160, {'v': [0, 0, -1.01]}),
+        ('touchdown_side_m_s', 'truth', 160, {'v': [0.31, 0, 0]}),
+        ('stop_m', 'truth', 80, {'p': [11.1, 0, 3]}),
+        ('rise_m_s', 'estimate', 75, {'speed': 3.21}),
+        ('stay airborne', 'status', 80, {'landing': True, 'offboard': False}),
+        ('cancel at speed', 'estimate', 70, {'speed': 2.5}),
+    ],
+)
+def test_bad_measurement(failure, stream, i, change):
+    data = trial('cancel' if failure in ('stop_m', 'rise_m_s', 'stay airborne', 'cancel at speed') else 'leg')
+    data[stream][i].update(change)
+    extra = {'stop_m': ['hold_m'], 'stay airborne': ['lost control', 'commands_after_takeover']}
+    assert sorted(judge(data)[1]) == sorted([failure, *extra.get(failure, [])])
+
+
+@pytest.mark.parametrize('kind', ['command', 'setpoint', 'heartbeat', 'goto'])
+def test_takeover_latches(kind):
+    data = trial()
+    data['status'][80].update(offboard=False, seen=8.1)
+    data['commands'].extend([{'t': 8.05, 'kind': kind}, {'t': 9, 'kind': kind}])
+    metrics, failures = judge(data)
+    assert failures == ['lost control', 'commands_after_takeover']
+    assert metrics['commands_after_takeover'] == 6
+
+
+@pytest.mark.parametrize('stream', ['truth', 'estimate', 'status', 'landed', 'commands'])
+def test_interruption(stream):
+    data = trial()
+    del data[stream][1:60]
+    assert report(data) == 1
+
+
+def test_tilt_about_body_does_not_move_body():
+    q = [0, math.sin(0.2), 0, math.cos(0.2)]
+    assert body_position([-0.24 * math.sin(0.4), 0, -0.24 * math.cos(0.4)], q) == pytest.approx([0, 0, 0])
+
+
+def test_no_stop():
+    data = trial('cancel')
+    for r in data['truth'][71:131]:
+        r['v'] = [0, 0, 0.3]
+    assert judge(data)[1] == ['braking limit']
+
+
+@pytest.mark.parametrize('case', ['climb', 'descend'])
+def test_wrong_vertical_direction(case):
+    assert judge(trial(case))[1] == ['vertical direction']
+
+
+def test_incomplete():
+    data = trial()
+    del data['end']
+    assert report(data) == 1
+    assert report({}) == 1
+
+
+@pytest.mark.parametrize('stream', ['truth', 'estimate', 'status', 'landed'])
+def test_startup_requires_advancing_samples(stream):
+    data = trial()
+    assert streams_ready(data, 17)
+    data[stream][-1]['t'] = data[stream][-2]['t']
+    assert not streams_ready(data, 17)
+    data[stream].clear()
+    assert not streams_ready(data, 17)
+
+
+def test_adapter_initiated_landing_is_not_pilot_takeover():
+    data = trial('cancel')
+    del data['land']
+    data['commands'].extend([{'kind': 'command', 'code': 21, 't': 7}, {'kind': 'command', 'code': 21, 't': 9}])
+    for row in data['status'][71:]:
+        row.update(landing=True, offboard=False)
+    failures = judge(data)[1]
+    assert failures == ['hold_m', 'height_excursion_m', 'stay airborne', 'lost control', 'commands_after_land']
+
+
+def test_takeover_before_land_request():
+    data = trial()
+    data['status'][80].update(landing=True, offboard=False)
+    data['commands'].append({'kind': 'command', 'code': 21, 't': 9})
+    assert judge(data)[1] == ['lost control', 'commands_after_takeover', 'commands_after_land', 'landing_error_m']
+
+
+def test_repeated_status_preserves_first_observation():
+    data = trial()
+    data['status'].insert(81, dict(data['status'][80], seen=8.05))
+    assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize('jump', [False, True])
+def test_goto_with_optional_jump(jump):
+    data = trial()
+    data['commands'][2]['kind'] = 'goto'
+    if jump:
+        data['commands'].append({'kind': 'setpoint', 't': 7})
+    assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize(
+    ('name', 'stream', 'index', 'change'),
+    [
+        ('hold_m', 'truth', 100, {'p': [4, 0, 3]}),
+        ('brake_heading_deg', 'estimate', 80, {'heading': 90}),
+        ('height_excursion_m', 'truth', 80, {'p': [6, 0, 4]}),
+        ('route_m', 'truth', 60, {'p': [3, 1, 3]}),
+        ('landing_error_m', 'truth', 160, {'p': [8, 0, 0]}),
+        ('final_tilt_deg', 'truth', 170, {'q': [1, 0, 0, 0]}),
+    ],
+)
+def test_cancel_checks(name, stream, index, change):
+    data = trial('cancel')
+    data[stream][index].update(change)
+    assert name in judge(data)[1]
+
+
+@pytest.mark.parametrize('kind', ['command', 'heartbeat', 'goto', 'setpoint'])
+def test_no_output_after_land(kind):
+    data = trial()
+    data['commands'].append({'t': 14, 'kind': kind, 'code': 21 if kind == 'command' else None})
+    assert 'commands_after_land' in judge(data)[1]
+
+
+def test_silent_takeover_and_old_land():
+    data = trial()
+    data['commands'][-1]['t'] = 0.5
+    data['status'][80].update(offboard=False, landing=True)
+    data['commands'] = [r for r in data['commands'] if r['t'] < 8]
+    assert 'lost control' in judge(data)[1]
+
+
+def test_late_receipt():
+    data = trial()
+    data['status'][80].update(offboard=False)
+    data['commands'].append({'t': 7, 'seen': 9, 'kind': 'goto'})
+    assert judge(data)[0]['commands_after_takeover'] == 6
+
+
+def test_missing_heartbeats():
+    data = trial()
+    data['commands'] = [r for r in data['commands'] if r['kind'] != 'heartbeat' or r['t'] <= 3]
+    assert 'heartbeat_gap_s' in judge(data)[1]
+
+
+def test_truth_gap():
+    data = trial()
+    del data['truth'][80]
+    assert report(data) == 1
+
+
+def test_preflight_gap():
+    data = trial()
+    del data['truth'][1:9]
+    assert judge(data)[1] == []
+
+
+def test_old_clock():
+    from record_flight import wait_until
+
+    times = iter([0, 150, 151])
+    ready = iter([False, True])
+    wait_until(lambda: next(times), lambda: None, lambda: next(ready), 90)
+
+
+@pytest.mark.parametrize(('case', 'limit'), [('climb', 2), ('descend', 1.5)])
+def test_vertical_speed_margin(case, limit):
+    from flight_report import trial_route
+
+    height, target = trial_route(case)
+    assert 0 < abs(target[2] - height) * 3 / target[0] < limit
+
+
+def test_initial_clock_watchdog(monkeypatch):
+    import record_flight
+
+    ticks = iter([0, 11])
+    monkeypatch.setattr(record_flight.time, 'monotonic', lambda: next(ticks))
+    with pytest.raises(RuntimeError, match='clock stopped'):
+        record_flight.wait_until(lambda: 0, lambda: None, lambda: True, 90)
+
+
+def test_missing_one_command():
+    data = trial()
+    del data['commands'][5]
+    assert judge(data)[1] == ['heartbeat_gap_s']
+
+
+def test_hold_until_land():
+    data = trial('cancel')
+    # Stretch the hover to 11 s and drift after the braking deadline.
+    for key in ('truth', 'estimate', 'status', 'landed'):
+        rows = data[key]
+        for row in rows[120:]:
+            row['t'] += 6
+            if 'seen' in row:
+                row['seen'] += 6
+        rows[120:120] = [dict(rows[119], t=i / 10) for i in range(120, 180)]
+    data['land'] += 6
+    data['end'] += 6
+    data['commands'][-1]['t'] += 6
+    data['commands'].extend({'kind': 'heartbeat', 't': t} for t in range(13, 19))
+    data['truth'][185]['p'] = [6, 0.5, 3]
+    assert judge(data)[1] == ['hold_m']
+
+
+def test_takeoff_leaves_route_then_returns():
+    data = trial()
+    data['truth'][30]['p'][1] = 8
+    assert judge(data)[1] == ['takeoff_drift_m']
+
+
+def test_tied_land_commands():
+    data = trial()
+    data['commands'].extend({'t': 13, 'kind': kind} for kind in ('heartbeat', 'goto'))
+    assert judge(data)[1] == []
+    data['commands'].append({'t': 13, 'kind': 'command', 'code': 21})
+    assert judge(data)[0]['commands_after_land'] == 1
+
+
+@pytest.mark.parametrize('axis', [0, 2])
+def test_moves_before_land_command(axis):
+    data = trial()
+    data['commands'][-1]['t'] = 13.2
+    data['commands'].append({'t': 13, 'kind': 'heartbeat'})
+    for row in data['status'][130:132]:
+        row.update(offboard=True, landing=False)
+    data['truth'][131]['p'][axis] += 10
+    assert 'landing_error_m' in judge(data)[1]
+
+
+@pytest.mark.parametrize(('case', 'sign'), [('climb', 1), ('descend', -1)])
+def test_returns_to_cancel_height(case, sign):
+    data = trial(case)
+    data['truth'][70]['v'][2] = sign
+    data['truth'][71]['p'][2] += sign * 0.7
+    assert judge(data)[1] == []
+    data['truth'][80]['p'][2] -= sign * 0.41
+    assert judge(data)[1] == ['hold_m']
+
+
+@pytest.mark.parametrize(('case', 'sign'), [('climb', 1), ('descend', -1)])
+def test_vertical_cancel_neither_drifts_nor_goes_on(case, sign):
+    data = trial(case)
+    data['truth'][70]['v'][2] = sign
+    data['truth'][100]['p'][1] += 0.41
+    assert judge(data)[1] == ['hold_m']
+    data['truth'][100]['p'][1] -= 0.41
+    for row in data['truth'][71:131]:
+        row['p'][2] += sign * 1.51
+    assert judge(data)[1] == ['height_excursion_m']
+
+
+def test_land_status_ahead_of_clock():
+    data = trial('cancel')
+    data['status'][130]['seen'] = 12.996
+    assert judge(data)[1] == []
+
+
+def test_stuck_stamp_after_land():
+    data = trial()
+    data['commands'][-1]['seen'] = 13.1
+    data['commands'].extend({'t': stamp, 'seen': t, 'kind': 'goto'} for stamp, t in [(12.9, 13.6), (0, 13.61)])
+    assert judge(data)[0]['commands_after_land'] == 1
+
+
+def test_slide_after_touchdown():
+    data = trial()
+    data['truth'][-1]['p'][0] += 8
+    assert judge(data)[1] == ['landing_error_m']
+
+
+@pytest.mark.parametrize('offset', [0.6, 1.1])
+def test_actual_route_start(offset):
+    data = trial()
+    for row in data['truth'][50:111]:
+        row['p'][2] -= offset * (1 - row['p'][0] / 12)
+    assert judge(data)[1] == (['takeoff_height_m'] if offset > 1 else [])
+
+
+def test_brake_heading_has_own_limit(monkeypatch):
+    import flight_report
+
+    monkeypatch.setattr(flight_report, 'REQUESTED_HEADING', 12)
+    data = trial('cancel')
+    data['estimate'][72]['heading'] = 7
+    assert judge(data)[1] == ['brake_heading_deg']
+
+
+def test_missing_land_command():
+    data = trial()
+    data['commands'].pop()
+    assert 'missing Land' in judge(data)[1]
+
+
+def test_land_before_takeoff_is_ignored():
+    data = trial()
+    data['commands'].insert(0, {'t': 0.5, 'kind': 'command', 'code': 21})
+    data['commands'].insert(1, {'t': 1, 'kind': 'command', 'code': 21})
+    assert judge(data)[1] == []

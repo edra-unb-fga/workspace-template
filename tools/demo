@@ -16,6 +16,12 @@ REFERENCE_GID="$(id -g)"
 export REFERENCE_UID REFERENCE_GID
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
+if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* ) ]]; then
+  for signal in INT TERM HUP QUIT; do
+    # shellcheck disable=SC2064
+    trap "echo 'Interrupted before launch. Mission not sent.' >&2; exit $((128 + $(kill -l "$signal")))" "$signal"
+  done
+fi
 if (($#)); then shift; fi
 export REFERENCE_PLATFORM_ROOT=/opt/reference EDRA_SKIP_DEV_OVERLAY=0
 root=/opt/reference
@@ -346,6 +352,82 @@ PY
   done
 }
 
+_require_running_stack() {
+  local running service
+  if ! running="$("${compose[@]}" ps --services --status running sim core)"; then
+    echo 'Cannot check running services. Inspect tools/demo logs.' >&2
+    exit 2
+  fi
+  for service in sim core; do
+    if ! grep -Fxq "$service" <<< "$running"; then
+      echo "$service is not running. Inspect tools/demo logs, then retry with --restart." >&2
+      exit 2
+    fi
+  done
+}
+
+# Runs a client that flies the drone, and replaces this shell. A terminal signal
+# removes this client's own token, which also reaches a client that is still
+# starting. The launcher stays until the client has finished. The token is an
+# argument, so an older image without this support refuses to fly.
+_run_flying_client() {
+  local script="$1"; shift
+  exec python3 - "${compose[@]}" exec -T core \
+    bash "$root/tools/inside.sh" python3 "$root/tools/$script" "$@" <<'PY'
+import contextlib, os, signal, subprocess, sys, threading, uuid
+from pathlib import Path
+
+token = Path('.runtime') / f'mission-{uuid.uuid4().hex}'
+interrupted = None
+
+def write(target, data):
+    # The terminal or pipe may be gone. The client must still finish.
+    with contextlib.suppress(OSError):
+        while data:
+            data = data[os.write(target, data):]
+
+def relay(source, target):
+    while data := source.read(65536):
+        write(target, data)
+
+def stop(signum, frame):
+    global interrupted
+    if interrupted is None:
+        interrupted = signum
+        token.unlink(missing_ok=True)
+        write(2, b'Stop requested. Waiting for mission client.\n')
+    else:
+        write(2, b'Still waiting. Safe landing unconfirmed.\n')
+
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+    # Closing the terminal stops the mission too, unless started with nohup.
+    if signal.getsignal(signum) is not signal.SIG_IGN:
+        signal.signal(signum, stop)
+try:
+    token.touch(mode=0o600)
+    if interrupted:
+        write(2, b'Mission not sent.\n')
+        sys.exit(128 + interrupted)
+    # The client writes to pipes, because a closed terminal would end Compose.
+    client = subprocess.Popen(
+        [*sys.argv[1:], '--launcher-token', token.name],
+        start_new_session=True,
+        bufsize=0,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    relays = [threading.Thread(target=relay, args=pair) for pair in ((client.stdout, 1), (client.stderr, 2))]
+    for thread in relays:
+        thread.start()
+    result = client.wait()
+    for thread in relays:
+        thread.join()
+finally:
+    token.unlink(missing_ok=True)
+sys.exit(128 + interrupted if interrupted else result)
+PY
+}
+
 _run_in_service() {
   local service="$1"; shift
   if [[ -z "${DEMO_FORCE_RUN:-}" ]]; then
@@ -475,21 +557,42 @@ case "$action" in
     trap 'rm -f .runtime/scenario.json.tmp' EXIT
     "${scenario_command[@]}" > .runtime/scenario.json.tmp
     if ! python3 - <<'PY'
-import json
+import json, sys
 from pathlib import Path
 
+path = Path('.runtime/scenario.json.tmp')
 required = ('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')
 try:
-    scenario = json.loads(Path('.runtime/scenario.json.tmp').read_text())
+    # Overlay setup files may print to the same stream; the resolved scenario is the last line.
+    *other, resolved = path.read_text().splitlines() or ['']
+    scenario = json.loads(resolved)
 except (OSError, ValueError) as exc:
     raise SystemExit(f'Invalid scenario JSON from preflight: {exc}')
 if not isinstance(scenario, dict) or not all(key in scenario for key in required):
     raise SystemExit('Invalid scenario JSON from preflight: expected an object with all required keys')
+if other:
+    print(*other, sep='\n', file=sys.stderr)
+    path.write_text(resolved + '\n')
 PY
     then
       exit 2
     fi
-    "${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp
+    marker_record=$("${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp)
+    # The sim preflight reports where the world's marker really is; keep that in the run record.
+    # Overlay setup files may print to the same stream, so only the labelled line is read.
+    python3 - "$marker_record" <<'PY' || exit 2
+import json, sys
+from pathlib import Path
+path = Path('.runtime/scenario.json.tmp')
+for line in sys.argv[1].splitlines():
+    other, label, pose = line.partition('edra-marker-pose: ')
+    if other:
+        print(other, file=sys.stderr)
+    if label:
+        scenario = json.loads(path.read_text())
+        scenario['marker']['world_pose_enu'] = json.loads(pose)
+        path.write_text(json.dumps(scenario, sort_keys=True) + '\n')
+PY
     _check_foreign_edra_instances
     if ((restart)); then
       _verify_project_ownership restart
@@ -518,6 +621,7 @@ PY
         exit 2
       fi
       if [[ -n "$local_running_ids" ]]; then
+        _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
     fi
@@ -537,7 +641,13 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
-    "${compose[@]}" up -d --no-build sim core
+    if ! "${compose[@]}" up -d --no-build sim core; then
+      echo 'Startup failed. Inspect tools/demo logs.' >&2
+      exit 2
+    fi
+    # Detached Compose returns before core has even loaded its entrypoint.
+    sleep 2
+    _require_running_stack
     ;;
   check)
     mode=ro
@@ -854,7 +964,12 @@ PY
     ;;
   mission)
     _verify_project_ownership mission
-    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/run_mission.py" "$@"
+    # Cancelling must also work when .runtime is not writable, so it has no launcher.
+    if [[ " $* " == *' --cancel '* ]]; then
+      "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/run_mission.py" "$@"
+    else
+      _run_flying_client run_mission.py "$@"
+    fi
     ;;
   aruco|evaluate-aruco)
     _verify_project_ownership "$action"
@@ -1320,7 +1435,11 @@ PY
     _verify_project_ownership verify
     "${compose[@]}" exec -T sim bash "$root/tools/inside.sh" python3 "$root/tools/verify.py" --sim-only "$@"
     _verify_project_ownership verify
-    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/verify.py" --core-only "$@"
+    _run_flying_client verify.py --core-only "$@"
+    ;;
+  flight-report)
+    _verify_project_ownership flight-report
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/record_flight.py" "$@"
     ;;
   failsafe)
     _verify_project_ownership failsafe
@@ -1392,7 +1511,7 @@ PY
       rm -f .runtime/launch.json
     fi
     ;;
-  *) cat <<'HELP'
+  help|-h|--help) cat <<'HELP'
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
@@ -1406,10 +1525,12 @@ Usage (from repository root):
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
   tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
+  tools/demo flight-report [leg|cancel|climb|descend]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP
     ;;
+  *) echo "Unknown command: $action. See tools/demo help." >&2; exit 2;;
 esac

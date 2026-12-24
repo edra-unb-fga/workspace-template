@@ -1354,3 +1354,30 @@ def test_on_ack_accepts_rejection_when_ros_clock_leads_px4_source_time(adapter):
     assert adapter.entry.boundary_us == 12_100_000
     assert adapter.entry.ack_boundary_us == 12_020_000
     assert adapter.recovery is not None
+
+
+def test_report_command_subscriptions(monkeypatch):
+    from unittest.mock import Mock
+
+    import flight_trial
+    import record_flight
+    from px4_flight_adapter import topics
+
+    node = Mock()
+    node.get_clock.return_value.now.return_value.nanoseconds = 1
+    monkeypatch.setattr(flight_trial, 'fly', Mock())
+    record_flight.record(node, {})
+    subscribed = {call.args[1] for call in node.create_subscription.call_args_list}
+    assert {
+        topics.GOTO_SETPOINT_TOPIC,
+        topics.TRAJECTORY_SETPOINT_TOPIC,
+        topics.OFFBOARD_CONTROL_MODE_TOPIC,
+        topics.VEHICLE_COMMAND_TOPIC,
+    } <= subscribed
+
+
+def test_cancel_stamp_includes_trigger():
+    from flight_trial import cancel_time
+
+    assert cancel_time(7, {'t': 7.004}) == 7.004
+    assert cancel_time(7.004, {'t': 7}) == 7.004

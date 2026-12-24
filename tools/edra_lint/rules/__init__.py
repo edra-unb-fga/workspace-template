@@ -51,4 +51,5 @@ REGISTRY = {
     'EDRA009': Rule('launch-fault-isolation', python.launch),
     'EDRA012': Rule('package-service-tag', resources.package_service_tag),
     'EDRA014': Rule('orientation', resources.orientation),
+    'EDRA015': Rule('private-plugin-classes', resources.plugin_classes),
 }
