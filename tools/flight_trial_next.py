@@ -87,8 +87,9 @@ class Trial:
         """
 
         def steady():
-            before, last = self.data['estimate'][-10], self.data['estimate'][-1]  # 0.2 s
-            return last['speed'] >= CANCEL_SPEED and abs(last['speed'] - before['speed']) < 0.03
+            before, last = (self.data['estimate'][n]['speed'] for n in (-10, -1))  # 0.2 s
+            # It first goes 0.15 m/s too fast. From that peak, a rise in speed would look smaller than it is.
+            return CANCEL_SPEED <= last <= CANCEL_SPEED + 0.1 and abs(last - before) < 0.03
 
         self.wait(steady, 20)
         at = max(self.now(), self.data['estimate'][-1]['t'])

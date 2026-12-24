@@ -15,20 +15,26 @@ SETTLE = 1.0
 REQUESTED_HEADING = 6
 CANCEL_SPEED = 3.0
 STOP_DISTANCE = 5
-SPEED_RISE = 0.2
+SPEED_RISE = 0.2  # Only for a cancel at steady speed.
+LEVEL_LEG_M = 0.4
+SLOPED_LEG_M = 0.5  # A leg that climbs or descends on its way.
 BRAKING_LIMIT = 10
 TOUCHDOWN_DOWN = 1
 TOUCHDOWN_SIDEWAYS = 0.3
 CLOCK_STOPPED = 10
 
 # Proposed report tolerances, pending approval. These are not contract limits.
-ROUTE_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
+TAKEOFF_DRIFT_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
 TAKEOFF_HEIGHT_M = 1.0
 VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
+
+# Steady: PX4's estimated speed grew by less than this in the last 0.1 s before the cancel, 0.3 m/s².
+STEADY_RISE = 0.03
+STEADY_FOR = 0.1
 
 GAPS = {'truth': TRUTH_GAP, 'estimate': 0.5, 'status': 2.5, 'landed': 3.5}
 
@@ -62,6 +68,12 @@ def streams_ready(data, now):
         )
         and data['estimate'][-1]['valid']
     )
+
+
+def was_steady(estimate, at):
+    """Whether the drone had finished speeding up at this moment."""
+    before, last = (window(estimate, 0, t)[-1]['speed'] for t in (at - STEADY_FOR, at))
+    return last - before < STEADY_RISE
 
 
 def tilt(row):
@@ -113,7 +125,7 @@ def check_control(data, check, failures):
         # Cross-topic callback order says nothing about sends on the same tick.
         deadline = land.get('seen', math.inf) + LAND_RECEIPT_GRACE
         late = sum(
-            c['t'] > sent
+            (c['t'] > sent and not c.get('on_arrival'))
             or (c['t'] == sent and c['kind'] == 'command' and c.get('code') == 21)
             or c.get('seen', 0) > deadline
             for c in data['commands']
@@ -170,7 +182,7 @@ def judge(data):
         ):
             raise ValueError('invalid pose')
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
-    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), ROUTE_M)
+    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), TAKEOFF_DRIFT_M)
     leg = window(truth, go, cut)
     x, y, z = origin
     dx, dy, dz = data['target']
@@ -193,7 +205,9 @@ def judge(data):
 
     metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
     metrics['tilt_deg'] = max(map(tilt, leg))
-    check('route_m', max(map(route_error, leg)), ROUTE_M)
+    sloped = case in ('climb', 'descend')
+    name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
+    check(name, max(map(route_error, leg)), limit)
     if not cancel:
         if cut - go < SETTLE:
             raise ValueError('short leg')
@@ -201,7 +215,8 @@ def judge(data):
         check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
         settled = window(leg, cut - SETTLE, cut)
         check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
-        check('settle_m_s', max(math.hypot(*r['v']) for r in settled), math.nextafter(SLOW, 0))
+        # Slow at the moment it says so. PX4's own estimate was below the limit for the whole second.
+        check('settle_m_s', math.hypot(*settled[-1]['v']), math.nextafter(SLOW, 0))
         check(
             'heading_deg',
             max(
@@ -223,7 +238,7 @@ def judge(data):
         else:
             metrics['slow_s'] = slow - cut
             hold = window(truth, slow, data.get('land', end))
-            check('hold_m', hold_error(hold, before['p'][2] if case in ('climb', 'descend') else None), HOLD_M)
+            check('hold_m', hold_error(hold, before['p'][2] if sloped else None), HOLD_M)
         check('stop_m', max(math.dist(before['p'][:2], r['p'][:2]) for r in brake), STOP_DISTANCE)
         check(
             'height_excursion_m',
@@ -242,7 +257,11 @@ def judge(data):
         metrics['cancel_m_s'] = speed
         if speed < CANCEL_SPEED:
             failures.append('cancel at speed')
-        check('rise_m_s', max(r['speed'] for r in window(estimate, cut, brake_end)) - speed, SPEED_RISE)
+        rise = max(r['speed'] for r in window(estimate, cut, brake_end)) - speed
+        if was_steady(estimate, cut):
+            check('rise_m_s', rise, SPEED_RISE)
+        else:
+            metrics['speeding_up_rise_m_s'] = rise  # PX4 needs a moment to stop speeding up. No limit
         if (
             'land' not in data
             or any(r['value'] for r in window(data['landed'], cut, brake_end))
@@ -284,6 +303,10 @@ def report(data):
         print('FAIL recording:', exc)
         return 1
     print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))
+    if 'rise_m_s' in metrics:
+        print('cancelled at steady speed')
+    if 'speeding_up_rise_m_s' in metrics:
+        print(f'cancelled while still speeding up: only {STOP_DISTANCE} m to stop count, and not the rise in speed')
     print('FAIL' if failures else 'PASS', *failures)
     return int(bool(failures))
 

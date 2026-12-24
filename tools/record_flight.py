@@ -91,10 +91,13 @@ def record(node, data, trial='flight_trial'):
 
     def command(kind):
         def receive(m):
+            seen = now()
+            # 0 lets PX4 take the moment of arrival, and here it is the same. Two topics can arrive in either order.
+            stamp = {'t': m.timestamp / 1e6} if m.timestamp else {'t': seen, 'on_arrival': True}
             data['commands'].append(
                 {
-                    't': m.timestamp / 1e6,
-                    'seen': now(),
+                    **stamp,
+                    'seen': seen,
                     'kind': kind,
                     **({'code': m.command} if kind == 'command' else {}),
                 }

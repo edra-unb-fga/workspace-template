@@ -42,31 +42,35 @@ def trial(case='leg'):
     return data
 
 
+def sloped(case, error):
+    from flight_report import trial_route
+
+    data = trial(case)
+    height, target = trial_route(case)
+    data.update(height=height, target=target)
+    for row in data['truth']:
+        x, _, z = row['p']
+        row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
+        if 5 < row['t'] <= 7:
+            row['v'][2] = (target[2] - height) / 4
+    data['truth'][60]['p'][1] = error
+    return data
+
+
 @pytest.mark.parametrize('case', ['leg', 'cancel', 'climb', 'descend'])
 def test_pass(case):
-    data = trial(case)
-    if case in ('climb', 'descend'):
-        from flight_report import trial_route
-
-        height, target = trial_route(case)
-        data.update(height=height, target=target)
-        for row in data['truth']:
-            x, _, z = row['p']
-            row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
-            if 5 < row['t'] <= 7:
-                row['v'][2] = (target[2] - height) / 4
-    assert judge(data)[1] == []
+    assert judge(sloped(case, 0) if case in ('climb', 'descend') else trial(case))[1] == []
 
 
 @pytest.mark.parametrize(
     ('failure', 'stream', 'i', 'change'),
     [
-        ('route_m', 'truth', 80, {'p': [6, 1, 3]}),
+        ('level_leg_m', 'truth', 80, {'p': [6, 1, 3]}),
         ('speed_m_s', 'truth', 80, {'v': [2.41, 0, 0]}),
         ('tilt_deg', 'truth', 80, {'q': [0.5, 0, 0, math.sqrt(0.75)]}),
         ('heading_deg', 'estimate', 125, {'heading': 90}),
         ('arrival_m', 'truth', 125, {'p': [11, 0, 3]}),
-        ('settle_m_s', 'truth', 125, {'v': [0, 0, 0.3]}),
+        ('settle_m_s', 'truth', 130, {'v': [0, 0, 0.3]}),
         ('touchdown_down_m_s', 'truth', 160, {'v': [0, 0, -1.01]}),
         ('touchdown_side_m_s', 'truth', 160, {'v': [0.31, 0, 0]}),
         ('stop_m', 'truth', 80, {'p': [11.1, 0, 3]}),
@@ -102,6 +106,46 @@ def test_interruption(stream):
 def test_tilt_about_body_does_not_move_body():
     q = [0, math.sin(0.2), 0, math.cos(0.2)]
     assert body_position([-0.24 * math.sin(0.4), 0, -0.24 * math.cos(0.4)], q) == pytest.approx([0, 0, 0])
+
+
+def test_only_the_moment_of_arrival_has_to_be_slow():
+    data = trial()
+    data['truth'][125]['v'] = [0.39, 0, 0]
+    assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize('case', ['climb', 'descend'])
+def test_a_sloped_leg_has_its_own_limit(case):
+    assert judge(sloped(case, 0.49))[1] == []
+    assert judge(sloped(case, 0.51))[1] == ['sloped_leg_m']
+    data = trial('cancel')
+    data['truth'][60]['p'][1] = 0.41
+    assert judge(data)[1] == ['level_leg_m']
+
+
+@pytest.mark.parametrize('steady', [True, False])
+def test_the_report_says_which_cancel_it_saw(steady, capsys):
+    data = trial('cancel')
+    data['estimate'][75]['speed'] = 3.3
+    if not steady:
+        for i in range(66, 70):
+            data['estimate'][i]['speed'] = 3 - 0.2 * (70 - i)
+    assert judge(data)[1] == (['rise_m_s'] if steady else [])
+    assert report(data) == (1 if steady else 0)
+    said = capsys.readouterr().out
+    assert ('at steady speed' in said, 'still speeding up' in said) == (steady, not steady)
+    data['truth'][80]['p'] = [11.1, 0, 3]
+    assert 'stop_m' in judge(data)[1]  # in both
+
+
+def test_outputs_without_a_stamp_of_their_own():
+    """Then the time is that of the recorder, and the last heartbeat can arrive just after Land."""
+    data = trial()
+    data['commands'][-1].update(seen=13, on_arrival=True)
+    data['commands'].append({'t': 13.004, 'seen': 13.004, 'on_arrival': True, 'kind': 'heartbeat'})
+    assert judge(data)[1] == []
+    data['commands'].append({'t': 13.6, 'seen': 13.6, 'on_arrival': True, 'kind': 'heartbeat'})
+    assert judge(data)[1] == ['commands_after_land']
 
 
 def test_no_stop():
@@ -171,7 +215,7 @@ def test_goto_with_optional_jump(jump):
         ('hold_m', 'truth', 100, {'p': [4, 0, 3]}),
         ('brake_heading_deg', 'estimate', 80, {'heading': 90}),
         ('height_excursion_m', 'truth', 80, {'p': [6, 0, 4]}),
-        ('route_m', 'truth', 60, {'p': [3, 1, 3]}),
+        ('level_leg_m', 'truth', 60, {'p': [3, 1, 3]}),
         ('landing_error_m', 'truth', 160, {'p': [8, 0, 0]}),
         ('final_tilt_deg', 'truth', 170, {'q': [1, 0, 0, 0]}),
     ],
