@@ -640,7 +640,7 @@ def test_bad_stride_cannot_replace_pending_mono8_or_reach_decoder(observer_frame
 
 
 def test_detector_keeps_low_resolution_markers_unambiguous():
-    """Without corner refinement, the second orientation stays plausible in many of these 360p views."""
+    """Without corner refinement, the typical orientation error of these 360p views doubles."""
     import cv2
 
     from aruco_perception.geometry import object_corners
@@ -671,7 +671,7 @@ def test_detector_keeps_low_resolution_markers_unambiguous():
             q = findings.detections[0].results[0].pose.pose.orientation
             relative = _matrix(q).T @ truth
             errors.append(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1))))
-        assert sum(error < 10.0 for error in errors) >= 38, np.round(errors, 1)
+        assert sum(error < 5.0 for error in errors) >= 38 and np.median(errors) < 2.0, np.round(errors, 1)
     finally:
         node.destroy_node()
         rclpy.shutdown()

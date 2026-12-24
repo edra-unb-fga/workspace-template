@@ -28,13 +28,13 @@ without a warning if the kernel limit is smaller.
 The bridge publishes `Image` streams with `SENSOR_DATA` QoS (`BEST_EFFORT`, `VOLATILE`,
 `KEEP_LAST(5)`). It publishes `CameraInfo` with the `ros_gz_bridge` default profile
 (`RELIABLE`, `VOLATILE`) and `publisher_queue: 128` (`KEEP_LAST(128)`). A `BEST_EFFORT`
-subscriber such as RViz or the ArUco observer still matches it. `camera_probe` and
+subscriber such as RViz or a detector still matches it. `camera_probe` and
 `evaluate_aruco.py` subscribe to `CameraInfo` with `BEST_AVAILABLE`, `VOLATILE`,
 `KEEP_LAST(128)` after discovering the publisher, so they negotiate `RELIABLE` against
 the bridge and `BEST_EFFORT` against a real driver. `BEST_AVAILABLE` resolves when the
 subscription is created, which is why the discovery wait comes first. The evaluator reads
-`Image` with `BEST_EFFORT`, `VOLATILE`, `KEEP_LAST(32)`; the ArUco observer keeps
-`SENSOR_DATA` and buffers the 64 most recent `CameraInfo` messages.
+`Image` with `BEST_EFFORT`, `VOLATILE`, `KEEP_LAST(32)`; detectors keep
+`SENSOR_DATA` and buffer the 64 most recent `CameraInfo` messages.
 
 A real source must publish its actual calibration and a matching optical transform.
 A Raspberry Pi source can supply the same topics using the Pi stack or
@@ -55,16 +55,29 @@ tools/demo mission                    # hover above the marker, then land
 tools/demo down
 ```
 
-`/perception/aruco/optical` and `/perception/aruco/body` contain standard
-`vision_msgs/Detection3DArray` observations at the original image timestamp.
-`/perception/aruco/markers` supplies RViz geometry; `/diagnostics` reports observed,
-missing, stale, mismatched calibration or rejected/ambiguous poses. The bounded worker
-keeps only the latest image, pairs CameraInfo within 50 ms, refines marker corners to
-subpixel precision (without it, many 360p views are rejected as ambiguous), checks calibrated PnP
-reprojection/positive depth, and rejects ambiguous orientations or duplicate target IDs.
-Diagnostics also list the last processed image’s visible marker IDs, including distractors. Marker size means the
-coded square, excluding its white margin. Scores are identification indicators rather
-than calibrated probabilities; pose covariance is not estimated.
+`/perception/aruco/optical` and `/perception/aruco/body` contain the markers it sees, by the
+[rules for detections](detections.md). `/perception/aruco/markers` supplies RViz geometry;
+`/diagnostics` reports observed, missing, stale, mismatched calibration or rejected poses, and
+lists the last processed image’s visible marker IDs, including distractors.
+
+The observer's own parameters say what it looks for: `dictionary`, `marker_size_m`, and
+`target_id` or a list `target_ids`. All of them have the same size, which means the
+coded square, excluding its white margin. Every marker with a wanted ID gives one detection with
+the class `<dictionary>:<ID>`, also when several have the same ID. The score is always 1: a
+decoded ID is not a guess.
+
+The bounded worker keeps only the latest image, pairs CameraInfo within 50 ms, refines marker
+corners to subpixel precision and fits the pose to them. A marker is rejected only when no pose
+in front of the camera fits its corners within 2 pixels.
+
+**Where its uncertainty comes from.** The error of the corners in the image is carried to the pose
+through the camera model. So distance, angle and size in the image count by themselves. Corners
+of small markers are found less exactly, and all four can be off in the same way, which makes the
+marker look too far away or turned. A flat marker seen from the front fits two orientations
+almost equally well. The more plausible the second one is, the larger the reported uncertainty
+of the orientation; the position stays good. The uncertainty covers finding the corners. It does
+not cover a wrong marker size, calibration or camera mount, or motion blur. See
+[how it compares with truth](detections.md#aruco-uncertainty-against-truth).
 
 Known marker placement is used to construct the scene, never to generate observations.
 Missing observations do not command flight. World-frame fusion and flight based on
@@ -72,7 +85,9 @@ these observations remain separate work items.
 
 Run `tools/demo evaluate-aruco` concurrently with `tools/demo mission` in
 `aruco_inspection` to compare body observations with the evaluation-only Gazebo
-PosePublisher. The evaluator subscribes to `/evaluation/vehicle_pose`, `/flight/state`,
+PosePublisher. It also reports how many of the true errors lie
+inside the reported 95 % region, per distance and angle, as `reported_uncertainty`. That is
+information, not a limit. The evaluator subscribes to `/evaluation/vehicle_pose`, `/flight/state`,
 `/camera/image_raw`, `/camera/camera_info`, `/perception/aruco/body`, and `/diagnostics`.
 It interpolates stamped truth with gaps no larger than 50 ms (never substituting estimator
 position for truth) and computes timestamp-aligned visible-target eligibility independently
@@ -195,8 +210,7 @@ and reduced resolution can give poor conditioning even when reprojection error i
 
 Run-local distractor textures use unique basenames. Reusing `marker.png` across
 model directories caused a rendered texture alias in the tested Ogre2 path;
-file-level marker-ID tests alone did not catch it. Duplicate target identities are
-rejected as ambiguous instead of publishing several conflicting target poses.
+file-level marker-ID tests alone did not catch it.
 
 
 ### Inspect the fiducial pose in RViz
