@@ -110,9 +110,14 @@ BROKEN = {
         rules.test_somebody_elses_flight_never_settles_our_arm_command,
     ),
     'a restart of PX4 goes unnoticed': (
-        'if new.mode_since < old.mode_since:',
+        'if new.boot != old.boot:',
         'if False:',
-        partial(rules.test_a_restart_of_px4_ends_the_mission, Phase.WAITING),
+        partial(rules.test_a_restart_of_px4_ends_the_mission, Phase.WAITING, 0.9),
+    ),
+    'a restart of PX4 is guessed from the time of its mode': (
+        'if new.boot != old.boot:',
+        'if new.mode_since < old.mode_since:',
+        rules.test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost,
     ),
     'a button on the radio counts as a command': (
         'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL)',
@@ -454,6 +459,7 @@ SEEDS = {
     'a disarm is sent while an accepted one waits for its reports': 11,
     'a flight that no status showed is overlooked': 227,
     'a restart of PX4 goes unnoticed': 72,
+    'a restart of PX4 is guessed from the time of its mode': 596,
     'whoever arms in Offboard, the flight is ours': 68,
     'a pilot who gives Offboard back between two reports goes unnoticed': 373,
     'a flight goes on after PX4 has disarmed': 168,

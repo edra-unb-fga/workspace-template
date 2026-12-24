@@ -414,7 +414,7 @@ class Flight(World):
     def fault_px4_restarts(self):
         def back():
             if not self.px4.armed:
-                self.px4.restart()
+                self.px4.restart(self.rng.choice([0.9, 1.0, 1.1]))
             self.down.cut.clear(), self.up.cut.clear()
 
         if not self.px4.armed:

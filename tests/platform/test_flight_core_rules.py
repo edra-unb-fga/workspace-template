@@ -1770,11 +1770,12 @@ def test_a_missed_jump_brakes_at_a_new_point():
 
 
 @pytest.mark.parametrize('phase', [Phase.WAITING, Phase.PREPARING, Phase.TAKING_OFF])
-def test_a_restart_of_px4_ends_the_mission(phase):
+@pytest.mark.parametrize('mode_since', [0.9, 1.0, 1.1])  # 1.0 was the first one
+def test_a_restart_of_px4_ends_the_mission(phase, mode_since):
     """Its map starts somewhere else, so the mission's points mean nothing any more."""
     r = asked() if phase == Phase.TAKING_OFF else Rig().to(phase)
     epoch = r.core.vehicle_state().estimate_epoch
-    r.px4.restart()
+    r.px4.restart(mode_since)
     r.give(r.status())
     assert r.core.vehicle_state().estimate_epoch > epoch
     r.run(6.0, until=lambda: r.phase == Phase.IDLE)
@@ -1782,6 +1783,20 @@ def test_a_restart_of_px4_ends_the_mission(phase):
     assert r.core.vehicle_state().last_mission_code == (Code.ARM_NOT_ANSWERED if asking else Code.MAP_LOST)
     assert phase == Phase.WAITING or r.code() == (Code.MAP_LOST if asking else r.code())
     assert r.ask(ft.BeginMission('m2')).accepted != asking
+
+
+def test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost():
+    """The core never heard that PX4 went to Offboard, so nothing else in the status looks older than before."""
+    r = Rig().to(Phase.PREPARING)
+    r.down.cut = {ft.Status}
+    r.run(2.0, until=lambda: r.px4.nav == OFFBOARD)
+    r.px4.restart(r.core.status.mode_since + 2.0)
+    r.down.cut = set()
+    r.give(r.status())
+    since = r.mark()
+    r.run(2.0)
+    assert r.phase == Phase.IDLE and not r.sent(since=since)
+    assert r.core.vehicle_state().last_mission_code == Code.MAP_LOST
 
 
 # ---- what others see ----

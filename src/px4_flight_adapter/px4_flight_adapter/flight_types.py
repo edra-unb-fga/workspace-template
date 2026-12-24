@@ -199,7 +199,10 @@ class Status:
 
     armed_since and mode_since are armed_time and nav_state_timestamp as PX4 sends them, not converted to flight
     time. They are only compared with themselves: another value means that PX4 armed again, or left the mode and
-    came back, also if no status said so. A smaller mode_since means that PX4 has started again.
+    came back, also if no status said so.
+    boot changes when PX4 has started again, and means nothing else. PX4 does not send it: the shell counts it from
+    PX4's raw clock. /fmu/out/timesync_status has the offset between that clock and the companion's, and it jumps
+    when PX4 starts again.
     """
 
     stamp: float
@@ -213,6 +216,7 @@ class Status:
     disarm_reason: int = 0
     armed_since: float = 0.0
     mode_since: float = 0.0
+    boot: int = 0
 
 
 @dataclass(frozen=True)

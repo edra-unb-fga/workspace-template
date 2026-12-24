@@ -368,7 +368,7 @@ class FlightCore:
         old, self.last_status = self.last_status, new
         if old is None:
             return
-        if new.mode_since < old.mode_since:
+        if new.boot != old.boot:
             # PX4 started again. Its map is a new one, as after a missed jump.
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
         reasons_changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)

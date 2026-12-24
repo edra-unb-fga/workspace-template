@@ -124,9 +124,12 @@ class Px4:
     def pilot_returns_offboard(self):
         self._mode(OFFBOARD)
 
-    def restart(self):
-        """On the ground. It forgets why it armed, and its estimate starts at another origin."""
-        self.uptime, self.mode_since = 5.0, self.mode_since / 2
+    def restart(self, mode_since=1.0):
+        """On the ground. It forgets why it armed, and its estimate starts at another origin.
+
+        mode_since says nothing: PX4 enters its first mode about as long after each start.
+        """
+        self.uptime, self.mode_since = 5.0, mode_since
         self.nav = self.selected = 4
         self.arm_reason = self.disarm_reason = 0
         self.offset, self.resets = [self.offset[0] + 12.0, self.offset[1] - 5.0, 0.5], [0, 0, 0]
@@ -264,6 +267,7 @@ class Px4:
             disarm_reason=self.disarm_reason,
             armed_since=self.armed_since if self.armed else 0.0,
             mode_since=self.mode_since,
+            boot=self.restarts,
         )
 
     def reports(self):
