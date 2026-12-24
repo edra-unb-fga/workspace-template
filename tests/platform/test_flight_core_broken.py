@@ -378,7 +378,7 @@ BROKEN = {
         partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
     ),
     'every takeoff climbs with 2 m/s': (
-        'max_vertical_speed=state.climb_speed',
+        'max_vertical_speed=speed',
         'max_vertical_speed=2.0',
         partial(rules.test_a_takeoff_climbs_at_the_speed_of_its_goal, 0.0, 1.0),
     ),

@@ -878,7 +878,7 @@ class FlightCore:
         self._check_space(target)
         x, y, z = sub(target, here)
         tolerance = goal.tolerance or n.tolerance
-        vertical_limit = limits.max_climb_speed if z >= 0 else limits.max_descent_speed
+        vertical_limit = self._vertical_limit(z)
         if abs(z) <= tolerance:  # level: a hair of noise must not decide which limit counts
             vertical_limit = min(limits.max_climb_speed, limits.max_descent_speed)
         speeds = (
@@ -1172,12 +1172,18 @@ class FlightCore:
                 on_ground = self._touches_ground()
                 heading = None if on_ground else self._heading_to_command()
                 target = state.target if self._is_ours() else state.ground
-                self._send_goto(target, heading, max_vertical_speed=state.climb_speed)
+                speed = min(state.climb_speed, self._vertical_limit(target[2] - self._here()[2]))
+                self._send_goto(target, heading, max_vertical_speed=speed)
             case Moving():
                 speeds = *self._fitted_speeds(state), state.speeds[2]
                 self._send_goto(state.target, self._heading_to_command(), *speeds)
             case _:
                 self._send_goto(state.stop.point, self._heading_to_command())
+
+    def _vertical_limit(self, way):
+        """way: the height that is left, up or down. A drone that has passed its target has to turn round."""
+        limits = self.mission.limits
+        return limits.max_climb_speed if way >= 0 else limits.max_descent_speed
 
     def _fitted_speeds(self, state):
         """The movement that would end first, sideways or vertical, gets a lower speed, so that both end together.
@@ -1186,7 +1192,7 @@ class FlightCore:
         pushed away, was still moving when the goal came, or whose map has jumped, flies straight from there.
         """
         x, y, z = sub(state.target, self._here())
-        gaps, highest = (math.hypot(x, y), abs(z)), state.speeds[:2]
+        gaps, highest = (math.hypot(x, y), abs(z)), (state.speeds[0], min(state.speeds[1], self._vertical_limit(z)))
         left = max(gap / speed for gap, speed in zip(gaps, highest, strict=True))
         fitted = (gap / left if left else 0.0 for gap in gaps)
         return [min(top, max(speed, SLOWEST)) for speed, top in zip(fitted, highest, strict=True)]

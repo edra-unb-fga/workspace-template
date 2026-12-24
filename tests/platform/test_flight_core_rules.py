@@ -1378,6 +1378,38 @@ def test_a_drone_that_sinks_away_from_a_level_leg_gets_the_speed_to_come_back():
         assert took < x / 2.0 + 5.0 and r.here[2] > 1.0
 
 
+@pytest.mark.parametrize('kind', ['goto', 'takeoff'])
+@pytest.mark.parametrize('own', [1.5, 0.5])
+def test_a_climb_that_went_too_far_comes_back_with_the_limit_for_descending(kind, own):
+    r = Rig().to(Phase.WAITING)
+    r.ask(ft.EndMission('m1', True, ''))
+    r.run(1.0)
+    assert r.begin('m2', max_descent_speed=own).accepted
+    r.takeoff(**({'max_climb_speed': 2.0} if kind == 'takeoff' else {}))
+    if kind == 'goto':
+        r.run(30.0, until=lambda: r.code() == Code.OK)
+        r.goto(0.0, 0.0, 9.0, max_vertical_speed=2.0)
+    r.run(30.0, until=lambda: r.here[2] > 3.0 and r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 2.0)
+    r.px4.place[2] = 12.0  # a gust
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == own
+
+
+def test_a_descent_that_went_too_far_comes_back_with_the_limit_for_climbing():
+    r = Rig().to(Phase.WAITING)
+    r.ask(ft.EndMission('m1', True, ''))
+    r.run(1.0)
+    assert r.begin('m2', max_climb_speed=0.5).accepted
+    r.takeoff()
+    r.run(40.0, until=lambda: r.code() == Code.OK)
+    r.goto(0.0, 0.0, 3.0, max_vertical_speed=1.5)
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 1.5
+    r.px4.place[2] = 2.0
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 0.5
+
+
 def test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced():
     r = Rig().to(Phase.HOVERING)
     r.goto(30.0, 0.0, 5.0)
