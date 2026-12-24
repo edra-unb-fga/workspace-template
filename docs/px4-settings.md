@@ -23,11 +23,11 @@ other value is refused.
 2. Start again with `tools/demo up <scenario> --dev --restart`, or rebuild the `sim` image. The
    [build guide](building.md#incremental-source-development) explains `--dev`.
 
-Settings from outside do not count: startup drops `PX4_PARAM_*` variables that are already in the
-container's environment, and names them in the log.
+Startup drops `PX4_PARAM_*` variables that are already in the container's environment, and names
+them in the log.
 
 Nothing changes a setting after startup: no mission, no goal and no program in this repository.
-A ROS program could still reset all of them, see the
+A ROS program could still make PX4 reset all of them, see the
 [contract](flight-behaviour.md#acceleration-tilt-and-turning), so yours must not.
 
 These limits act on `GotoSetpoint`, which the coming adapter sends, and on PX4's own modes such
@@ -48,11 +48,11 @@ usual reasons:
   (`MPC_XY_VEL_MAX`, `MPC_Z_VEL_MAX_UP`, `MPC_Z_VEL_MAX_DN`), and it replaces many values at once
   when `SYS_VEHICLE_RESP`, `MPC_XY_VEL_ALL` or `MPC_Z_VEL_ALL` is zero or more.
 - **`PX4 does not know this setting`**: another PX4 version renamed or removed it.
-- **`cannot read` or `cannot ask`**: PX4 stopped or gave no usable answer. Nothing was compared, so
-  startup stops as well.
+- **Any other message about PX4**, such as `cannot read` or `gave no answer`: PX4 stopped, still
+  changes its settings, or gave no usable answer. Nothing was compared, so startup stops as well.
 
-`tools/demo` shows the other failures of the startup script in the same place, for example that PX4
-or Gazebo stopped, or that PX4 did not connect to ROS.
+`tools/demo` also shows it in the same place when PX4, Gazebo or a bridge stops during startup, or
+when PX4 does not connect to ROS.
 
 ## How the check works
 
