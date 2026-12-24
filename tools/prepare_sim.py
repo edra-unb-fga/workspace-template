@@ -55,6 +55,13 @@ def find_model(uri, folders):
     return next((str(path) for folder in folders if (path := Path(folder) / uri.removeprefix('model://')).exists()), '')
 
 
+def model_file(path):
+    """The SDF file of a model's folder, which model.config names."""
+    config = path / 'model.config'
+    named = ET.parse(config).findtext('sdf') if config.is_file() else None
+    return path if path.is_file() else path / (named or 'model.sdf').strip()
+
+
 def model_sensors(model, place=None, scope='', topic=''):
     """Yield every sensor as (name, Gazebo topic of its parts, sensor, pose in the vehicle's model)."""
     place = place or Pose3d()
@@ -97,17 +104,24 @@ def gazebo_topics(sensor, scoped):
     return image, '/' + info.lstrip('/')
 
 
-def locate_cameras(vehicle, world, source, folders):
-    """Read from the model where each camera sits and publishes, so that nobody writes it down twice."""
+def load_model(source, folders):
     config = sdformat.ParserConfig()
     config.set_unrecognized_elements_policy(sdformat.EnforcementPolicy.LOG)  # PX4's models have a few
     config.set_find_callback(lambda uri: find_model(uri, folders))
     root = sdformat.Root()
+    root.load(str(source / 'model.sdf'), config)
+    if root.model() is None:
+        raise ValueError(f'model: {source / "model.sdf"} holds no <model>')
+    return root, root.model()  # The model lives only as long as its root.
+
+
+def locate_cameras(vehicle, world, source, folders):
+    """Read from the model where each camera sits and publishes, so that nobody writes it down twice.
+
+    Return the full name of every sensor in use, and the field of the vehicle file that names it.
+    """
     try:
-        root.load(str(source / 'model.sdf'), config)
-        model = root.model()
-        if model is None:
-            raise ValueError(f'model: {source / "model.sdf"} holds no <model>')
+        _root, model = load_model(source, folders)
         joints = list(fixed_joints(model))
         sensors = {name: rest for name, *rest in model_sensors(model, topic=f'/world/{world}/model/{model.name()}_0')}
         body = model.link_by_name('base_link')
@@ -129,6 +143,8 @@ def locate_cameras(vehicle, world, source, folders):
         for topic in gazebo_topics(sensor, scoped):
             published.setdefault(topic, []).append(name)
 
+    used = {}
+
     def find(wanted, kind, field):
         named = [name for name in sensors if f'::{name}'.endswith(f'::{wanted}')]
         choices = [name for name, sensor in images.items() if sensor[1].type_str() == kind]
@@ -140,6 +156,8 @@ def locate_cameras(vehicle, world, source, folders):
                 f'{f" (it is of type {other})" if named and not found else ""}; '
                 f'use one of: {", ".join(found or choices) or "none, the model has no such sensor"}'
             )
+        if used.setdefault(found[0], field) != field:
+            raise ValueError(f'{field}: {found[0]} is already used by {used[found[0]]}')
         link = found[0].rpartition('::')[0]
         if link not in fixed:
             raise ValueError(
@@ -174,6 +192,7 @@ def locate_cameras(vehicle, world, source, folders):
                     f'cameras.{name}.depth_sensor: sits elsewhere than image_sensor, but one camera has one frame; '
                     'make it a camera of its own or put both in the same place'
                 )
+    return used
 
 
 def prepare_vehicle(data, output, upstream, world_folders):
@@ -185,9 +204,10 @@ def prepare_vehicle(data, output, upstream, world_folders):
         folders = package_models(package, upstream) if package else []
     except PackageNotFoundError as exc:
         raise ValueError(f'model: there is no package {package}; is it built?') from exc
-    if package and not folders:
+    search = [folder for folder in folders if Path(folder).name == 'models']
+    if package and not search:
         raise ValueError(f'model: package {package} does not install a folder gz/models')
-    search = folders or [upstream / 'models', *platform]
+    search = search or [upstream / 'models', *platform]
     source = next((path for f in search if (path := Path(f) / vehicle['model'] / 'model.sdf').is_file()), None)
     if source is None:
         raise ValueError(f'model: no Gazebo model {vehicle["model"]} in {" or ".join(map(str, search))}')
@@ -196,31 +216,66 @@ def prepare_vehicle(data, output, upstream, world_folders):
     if not any(airframes.glob(f'{vehicle["airframe"]}_gz_*')):
         raise ValueError(f'airframe: PX4 has no airframe {vehicle["airframe"]} for Gazebo')
     parts = [*world_folders, *folders, *platform, upstream / 'models']  # in Gazebo's order
-    locate_cameras(vehicle, data['world'], source, parts)
-    shutil.copytree(source, output / 'models' / vehicle['model'], dirs_exist_ok=True)
+    used = locate_cameras(vehicle, data['world'], source, parts)
+    models = output / 'models'
+    target = models / vehicle['model']
+    shutil.copytree(source, target, dirs_exist_ok=True)
     resolution = data.get('graphics', {}).get('camera_resolution', 'stock')
     if resolution != 'stock':
-        names = {camera['image_sensor'].rpartition('::')[2] for camera in vehicle['cameras'].values()}
-        resize_cameras(source, output / 'models', names, {'720p': (1280, 720), '360p': (640, 360)}[resolution], parts)
+        size = {'720p': (1280, 720), '360p': (640, 360)}[resolution]
+        images = {name: field for name, field in used.items() if field.endswith('.image_sensor')}
+        resize_cameras(target / 'model.sdf', target, target, set(images), size, [models, *parts])
+        _root, model = load_model(target, [models, *parts])
+        for name, _, sensor, _ in model_sensors(model):
+            camera = sensor.camera_sensor()
+            if name in images and (camera.image_width(), camera.image_height()) != size:
+                raise ValueError(
+                    f'{images[name]}: {name} stays {camera.image_width()}x{camera.image_height()} instead of '
+                    f'{size[0]}x{size[1]}; use the camera resolution stock, or include its part as model://<folder>'
+                )
     return folders
 
 
-def resize_cameras(source, models, names, size, search):
-    """Copy every part of the vehicle that holds one of these camera sensors, with another image size."""
-    tree = ET.parse(source / 'model.sdf')
-    sensors = [s for s in tree.iter('sensor') if s.get('type') == 'camera' and s.get('name') in names]
-    if sensors:
-        for sensor in sensors:
-            for tag, pixels in zip(('width', 'height'), size, strict=True):
-                element = sensor.find(f'camera/image/{tag}')
-                if element is None:
-                    raise ValueError(f'model: sensor {sensor.get("name")} has no <image> with a {tag} to change')
-                element.text = str(pixels)
-        shutil.copytree(source, models / source.name, dirs_exist_ok=True)
-        tree.write(models / source.name / 'model.sdf')
-    for include in tree.iter('include'):
-        part = Path(find_model(include.findtext('uri').strip(), search))
-        resize_cameras(part.parent if part.is_file() else part, models, names, size, search)
+def resize_cameras(file, folder, target, names, size, search):
+    """Give these sensors of the model in `folder` another image size, in the copy `target` if they are in its file.
+
+    `search` starts with the folder of the copies, so a part that is included twice keeps both changes.
+    """
+
+    def inside(names, part):
+        return {name.removeprefix(f'{part}::') for name in names if name.startswith(f'{part}::')}
+
+    tree = ET.parse(file)
+    todo = [(tree.getroot().find('model'), names)]
+    includes, changed = [], False
+    for model, names in todo:
+        for link in model.iterfind('link'):
+            for sensor in link.iterfind('sensor'):
+                if f'{link.get("name")}::{sensor.get("name")}' not in names:
+                    continue
+                for tag, pixels in zip(('width', 'height'), size, strict=True):
+                    element = sensor.find(f'camera/image/{tag}')
+                    if element is None:
+                        raise ValueError(f'model: sensor {sensor.get("name")} has no <image> with a {tag} to change')
+                    element.text = str(pixels)
+                    changed = True
+        todo += [(child, inside(names, child.get('name'))) for child in model.iterfind('model')]
+        includes += [(include, names) for include in model.iterfind('include')]
+    if changed:
+        if folder != target:
+            shutil.copytree(folder, target, dirs_exist_ok=True)
+        tree.write(target / file.relative_to(folder))
+    for include, names in includes:
+        uri = Path(include.findtext('uri').strip().removeprefix('model://'))
+        part = Path(find_model(str(uri), search))
+        file = model_file(part)
+        name = include.findtext('name') or ET.parse(file).find('model').get('name')
+        wanted = names if include.get('merge') in ('true', '1') else inside(names, name)
+        if part.is_file():
+            part, uri = part.parent, uri.parent
+        # A path that leaves the folder of the copies keeps its size, and the caller notices.
+        if wanted and not uri.is_absolute() and '..' not in uri.parts:
+            resize_cameras(file, part, Path(search[0]) / uri, wanted, size, search)
 
 
 def validate_rviz(config):
@@ -249,10 +304,7 @@ def validate_targets(world, targets, source, resource_paths, upstream):
         path = next((root / model for root in roots if (root / model).exists()), None)
         if path is None or not model:
             raise FileNotFoundError(f'evaluation model not found for {target}: {uri}')
-        if path.is_dir():
-            config = path / 'model.config'
-            sdf = (ET.parse(config).findtext('sdf') or '').strip() if config.is_file() else 'model.sdf'
-            path = path / sdf
+        path = model_file(path)
         if not path.is_file():
             raise FileNotFoundError(f'evaluation model SDF not found for {target}: {path}')
         ET.parse(path)

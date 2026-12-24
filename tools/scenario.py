@@ -424,6 +424,10 @@ def mission_resource(package, name):
     return definition
 
 
+def schema_is(data, *known):
+    return type(data.get('schema')) is int and data['schema'] in known  # In Python, True == 1.
+
+
 def _find_file(name, root, kind='scenario'):
     folder = {'scenario': '', 'arena': 'arenas', 'vehicle': '../vehicles'}[kind]
     if root is not None:
@@ -439,8 +443,8 @@ def _find_file(name, root, kind='scenario'):
             raise unknown_name(name, [path.stem for path in shipped.glob('*.yaml')], kind)
         return shipped / f'{name}.yaml'
     files = {}
-    for directory in directories:
-        for path in sorted((directory / folder).resolve().glob('*.yaml')):
+    for directory in dict.fromkeys((item / folder).resolve() for item in directories):
+        for path in sorted(directory.glob('*.yaml')):
             if path.stem in files:
                 raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
             files[path.stem] = path
@@ -542,7 +546,7 @@ def _merge_vehicle(name, given, above):
     if not isinstance(given, dict):
         raise ScenarioError('the file must be a mapping')
     known_fields(given, VEHICLE_FIELDS)
-    if given.get('schema') != 1 or given.get('name') != name:
+    if not schema_is(given, 1) or given.get('name') != name:
         raise ScenarioError(f'schema must be 1 and name must be {name}')
     if 'based_on' not in given:
         return None, given
@@ -668,9 +672,10 @@ def _check_arena(name, arena):
     if not isinstance(arena, dict):
         raise ScenarioError('must be a mapping')
     known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects'))
-    for field, expected in (('schema', 1), ('name', name)):
-        if arena.get(field) != expected:
-            raise ScenarioError(f'{field}: must be {expected}')
+    if not schema_is(arena, 1):
+        raise ScenarioError('schema: must be 1')
+    if arena.get('name') != name:
+        raise ScenarioError(f'name: must be {name}')
     takeoff, objects = arena.get('takeoff'), arena.get('objects')
     if not isinstance(takeoff, dict):
         raise ScenarioError('takeoff: must be a mapping with position_enu_m')
@@ -857,7 +862,7 @@ def _resolve(
     gui_size=None,
     rviz=None,
 ):
-    if not isinstance(data, dict) or data.get('schema') not in (1, 2) or data.get('name') != name:
+    if not isinstance(data, dict) or not schema_is(data, 1, 2) or data.get('name') != name:
         raise ScenarioError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)
     legacy = data['schema'] == 1
@@ -1053,7 +1058,7 @@ def _resolve(
     settings = read_yaml(profile_path, 'graphics.profile')
     if isinstance(settings, dict):
         known_fields(settings, ('schema', 'name', *graphics_fields), f'profiles/{profile}.yaml: ')
-    if not isinstance(settings, dict) or settings.get('schema') != 1 or settings.get('name') != profile:
+    if not isinstance(settings, dict) or not schema_is(settings, 1) or settings.get('name') != profile:
         raise ScenarioError('invalid graphics profile')
     graphics = {k: v for k, v in settings.items() if k not in ('schema', 'name')}
     graphics.update(data.get('graphics', {}))

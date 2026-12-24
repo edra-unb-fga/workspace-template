@@ -643,6 +643,7 @@ PY
 import json, sys
 from pathlib import Path
 path = Path('.runtime/scenario.json.tmp')
+found = False
 for line in sys.argv[1].splitlines():
     other, label, record = line.partition('edra-record: ')
     if other:
@@ -650,6 +651,10 @@ for line in sys.argv[1].splitlines():
     if label:
         json.loads(record)
         path.write_text(record + '\n')
+        found = True
+if not found:
+    sys.exit('The simulator image is older than tools/demo: its check returned no edra-record. '
+             'Run tools/demo build --sim, or use the image of this release.')
 PY
     _check_foreign_edra_instances
     if ((restart)); then

@@ -71,7 +71,7 @@ sim}";;
     ;;
   *"/prepare_sim.py "*)
     test -s .runtime/scenario.json.tmp || exit 90
-    echo -n "${SIM_RECORD:-}"
+    echo -n "${SIM_RECORD-edra-record: $(cat .runtime/scenario.json.tmp)}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid; ${UP_STARTS_SIM:-touch sim_started}; exit "${UP_RC:-0}";;
@@ -293,10 +293,15 @@ def test_missions_get_the_name_of_the_arena_and_checks_get_its_objects(launch, t
     assert not truth.exists()
 
 
-def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):
-    result = launch(extra_env={'SIM_RECORD': 'sourced my overlay\n'})
-    assert result.returncode == 0, result.stderr
-    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+@pytest.mark.parametrize('output', ['', 'sourced my overlay\n', 'edra-marker-pose: {}\n'])
+def test_a_sim_preflight_without_a_run_record_stops_startup(launch, tmp_path, output):
+    result = launch(extra_env={'SIM_RECORD': output})
+    assert result.returncode == 2 and not (tmp_path / 'sim_started').exists()
+    assert result.stderr.endswith(
+        'The simulator image is older than tools/demo: its check returned no edra-record. '
+        'Run tools/demo build --sim, or use the image of this release.\n'
+    )
+    assert 'Traceback' not in result.stderr
 
 
 def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_path):
@@ -415,6 +420,7 @@ case " $* " in
     fi
     printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -459,6 +465,7 @@ case " $* " in
     if [[ "$FAIL_MODE" == legacy || "$FAIL_MODE" == both ]]; then exit 1; fi
     exit 0
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -493,6 +500,7 @@ case " $* " in
   *" inspect "*)
     printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -561,6 +569,7 @@ case " $* " in
   *" compose "*" ps --services "*) echo core; echo sim;;
   *" compose "*" ps -q sim core"*) echo "";;
   *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -1483,6 +1492,8 @@ elif 'colcon' in args:
     sys.exit(int(env.get('COLCON_RC', 0)))
 elif '/opt/reference/tools/scenario.py' in args:
     print(env['PREFLIGHT'])
+elif '--check' in args:
+    print('edra-record: ' + env['PREFLIGHT'])
 elif '-ec' in args:
     print('base-overlay')
 """)

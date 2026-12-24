@@ -641,6 +641,7 @@ DISTRACTOR = {'id': 8, 'size_m': 0.3, 'offset_enu_m': [0, 1, 0.001]}
         ({'parameters': {}}, 'parameters: unknown field'),
         ({1: 2}, '1: unknown field'),
         ({'mission': {'paramters': {}}}, 'mission.paramters: unknown field (did you mean parameters?)'),
+        ({'schema': True}, 'unsupported or mismatched scenario schema/name'),
         ({'camera': {'kind': 'none'}}, 'camera: comes from the vehicle now; remove it'),
         ({'marker': {'offset_enu': [3, 0, 0]}}, 'marker.offset_enu: unknown field (did you mean offset_enu_m?)'),
         ({'marker': {'required': True}}, 'marker.required: unknown field'),
@@ -971,6 +972,7 @@ def test_mission_check_that_hangs_does_not_block_startup(tmp_path, monkeypatch):
             'profiles/odd.yaml: shadow: unknown field (did you mean shadows?)',
         ),
         ('- schema: 1\n', 'invalid graphics profile'),
+        ('schema: true\nname: odd\n', 'invalid graphics profile'),
     ],
 )
 def test_broken_graphics_profile_is_a_user_error(tmp_path, monkeypatch, content, message):

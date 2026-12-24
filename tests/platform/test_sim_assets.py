@@ -240,11 +240,18 @@ TWO_EYES = f"""<sdf version="1.9"><model name="two_eyes">
 </model></sdf>"""
 
 
+EYE_LINK = (
+    '<link name="eye_link"><sensor name="eye" type="camera"><topic>eye/image</topic><camera/></sensor></link>'
+    '<joint name="eye_mount" type="fixed"><parent>base_link</parent><child>eye_link</child></joint>'
+)
+
+
 @pytest.fixture
 def two_eyes(tmp_path, monkeypatch):
     """A workspace's own vehicle: its file, and its model in a package of the workspace."""
     share, workspace = tmp_path / 'my_robots', tmp_path / 'workspace'
     (tmp_path / 'empty_robots').mkdir()
+    (tmp_path / 'my_worlds/gz/worlds').mkdir(parents=True)
     (share / 'gz/models/two_eyes').mkdir(parents=True)
     model = share / 'gz/models/two_eyes/model.sdf'
     model.write_text(TWO_EYES)
@@ -322,6 +329,18 @@ def two_eyes(tmp_path, monkeypatch):
             '',
             '',
             'model: package empty_robots does not install a folder gz/models',
+        ),
+        (
+            {'model': {'package': 'my_worlds', 'name': 'two_eyes'}},
+            '',
+            '',
+            'model: package my_worlds does not install a folder gz/models',
+        ),
+        (
+            {'cameras': {'a': {'image_sensor': 'eye'}, 'b': {'image_sensor': 'eye_link::eye'}}},
+            NOSE_MOUNT,
+            f'{NOSE_MOUNT}{EYE_LINK}',
+            'cameras.b.image_sensor: eye_link::eye is already used by cameras.a.image_sensor',
         ),
         (
             {'cameras': {'front': {'image_sensor': 'imu_sensor'}}},
@@ -424,7 +443,6 @@ def test_gazebo_finds_the_parts_of_a_model_from_a_package(two_eyes, tmp_path):
     (worlds / 'models/mast').mkdir(parents=True)
     (worlds / 'models/mast/model.sdf').write_text(mast.format(1.5, sensor))
     (worlds / 'models/mast/model.config').write_text(config)
-    (worlds / 'worlds').mkdir()
     (worlds / 'worlds/yard.sdf').write_text('<sdf version="1.9"><world name="yard"/></sdf>')
     data = load(cameras=cameras) | {'world': 'yard', 'world_package': 'my_worlds'}
     sim.prepare(data, tmp_path / 'two')
@@ -433,6 +451,50 @@ def test_gazebo_finds_the_parts_of_a_model_from_a_package(two_eyes, tmp_path):
     assert data['vehicle']['cameras']['front']['extrinsics']['translation'][2] == pytest.approx(
         first + math.cos(0.3), abs=1e-6
     )
+
+
+SENSOR = '<sensor name="camera" type="camera"><camera>{}</camera></sensor>'
+SIZE = '<image><width>{}</width><height>48</height></image>'
+
+
+def test_a_camera_in_an_unusual_place_gets_the_asked_image_size(two_eyes, tmp_path):
+    """In a nested folder, with a file name of its own, beside unused sensors of the same name."""
+    sim, load, model = two_eyes
+    part = model.parents[1] / 'sensors/my_cam'
+    part.mkdir(parents=True)
+    (part / 'model.config').write_text(
+        '<model><name>my_cam</name><version>1</version><sdf version="1.9"> cam.sdf </sdf></model>'
+    )
+    (part / 'cam.sdf').write_text(
+        '<sdf version="1.9"><model name="my_cam">'
+        f'<link name="camera_link">{SENSOR.format(SIZE.format(65))}</link>'
+        f'<link name="spare_link">{SENSOR.format(SIZE.format(66))}</link><link name="bare_link">{SENSOR.format("")}</link>'
+        '<joint name="a" type="fixed"><parent>camera_link</parent><child>spare_link</child></joint>'
+        '<joint name="b" type="fixed"><parent>camera_link</parent><child>bare_link</child></joint></model></sdf>'
+    )
+    model.write_text(TWO_EYES.replace('model://mono_cam<', 'model://sensors/my_cam<'))
+    small = {'graphics': {'camera_resolution': '360p'}}
+
+    def widths(folder):
+        tree = ET.parse(folder / 'models/sensors/my_cam/cam.sdf')
+        return [link.findtext('.//image/width') for link in tree.iter('link')]
+
+    data = load() | small
+    sim.prepare(data, tmp_path / 'same')
+    assert widths(tmp_path / 'same') == ['640', '66', None]
+    # Both parts are the same file, so the second one must not undo the first.
+    cameras = {'camera': {'image_sensor': 'belly::camera_link::camera'}}
+    cameras['front'] = {'image_sensor': 'nose::spare_link::camera'}
+    sim.prepare(load(cameras=cameras) | small, tmp_path / 'other')
+    assert widths(tmp_path / 'other') == ['640', '640', None]
+
+
+def test_a_camera_that_keeps_its_image_size_stops_the_start(two_eyes, tmp_path, monkeypatch):
+    sim, load, _ = two_eyes
+    monkeypatch.setattr(sim, 'resize_cameras', lambda *_: None)
+    sim.prepare(load(), tmp_path / 'stock')
+    with pytest.raises(ValueError, match=r'^vehicles/two_eyes.yaml: cameras.front.image_sensor: .* stays 1280x960'):
+        sim.prepare(load() | {'graphics': {'camera_resolution': '360p'}}, tmp_path / 'output')
 
 
 def test_only_the_cameras_of_the_file_get_another_image_size(two_eyes, tmp_path):

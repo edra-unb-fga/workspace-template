@@ -140,6 +140,7 @@ Each stops the start with one line that names the file.
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
 | A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |
 | Two cameras with the same sensor name | `cameras.front.image_sensor: two_eyes has several sensors camera of type camera; use one of: ...` |
+| One sensor for two cameras | `cameras.front.image_sensor: camera_link::camera is already used by cameras.camera.image_sensor` |
 | A camera without a `fixed` joint | `cameras.front.image_sensor: nose::camera_link is not fixed to base_link; connect them with joints of type fixed, because the position of a camera is read once, at the start` |
 | A package that is not built | `model: there is no package my_robots; is it built?` |
 | A model that does not exist | `model: no Gazebo model two_eyes in ...` |

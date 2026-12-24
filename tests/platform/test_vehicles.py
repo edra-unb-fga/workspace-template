@@ -49,6 +49,7 @@ def copy(**changes):
 MISTAKES = [
     ({'based_on': 'x5000'}, "based_on: Unknown vehicle 'x5000' (did you mean x500?)"),
     ({'based_on': 'x500', 'name': 'other'}, 'schema must be 1 and name must be mine'),
+    ({'based_on': 'x500', 'schema': True}, 'schema must be 1 and name must be mine'),
     ({'based_on': 'x500', 'camera': {}}, 'camera: unknown field (did you mean cameras?)'),
     (copy(airframe=None), 'airframe: missing'),
     ({'based_on': 'x500', 'airframe': 'x500'}, "airframe: must be the number of one of PX4's airframes, such as 4001"),
@@ -143,6 +144,13 @@ def test_a_workspace_adds_vehicles_to_the_platforms(load, monkeypatch, tmp_path)
     assert scenario.load_vehicle('mine') == vehicle
     with pytest.raises(scenario.ScenarioError, match='Duplicate vehicle name'):
         load({'based_on': 'x500'}, name='x500_front')
+
+
+def test_two_scenario_folders_may_share_their_vehicles(load, tmp_path, monkeypatch):
+    vehicle = load({'based_on': 'x500'})
+    (tmp_path / 'more').mkdir()
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', f'{tmp_path}/scenarios:{tmp_path}/more')
+    assert scenario.load_vehicle('mine') == vehicle
 
 
 def test_a_wrong_option_is_not_blamed_on_the_scenario(load):
