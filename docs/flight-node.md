@@ -35,13 +35,13 @@ All of them are in PX4 v1.18's own topic list. `UXRCE_DDS_SYNCT` must be 0, see 
 
 | | In simulation (`use_sim_time`) | On a real drone |
 |---|---|---|
-| Flight time, for all limits | The simulator's clock | The computer's steady clock |
+| Flight time, for all limits | The simulator's clock | The computer's steady clock, `CLOCK_MONOTONIC_RAW` |
 | Stamps of our messages | The simulator's clock | The computer's wall clock |
 | PX4's stamps | The simulator's clock, because PX4 runs on it. Recorded: within 8 ms of `/clock` | The time since PX4 started. `flight_time.py` turns it into flight time |
 
 **PX4 must send its own clock as it is: `UXRCE_DDS_SYNCT=0`.** The simulator has that already. PX4's default is 1, and a change needs a restart of PX4. With 1, PX4 mixes its guess of our wall clock into every stamp. The node sees such stamps, never becomes ready, and names the setting as the reason.
 
-"Now minus the stamp" of a message that has just arrived is the moment when PX4 started, plus the delay of that message. The node takes the smallest one of all status messages. It lets it grow by 0.2 ms in a second, because no two clocks run equally fast. So a step of the wall clock changes nothing, and a message that comes late looks as old as it is.
+"Now minus the stamp" of a message that has just arrived is the moment when PX4 started, plus the delay of that message. The node takes the smallest one of all status messages. It lets it grow by 0.2 ms in a second, because no two clocks run equally fast. So a message that comes late looks as old as it is. Nothing that sets the wall clock matters, not a step and not a slow correction. Linux's usual steady clock would follow a slow correction, by up to 8 % with chrony, and then fresh data would look old.
 
 What we send to PX4 has the timestamp 0. PX4 then puts in the moment of arrival. That holds for all four messages, because PX4 reads every message with the same template. PX4 therefore cannot see how old our messages are: if the line to it is slow, it notices our silence later by that much. A program that sends PX4 something with a time of measurement, such as a position from a camera, must convert that time to PX4's clock itself.
 
@@ -71,7 +71,7 @@ Goals, cancels, the three services and `flight/mission_progress` have a queue wi
 
 **The sender has a queue of its own, for the answers.** With ROS's usual ten, a program with more than ten open requests to one service can lose the answers to the oldest ones. The requests themselves arrive.
 
-A cancel belongs to the goal it names. If that goal has its result already, the cancel is refused, also when another goal has the same number.
+A cancel belongs to the goal it names. If that goal is over already, the cancel is accepted and changes nothing, also when another goal has the same number.
 
 ## When it is stopped
 
@@ -83,7 +83,7 @@ An exception in any callback is logged and ends the process at once, without tid
 
 ## Numbers of a vehicle
 
-Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. Pass only what differs. For `mission_dead_after` and `hover_limit`, 0 turns the limit off. A number that is negative or not finite is refused: the node ends at once and names it. `use_sim_time` is fixed at the start, too.
+Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. Pass only what differs. For `mission_dead_after` and `hover_limit`, 0 turns the limit off. A number that is negative or not finite is refused, and so is a speed of 0: the node ends at once and names it. `use_sim_time` is fixed at the start, too.
 
 ## Where was the drone when this image was taken?
 

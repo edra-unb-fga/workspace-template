@@ -314,8 +314,8 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
-| Distance from the line, level leg | At most 0.4 m | Trials: up to 0.23 m at 3 m/s |
-| Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials: up to 0.50 m in a climb and 0.36 m in a descent, at 3 m/s sideways |
+| Distance from the line, level leg | At most 0.4 m | Trials: 0.20 m at 2 m/s, 0.23 m at 3 m/s |
+| Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials with 5 m of height over 12 m: 0.50 m when both speeds fit the slope, 3 m/s sideways and 1.4 m/s up. **Not met at the default speeds: 0.77 m up, 0.62 m down.** There the height is finished before the distance |
 | Requested heading | Within 6° of PX4's own estimate | Measure |
 | Cancel at 3 m/s | Stops within 5 m and stays in the air. At steady speed, PX4's estimated speed never rises more than 0.2 m/s above what it was. While still speeding up it first rises a little more, about 0.3 m/s at 3 m/s and more at higher speeds | Measured: 3.4 m. From just under 5 m/s: 7.2 m |
 | Braking limit | 10 s | Measure |
