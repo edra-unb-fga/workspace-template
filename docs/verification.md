@@ -16,10 +16,10 @@ python3 tools/flight_report.py artifacts/flight-leg.json
 Add `--max-rtf 0.5` to `up` to repeat at half speed. Each trial overwrites
 its own JSON file. Replay needs only Python. A failed check, missing stream,
 interrupted recording or incomplete flight returns nonzero. This is separate
-from `verify` and CI until #92.
+from `verify` and CI.
 
 The recorder waits for a nonzero simulation clock and advancing pose, PX4
-local position, status, land detection and ready adapter state. Only the
+local position, status, land detection and a drone that can be prepared. Only the
 clock watchdog uses wall time. The recording contains ENU positions, xyzw
 attitudes, velocities, estimates, goals, control state, and command source
 and receipt times. The recorder rotates the x500's 0.24 m body offset before
@@ -37,8 +37,7 @@ command at all may follow it. The observer cannot know when the adapter processe
 a status or detect every DDS loss.
 
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
-east at a nominal 2 m/s. The current action cannot express speed or heading,
-so these are test expectations. Heading error uses PX4's estimate relative
+east at the default 2 m/s, and the trial asks for heading east. Heading error uses PX4's estimate relative
 to east during the final settle second. The distance to the target counts for
 that whole second, and so does PX4's estimate of the speed, sideways and
 vertical together. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
@@ -52,7 +51,7 @@ triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
 requiring 1.25 m/s vertically on the line. The vertical speed may be a fifth
 above the one that the trial asks for: 1.4 m/s when it is cancelled, otherwise
-1 m/s. Height and target must be the ones of the trial. With `--next`, a leg that will be
+1 m/s. Height and target must be the ones of the trial. A leg that will be
 cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.
@@ -110,24 +109,25 @@ Verification checks the selected world, vehicle, flight actions and camera
 streams. The base `x500` must have no camera. The verifier also requires a
 successful mission and, by default, evidence of flight for that execution.
 
-1. The mission client waits for a fresh, ready `/flight/state`, the action server
-   and a matching idle `/mission/state` within a single deadline. The executor
-   announces `ready` once after tree registration and flight readiness. Later
-   runs can use the retained terminal state. Verification then requires an
-   advancing flight timestamp and records a fresh, ready, landed and disarmed
-   ENU altitude before dispatch.
+1. The mission client waits for a fresh `/flight/state` of a drone that can be
+   prepared, the action server and a matching idle `/mission/state` within a single
+   deadline. The executor announces `ready` once after tree registration and flight
+   readiness. Later runs can use the retained terminal state. Verification then
+   requires an advancing flight timestamp and records the height of the landed and
+   disarmed drone from `/flight/odometry` before dispatch.
 2. The client times samples with a monotonic clock. The adapter publishes at
-   5 Hz. A gap over one wall second, a clock rewind or a change of active owner
-   fails verification. Active samples must show an armed, unlanded vehicle at
-   least `min(0.5 * takeoff_m, 1.0)` metres above the baseline for one continuous
-   wall second, with advancing simulation stamps. Custom missions without
-   `takeoff_m` use 0.5 m.
-3. The active owner must match the executor's `run-<uuid>` in the action result.
+   least 5 states a second. A gap over one wall second, a clock rewind or a change
+   of mission ID fails verification. Active samples must show an armed vehicle
+   that is not on the ground, that the mission flies, and that is at
+   least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
+   wall second with advancing simulation stamps. The last landing and a flight in
+   the hands of a pilot do not count. A state that repeats a stamp neither proves
+   flight nor ends it. Custom missions without `takeoff_m` use 0.5 m.
+3. The mission ID in `/flight/state` must match the executor's `run-<uuid>` in the action result.
    The action goal UUID is separate. A tree that finishes on the ground between
    state publications cannot pass. Within three wall seconds after success,
    a new state with an advancing stamp must name that run in
-   `last_released_execution_id` and confirm safe, landed, disarmed, fault-free
-   release with no active owner or recovery.
+   `last_mission_id`, with the phase idle and the drone landed and disarmed.
 
 For an intentionally ground-only scenario, declare
 `verification: {expect_flight: false, reason: "Ground-only diagnostics"}`.

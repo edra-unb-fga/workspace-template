@@ -49,7 +49,7 @@ run `tools/demo verify`.
 | `x500` | Camera-free vehicle; no image is expected |
 | `mission_route` | Two waypoints, second at 3 m above captured origin, return and land at start |
 | `mission_hover` | Takeoff, 8 simulated seconds of inspection hover, land at start |
-| `mission_multi_flight` | Land/rearm/takeoff within one execution and one captured origin |
+| `mission_multi_flight` | Land/rearm/takeoff within one mission, with one start point |
 | `downstream_example` | Package-local BT plugin plus its own hover tree/configuration |
 | `aruco_inspection` | Downward calibrated target observations and an ID 8 distractor |
 | `aruco_front_inspection` | Front view at nonzero spawn, target/distractor and green body-relative pose |
@@ -61,9 +61,7 @@ run `tools/demo verify`.
 The long `benchmark` mission is deliberate. The separate benchmark harness measures
 only a bounded portion of it and then cancels into confirmed landing. For a shorter
 ordinary yard flight, select `x500_down --world benchmark_yard` instead. At 0.25x,
-200 simulated seconds alone take 800 wall seconds, exceeding the adapter's 500-second
-limit for one action in this scenario. Use the bounded benchmark harness or deliberately
-adjust scenario deadlines before attempting that full slow-clock hover. The
+200 simulated seconds alone take 800 wall seconds. The
 [performance guide](performance.md) explains repeat trials and their tradeoffs.
 
 ## Check perception during flight
@@ -103,7 +101,7 @@ check the detail for confirmed landing rather than treating cancellation as succ
 
 For the default headless gate, first stop the GUI, then use
 `tools/demo up x500_down`, `tools/demo verify`, and `tools/demo down`.
-`tools/demo failsafe` deliberately pauses the adapter to test PX4's configured
+`tools/demo failsafe` deliberately pauses the flight node to test PX4's configured
 Offboard-loss response; run it in a separate fresh default session with no
 concurrent mission. A full controlled resource comparison uses
 `tools/demo benchmark`; it takes three warm/measured trials by default and should

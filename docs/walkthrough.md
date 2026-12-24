@@ -72,7 +72,7 @@ gz topic -l
 ros2 node list
 ros2 action list -t
 ros2 topic echo --once /clock
-ros2 param get /flight_adapter use_sim_time
+ros2 param get /flight_node use_sim_time
 ros2 topic echo --once /fmu/out/vehicle_status_v4
 ros2 topic hz /camera/image_raw   # Ctrl-C after observing a rate
 ```

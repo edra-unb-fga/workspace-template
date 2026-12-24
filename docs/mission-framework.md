@@ -17,12 +17,7 @@ Gazebo; `tools/demo up x500_down --restart` recreates the whole simulation.
 
 ## Flight context
 
-> The mission program, the shipped missions and the example package speak the new
-> [flight contract](flight-behaviour.md). `demo.launch.py` still starts today's flight adapter,
-> which does not, so `tools/demo mission` cannot fly on this branch until the launch file starts
-> [`flight_node`](flight-node.md) instead.
-
-The contract says what the drone does. This is what the mission program adds:
+The [flight contract](flight-behaviour.md) says what the drone does. This is what the mission program adds:
 
 - **The mission ID** is made by the program, `run-<UUIDv4>`, new for each mission. The flight nodes
   know it. It is not a port and not on the blackboard, so a tree cannot get it wrong.
@@ -54,7 +49,7 @@ tree or vision node sends stabilization or rate commands.
 
 ## Flight nodes
 
-Ports have the names of the [message fields](flight-behaviour-messages.md). A number that is left
+Ports have the names of the [message fields](../src/flight_interfaces/action). A number that is left
 out is the adapter's business: it uses its default, or works it out.
 
 | Node | Ports | Optional |
@@ -226,15 +221,15 @@ A complete plugin with one flight node and one condition:
 
 ```cpp
 #include <behaviortree_ros2/plugins.hpp>
-#include <flight_interfaces_next/action/hold.hpp>
-#include <flight_interfaces_next/msg/vehicle_state.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
 #include <mission_executor/flight_node.hpp>
 
 namespace
 {
 
-using flight_interfaces_next::action::Hold;
-using flight_interfaces_next::msg::VehicleState;
+using flight_interfaces::action::Hold;
+using flight_interfaces::msg::VehicleState;
 
 class HoldMinutes : public mission_executor::FlightNode<Hold>
 {

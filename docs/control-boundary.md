@@ -1,66 +1,26 @@
 # Flight control boundary
 
-This is what today's flight adapter does. The [agreed flight behaviour](flight-behaviour.md) replaces it once the launch file starts the new flight code (issue #92). The mission program already follows the new one: see [flight context](mission-framework.md#flight-context). The two do not understand each other, so no mission flies until that switch.
+The mission chooses *where* to go and *when* to start or finish. The [flight node](flight-node.md) turns that into PX4's messages, and is the only program that commands PX4. PX4's position controller, attitude controller, actuator allocation, estimator and configured failsafes keep the drone stable. Nothing here publishes body rates, thrust, actuator or motor commands.
 
-The mission chooses *where* to go and *when* to start or finish. The adapter translates local ENU waypoints to PX4's NED frame, handles arming and Offboard entry, streams `OffboardControlMode` and `TrajectorySetpoint`, and enforces action timeouts. PX4's position controller, attitude controller, actuator allocation, estimator, and configured failsafes remain responsible for stabilization. The starter does not publish body rates, thrust, actuator, or motor commands.
+What the drone does in every situation is the [agreed flight behaviour](flight-behaviour.md). In short:
 
-PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams only `OffboardControlMode` for at least 1.2 seconds of PX4 time. It sends ARM once, waits for armed status and then requests Offboard if needed. It publishes `TrajectorySetpoint` only with fresh armed Offboard status, including during GoTo and the five-wall-second handoff after a successful hold. An observed loss of authority clears the handoff and revokes pending success immediately, even between control ticks. An onboard transition can still precede the corresponding status callback. The timer runs independently of BT actions. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires fresh landed and disarmed telemetry, using the same safety check as execution completion. Old confirmation keeps the action pending until fresh telemetry arrives or its deadline expires. The current adapter holds
-`TrajectorySetpoint.yaw = 0` in PX4 NED (north in its estimated heading frame);
-mission-specific yaw is not configurable yet. The front-camera inspection fixture
-places its target toward world +Y to match this heading in the pinned simulation,
-rather than assuming the initial vehicle spawn yaw persists after takeoff.
+- A cancelled or failed goal brakes and hovers. It does not land.
+- When the mission ends in the air, for whatever reason, the drone brakes and PX4 lands it.
+- When a pilot or a PX4 failsafe takes over, the flight node goes silent and the mission ends.
+- When the flight node itself is gone, PX4 misses the heartbeat and lands by itself.
 
-The adapter bounds position telemetry age to two wall-clock seconds and status age to eight.
-Status is published much less often than position when Gazebo runs slowly; a two-second
-status limit caused an unnecessary Land request on a constrained runner. Control, action
-wake-up and state timers use a steady clock, so cancellation and safety deadlines continue
-when Gazebo is paused. Message stamps, target holds and Offboard prestream use simulation
-time in SITL. Outside simulation, message stamps still use the ROS clock, while
-target holds use monotonic elapsed time so system clock corrections cannot shorten
-or extend a hold. Prestream duration comes from PX4 status timestamps in both modes.
-Switching clock sources during an execution, a backwards simulation clock or a change
-to estimator reset counters triggers recovery. See [PX4's ROS 2 time guidance](https://docs.px4.io/main/en/ros2/user_guide).
+## Who may end a flight
 
-The adapter checks status and land detection source stamps in microseconds against
-the shared simulation clock, independently of wall-clock receipt age. It ignores
-zero, duplicate or regressing stamps and allows up to 250 ms of clock lead and
-2.5 seconds of lag. Landed and explicitly disarmed samples must be within 1.5
-seconds of each other. The adapter serializes entry commands and matches
-`VehicleCommandAck` by command, source time and destination (system 1, component
-191). Idle Hold uses a separate sender. An observed armed or armed Offboard
-transition can resolve a missing ACK. After dispatch, both safety samples must
-postdate the command boundary and its processing evidence. An accepted arm needs
-an observed armed transition. A definitive rejection permits confirmation without
-that transition. An ambiguous outcome expires as unconfirmed and prevents rearm.
+| Who | How | When it works |
+|---|---|---|
+| The mission program | `flight/end_mission` with its own ID | While it runs. If it hangs, the drone lands after 5 s without a sign of life |
+| Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies |
+| `tools/demo mission --cancel`, or Ctrl-C in `tools/demo mission` | Cancels the mission at the mission program | While the mission program runs |
 
-An execution ID reserves the adapter. GoTo coordinates are offsets from the execution's
-fixed ENU origin, captured before the first takeoff; they are not offsets from the latest
-landing point. Takeoff altitude is relative to the current ground position. A landed and
-disarmed vehicle can take off again within the same execution. A different execution is
-rejected until completion or recovery releases ownership. Reserved or invalidated
-executions reject competing goals and premature releases; `/flight/state` exposes
-`safe`, `last_released_execution_id`, and `execution_id`, while `/flight/finish_execution`
-reports typed statuses (`STATUS_REJECTED`, `STATUS_RELEASED`, `STATUS_RECOVERING`,
-`STATUS_UNCONFIRMED`). After confirmed landing and
-disarming, the adapter requests PX4 Hold (AUTO/LOITER). This avoids leaving the idle
-vehicle in Offboard without heartbeat, or in Position mode requiring RC input, either
-of which prevents this no-RC simulator from becoming ready for another execution.
+## The mission client
 
-Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the mission program) for fresh landed/
-disarmed telemetry. A scenario whose recovery timeout is too short to land is refused
-before startup (see the [scenario contract](scenarios.md)). If confirmation is missing, the adapter reports a fault and rejects
-new actions; inspect `/flight/state` and reset the simulation with `--restart`. Estimator
-reset counters or a backwards simulation clock invalidate the coordinate context and
-trigger the same recovery. The starter cannot guarantee a landing if PX4 or simulation
-telemetry stops; it reports recovery as unconfirmed instead of claiming success.
-
-The adapter rechecks execution clock and estimator counters at the hold decision,
-action delivery and finish. When an invalidated execution is physically safe to
-release, a request to finish successfully receives `accepted=false`, `safe=true`
-and `STATUS_RELEASED`.
-
-The executor prefixes the ExecuteTree result message with the runtime execution
-ID. Each `tools/demo mission` or `tools/demo verify` invocation creates a private file in `.runtime`
+The mission program puts the mission ID in front of the result of `/mission/execute`.
+Each `tools/demo mission` or `tools/demo verify` invocation creates a private file in `.runtime`
 and passes its name to the client. An image built before this option existed refuses to start the mission, so rebuild it.
 On SIGINT, SIGTERM, SIGQUIT or SIGHUP (a closed terminal) the launcher removes that file and keeps Compose attached.
 The client checks for removal while waiting for readiness, immediately before
@@ -69,26 +29,23 @@ without sending a goal. After dispatch it cancels the assigned goal UUID and
 queries that UUID's terminal result. This also applies to a request timeout.
 The cancellation RPC has a five-second budget. After cancellation the client
 allows the scenario's recovery timeout (65 wall seconds by default) for the
-terminal result and landing evidence. It requires fresh safe state naming the
-same released mission. A mission that was cancelled before the BeginMission
+terminal result and landing evidence. It requires a fresh state that names
+that mission as the last one released. A mission that was cancelled before the BeginMission
 node started has nothing to end. Missing identity or release evidence
-produces an unresolved warning. The isolated failsafe test resumes its adapter
-before targeted cancellation and bounded finish cleanup.
+produces an unresolved warning. A scenario whose recovery timeout is too short to land is refused
+before startup (see the [scenario contract](scenarios.md)).
+
+## PX4's settings in simulation
 
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
-Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.
+`tools/demo failsafe` tests that guard: it takes off, freezes the flight node, and PX4 must land and disarm without it. Then it wakes the node, which must release the mission.
 
-## The flight core, not in use yet
+Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The implementation is simulation-only until vehicle-specific flight review and hardware validation.
 
-[`flight_core.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_core.py) holds
-the flight decisions of the coming adapter as one plain Python state machine, with its
-messages and numbers in [`flight_types.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_types.py).
-It has no ROS, threads or clock of its own, and nothing uses it: today's flights still
-follow the sections above. Issue #86 describes the flight behaviour that it implements,
-and issue #91 connects it to ROS.
+## Test the flight decisions
 
-Its tests need neither ROS nor a simulator and take about a minute:
+[`flight_core.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_core.py) holds every flight decision as one plain Python state machine, with its messages and numbers in [`flight_types.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_types.py). It has no ROS, threads or clock of its own. Its tests need neither ROS nor a simulator and take about a minute:
 
 ```bash
 python3 -m pytest tests/platform/test_flight_core_*.py        # needs only pytest and PyYAML

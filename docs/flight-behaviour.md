@@ -1,6 +1,6 @@
 # Flight behaviour
 
-> **Agreed, not in use yet.** This is the contract for the new flight code, which [`flight_node`](flight-node.md) runs (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
+This is the contract (issue #86, approved 2026-12-23, wording completed 2026-12-24). [`flight_node`](flight-node.md) keeps it. A change of the flight behaviour changes this page first.
 
 What the drone does in the air, in every situation, and the messages that ask for it. The numbers come from [measurements in simulation](flight-behaviour-measurements.md).
 
@@ -309,7 +309,7 @@ Reaching a limit is always recorded as a mission error and fails automated tests
 
 ## 7. Numbers
 
-Starting values. "Measure" means issue #87 or #89 must confirm or replace it before the switch-over.
+Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 
 | Quantity | Value | Basis |
 |---|---|---|
@@ -328,7 +328,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Landed report too old | 3.5 s | PX4 sends at least one a second |
 | Small position jump, per vehicle | Up to 1 m sideways and 0.3 m in height | Measure |
 | Touchdown | At most 1 m/s down, 0.3 m/s sideways | Measure |
-| PX4 answers the arm command | 5 s | Today's adapter |
+| PX4 answers the arm command | 5 s | Chosen |
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
 | Clock has stopped | 10 s on the computer's own clock | Chosen |
 
@@ -336,7 +336,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 
 ## 8. Messages
 
-The [definitions](flight-behaviour-messages.md) replace today's `flight_interfaces` package at the switch-over. Names are relative, so a vehicle prefix can be added later.
+The definitions are in the package [`flight_interfaces`](../src/flight_interfaces). Names are relative, so a vehicle prefix can be added later.
 
 | Name | Type | Purpose |
 |---|---|---|
@@ -353,23 +353,7 @@ The [definitions](flight-behaviour-messages.md) replace today's `flight_interfac
 
 **Codes** say what happened, not what the drone does about it. The phase says that.
 
-The mission program keeps publishing `MissionState` and `BTTransition` as today.
-
-### Changes from today
-
-| Today | New |
-|---|---|
-| Cancel or failure lands | Brakes and hovers |
-| Losing Offboard sends Land | Silence |
-| Land is repeated each second | Asked once, then the adapter only watches |
-| Always faces north | Keeps its heading |
-| PX4's acceleration, tilt and turn limits are whatever PX4 ships with | Stated in the vehicle file, written to PX4 and checked |
-| No speed limit or frame | Both, with a default speed and a required frame |
-| `success` and text | Code and text |
-| `BeginExecution`, `FinishExecution` | `BeginMission`, `EndMission` |
-| `ready`, `safe`, `active`, `recovering`, `fault` flags | One phase, one ground state, one reason |
-| 5 s to send the next goal | 30 s, with a warning |
-| An arm command without an answer blocks the drone until a restart | It is settled by an answered disarm |
+The mission program publishes `MissionState` and `BTTransition`.
 
 ## 9. Left for later
 
