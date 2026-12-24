@@ -15,7 +15,9 @@ import rclpy
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import FlightState, MissionState
+from flight_interfaces.msg import MissionState
+from flight_interfaces_next.msg import VehicleState
+from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
@@ -94,19 +96,18 @@ def record_flight_state(state, msg):
         state['evidence'].observe(msg, state['at'])
 
 
+def record_height(state, msg):
+    state['z'], state['z_at'] = msg.pose.pose.position.z, time.monotonic()
+
+
+def on_the_ground(msg):
+    """Idle, landed and disarmed. Enough to ask for a mission: if it cannot begin, the answer says why."""
+    return msg is not None and msg.phase == VehicleState.PHASE_IDLE and msg.ground != VehicleState.GROUND_UNKNOWN
+
+
 def released_by(msg, execution_id):
-    return bool(
-        msg is not None
-        and execution_id
-        and not msg.active
-        and not msg.recovering
-        and msg.safe
-        and msg.landed
-        and not msg.armed
-        and not msg.fault
-        and not msg.execution_id
-        and msg.last_released_execution_id == execution_id
-    )
+    """That mission was the last one, and the drone is down."""
+    return bool(on_the_ground(msg) and execution_id and msg.last_mission_id == execution_id)
 
 
 def execution_result(reply):
@@ -128,22 +129,15 @@ class FlightEvidence:
     """Accumulate evidence during dispatch. Only the terminal result identifies the owner."""
 
     def __init__(self, state, params):
-        msg = state['msg']
+        self.state, msg = state, state['msg']
+        self.baseline_z = self.height(time.monotonic())
         if not (
-            msg.ready
-            and msg.safe
-            and msg.landed
-            and not msg.armed
-            and not msg.active
-            and not msg.recovering
-            and not msg.fault
-            and not msg.execution_id
-            and math.isfinite(msg.position_enu_m.z)
+            on_the_ground(msg)
+            and math.isfinite(self.baseline_z)
             and state_stamp(msg) > 0
             and 0 <= time.monotonic() - state['at'] <= STATE_MAX_GAP_S
         ):
-            raise RuntimeError('missing fresh grounded /flight/state baseline')
-        self.baseline_z = msg.position_enu_m.z
+            raise RuntimeError('missing fresh grounded /flight/state and /flight/odometry baseline')
         self.threshold_m = min(0.5 * params['takeoff_m'], 1.0) if 'takeoff_m' in params else 0.5
         self.at = state['at']
         self.stamp = state_stamp(msg)
@@ -151,6 +145,11 @@ class FlightEvidence:
         self.since = None
         self.longest_s = 0.0
         self.error = None
+
+    def height(self, now):
+        """In the map frame, so only differences count. Not a number without a recent one."""
+        fresh = 0 <= now - self.state.get('z_at', -math.inf) <= STATE_MAX_GAP_S
+        return self.state['z'] if fresh else math.nan
 
     def observe(self, msg, at):
         # Do not interrupt an in-flight action on evidence failure. Let the
@@ -160,20 +159,18 @@ class FlightEvidence:
             self.error = 'stale or non-monotonic /flight/state'
         advancing = stamp > self.stamp
         self.at, self.stamp = at, stamp
-        if msg.active:
-            if not msg.execution_id or (self.owner and msg.execution_id != self.owner):
-                self.error = 'inconsistent active execution ID'
-            self.owner = msg.execution_id
-        z = msg.position_enu_m.z
+        if msg.mission_id:
+            if self.owner and msg.mission_id != self.owner:
+                self.error = 'inconsistent mission ID'
+            self.owner = msg.mission_id
         if (
             advancing
-            and msg.active
-            and not msg.fault
-            and not msg.recovering
+            and msg.mission_id
+            and msg.phase != VehicleState.PHASE_HANDED_OVER
+            and not msg.mission_ending
             and msg.armed
-            and not msg.landed
-            and math.isfinite(z)
-            and z - self.baseline_z >= self.threshold_m
+            and msg.ground == VehicleState.GROUND_UNKNOWN
+            and self.height(at) - self.baseline_z >= self.threshold_m
         ):
             if self.since is None:
                 self.since = at
@@ -186,12 +183,12 @@ class FlightEvidence:
         if self.error:
             raise RuntimeError(self.error)
         if not run_id or run_id != self.owner:
-            raise RuntimeError('no matching active execution observed on /flight/state')
+            raise RuntimeError('no matching active mission observed on /flight/state')
         if self.longest_s < 1.0:
             raise RuntimeError(f'{run_id}: no continuous 1 s flight at least {self.threshold_m:g} m above baseline')
 
-        # finish_execution can publish release before the action result. Insist
-        # on a new publication after the result, including an advancing stamp.
+        # The adapter reports the release before the action result. Insist on a
+        # new publication after the result, including an advancing stamp.
         seq = state['seq']
         result_at = time.monotonic()
         if not 0 <= result_at - self.at <= STATE_MAX_GAP_S:
@@ -240,7 +237,7 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     execution_id, detail = execution_result(reply)
     if not execution_id:
         return False
-    if detail == 'cancelled before BeginExecution; no reservation':
+    if detail == 'the mission had not begun':
         if reply.status != GoalStatus.STATUS_CANCELED:
             return False
         print(f'{execution_id}: {detail}', file=sys.stderr, flush=True)
@@ -350,36 +347,36 @@ def main():
         mission_state = {'msg': None}
         # Discover all three endpoints in parallel within one readiness budget.
         node.create_subscription(
-            FlightState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
+            VehicleState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
         )
+        if args.verify_flight:
+            node.create_subscription(Odometry, '/flight/odometry', lambda msg: record_height(state, msg), 1)
         node.create_subscription(
             MissionState, '/mission/state', lambda msg: mission_state.update(msg=msg), MISSION_STATE_QOS
         )
         client = ActionClient(node, ExecuteTree, '/mission/execute')
-        flight_ready = server_ready = mission_ready = False
+        on_ground = flight_ready = server_ready = mission_ready = False
         deadline = time.monotonic() + MISSION_READY_TIMEOUT_S
         while rclpy.ok() and time.monotonic() < deadline:
             check_interrupt(token)
             rclpy.spin_once(node, timeout_sec=0.2)
             flight = state['msg']
             mission = mission_state['msg']
-            if flight is not None and (flight.active or flight.recovering or flight.fault):
+            if flight is not None and flight.mission_id:
                 raise RuntimeError('flight unavailable: ' + flight.detail)
             if mission is not None and mission.mission != target_tree:
                 raise RuntimeError(
                     f'mission executor scenario mismatch: expected {target_tree}, running {mission.mission}'
                 )
-            flight_ready = (
-                flight is not None
-                and time.monotonic() - state.get('at', 0.0) <= FLIGHT_READY_MAX_AGE_S
-                and flight.ready
-            )
+            on_ground = on_the_ground(flight) and time.monotonic() - state.get('at', 0.0) <= FLIGHT_READY_MAX_AGE_S
+            flight_ready = on_ground and flight.ground == VehicleState.GROUND_CAN_BE_PREPARED
             server_ready = client.server_is_ready()
             mission_ready = mission is not None and mission.state in IDLE_MISSION_STATES
             if flight_ready and server_ready and mission_ready:
                 break
-        if not flight_ready:
-            raise RuntimeError('flight adapter not ready; inspect /flight/state or restart')
+        if not on_ground:
+            why = flight.not_ready_reason if flight is not None else ''
+            raise RuntimeError(f'flight adapter not ready: {why or "inspect /flight/state or restart"}')
         if not server_ready:
             raise RuntimeError('mission executor unavailable')
         if not mission_ready:

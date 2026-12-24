@@ -24,9 +24,24 @@ from px4_flight_adapter.topics import (
     VEHICLE_LOCAL_POSITION_TOPIC,
     VEHICLE_STATUS_TOPIC,
 )
-from run_mission import cancel_goal_by_uuid, released_by
+from run_mission import cancel_goal_by_uuid
 
 CLEANUP_TIMEOUT_S = 20.0
+
+
+def released_by(msg, execution_id):
+    return bool(
+        msg is not None
+        and execution_id
+        and not msg.active
+        and not msg.recovering
+        and msg.safe
+        and msg.landed
+        and not msg.armed
+        and not msg.fault
+        and not msg.execution_id
+        and msg.last_released_execution_id == execution_id
+    )
 
 
 def adapter_pid():

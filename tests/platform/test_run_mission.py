@@ -1,6 +1,7 @@
 """Verify goal-UUID cancellation and reconciliation in tools/run_mission.py."""
 
 import importlib.util
+import math
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +10,8 @@ import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
+from flight_interfaces_next.msg import VehicleState
+from nav_msgs.msg import Odometry
 from rclpy.task import Future
 
 import edra_pytest
@@ -22,6 +25,14 @@ RUN = 'run-12eeac55-e18f-4b2d-b7c1-9b3933093763'
 
 
 def _safe_msg(owner=RUN):
+    """The drone is down, and this mission was the last one."""
+    return VehicleState(
+        phase=VehicleState.PHASE_IDLE, ground=VehicleState.GROUND_CAN_BE_PREPARED, last_mission_id=owner
+    )
+
+
+def _released(owner=RUN):
+    """The same in the words of today's adapter, for the failsafe test, which still flies that one."""
     return SimpleNamespace(
         active=False,
         recovering=False,
@@ -110,7 +121,7 @@ def test_send_goal_timeout_requires_fresh_safe_state_after_cancel(monkeypatch, c
             cancel_calls.append((goal_uuid, timeout_s))
             return None
 
-        state = {'msg': SimpleNamespace(active=True, recovering=False, safe=False), 'seq': 1}
+        state = {'msg': VehicleState(mission_id=RUN, phase=VehicleState.PHASE_MOVING), 'seq': 1}
         with pytest.raises(TimeoutError):
             run_mission.execute_mission(
                 node,
@@ -464,7 +475,7 @@ def test_interrupt_inside_send_uses_same_uuid_for_late_cancel_and_result(monkeyp
 
 def test_pre_begin_cancellation_requires_explicit_uuid_bound_terminal_result(terminal):
     node, goal = Mock(), Mock()
-    terminal.return_value = _terminal('cancelled before BeginExecution; no reservation')
+    terminal.return_value = _terminal('the mission had not begun')
     assert run_mission.reconcile_result(node, goal, _fresh_state(), 0.01)
     terminal.assert_called_once_with(node, goal, 0.01)
     terminal.return_value.status = GoalStatus.STATUS_UNKNOWN
@@ -559,12 +570,12 @@ def test_failsafe_finish_verifies_release_and_deadline(monkeypatch, evidence):
     )
     client.call_async.return_value.result.return_value = reply
     now = [10.0]
-    state = {'msg': _safe_msg(), 'at': 9.9}
+    state = {'msg': _released(), 'at': 9.9}
 
     def spin(node, done, seconds):
         now[0] += min(0.25, seconds)
         if evidence in ('matching', 'wrong-owner'):
-            state.update(msg=_safe_msg(RUN if evidence == 'matching' else 'other'), at=now[0])
+            state.update(msg=_released(RUN if evidence == 'matching' else 'other'), at=now[0])
         return done()
 
     monkeypatch.setattr(failsafe.rclpy, 'ok', lambda: True)
@@ -587,7 +598,7 @@ def test_uuid_result_service_uses_assigned_goal_id():
         def get_result(request, response):
             seen.append(request.goal_id)
             response.status = GoalStatus.STATUS_CANCELED
-            response.result.return_message = RUN + ' cancelled before BeginExecution; no reservation'
+            response.result.return_message = RUN + ' the mission had not begun'
             return response
 
         node.create_service(
@@ -602,16 +613,17 @@ def test_uuid_result_service_uses_assigned_goal_id():
 
 def _sample(stamp_s, *, active=False, owner=RUN, height=0.0, airborne=False, **changes):
     msg = _safe_msg('' if active else owner)
-    msg.header = SimpleNamespace(stamp=rclpy.time.Time(seconds=stamp_s).to_msg())
-    msg.position_enu_m = SimpleNamespace(z=12.0 + height)
-    msg.active = active
-    msg.execution_id = owner if active else ''
-    msg.safe = not airborne
-    msg.ready = not active
-    msg.armed = airborne
-    msg.landed = not airborne
-    vars(msg).update(changes)
-    return msg
+    msg.header.stamp = rclpy.time.Time(seconds=stamp_s).to_msg()
+    if active:
+        msg.mission_id = owner
+        msg.phase = VehicleState.PHASE_WAITING
+    if airborne:
+        msg.armed = True
+        msg.phase = VehicleState.PHASE_HOVERING
+        msg.ground = VehicleState.GROUND_UNKNOWN
+    for name, value in changes.items():
+        setattr(msg, name, value)
+    return msg, height
 
 
 @pytest.fixture
@@ -657,13 +669,21 @@ def verify_execution(monkeypatch):
                 assert msg_type is run_mission.MissionState
                 assert qos.depth == 1 and qos.durability == run_mission.DurabilityPolicy.TRANSIENT_LOCAL
                 assert qos.reliability == run_mission.ReliabilityPolicy.RELIABLE
+            elif topic == '/flight/odometry':
+                assert verify and msg_type is Odometry
             else:
                 assert topic == '/flight/state' and qos == (1 if verify else 10)
+                assert msg_type is run_mission.VehicleState
             callbacks[topic] = callback
 
         node.create_subscription.side_effect = subscribe
 
-        def publish(msg):
+        def publish(sample):
+            msg, height = sample
+            if verify and height is not None:
+                odometry = Odometry()
+                odometry.pose.pose.position.z = 12.0 + height
+                callbacks['/flight/odometry'](odometry)
             callbacks['/flight/state'](msg)
             delivered.append(msg)
 
@@ -671,7 +691,7 @@ def verify_execution(monkeypatch):
             now[0] += timeout_sec
             if not dispatched:
                 run_mission.ActionClient.assert_called_once_with(node, run_mission.ExecuteTree, '/mission/execute')
-                assert callbacks.keys() == {'/flight/state', '/mission/state'}
+                assert callbacks.keys() - {'/flight/odometry'} == {'/flight/state', '/mission/state'}
                 update = next(mission_updates, None)
                 if isinstance(update, str):
                     update = SimpleNamespace(mission='Test', state=update)
@@ -741,12 +761,25 @@ def test_mission_rejects_scenario_mismatch_immediately(verify_execution):
     run_mission.execute_mission.assert_not_called()
 
 
-@pytest.mark.parametrize('flag', ['active', 'recovering', 'fault'])
-def test_mission_rejects_blocked_flight_immediately(verify_execution, flag):
-    msg = _sample(10, detail='blocked', **{flag: True})
+def test_mission_rejects_blocked_flight_immediately(verify_execution):
+    msg = _sample(10, active=True, detail='blocked')
     with pytest.raises(RuntimeError, match='flight unavailable: blocked'):
         verify_execution([], verify=False, mission_state=None, flight_updates=[msg])
     run_mission.rclpy.spin_once.assert_called_once()
+    run_mission.execute_mission.assert_not_called()
+
+
+@pytest.mark.parametrize('down', [False, True])
+def test_drone_that_is_not_ready(verify_execution, down):
+    """On the ground the adapter is asked anyway. Its answer says why, and one cause goes away only by asking."""
+    ground = VehicleState.GROUND_SAFE if down else VehicleState.GROUND_UNKNOWN
+    updates = [_sample(at, ground=ground, not_ready_reason='no position') for at in range(10, 1000)]
+    if down:
+        assert verify_execution([], verify=False, flight_updates=updates) == 0
+        run_mission.execute_mission.assert_called_once()
+        return
+    with pytest.raises(RuntimeError, match='flight adapter not ready: no position'):
+        verify_execution([], verify=False, flight_updates=updates)
     run_mission.execute_mission.assert_not_called()
 
 
@@ -762,8 +795,7 @@ def test_immediate_success_cannot_replace_airborne_evidence(verify_execution, tr
     samples = {
         'BeginOnly': [(10.4, _sample(10.4, active=True))],
         'AlwaysSuccess': [],
-        # begin_execution does not publish immediately. The only notification
-        # may be the release publication, even with the right execution ID.
+        # The only notification that arrives may be the release, even with the right ID.
         'BetweenTicks': [(10.35, _sample(10.35))],
     }
     with pytest.raises(RuntimeError, match=r'no matching active|no continuous'):
@@ -778,10 +810,24 @@ def test_one_second_above_grounded_baseline_and_safe_release(verify_execution, p
             verify_execution(_flight(height), params=params)
 
 
-@pytest.mark.parametrize('change', [{'armed': False}, {'landed': True}, {'fault': True}, {'active': False}])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'armed': False},
+        {'ground': VehicleState.GROUND_SAFE},
+        {'phase': VehicleState.PHASE_HANDED_OVER},
+        {'mission_ending': True},
+        {'mission_id': ''},
+        {'height': None},  # above the ground once, and then no new odometry
+    ],
+)
 def test_airborne_duration_does_not_bridge_grounded_or_inactive_samples(verify_execution, change):
     samples = _flight()
-    vars(samples[2][1]).update(change)
+    if 'height' in change:
+        samples.append((11.9, _sample(11.9, active=True, airborne=True)))
+        samples = [(at, (msg, 1.0 if i == 1 else None)) for i, (at, (msg, _)) in enumerate(samples)]
+    else:
+        samples[2] = (11, _sample(11, active=True, airborne=True, height=1.0, **change))
     with pytest.raises(RuntimeError, match='no continuous'):
         verify_execution(samples)
 
@@ -800,24 +846,33 @@ def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
     elif bad_sample == 'rewind':
         samples[2] = (10.7, samples[2][1])
     elif bad_sample == 'stamp':
-        samples[2][1].header = _sample(1).header
+        samples[2][1][0].header = _sample(1)[0].header
     elif bad_sample == 'frozen':
-        samples[2][1].header = samples[1][1].header
+        samples[2][1][0].header = samples[1][1][0].header
     elif bad_sample == 'owner':
-        samples[2][1].execution_id = 'another-run'
+        samples[2][1][0].mission_id = 'another-run'
     with pytest.raises(RuntimeError, match=r'non-monotonic|no continuous|inconsistent|stale'):
         verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
 
 
 @pytest.mark.parametrize(
-    'baseline', [_sample(10.3, armed=True), _sample(10.3, landed=False), _sample(0), _sample(10.2)]
+    'baseline',
+    [
+        _sample(10.3, phase=VehicleState.PHASE_HANDED_OVER),
+        _sample(10.3, ground=VehicleState.GROUND_UNKNOWN),
+        _sample(0),
+        _sample(10.2),
+        _sample(10.3, height=math.nan),
+    ],
 )
 def test_verification_refuses_unusable_baseline_before_dispatch(verify_execution, baseline):
     with pytest.raises(RuntimeError, match='grounded'):
         verify_execution(_flight(), baseline=baseline)
 
 
-@pytest.mark.parametrize('release', [False, _sample(11), _sample(12, owner='other'), _sample(12, recovering=True)])
+@pytest.mark.parametrize(
+    'release', [False, _sample(11), _sample(12, owner='other'), _sample(12, ground=VehicleState.GROUND_UNKNOWN)]
+)
 def test_cached_release_is_insufficient_after_success(verify_execution, release):
     with pytest.raises(RuntimeError, match='missing fresh safe release'):
         verify_execution([*_flight(), (11.75, _sample(11.75))], release=release)
@@ -963,7 +1018,8 @@ def test_main_watches_the_launcher_token(monkeypatch, tmp_path, ready):
     monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py', '--launcher-token', token.name])
     monkeypatch.setattr(run_mission, 'rclpy', Mock(**{'ok.return_value': True}))
     monkeypatch.setattr(run_mission, 'ActionClient', Mock())
-    flight = SimpleNamespace(active=False, recovering=False, fault=False, ready=ready)
+    flight = _safe_msg('')
+    flight.ground = VehicleState.GROUND_CAN_BE_PREPARED if ready else VehicleState.GROUND_UNKNOWN
     mission = SimpleNamespace(mission='Tree', state='ready')
 
     def subscribe(_type, topic, callback, _qos):

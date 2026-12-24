@@ -8,8 +8,8 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from geometry_msgs.msg import Point
 from rclpy.action import ActionClient
 
+from failsafe import released_by
 from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, speed_now, trial_route
-from run_mission import released_by
 
 
 def cancel_time(now, sample):
