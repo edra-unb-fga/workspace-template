@@ -17,6 +17,7 @@ Two-container PX4–ROS 2 starter: `sim` (`reference-sim:local`, `amd64`) runs P
 - `tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev]` — unit and contract tests.
 - `tools/demo dev-build [--core|--sim]` / `tools/demo build [--core|--sim]` — source overlays or clean images.
 - `tools/demo up x500_down [--dev]`, `tools/demo verify`, `tools/demo down` — headless flight/camera check and cleanup.
+- `test` and `up --dev` stop when an image or `dev-build` is older than the checkout; `up` without `--dev` warns and runs the image as built.
 
 ## Definition of done
 

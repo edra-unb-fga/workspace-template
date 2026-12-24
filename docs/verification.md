@@ -167,9 +167,10 @@ It removes `.runtime/launch.json` only after successful teardown and a successfu
 empty `docker compose ps -a -q sim core`. Failed or partial cleanup preserves the
 record for retry. With no running service, plain core and sim tests use
 `/opt/reference` and the local image defaults or caller-supplied image names.
-`tools/demo test --dev` mounts `/workspace`. Live tests retain the verified
+`tools/demo test --dev` runs `/workspace`. Live tests retain the verified
 stack's overlays and images. The repository suite always reads the checkout
-through its read-only mount.
+through its read-only mount. Core and sim tests stop when the image or development
+build they would use is older than the checkout ([which code runs](building.md#which-code-runs)).
 
 ## Recorded qualification
 
