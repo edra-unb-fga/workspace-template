@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Two-container PX4–ROS 2 starter: `sim` (`reference-sim:local`, `amd64`) runs PX4 SITL, Gazebo Jetty, XRCE Agent, `ros_gz_bridge`, and RViz2; `core` (`reference-core:local`, `amd64`/`arm64`) runs the ROS 2 Lyrical application graph, flight adapter, BT executor, and perception. `scenarios/*.yaml` is the source of truth for assets and missions.
+Two-container PX4–ROS 2 starter: `sim` (`reference-sim:local`, `amd64`) runs PX4 SITL, Gazebo Jetty, XRCE Agent, `ros_gz_bridge`, and RViz2; `core` (`reference-core:local`, `amd64`/`arm64`) runs the ROS 2 Lyrical application graph, flight adapter, BT executor, and perception. `scenarios/*.yaml` and `vehicles/*.yaml` are the source of truth for assets and missions.
 
 ## Read first
 
