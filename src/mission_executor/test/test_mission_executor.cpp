@@ -1390,7 +1390,14 @@ TEST(MissionPackagesTest, UncheckedDirectoriesAreRefused)
     rclcpp::NodeOptions options;
     options.parameter_overrides({{name, std::vector<std::string>{"team/trees"}}});
     MissionExecutor server(std::make_shared<rclcpp::Node>("mission_executor", options));
-    EXPECT_THROW(server.loadMission(), mission_executor::MissionError);
+    try {
+      server.loadMission();
+      ADD_FAILURE() << name << " was accepted";
+    } catch (const mission_executor::MissionError & error) {
+      EXPECT_EQ(
+        std::string(error.what()),
+        "parameter " + name + " is not used: list packages in mission_packages");
+    }
   }
 }
 
