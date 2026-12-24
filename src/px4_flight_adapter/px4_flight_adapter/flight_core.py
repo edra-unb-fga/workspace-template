@@ -371,14 +371,17 @@ class FlightCore:
         old, self.last_status = self.last_status, new
         if old is None:
             return
+        before = (old.arm_reason, old.disarm_reason)
         if new.boot != old.boot:
-            # PX4 started again. Its map is a new one, as after a missed jump.
+            # PX4 started again. Its map is a new one, as after a missed jump, and it has forgotten the reasons.
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
+            before = (0, 0)
         # An arming reason of 0 only says that PX4 has not armed since it started.
-        changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason) and new.arm_reason != 0
-        explained = isinstance(self.flight, Asked | Ours) and (
-            new.arm_reason in COMMANDS and new.disarm_reason in (Why.LANDING, Why.UNUSED, *COMMANDS)
-        )
+        changed = (new.arm_reason, new.disarm_reason) != before and new.arm_reason != 0
+        flight = self.flight
+        we_disarmed = isinstance(flight, Asked) and flight.disarm_due > -math.inf  # a disarm of ours was sent
+        our_end = new.disarm_reason in (Why.LANDING, Why.UNUSED) or (we_disarmed and new.disarm_reason in COMMANDS)
+        explained = isinstance(flight, Asked | Ours) and new.arm_reason in COMMANDS and our_end
         self.stepped_in = changed and not new.armed and not explained
 
     def _see_owner(self, status):
@@ -1239,6 +1242,8 @@ class FlightCore:
             control = Control.ADAPTER if s.nav == Nav.OFFBOARD else Control.PX4  # PX4 lands it for us
         else:
             code, _ = self._who('')  # what PX4 shows now
+            if code == Code.TAKEN_OVER and s.arm_reason in PILOT_REASONS:
+                code = Code.PILOT_TOOK_OVER
             if code == Code.TAKEN_OVER:
                 code = getattr(state, 'code', None)  # it does not say, so whoever took over
             control = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}.get(code, Control.UNKNOWN)

@@ -110,17 +110,17 @@ BROKEN = {
         partial(rules.test_a_flight_of_somebody_else_shows_after_it_has_ended, Phase.TAKING_OFF),
     ),
     'only another reason for arming counts': (
-        'changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)',
+        'changed = (new.arm_reason, new.disarm_reason) != before',
         'changed = new.arm_reason != old.arm_reason',
         rules.test_another_end_of_the_same_kind_of_flight_shows_a_new_flight,
     ),
     'reasons from before the mission count': (
-        'changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)',
+        'changed = (new.arm_reason, new.disarm_reason) != before',
         'changed = True',
         rules.test_old_reasons_that_do_not_change_mean_nothing,
     ),
     'our arm command explains any end': (
-        'new.arm_reason in COMMANDS and new.disarm_reason in (Why.LANDING, Why.UNUSED, *COMMANDS)',
+        'new.arm_reason in COMMANDS and our_end',
         'new.arm_reason in COMMANDS',
         partial(
             rules.test_a_pilot_who_switches_our_flight_off_before_any_armed_status_has_taken_over,
@@ -131,9 +131,45 @@ BROKEN = {
         ),
     ),
     'a command is always ours': (
-        'explained = isinstance(self.flight, Asked | Ours) and',
+        'explained = isinstance(flight, Asked | Ours) and',
         'explained = True and',
-        partial(rules.test_with_nothing_of_ours_open_a_command_is_somebody_elses, Phase.WAITING, rules.COMMAND),
+        partial(rules.test_with_nothing_of_ours_open_a_command_is_somebody_elses, Phase.WAITING, rules.LANDING),
+    ),
+    'a command after our own flight is ours too': (
+        'explained = isinstance(flight, Asked | Ours) and',
+        'explained = isinstance(flight, Asked | Ours | Over) and',
+        partial(rules.test_a_flight_of_somebody_else_shows_after_one_of_ours, rules.COMMAND, ft.Code.TAKEN_OVER),
+    ),
+    'a disarm command that we never sent is ours': (
+        'or (we_disarmed and new.disarm_reason in COMMANDS)',
+        'or new.disarm_reason in COMMANDS',
+        partial(
+            rules.test_a_pilot_who_switches_our_flight_off_before_any_armed_status_has_taken_over,
+            False,
+            False,
+            rules.COMMAND,
+            ft.Code.TAKEN_OVER,
+        ),
+    ),
+    'an open arm command explains a flight that a pilot armed': (
+        'and new.arm_reason in COMMANDS and our_end',
+        'and our_end',
+        partial(rules.test_a_pilots_flight_is_not_ours_however_it_ended, rules.LANDING),
+    ),
+    'only another reason for disarming counts': (
+        'changed = (new.arm_reason, new.disarm_reason) != before',
+        'changed = new.disarm_reason != before[1]',
+        partial(rules.test_a_flight_of_somebody_else_shows_after_one_of_ours, rules.RADIO, ft.Code.PILOT_TOOK_OVER),
+    ),
+    'a restart of PX4 alone is a flight': (
+        '!= before and new.arm_reason != 0',
+        '!= (old.arm_reason, old.disarm_reason)',
+        rules.test_a_restart_of_px4_alone_is_nobodys_flight,
+    ),
+    'reasons from before a restart of PX4 still count': (
+        'before = (0, 0)',
+        'pass',
+        partial(rules.test_a_flight_after_px4_started_again_shows_also_when_it_looks_like_the_one_before, True),
     ),
     'the quiet time goes on after a flight that no status showed': (
         'elif state.down_since is None or self.stepped_in:',
@@ -334,7 +370,7 @@ BROKEN = {
     'who took over is forgotten': (
         "getattr(state, 'code', None)",
         'None',
-        rules.test_control_agrees_with_the_result_after_a_takeover_in_offboard,
+        rules.test_a_pilot_who_gives_offboard_back_is_still_in_control,
     ),
     'who took over hides what PX4 shows now': (
         'if code == Code.TAKEN_OVER:',

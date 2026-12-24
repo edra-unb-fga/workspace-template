@@ -593,6 +593,7 @@ def test_with_nothing_of_ours_open_a_command_is_somebody_elses(phase, end):
         (13, Code.PILOT_TOOK_OVER),
         (KILL, Code.PILOT_TOOK_OVER),
         (14, Code.PX4_FAILSAFE),
+        (COMMAND, Code.TAKEN_OVER),  # a ground station: we have not sent a disarm yet
     ],
 )
 def test_a_pilot_who_switches_our_flight_off_before_any_armed_status_has_taken_over(landing, answered, reason, code):
@@ -617,6 +618,54 @@ def test_our_own_flight_explains_how_it_ended_also_when_no_status_showed_it(end)
     since = r.mark()
     r.run(1.5)
     assert r.sent(since=since)  # it goes on to clear its arm command by itself
+
+
+@pytest.mark.parametrize('end', [LANDING, UNUSED])
+def test_a_pilots_flight_is_not_ours_however_it_ended(end):
+    r = asked()
+    unseen_cycle(r, RADIO, end)
+    assert r.code() == Code.PILOT_TOOK_OVER and r.core.flight.others
+
+
+@pytest.mark.parametrize('armed_by, code', [(RADIO, Code.PILOT_TOOK_OVER), (COMMAND, Code.TAKEN_OVER)])
+def test_a_flight_of_somebody_else_shows_after_one_of_ours(armed_by, code):
+    """Only one of the two reasons is new."""
+    r = Rig().to(Phase.HOVERING)
+    r.land()
+    r.run(20.0, until=lambda: r.phase == Phase.WAITING)
+    assert r.code() == Code.OK
+    unseen_cycle(r, armed_by, LANDING if armed_by == RADIO else UNUSED)
+    assert r.core.vehicle_state().last_mission_code == code
+
+
+@pytest.mark.parametrize('open_arm', [False, True])
+def test_a_flight_after_px4_started_again_shows_also_when_it_looks_like_the_one_before(open_arm):
+    """PX4 forgets its reasons when it starts, so any reason to arm is a new one."""
+    r = Rig()
+    r.px4.arm(RADIO)
+    r.px4.disarm(RADIO)
+    if open_arm:
+        r.to(Phase.TAKING_OFF, on_ground=True, armed=False)
+    else:
+        r.run(4.3)
+    r.down.cut = {ft.Status}
+    r.px4.restart()
+    unseen_cycle(r)
+    if open_arm:
+        assert r.code() == Code.PILOT_TOOK_OVER and r.core.flight.others
+    else:
+        r.run(4.9)
+        assert r.phase == Phase.HANDED_OVER
+
+
+def test_a_restart_of_px4_alone_is_nobodys_flight():
+    r = Rig()
+    r.px4.arm(RADIO)
+    r.px4.disarm(RADIO)
+    r.to(Phase.WAITING)
+    r.px4.restart()
+    r.give(r.status())
+    assert not r.core.stepped_in and r.core.vehicle_state().last_mission_code == Code.MAP_LOST
 
 
 def test_another_end_of_the_same_kind_of_flight_shows_a_new_flight():
@@ -2019,6 +2068,25 @@ def test_control_agrees_with_the_result_after_a_takeover_in_offboard():
     r.px4.arm(RADIO)
     r.give(r.status())
     assert (r.code(), r.core.vehicle_state().control) == (Code.PILOT_TOOK_OVER, ft.Control.PILOT)
+
+
+@pytest.mark.parametrize('before', [None, Code.PX4_FAILSAFE])
+def test_a_pilot_who_arms_in_offboard_is_in_control(before):
+    r = Rig()  # silent, because it has just started
+    if before:
+        r.to(Phase.HOVERING)
+        r.give(r.status(failsafe=True))
+        assert (r.phase, r.core.state.code) == (Phase.HANDED_OVER, before)
+    r.give(r.status(armed=True, nav=OFFBOARD, selected_mode=OFFBOARD, arm_reason=RADIO))
+    assert r.core.vehicle_state().control == ft.Control.PILOT
+
+
+def test_a_pilot_who_gives_offboard_back_is_still_in_control():
+    """Our arm command, our mode: PX4 shows nothing of the pilot any more, but we remember."""
+    r = Rig().to(Phase.HOVERING)
+    r.give(r.status(nav=POSITION_MODE, selected_mode=POSITION_MODE))
+    r.give(r.status(nav=OFFBOARD, selected_mode=OFFBOARD))
+    assert r.phase == Phase.HANDED_OVER and r.core.vehicle_state().control == ft.Control.PILOT
 
 
 def test_what_px4_shows_now_says_more_than_who_took_over():
