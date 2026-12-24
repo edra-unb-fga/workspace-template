@@ -292,6 +292,42 @@ def test_observer_accepts_referenced_module_import_and_rejects_unused_module_imp
     ]
 
 
+def test_detector_built_on_the_shared_node_must_not_fly(tmp_path):
+    base = 'from camera_tools.detector import DetectorNode\n'
+    write(tmp_path, 'src/good/node.py', base)
+    write(tmp_path, 'src/bad/node.py', base + 'from flight_interfaces.action import Land\n')
+    write(tmp_path, 'src/worse/node.py', base + 'client = ActionClient(node, Land, topic)\n')
+    write(tmp_path, 'src/own/node.py', base + 'class PadNode(DetectorNode):\n    pass\n')
+    write(
+        tmp_path,
+        'src/heir/node.py',
+        'from own.node import PadNode\nfrom flight_interfaces.srv import Hold\nclass BigPad(PadNode):\n    pass\n',
+    )
+    fly = 'from flight_interfaces.action import Land\n'
+    module = 'import camera_tools.detector\nclass X(camera_tools.detector.DetectorNode):\n    pass\n'
+    write(tmp_path, 'src/module/node.py', fly + module)
+    write(tmp_path, 'src/heir2/node.py', fly + 'import own.node as own\nclass Y(own.PadNode):\n    pass\n')
+    findings, _ = lint(tmp_path, {'EDRA003'})
+    assert {(f.path, f.rule) for f in findings} == {
+        ('src/module/node.py', 'EDRA003'),
+        ('src/heir2/node.py', 'EDRA003'),
+        ('src/bad/node.py', 'EDRA003'),
+        ('src/worse/node.py', 'EDRA003'),
+        ('src/heir/node.py', 'EDRA003'),
+    }
+
+
+def test_shared_detector_is_an_observer_itself(tmp_path):
+    source = (ROOT / 'src/camera_tools/camera_tools/detector.py').read_text()
+    path = 'src/camera_tools/camera_tools/detector.py'
+    write(tmp_path, path, source)
+    assert lint(tmp_path, {'EDRA003'})[0] == []
+    write(tmp_path, path, source.replace('self.image, qos_profile_sensor_data', 'self.image, 10'))
+    assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]
+    write(tmp_path, path, 'from flight_interfaces.action import Land\n' + source)
+    assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]
+
+
 def test_cpp_callbacks_and_test_exclusions(tmp_path):
     body = """
 // std::this_thread::sleep_for(5ms);

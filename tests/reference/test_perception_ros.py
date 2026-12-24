@@ -13,13 +13,12 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import TransformException
-from vision_msgs.msg import Detection3DArray
 
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
-from aruco_perception.node import ArucoNode, clear_markers
+from aruco_perception.node import ArucoNode
 
 
 def test_diagnostics_serialize_and_stale_input_is_rejected():
@@ -57,33 +56,127 @@ def test_diagnostics_serialize_and_stale_input_is_rejected():
         rclpy.shutdown()
 
 
-def test_duplicate_target_identity_publishes_no_pose():
-    from unittest.mock import Mock
+def _mock_outputs(node):
+    transform = TransformStamped()
+    transform.transform.rotation.w = 1.0
+    node.tf.lookup_transform = Mock(return_value=transform)
+    node.optical, node.body, node.markers = Mock(), Mock(), Mock()
 
+
+def test_every_wanted_marker_is_reported_also_with_the_same_id():
     import cv2
-    import numpy as np
-    from sensor_msgs.msg import CameraInfo
 
     rclpy.init(domain_id=172)
     node = ArucoNode()
     try:
-        code = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200)
-        canvas = np.full((500, 800), 255, dtype=np.uint8)
-        canvas[100:300, 100:300] = code
-        canvas[100:300, 450:650] = code
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        canvas = np.full((500, 1200), 255, dtype=np.uint8)
+        for left, marker_id in ((100, 7), (450, 7), (800, 8)):
+            canvas[100:300, left : left + 200] = cv2.aruco.generateImageMarker(dictionary, marker_id, 200)
         image = node.bridge.cv2_to_imgmsg(canvas, encoding='mono8')
         image.header.frame_id = 'camera_optical_frame'
-        image.header.stamp = node.get_clock().now().to_msg()
-        info = CameraInfo(
-            header=image.header, width=800, height=500, k=[500.0, 0.0, 400.0, 0.0, 500.0, 250.0, 0.0, 0.0, 1.0]
+        k = [500.0, 0.0, 600.0, 0.0, 500.0, 250.0, 0.0, 0.0, 1.0]
+        _mock_outputs(node)
+
+        def look():
+            image.header.stamp = node.get_clock().now().to_msg()
+            node.process(image, [CameraInfo(header=image.header, width=1200, height=500, k=k)])
+            found = {}
+            for publisher in (node.optical, node.body):
+                detections = publisher.publish.call_args.args[0].detections
+                # The class is shared; an ID would claim that both are the same object.
+                assert [d.id for d in detections] == [''] * len(detections)
+                found[publisher] = sorted(
+                    (d.results[0].hypothesis.class_id, round(d.results[0].pose.pose.position.x, 1)) for d in detections
+                )
+            assert found[node.optical] == found[node.body]
+            assert len(node.markers.publish.call_args.args[0].markers) == 1 + len(detections)
+            return found[node.optical]
+
+        # 200 px at 500 px focal length and 0.5 m: 1.25 m away, so 350 px apart is 0.875 m.
+        same = [('DICT_4X4_50:7', -1.0), ('DICT_4X4_50:7', -0.1)]
+        assert look() == same
+        size = node.body.publish.call_args.args[0].detections[0].bbox.size
+        assert (size.x, size.y, size.z) == (0.5, 0.5, 0.0)
+        assert node.state == 'observed' and node.count == 1
+        assert dict(node.snapshot.extra)['visible_marker_ids'] == '7,7,8'
+        node.targets = {7, 8}
+        assert look() == [*same, ('DICT_4X4_50:8', 0.7)]
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_target_ids_replace_the_single_target():
+    from rclpy.parameter import Parameter
+
+    for overrides, expected in (([], {7}), ([('target_id', 3)], {3}), ([('target_ids', [4, 5])], {4, 5})):
+        arguments = [part for name, value in overrides for part in ('-p', f'{name}:={value}')]
+        rclpy.init(domain_id=172, args=['--ros-args', *arguments] if arguments else None)
+        node = ArucoNode()
+        try:
+            assert node.targets == expected
+            assert node.get_parameter('target_ids').type_ == Parameter.Type.INTEGER_ARRAY
+        finally:
+            node.destroy_node()
+            rclpy.shutdown()
+
+
+def test_empty_list_of_targets_is_refused():
+    rclpy.init(domain_id=172, args=['--ros-args', '-p', 'target_ids:=[]'])
+    try:
+        with pytest.raises(ValueError, match='target_ids is empty'):
+            ArucoNode()
+    finally:
+        rclpy.shutdown()
+
+
+def test_corner_error_setting_reaches_the_reported_uncertainty():
+    import cv2
+
+    spread = {}
+    view = np.pad(
+        cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200),
+        100,
+        constant_values=255,
+    )
+    info = CameraInfo(width=400, height=400, k=[500.0, 0.0, 200.0, 0.0, 500.0, 200.0, 0.0, 0.0, 1.0])
+    for value in (None, 1.0, 0.0):
+        rclpy.init(domain_id=172, args=None if value is None else ['--ros-args', '-p', f'corner_error_px:={value}'])
+        try:
+            if value == 0.0:
+                with pytest.raises(ValueError, match='corner_error_px'):
+                    ArucoNode()
+                continue
+            node = ArucoNode()
+            spread[value] = node.detect(view, info).detections[0].results[0].pose.covariance[35]
+            node.destroy_node()
+        finally:
+            rclpy.shutdown()
+    assert spread[1.0] > 4 * spread[None]
+
+
+def test_marker_without_a_pose_is_named_next_to_a_good_one(monkeypatch):
+    import cv2
+
+    from aruco_perception import node as module
+
+    rclpy.init(domain_id=172)
+    node = ArucoNode()
+    try:
+        node.targets = {7, 8}
+        good = module.pose_candidates
+        monkeypatch.setattr(
+            module, 'pose_candidates', lambda c, *rest: good(c, *rest) if c.reshape(4, 2)[:, 0].min() < 300 else []
         )
-        node.optical = Mock()
-        node.body = Mock()
-        node.markers = Mock()
-        node.process(image, [info])
-        assert node.state == 'ambiguous_identity' and node.count == 0
-        assert not node.optical.publish.call_args.args[0].detections
-        assert not node.body.publish.call_args.args[0].detections
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        view = np.full((400, 800), 255, dtype=np.uint8)
+        view[100:300, 100:300] = cv2.aruco.generateImageMarker(dictionary, 7, 200)
+        view[100:300, 500:700] = cv2.aruco.generateImageMarker(dictionary, 8, 200)
+        info = CameraInfo(width=800, height=400, k=[500.0, 0.0, 400.0, 0.0, 500.0, 200.0, 0.0, 0.0, 1.0])
+        findings = node.detect(view, info)
+        assert [d.results[0].hypothesis.class_id for d in findings.detections] == ['DICT_4X4_50:7']
+        assert dict(findings.extra)['rejected_marker_ids'] == '8'
     finally:
         node.destroy_node()
         rclpy.shutdown()
@@ -320,7 +413,7 @@ def observer_frame(monkeypatch):
         node.get_clock = Mock(return_value=Mock(now=Mock(return_value=now)))
         wall = Mock()
         wall.monotonic.return_value = node.last_wall
-        monkeypatch.setattr('aruco_perception.node.time', wall)
+        monkeypatch.setattr('camera_tools.detector.time', wall)
         image = node.bridge.cv2_to_imgmsg(np.zeros((40, 40), dtype=np.uint8), encoding='mono8')
         image.header.frame_id = node.optical_frame
         image.header.stamp = now.to_msg()
@@ -483,7 +576,7 @@ def test_health_sees_only_complete_results_during_tf_lookup(observer_frame):
     assert diagnostic() == ('observed', '1', '7', 0.0, 0.25)
 
 
-def test_tf_failure_clears_both_pose_arrays_and_reprojection_error(observer_frame):
+def test_missing_mount_silences_the_body_topic_but_not_the_camera(observer_frame):
     node, image, info, _ = observer_frame
     node.process(image, [info])
     assert node.last_error == 0.25
@@ -492,15 +585,26 @@ def test_tf_failure_clears_both_pose_arrays_and_reprojection_error(observer_fram
         ('visible_marker_ids', '7'),
         ('decoded_marker_counts', '7:1'),
     )
+    node.optical.reset_mock()
+    node.body.reset_mock()
     node.tf.lookup_transform.side_effect = TransformException('lookup timed out')
     node.process(image, [info])
     assert node.tf.lookup_transform.call_args.kwargs['timeout'].nanoseconds == 100_000_000
     assert node.state == 'tf_unavailable' and node.count == 1
-    assert node.last_error == float('inf')
-    for publisher in (node.optical, node.body):
-        assert not publisher.publish.call_args.args[0].detections
+    # It saw the marker, so an empty body array would be a lie.
+    assert len(node.optical.publish.call_args.args[0].detections) == 1
+    node.body.publish.assert_not_called()
     markers = node.markers.publish.call_args.args[0].markers
     assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
+    # Silence means the same thing when there is nothing to see.
+    node.detector.detectMarkers.return_value = ([], None, None)
+    node.process(image, [info])
+    assert node.state == 'tf_unavailable'
+    assert node.optical.publish.call_args.args[0].detections == []
+    node.body.publish.assert_not_called()
+    node.tf.lookup_transform.side_effect = None
+    node.process(image, [info])
+    assert node.state == 'missing' and node.body.publish.call_args.args[0].detections == []
 
 
 def test_missing_after_observation_clears_error(observer_frame):
@@ -603,7 +707,7 @@ def test_bad_stride_cannot_replace_pending_mono8_or_reach_decoder(observer_frame
 
 
 def test_detector_keeps_low_resolution_markers_unambiguous():
-    """Without corner refinement, many of these 360p views are rejected as ambiguous poses."""
+    """Without corner refinement, the typical orientation error of these 360p views doubles."""
     import cv2
 
     from aruco_perception.geometry import object_corners
@@ -615,28 +719,37 @@ def test_detector_keeps_low_resolution_markers_unambiguous():
         focal = (width / 2) / np.tan(1.74 / 2)
         k = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1]], dtype=np.float64)
         info = CameraInfo(width=width, height=height, k=k.flatten().tolist())
-        transform = TransformStamped()
-        transform.transform.rotation.w = 1.0
-        node.tf.lookup_transform = Mock(return_value=transform)
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         paper = np.pad(cv2.aruco.generateImageMarker(dictionary, 7, 400), 50, constant_values=255)
         paper_corners = np.float32([[50, 50], [450, 50], [450, 450], [50, 450]])
         rng = np.random.default_rng(7)
-        states = []
+        errors = []
         for index in range(40):
             spin = cv2.Rodrigues(np.array([0.0, 0.0, np.deg2rad(index * 9)]))[0]
             tilt = cv2.Rodrigues(rng.normal(0.0, 0.015, size=3))[0]
-            rvec = cv2.Rodrigues(tilt @ np.diag([1.0, -1.0, -1.0]) @ spin)[0]
+            truth = tilt @ np.diag([1.0, -1.0, -1.0]) @ spin
             tvec = np.array([rng.uniform(-0.2, 0.2), rng.uniform(-0.15, 0.15), 2.1])
-            corners = cv2.projectPoints(object_corners(0.5), rvec, tvec, k, np.zeros(5))[0].reshape(4, 2)
-            warp = cv2.getPerspectiveTransform(paper_corners, np.float32(corners))
+            corners = cv2.projectPoints(object_corners(0.5), cv2.Rodrigues(truth)[0], tvec, k, np.zeros(5))[0]
+            warp = cv2.getPerspectiveTransform(paper_corners, np.float32(corners.reshape(4, 2)))
             view = cv2.warpPerspective(paper, warp, (width, height), flags=cv2.INTER_AREA, borderValue=220)
             view = np.clip(view + rng.normal(0.0, 1.5, view.shape), 0, 255).astype(np.uint8)
-            found, ids, _ = node.detector.detectMarkers(view)
-            assert ids is not None and ids.flatten().tolist() == [7]
-            optical, body = Detection3DArray(), Detection3DArray()
-            states.append(node._estimate_pose(found[0], info, optical, body, clear_markers())[0])
-        assert states.count('observed') >= 38, states
+            findings = node.detect(view, info)
+            assert len(findings.detections) == 1 and dict(findings.extra)['visible_marker_ids'] == '7'
+            q = findings.detections[0].results[0].pose.pose.orientation
+            relative = _matrix(q).T @ truth
+            errors.append(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1))))
+        assert sum(error < 5.0 for error in errors) >= 38 and np.median(errors) < 2.0, np.round(errors, 1)
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def _matrix(q):
+    x, y, z, w = q.x, q.y, q.z, q.w
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
