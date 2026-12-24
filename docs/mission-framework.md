@@ -112,6 +112,11 @@ different launch graph with dependencies of its own. Register any new package un
 with `<export><edra_service>` (`EDRA012`), document it in `docs/architecture.md` (`EDRA014`), and add it to the Dockerfile package layers; see [building](building.md). Shared flight ownership stays in
 the adapter.
 
+Define every class in a plugin source file, helpers included, inside `namespace { ... }`, as
+[the example](../src/downstream_example/src/report_execution.cpp) does: all plugins share one
+symbol table, so two that define the same class name would otherwise silently run one
+plugin's code for both ([EDRA015](linting.md#edra015--private-plugin-classes)).
+
 The example plugin logs the execution ID and returns immediately. Synchronous tree nodes
 must remain brief. Use the official asynchronous ROS action/service wrappers for cancellable,
 long-lived work; never spin, sleep, or wait for flight completion in a tree's synchronous tick.

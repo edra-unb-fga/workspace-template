@@ -1,6 +1,11 @@
 #include <behaviortree_cpp/action_node.h>
 #include <behaviortree_ros2/plugins.hpp>
 
+// Keep plugin classes in an anonymous namespace: plugins share one symbol table, so another
+// plugin's class with the same name could otherwise run instead of yours.
+namespace
+{
+
 // Keep synchronous plugins brief. Long work belongs in asynchronous ROS tasks.
 class ReportExecution : public BT::SyncActionNode
 {
@@ -34,6 +39,8 @@ public:
 private:
   std::weak_ptr<rclcpp::Node> node_;
 };
+
+}  // namespace
 
 BT_REGISTER_ROS_NODES(factory, params)
 {
