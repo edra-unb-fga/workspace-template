@@ -288,6 +288,7 @@ def startup(tmp_path):
 
     def run(problem='', **env):
         env = os.environ | {'REFERENCE_PLATFORM_ROOT': str(root), 'FAKE': str(fake), 'PROBLEM': problem} | env
+        env['EDRA_SKIP_DEV_OVERLAY'] = '1'  # Its check needs tools that this folder does not have.
         with (fake / 'output').open('w') as output:
             process = subprocess.Popen(['bash', script], env=env, stdout=output, stderr=output, start_new_session=True)
         try:
