@@ -5,6 +5,7 @@ It talks to the adapter only, so it works when the mission program hangs. A pilo
 the adapter refuses then.
 """
 
+import argparse
 import sys
 
 import rclpy
@@ -15,6 +16,7 @@ ANSWER_TIMEOUT_S = 5.0
 
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()  # nothing but --help. A typo must not land the drone
     rclpy.init()
     node = rclpy.create_node('land_now')
     try:
