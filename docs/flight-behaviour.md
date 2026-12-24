@@ -1,6 +1,6 @@
 # Flight behaviour
 
-> **Agreed, not built yet.** This is the contract for the new flight code (issue #86, approved 2026-12-23). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
+> **Agreed, not built yet.** This is the contract for the new flight code (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
 
 What the drone does in the air, in every situation, and the messages that ask for it. The numbers come from [measurements in simulation](flight-behaviour-measurements.md).
 
@@ -113,6 +113,7 @@ Four layers: PX4, vehicle, mission, goal. Each may only be stricter than the one
 
 - A target outside the allowed space, or a speed above the limit, is **refused** and the message names the limit. The same holds for a mission that asks for more than the vehicle allows. Nothing is quietly reduced.
 - The allowed space is a cylinder around the start point with a lowest and highest height, so a straight line between two allowed points stays inside. `Takeoff` is checked against the highest height too.
+- If a `GoTo` changes height by no more than its arrival tolerance, its vertical speed must respect both the climb and the descent limit.
 - A goal without a speed gets the default speed, or the mission's limit if that is lower.
 - The limit is what we command. A small overshoot is allowed and measured. The adapter never asks for more speed while braking; section 7 gives the tolerance for the measured speed.
 - These limits check goals. They exist beside PX4's own limits and do not replace them. **They are not a fence.** Nothing stops the drone if wind pushes it out, unless PX4's own geofence is switched on, and by default it is not.
@@ -245,7 +246,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 
 | Event | Evidence |
 |---|---|
-| Takeover | While armed: PX4 leaves the mode the adapter asked for, reports a failsafe, or disarms for another reason than a landing or an unused arming. While disarmed: PX4 becomes armed and the adapter did not ask. Two exceptions while the adapter is landing: PX4's Land mode is expected, and so is Descend after a lost position. PX4 or pilot is reported when PX4's data tells them apart, otherwise "unknown" |
+| Takeover | While armed: PX4 leaves the mode the adapter asked for, reports a failsafe, or disarms for another reason than a landing or an unused arming. While disarmed: PX4 becomes armed and the adapter did not ask. One exception while the adapter is landing: PX4's Land mode is expected. PX4 or pilot is reported when PX4's data tells them apart, otherwise "unknown" |
 | PX4 data lost | No new position, status or landed report within the times in section 7, or a clock that stops or runs backwards |
 | Position, height or speed lost | PX4 marks any of them invalid in the position message, or the heading is not a number |
 | Position jump | PX4's reset counters change |
@@ -259,6 +260,9 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 - **If a pilot takes over in the same moment** as the adapter asks for Land, the land command can win. PX4 reports its state at most five times a second, so this window is usually a few tenths of a second. The report it relies on is at most 1 s old, and the command needs a moment to arrive. The pilot's next command wins, because the adapter never repeats its own.
 - **After a pilot takes over, landing is up to the pilot.**
 - **A mission that is ended just as the drone arms** may still let it rise briefly before it lands: about 0.4 m in tests of the logic alone. If the clock stops just after a climb command, about 1 m.
+- **A ground station that arms in Offboard mode at the same moment as the adapter** looks like the adapter. PX4 does not say who sent a command.
+- **A pilot who arms at the very moment a new mission clears an old arm command** can be switched off once, on the ground.
+- **If somebody arms and disarms while no report reaches us,** we can miss it when PX4 gives the same reasons as the time before.
 - **The heading is only as good as PX4's estimate.** In simulation that was already about 6° away from the true heading.
 - **Everything measured so far is simulation without wind.** Real position corrections from GPS or a camera, jumps while braking, climbing, turning or touching the ground, and braking while climbing or descending are not tested yet. Issues #87 and #89 must do that before the switch-over.
 - **PX4 does not send its settings to ROS.** In simulation they are checked once at the start. On a real drone they are checked before the flight.
