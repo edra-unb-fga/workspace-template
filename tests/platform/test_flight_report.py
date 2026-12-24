@@ -1,8 +1,10 @@
 import math
+from types import SimpleNamespace
 
 import pytest
+from px4_msgs.msg import VehicleLocalPosition
 
-from flight_report import body_position, judge, report, streams_ready
+from flight_report import ROUTES, body_position, judge, report, streams_ready, trial_route
 
 
 def trial(case='leg'):
@@ -43,8 +45,6 @@ def trial(case='leg'):
 
 
 def sloped(case, error):
-    from flight_report import trial_route
-
     data = trial(case)
     height, target = trial_route(case)
     data.update(height=height, target=target)
@@ -54,6 +54,18 @@ def sloped(case, error):
         if 5 < row['t'] <= 7:
             row['v'][2] = (target[2] - height) / 4
     data['truth'][60]['p'][1] = error
+    return data
+
+
+def to_its_end(case):
+    data = trial()
+    height, target = trial_route(case)
+    data.update(case=case, height=height, target=target)
+    for row in data['truth']:
+        x, _, z = row['p']
+        row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
+        if 5 < row['t'] <= 11:
+            row['v'][2] = (target[2] - height) / 6
     return data
 
 
@@ -76,11 +88,12 @@ def test_pass(case):
         ('stop_m', 'truth', 80, {'p': [11.1, 0, 3]}),
         ('rise_m_s', 'estimate', 75, {'speed': 3.21}),
         ('stay airborne', 'status', 80, {'landing': True, 'offboard': False}),
-        ('cancel at speed', 'estimate', 70, {'speed': 2.5}),
+        ('vertical_m_s', 'truth', 80, {'v': [2, 0, -1.21]}),
+        ('vertical_m_s', 'estimate', 80, {'vz': 1.21}),
     ],
 )
 def test_bad_measurement(failure, stream, i, change):
-    data = trial('cancel' if failure in ('stop_m', 'rise_m_s', 'stay airborne', 'cancel at speed') else 'leg')
+    data = trial('cancel' if failure in ('stop_m', 'rise_m_s', 'stay airborne') else 'leg')
     data[stream][i].update(change)
     extra = {'stop_m': ['hold_m'], 'stay airborne': ['lost control', 'commands_after_takeover']}
     assert sorted(judge(data)[1]) == sorted([failure, *extra.get(failure, [])])
@@ -128,8 +141,8 @@ def test_the_report_says_which_cancel_it_saw(steady, capsys):
     data = trial('cancel')
     data['estimate'][75]['speed'] = 3.3
     if not steady:
-        for i in range(66, 70):
-            data['estimate'][i]['speed'] = 3 - 0.2 * (70 - i)
+        for i in range(66, 71):
+            data['estimate'][i]['speed'] = 3.4 - 0.2 * (70 - i)
     assert judge(data)[1] == (['rise_m_s'] if steady else [])
     assert report(data) == (1 if steady else 0)
     data['estimate'][75]['speed'] = 3.7
@@ -168,7 +181,9 @@ def test_no_stop():
 
 @pytest.mark.parametrize('case', ['climb', 'descend'])
 def test_wrong_vertical_direction(case):
-    assert judge(trial(case))[1] == ['vertical direction']
+    data = sloped(case, 0.0)
+    data['truth'][70]['v'][2] *= -1
+    assert judge(data)[1] == ['vertical direction']
 
 
 def test_incomplete():
@@ -287,8 +302,6 @@ def test_old_clock():
 
 @pytest.mark.parametrize(('case', 'limit'), [('climb', 2), ('descend', 1.5)])
 def test_vertical_speed_margin(case, limit):
-    from flight_report import trial_route
-
     height, target = trial_route(case)
     assert 0 < abs(target[2] - height) * 3 / target[0] < limit
 
@@ -353,8 +366,7 @@ def test_moves_before_land_command(axis):
 
 @pytest.mark.parametrize(('case', 'sign'), [('climb', 1), ('descend', -1)])
 def test_returns_to_cancel_height(case, sign):
-    data = trial(case)
-    data['truth'][70]['v'][2] = sign
+    data = sloped(case, 0.0)
     data['truth'][71]['p'][2] += sign * 0.7
     assert judge(data)[1] == []
     data['truth'][80]['p'][2] -= sign * 0.41
@@ -363,8 +375,7 @@ def test_returns_to_cancel_height(case, sign):
 
 @pytest.mark.parametrize(('case', 'sign'), [('climb', 1), ('descend', -1)])
 def test_vertical_cancel_neither_drifts_nor_goes_on(case, sign):
-    data = trial(case)
-    data['truth'][70]['v'][2] = sign
+    data = sloped(case, 0.0)
     data['truth'][100]['p'][1] += 0.41
     assert judge(data)[1] == ['hold_m']
     data['truth'][100]['p'][1] -= 0.41
@@ -422,7 +433,7 @@ def test_land_before_takeoff_is_ignored():
     assert judge(data)[1] == []
 
 
-@pytest.mark.parametrize('spoiled', ['one low sample', 'one missing', 'most missing', 'slowing down'])
+@pytest.mark.parametrize('spoiled', ['one low sample', 'first and last', 'one missing', 'most missing', 'slowing down'])
 def test_only_steady_evidence_excuses_a_rise_in_speed(spoiled):
     data = trial('cancel')
     rows = data['estimate']
@@ -430,6 +441,8 @@ def test_only_steady_evidence_excuses_a_rise_in_speed(spoiled):
     match spoiled:
         case 'one low sample':
             rows[69]['speed'] = 2.96
+        case 'first and last':
+            rows[66]['speed'], rows[70]['speed'] = 2.96, 3.04
         case 'one missing':
             rows[66]['speed'] = 1.0
             del rows[69]
@@ -440,6 +453,54 @@ def test_only_steady_evidence_excuses_a_rise_in_speed(spoiled):
             for i in range(66, 70):
                 rows[i]['speed'] = 3 + 0.1 * (70 - i)
     assert 'rise_m_s' in judge(data)[1]
+
+
+def test_one_odd_sample_does_not_decide_how_fast_it_was():
+    data = trial('cancel')
+    data['estimate'][70]['speed'] = 2.5
+    assert judge(data)[1] == []
+    data['estimate'][70]['speed'], data['estimate'][75]['speed'] = 3.1, 3.25
+    assert judge(data)[1] == ['rise_m_s']
+    data = trial('cancel')
+    for i in range(51, 70):
+        data['estimate'][i]['speed'] = 2.0
+    assert 'cancel at speed' in judge(data)[1]
+
+
+@pytest.mark.parametrize('case, at_most', [('climb', 1.68), ('descend', 1.68), ('up', 1.2), ('down', 1.2)])
+def test_a_slope_has_a_limit_for_its_vertical_speed(case, at_most):
+    data = sloped(case, 0.0)
+    if case in ('up', 'down'):
+        data = to_its_end(case)
+    data['truth'][65]['v'][2] = math.copysign(at_most - 0.01, data['truth'][65]['v'][2])
+    assert judge(data)[1] == []
+    data['truth'][65]['v'][2] *= (at_most + 0.01) / (at_most - 0.01)
+    assert judge(data)[1] == ['vertical_m_s']
+
+
+@pytest.mark.parametrize('case', ['climb', 'descend', 'up', 'down', 'flat', 'steep'])
+def test_a_slope_that_was_flown_level_is_another_route(case):
+    """In both heights that it knows."""
+    height, target = trial_route(case)
+    for level in (height, target[2]):
+        data = trial('leg' if case in ('up', 'down', 'flat', 'steep') else 'cancel')
+        data.update(case=case, height=level, target=[target[0], 0.0, level])
+        with pytest.raises(ValueError, match='route'):
+            judge(data)
+
+
+def test_the_recorder_wants_every_speed_to_be_valid(monkeypatch):
+    import record_flight
+
+    heard, data = {}, {'estimate': []}
+    node = SimpleNamespace(create_subscription=lambda kind, topic, callback, qos: heard.update({kind: callback}))
+    monkeypatch.setattr(record_flight.importlib, 'import_module', lambda name: SimpleNamespace(fly=lambda *args: None))
+    node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
+    record_flight.record(node, data)
+    names = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
+    for wrong in (None, *names):
+        heard[VehicleLocalPosition](VehicleLocalPosition(**{name: name != wrong for name in names}))
+        assert data['estimate'][-1]['valid'] == (wrong is None)
 
 
 @pytest.mark.parametrize('i', [69, 75])
@@ -468,22 +529,13 @@ def test_no_command_at_all_after_land(code):
 
 @pytest.mark.parametrize('case', ['up', 'down'])
 def test_a_sloped_leg_to_its_end(case):
-    from flight_report import trial_route
-
-    data = trial()
-    height, target = trial_route(case)
-    data.update(case=case, height=height, target=target)
-    for row in data['truth']:
-        x, _, z = row['p']
-        row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
+    data = to_its_end(case)
     assert judge(data)[1] == []
     data['truth'][80]['p'][1] = 0.51
     assert judge(data)[1] == ['sloped_leg_m']
 
 
 def test_only_the_routes_of_the_trials():
-    from flight_report import ROUTES, trial_route
-
     for case in ROUTES:
         (low, near), (high, far) = trial_route(case), trial_route(case, long=True)
         assert (far[2] - high) * near[0] == pytest.approx((near[2] - low) * far[0])  # the same slope

@@ -10,6 +10,8 @@ from pathlib import Path
 # Flight behaviour §§3, 7. All durations except the clock watchdog are simulated.
 TEST_LEG_PEAK = 2.4
 TEST_LEG_TILT = 20
+# What each trial asks for. As sideways, where 2.4 is the limit for 2 m/s, it may be a fifth faster now and then.
+DEFAULT_VERTICAL, CANCEL_VERTICAL, FASTER = 1.0, 1.4, 1.2
 ARRIVAL = 0.4
 SLOW = 0.3
 SETTLE = 1.0
@@ -92,6 +94,11 @@ def streams_ready(data, now):
         )
         and data['estimate'][-1]['valid']
     )
+
+
+def speed_now(estimate):
+    """The median of the last few samples, about 0.1 s of them: one odd sample must not decide."""
+    return statistics.median(r['speed'] for r in estimate[-SAMPLES:])
 
 
 def was_speeding_up(estimate, at):
@@ -219,7 +226,8 @@ def judge(data):
     leg = window(truth, go, cut)
     x, y, z = origin
     dx, dy, dz = data['target']
-    if [dx, dy] not in [trial_route(case, long)[1][:2] for long in (False, True)] or data['heading_deg'] != 0:
+    routes = [trial_route(case, long) for long in (False, True)]
+    if (data['height'], [dx, dy, dz]) not in routes or data['heading_deg'] != 0:
         raise ValueError("not this trial's route")
 
     departure = next(r['p'] for r in reversed(truth) if r['t'] <= go)
@@ -242,6 +250,8 @@ def judge(data):
     sloped = height != end_height
     name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
     check(name, max(map(route_error, leg)), limit)
+    vertical = max(abs(v) for v in (*(r['v'][2] for r in leg), *(r['vz'] for r in window(estimate, go, cut))))
+    check('vertical_m_s', vertical, (CANCEL_VERTICAL if cancel and sloped else DEFAULT_VERTICAL) * FASTER)
     if not cancel:
         if cut - go < SETTLE:
             raise ValueError('short leg')
@@ -289,7 +299,7 @@ def judge(data):
             ),
             BRAKE_HEADING,
         )
-        speed = at_cancel['speed']
+        speed = speed_now(window(estimate, go, cut))
         metrics['cancel_m_s'] = speed
         if speed < CANCEL_SPEED:
             failures.append('cancel at speed')

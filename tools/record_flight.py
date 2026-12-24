@@ -62,7 +62,7 @@ def record(node, data, trial='flight_trial'):
                 'speed': math.hypot(m.vx, m.vy),
                 'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
-                'valid': m.v_xy_valid and m.xy_valid and m.z_valid,
+                'valid': m.xy_valid and m.z_valid and m.v_xy_valid and m.v_z_valid,
             }
         )
 

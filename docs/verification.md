@@ -45,11 +45,14 @@ vertical together. The true speed counts at the moment of arrival. Cancellation 
 horizontal speed. The report says whether the drone flew at steady speed then
 or was still speeding up. It believes the second only if the speed grew by more
 than 0.3 m/s² over the last 0.4 s, by the medians of the two halves: one odd or
-missing sample proves nothing. The speed may then rise by 0.6 m/s after the
+missing sample proves nothing. The speed at the cancel is the median of the last
+five samples. The speed may then rise by 0.6 m/s after the
 cancel, otherwise by 0.2 m/s. The 5 m to stop count always. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
-requiring 1.25 m/s vertically on the line. With `--next`, a leg that will be
+requiring 1.25 m/s vertically on the line. The vertical speed may be a fifth
+above the one that the trial asks for: 1.4 m/s when it is cancelled, otherwise
+1 m/s. Height and target must be the ones of the trial. With `--next`, a leg that will be
 cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.

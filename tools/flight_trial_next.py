@@ -23,7 +23,7 @@ from flight_interfaces_next.srv import BeginMission, EndMission
 from rclpy.action import ActionClient
 
 from failsafe import adapter_pid
-from flight_report import BRAKING_LIMIT, CANCEL_SPEED, CANCELLED, STOP_DISTANCE, trial_route
+from flight_report import BRAKING_LIMIT, CANCEL_SPEED, CANCEL_VERTICAL, CANCELLED, STOP_DISTANCE, speed_now, trial_route
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
@@ -92,7 +92,9 @@ class Trial:
         def steady():
             before, last = (self.data['estimate'][n]['speed'] for n in (-10, -1))  # 0.2 s
             # Not at the peak of the overshoot: from there, a rise in speed would look smaller than it is.
-            return CANCEL_SPEED <= last < CANCEL_LIMIT and abs(last - before) < 0.03
+            return (
+                speed_now(self.data['estimate']) >= CANCEL_SPEED and last < CANCEL_LIMIT and abs(last - before) < 0.03
+            )
 
         self.wait(steady, 20)
         at = max(self.now(), self.data['estimate'][-1]['t'])
@@ -156,7 +158,7 @@ def fly_reported(trial, _program):
     speed = {'max_horizontal_speed': CANCEL_LIMIT} if case in CANCELLED else {}
     # 5 m of height over each 12 m, at that speed.
     if case in ('climb', 'descend'):
-        speed['max_vertical_speed'] = 1.4
+        speed['max_vertical_speed'] = CANCEL_VERTICAL
     sent = trial.go_to(*target, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=0.0, **speed)
     if case not in CANCELLED:
         trial.complete(sent)
