@@ -312,6 +312,28 @@ def test_other_answers_do_not_settle_it(sender, result):
     assert r.sent(ft.Disarm, since=r.mark() - 200)
 
 
+@pytest.mark.parametrize('last', ['status', 'landed'])
+def test_whichever_report_comes_last_completes_the_proof(last):
+    r = after_a_pilot()
+    since = r.mark()
+    r.ask(ft.BeginMission('first'))
+    r.give(r.ack('DISARM'))
+    first, second = (r.landed(True), r.status) if last == 'status' else (r.status(), lambda: r.landed(True))
+    r.give(first)
+    assert r.ask(ft.BeginMission('second')).code == Code.NOT_READY
+    r.give(second())
+    assert r.ask(ft.BeginMission('third')).accepted  # and no tick had to come first
+    assert r.sent(since=since) == [ft.Disarm()]
+
+
+def test_a_disarm_with_the_stamp_of_its_answer_proves_nothing():
+    r = after_a_pilot()
+    r.ask(ft.BeginMission('first'))
+    r.give(ft.Ack(r.core.newest, ft.Sender.DISARM, 0))
+    r.hear(r.status(), r.landed(True))
+    assert r.ask(ft.BeginMission('second')).code == Code.NOT_READY
+
+
 def test_an_interrupted_link_needs_a_new_answer():
     r = unanswered(Rig())
     r.run(0.5)
@@ -632,6 +654,47 @@ def test_an_old_refusal_does_not_close_a_new_arm_command():
     r.give(refusal)
     r.run(0.1)
     assert (r.phase, r.code()) == (Phase.LANDING, None)
+
+
+@pytest.mark.parametrize('lead', [0.0, 0.1])
+def test_our_own_armed_status_may_carry_the_stamp_of_the_command(lead):
+    """The clock of a slow simulation stands still between the two. And a position may be ahead of the status."""
+    r = Rig().to(Phase.PREPARING)
+    r.run(2.0, until=lambda: r.px4.nav == OFFBOARD)
+    r.px4.answers_commands = False
+    while not r.sent(ft.Arm):
+        r.px4.advance(DT)
+        r.hear(r.px4.status(), r.landed(True), replace(r.px4.position(), stamp=r.now + 0.01 + lead))
+        r.px4.time += 0.01
+        r.give(r.progress(), ft.Tick())
+    r.px4.arm(COMMAND)
+    r.give(r.px4.status())
+    assert r.phase == Phase.TAKING_OFF and r.core.vehicle_state().control == ft.Control.ADAPTER
+
+
+@pytest.mark.parametrize('result', [1, 2, 3, 4, 6])
+def test_a_refusal_may_carry_the_stamp_of_the_command(result):
+    r = Rig().to(Phase.PREPARING)
+    r.run(2.0, until=lambda: r.sent(ft.SelectOffboard))
+    r.give(ft.Ack(r.now, ft.Sender.OFFBOARD, result))
+    assert (r.phase, r.code()) == (Phase.WAITING, Code.PREPARATION_FAILED)
+    r = asked()
+    r.give(ft.Ack(r.now, ft.Sender.ARM, result))
+    assert (r.phase, r.code()) == (Phase.WAITING, Code.PREPARATION_FAILED)
+
+
+def test_in_progress_is_no_answer():
+    r = Rig().to(Phase.PREPARING)
+    r.px4.answers_commands = False
+    r.run(2.0, until=lambda: r.sent(ft.SelectOffboard))
+    r.give(r.ack('OFFBOARD', 5))
+    r.run(5.1)
+    assert (r.phase, r.code()) == (Phase.WAITING, Code.PREPARATION_FAILED)
+    assert 'did not answer' in r.answers()[0].message
+    r = asked()
+    r.give(r.ack('ARM', 5))
+    r.run(5.1)
+    assert (r.phase, r.code()) == (Phase.IDLE, Code.ARM_NOT_ANSWERED)
 
 
 def test_an_old_answer_about_offboard_does_not_count():
@@ -1512,6 +1575,18 @@ def test_only_a_disarm_sent_later_closes_an_arm_command_after_the_clock_ran_back
     r.px4.answers_commands = True
     r.run(2.0)
     assert r.ask(ft.BeginMission('m2')).accepted
+
+
+def test_an_armed_status_after_the_clock_ran_backwards_leaves_the_arm_command_open():
+    r = asked()
+    r.px4.set_clock_back(3.0)
+    r.run(0.1)
+    r.px4.arm(COMMAND)
+    r.give(r.status())
+    assert r.phase == Phase.HANDED_OVER
+    r.px4.disarm(COMMAND)
+    r.run(1.5)
+    assert r.phase == Phase.IDLE and 'arm command' in r.core.vehicle_state().not_ready_reason
 
 
 def test_the_disarms_go_on_after_the_clock_ran_backwards():

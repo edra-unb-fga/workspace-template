@@ -218,7 +218,7 @@ class Asked:
     """
 
     sent_at: float
-    after: float  # PX4's newest stamp when it was sent. Only what is newer can be about it
+    after: float  # PX4's newest stamp when it was sent. No older refusal is about it. inf: the clock ran backwards
     mode_since: float  # of the Offboard mode that we selected
     others: bool = False  # somebody else armed meanwhile
     disarm_due: float = -math.inf
@@ -387,20 +387,23 @@ class FlightCore:
             if not by_command or status.selected_mode != Nav.OFFBOARD:
                 # INTERPRETED: our command is still on its way, whatever that other flight does from here on.
                 flight.others = True
-            elif not flight.others and status.stamp > flight.after:
+            elif not flight.others and flight.after < math.inf:
                 wanted = isinstance(self.state, TakingOff | Landing) and status.mode_since == flight.mode_since
                 self.flight = Ours(self.now, status.armed_since, status.mode_since) if wanted else Over()
 
     def _take_answer(self, ack):
         """The answer to "arm" only matters when it is a refusal: only an armed status proves that it worked."""
         flight, state, refused = self.flight, self.state, ack.result in Ack.REFUSED
+        if ack.result == Ack.IN_PROGRESS:
+            return
+        # In a slow simulation the answer can carry the stamp of the command.
         if ack.sender == Sender.OFFBOARD and isinstance(state, Preparing) and state.asked_at is not None:
-            if ack.stamp > state.asked_after:
+            if ack.stamp >= state.asked_after:
                 state.answered = True
                 self.refusal = 'PX4 refused to select Offboard' if refused else None
         elif not isinstance(flight, Asked):
             return
-        elif ack.sender == Sender.ARM and refused and ack.stamp > flight.after:
+        elif ack.sender == Sender.ARM and refused and ack.stamp >= flight.after:
             self.flight = Nobody()
             self.refusal = 'PX4 refused to arm'
         elif ack.sender == Sender.DISARM and ack.result == Ack.ACCEPTED and ack.stamp > flight.disarm_after:

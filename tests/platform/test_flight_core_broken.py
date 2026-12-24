@@ -94,6 +94,11 @@ BROKEN = {
         'if self.now >= flight.disarm_due:',
         rules.test_an_accepted_disarm_is_the_last_one,
     ),
+    'a status that comes last proves nothing': (
+        'self._see_owner(item)\n                self._settle_arm()',
+        'self._see_owner(item)',
+        partial(rules.test_whichever_report_comes_last_completes_the_proof, 'status'),
+    ),
     'the proof waits for the next tick': (
         'self.landed = item\n                self._settle_arm()',
         'self.landed = item',
@@ -104,9 +109,24 @@ BROKEN = {
         'self.missed_flight = False and',
         partial(rules.test_a_flight_of_somebody_else_shows_after_it_has_ended, Phase.TAKING_OFF),
     ),
+    'an armed status with the stamp of the command is not ours': (
+        'and flight.after < math.inf:',
+        'and status.stamp > flight.after:',
+        partial(rules.test_our_own_armed_status_may_carry_the_stamp_of_the_command, 0.0),
+    ),
+    'an armed status after the clock ran backwards closes the arm command': (
+        'elif not flight.others and flight.after < math.inf:',
+        'elif not flight.others:',
+        rules.test_an_armed_status_after_the_clock_ran_backwards_leaves_the_arm_command_open,
+    ),
+    'a refusal with the stamp of the command is ignored': (
+        'refused and ack.stamp >= flight.after:',
+        'refused and ack.stamp > flight.after:',
+        partial(rules.test_a_refusal_may_carry_the_stamp_of_the_command, 1),
+    ),
     'somebody who selects Offboard later settles our arm command': (
-        'elif not flight.others and status.stamp > flight.after:',
-        'elif status.stamp > flight.after:',
+        'elif not flight.others and flight.after < math.inf:',
+        'elif flight.after < math.inf:',
         rules.test_somebody_elses_flight_never_settles_our_arm_command,
     ),
     'a restart of PX4 goes unnoticed': (
@@ -190,7 +210,7 @@ BROKEN = {
         partial(rules.test_a_pilot_who_takes_over_during_a_failsafe_is_enough, False),
     ),
     'an old refusal closes a new arm command': (
-        'refused and ack.stamp > flight.after:',
+        'refused and ack.stamp >= flight.after:',
         'refused:',
         rules.test_an_old_refusal_does_not_close_a_new_arm_command,
     ),
@@ -200,7 +220,7 @@ BROKEN = {
         rules.test_an_old_answer_to_a_disarm_does_not_settle_an_arm_command,
     ),
     'an old answer about Offboard counts': (
-        'if ack.stamp > state.asked_after:',
+        'if ack.stamp >= state.asked_after:',
         'if True:',
         rules.test_an_old_answer_about_offboard_does_not_count,
     ),

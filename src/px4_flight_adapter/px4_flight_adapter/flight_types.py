@@ -273,7 +273,8 @@ class Ack:
     """VehicleCommandAck. sender: target_component. result: PX4's number."""
 
     ACCEPTED: ClassVar[int] = 0
-    REFUSED: ClassVar[tuple[int, ...]] = (1, 2, 3)  # for now, for good, unknown command
+    REFUSED: ClassVar[tuple[int, ...]] = (1, 2, 3, 4, 6)  # for now, for good, unknown command, failed, cancelled
+    IN_PROGRESS: ClassVar[int] = 5  # no answer yet
 
     stamp: float
     sender: int
