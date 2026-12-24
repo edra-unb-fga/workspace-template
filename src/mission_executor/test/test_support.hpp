@@ -130,9 +130,9 @@ public:
     std::lock_guard<std::mutex> lock(mutex_);
     return goals_.size();
   }
-  bool waitForGoals(size_t count) const
+  bool waitForGoals(size_t count, std::chrono::milliseconds timeout = std::chrono::seconds(5)) const
   {
-    return eventually([&] { return goals() >= count; });
+    return eventually([&] { return goals() >= count; }, timeout);
   }
   Goal goal(size_t i) const
   {

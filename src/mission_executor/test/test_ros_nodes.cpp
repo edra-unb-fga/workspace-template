@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdarg>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
@@ -20,6 +21,7 @@
 #include <rcutils/logging.h>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 
+#include "mission_executor/ros_nodes.hpp"
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
@@ -34,22 +36,42 @@ namespace
 
 constexpr auto kLongestTick = 100ms;
 
+// Plugins with a mistake: the hooks must decide between SUCCESS and FAILURE.
+class UndecidedAction : public mission_executor::ActionNode<GoTo>
+{
+public:
+  using ActionNode::ActionNode;
+  bool setGoal(Goal &) override { return true; }
+  BT::NodeStatus onResult(const Result &) override { return BT::NodeStatus::RUNNING; }
+  BT::NodeStatus onFailure(mission_executor::Failure) override { return BT::NodeStatus::RUNNING; }
+};
+class UndecidedService : public mission_executor::ServiceNode<BeginExecution>
+{
+public:
+  using ServiceNode::ServiceNode;
+  bool setRequest(Request &) override { return true; }
+  BT::NodeStatus onResponse(const Response &) override { return BT::NodeStatus::SKIPPED; }
+};
+
 // A tree with the shipped plugins on a ROS node that is spun by other threads, as in the
 // mission executor.
 class Mission
 {
 public:
   explicit Mission(
-    const std::string & body, std::chrono::milliseconds server_timeout = 5s, bool sim_time = false)
+    const std::string & body, std::chrono::milliseconds server_timeout = 5s, bool sim_time = false,
+    const std::string & node_name = "")
   {
     static int count = 0;
     node_ = std::make_shared<rclcpp::Node>(
-      "mission_" + std::to_string(count++),
+      node_name.empty() ? "mission_" + std::to_string(count++) : node_name,
       rclcpp::NodeOptions().parameter_overrides({{"use_sim_time", sim_time}}));
     BT::RosNodeParams params(node_);
     params.server_timeout = params.wait_for_server_timeout = server_timeout;
     RegisterRosNode(factory_, FLIGHT_PLUGIN, params);
     RegisterRosNode(factory_, MISSION_PLUGIN, params);
+    factory_.registerNodeType<UndecidedAction>("UndecidedAction", params);
+    factory_.registerNodeType<UndecidedService>("UndecidedService", params);
     factory_.registerBehaviorTreeFromText(
       R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
     board_ = BT::Blackboard::create();
@@ -254,6 +276,38 @@ TEST(HaltTest, GoalAcceptedAfterTheMissionEndedIsCancelled)
   EXPECT_TRUE(eventually([&] { return server.cancelRequested(0); }));
 }
 
+TEST(HaltTest, SecondRosNodeWithTheSameNameKeepsThePendingCancel)
+{
+  StandInServer<GoTo> server("/mock/go_to", false, true);
+  Mission first(goTo(1), 5s, false, "twin");
+  ASSERT_TRUE(eventually([&] {
+    first.tick();
+    return server.goals() == 1;
+  }));
+  first.endMission();
+  Mission second(goTo(2), 5s, false, "twin");
+  server.answer(0, true);
+  EXPECT_TRUE(eventually([&] { return server.cancelRequested(0); }));
+}
+
+TEST(HaltTest, RosWasShutDown)
+{
+  // In a process of its own, because ROS cannot be used again afterwards.
+  testing::FLAGS_gtest_death_test_style = "threadsafe";
+  const auto halt_after_shutdown = [] {
+    StandInServer<GoTo> server("/mock/go_to", true, true);
+    Mission mission(goTo(1));
+    const bool started = eventually([&] {
+      mission.tick();
+      return server.goals() == 1 && server.resultRequested(0);
+    });
+    rclcpp::shutdown();
+    mission.halt();
+    return started && mission.lastTick() <= kLongestTick;
+  };
+  EXPECT_EXIT(std::exit(halt_after_shutdown() ? 0 : 1), testing::ExitedWithCode(0), "");
+}
+
 // ---- Late replies ----
 
 TEST(LateReplyTest, OldGoalNeverTouchesTheNextOneOfTheSameNode)
@@ -330,6 +384,38 @@ TEST(LateReplyTest, ManyQuickRestartsWithRepliesInRandomOrder)
   mission.expect(BT::NodeStatus::RUNNING, 300ms);
   EXPECT_FALSE(server.cancelRequested(kCycles));
   server.finish(kCycles, server.kSucceeded, succeeded<GoTo>());
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+}
+
+TEST(LateReplyTest, OldResponseNeverReachesTheNextRequest)
+{
+  auto node = std::make_shared<rclcpp::Node>("slow_service");
+  std::vector<std::shared_ptr<rmw_request_id_t>> requests;
+  auto service = node->create_service<BeginExecution>(
+    "/mock/begin",
+    [&](std::shared_ptr<rmw_request_id_t> header, BeginExecution::Request::SharedPtr) {
+      requests.push_back(header);
+    });
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  Mission mission(R"(<BeginExecution service_name="/mock/begin" execution_id="test"/>)");
+  auto next_request = [&, count = size_t{0}]() mutable {
+    ++count;
+    return eventually([&] {
+      mission.tick();
+      executor.spin_some();
+      return requests.size() == count;
+    });
+  };
+  ASSERT_TRUE(next_request());
+  mission.halt();
+  ASSERT_TRUE(next_request());
+  BeginExecution::Response response;
+  response.accepted = false;
+  service->send_response(*requests[0], response);
+  mission.expect(BT::NodeStatus::RUNNING, 250ms);
+  response.accepted = true;
+  service->send_response(*requests[1], response);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -467,6 +553,66 @@ TEST(FailureReasonTest, MissingPortIsNamed)
   EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
   EXPECT_TRUE(log.contains("pad_x")) << log.all();
   EXPECT_EQ(server.goals(), 0u);
+}
+
+// ---- A hook that does not decide ends the mission with a clear error. ----
+
+namespace
+{
+
+std::string errorOf(Mission & mission)
+{
+  try {
+    return "no error, but " + BT::toStr(mission.run());
+  } catch (const std::exception & error) {
+    return error.what();
+  }
+}
+
+}  // namespace
+
+TEST(UndecidedHookTest, OnResultAndOnFailure)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(R"(<UndecidedAction name="MyNode" action_name="/mock/go_to"/>)");
+  for (const auto & [status, hook] : std::vector<std::pair<int8_t, std::string>>{
+         {server.kSucceeded, "onResult"}, {server.kAborted, "onFailure"}}) {
+    const auto i = server.goals();
+    ASSERT_TRUE(eventually([&] {
+      mission.tick();
+      return server.goals() == i + 1;
+    }));
+    server.finish(i, status);
+    // Two ticks would crash without the error.
+    ASSERT_FALSE(eventually([&] { return mission.tick() != BT::NodeStatus::RUNNING; }, 0ms));
+    const auto error = errorOf(mission);
+    EXPECT_NE(
+      error.find("MyNode: " + hook + "() must return SUCCESS or FAILURE, not RUNNING"),
+      std::string::npos)
+      << error;
+    mission.halt();
+  }
+}
+
+TEST(UndecidedHookTest, OnResponse)
+{
+  auto node = std::make_shared<rclcpp::Node>("begin_server");
+  auto service = node->create_service<BeginExecution>(
+    "/mock/begin", [](BeginExecution::Request::SharedPtr, BeginExecution::Response::SharedPtr) {});
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  std::thread thread([&] { executor.spin(); });
+  ASSERT_TRUE(eventually([&] { return executor.is_spinning(); }));
+  {
+    Mission mission(R"(<UndecidedService name="MyNode" service_name="/mock/begin"/>)");
+    const auto error = errorOf(mission);
+    EXPECT_NE(
+      error.find("MyNode: onResponse() must return SUCCESS or FAILURE, not SKIPPED"),
+      std::string::npos)
+      << error;
+  }
+  executor.cancel();
+  thread.join();
 }
 
 // ---- Conditions ----
@@ -633,4 +779,87 @@ TEST(SimTimeTest, DetectionsExpire)
   mission.expect(BT::NodeStatus::SUCCESS, 700ms);
   clock.set(100.6);
   EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+}
+
+TEST(SimTimeTest, TimeLimitStartsNothingWhenTheTimeIsOver)
+{
+  SimClock clock;
+  clock.set(100.0);
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(
+    "<TimeLimit seconds=\"1\"><Sequence><Wait seconds=\"2\"/>" + goTo(1) +
+      "</Sequence></TimeLimit>",
+    5s, true);
+  clock.set(100.0);
+  ASSERT_EQ(mission.tick(), BT::NodeStatus::RUNNING);
+  clock.set(103.0);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_FALSE(server.waitForGoals(1, 500ms));
+}
+
+TEST(SimTimeTest, TimersKeepTheirTimeWhenTheClockGoesBack)
+{
+  SimClock clock;
+  clock.set(100.0);
+  Mission mission(R"(<Wait seconds="1"/>)", 5s, true);
+  clock.set(100.0);
+  ASSERT_EQ(mission.tick(), BT::NodeStatus::RUNNING);
+  clock.set(100.6);
+  ASSERT_EQ(mission.tick(), BT::NodeStatus::RUNNING);
+  clock.set(1.0);
+  ASSERT_EQ(mission.tick(), BT::NodeStatus::RUNNING);
+  clock.set(1.6);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::SUCCESS);
+}
+
+TEST(SimTimeTest, DetectionOfUnknownAgeIsTooOld)
+{
+  Detector detector;
+  Mission mission(kVisible, 5s, true);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  // Received before the clock started.
+  detector.report(1);
+  mission.expect(BT::NodeStatus::FAILURE, 300ms);
+  SimClock clock;
+  clock.set(100.0);
+  clock.set(102.0);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  detector.report(1);
+  ASSERT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+  // The clock goes back while the detection is fresh.
+  clock.set(1.0);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  detector.report(1);
+  EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+}
+
+TEST(SimTimeTest, ExpiredDetectionStaysExpiredWhenTheClockGoesBack)
+{
+  SimClock clock;
+  clock.set(100.0);
+  Detector detector;
+  Mission mission(kVisible, 5s, true);
+  clock.set(100.0);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1);
+  ASSERT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+  // It must not come back when the clock reaches the same time again either.
+  for (const double time : {101.0, 1.0, 100.1}) {
+    clock.set(time);
+    EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE) << time;
+  }
+}
+
+TEST(SimTimeTest, DetectedDoesNotDependOnTheClock)
+{
+  Detector detector;
+  Mission mission(kDetected, 5s, true);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1);  // before the clock started
+  EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+  SimClock clock;
+  for (const double time : {100.0, 1.0}) {
+    clock.set(time);
+    EXPECT_EQ(mission.tick(), BT::NodeStatus::SUCCESS) << time;
+  }
 }

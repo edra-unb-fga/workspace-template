@@ -48,6 +48,14 @@ real-time factor of 0.25, one simulated second takes about four wall seconds. Th
 | `Wait` | `seconds` | Succeeds when the time has passed |
 | `TimeLimit` | `seconds` | Stops its child and fails when the time has passed |
 
+`TimeLimit` and `mission_timeout_s` look at the time before they tick, so nothing new starts
+once the time is over. A child that would finish in the first tick after the limit is too late.
+
+If the simulator's clock goes back, timers keep the time they counted before and go on from
+there, so nothing gets its full time again. A message whose age is unknown counts as too old:
+one that arrived before the clock started, or before the clock went back. During a flight the
+adapter also invalidates the execution and lands, which fails the mission.
+
 The adapter still enforces its own action and recovery deadlines in wall time, and
 `tools/demo mission` limits its wait for the result in wall time.
 
@@ -217,6 +225,10 @@ anyway. The timeout covers only the answer to the request. Once a goal is accept
 may take any time, also when the server has died. Put a `TimeLimit` around the node to limit
 that.
 
+**Every hook that returns a status** (`onResult`, `onResponse`, `onFailure`) must return
+`SUCCESS` or `FAILURE`. The goal is already over, so there is nothing to keep waiting for.
+Anything else is an error that names the node and ends the mission.
+
 **A condition** looks at the newest message only. It is true while `check()` accepts that
 message and the message arrived at most `max_age_s` ago (default 0.5 s). Choose an age of
 several message periods, so that a tree that ticks faster than the messages arrive does not
@@ -227,4 +239,4 @@ Two conditions for `vision_msgs/Detection3DArray` are included. Both have the po
 | Node | True |
 |---|---|
 | `TargetVisible` | While the newest detections contain a target. False at once when the detector reports nothing, and after `max_age_s` when it is silent |
-| `TargetDetected` | Once a target was seen, even between two ticks. Each node in the tree has its own memory, from the creation of the tree until the mission ends |
+| `TargetDetected` | Once a target was seen, even between two ticks. Each node in the tree has its own memory, from the creation of the tree until the mission ends. The clock plays no part: it stays true when the clock goes back |

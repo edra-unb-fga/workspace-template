@@ -113,13 +113,14 @@ std::shared_ptr<LinkT> sharedLink(const rclcpp::Node::SharedPtr & node, const st
 {
   using Entry = std::pair<std::weak_ptr<rclcpp::Node>, std::shared_ptr<LinkT>>;
   static std::mutex mutex;
-  static std::map<std::string, Entry> links;
+  // The node itself is the key, because two nodes can have the same name.
+  static std::map<std::pair<const rclcpp::Node *, std::string>, Entry> links;
   std::lock_guard<std::mutex> lock(mutex);
   for (auto it = links.begin(); it != links.end();) {
     it = it->second.first.expired() ? links.erase(it) : std::next(it);
   }
-  auto & [owner, link] = links[std::string(node->get_fully_qualified_name()) + " " + name];
-  if (owner.lock() != node) {
+  auto & [owner, link] = links[{node.get(), name}];
+  if (!link) {
     link = std::make_shared<LinkT>(node, name);
     owner = node;
   }
@@ -154,6 +155,7 @@ public:
 
 protected:
   /// Called when the node fails, after the reason was logged. Return SUCCESS to go on anyway.
+  /// Like every hook with a status, it must return SUCCESS or FAILURE.
   virtual BT::NodeStatus onFailure(Failure) { return BT::NodeStatus::FAILURE; }
 
   /// Copies an input port into a message field. Logs what is wrong and returns false if it cannot.
@@ -215,16 +217,16 @@ protected:
   {
     logFailure(toString(failure) + (message.empty() ? "" : ": " + message));
     forget();
-    return onFailure(failure);
+    return decided(onFailure(failure), "onFailure");
   }
 
-  /// The status that the derived class made of a complete answer.
-  BT::NodeStatus finish(BT::NodeStatus status, const std::string & message)
+  /// The status that a hook of the derived class made of a complete answer.
+  BT::NodeStatus finish(BT::NodeStatus status, const char * hook, const std::string & message)
   {
-    if (status == BT::NodeStatus::FAILURE) {
+    forget();
+    if (decided(status, hook) == BT::NodeStatus::FAILURE) {
       logFailure(message.empty() ? "the server reported a failure" : message);
     }
-    forget();
     return status;
   }
 
@@ -232,6 +234,16 @@ protected:
   rclcpp::Logger logger_;
 
 private:
+  // The goal is over, so the node cannot go on. The error ends the mission like any other.
+  BT::NodeStatus decided(BT::NodeStatus status, const char * hook)
+  {
+    if (!BT::isStatusCompleted(status)) {
+      throw BT::RuntimeError(
+        name(), ": ", hook, "() must return SUCCESS or FAILURE, not ", BT::toStr(status));
+    }
+    return status;
+  }
+
   void connect(const std::string & port_value)
   {
     const auto & server = port_value.empty() ? params_.default_port_value : port_value;
@@ -371,7 +383,7 @@ private:
     const auto message = detail::messageOf(*result->result, 0);
     switch (result->code) {
       case rclcpp_action::ResultCode::SUCCEEDED:
-        return this->finish(onResult(*result->result), message);
+        return this->finish(onResult(*result->result), "onResult", message);
       case rclcpp_action::ResultCode::CANCELED:
         return this->fail(Failure::kCancelled, message);
       default:
@@ -474,7 +486,7 @@ private:
       response = attempt_->response;
     }
     if (response) {
-      return this->finish(onResponse(*response), detail::messageOf(*response, 0));
+      return this->finish(onResponse(*response), "onResponse", detail::messageOf(*response, 0));
     }
     return this->answerExpired() ? this->fail(Failure::kTimedOut) : BT::NodeStatus::RUNNING;
   }
@@ -522,7 +534,8 @@ private:
 }  // namespace detail
 
 /// True while the newest message on a topic says so. False before the first message, and when
-/// the newest one is older than the port `max_age_s`.
+/// the newest one is older than the port `max_age_s` or its age is unknown, because the
+/// simulator's clock had not started when it arrived or went back since.
 template <class MessageT>
 class ConditionNode : public BT::ConditionNode
 {
@@ -530,12 +543,14 @@ public:
   ConditionNode(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
   : BT::ConditionNode(name, config),
-    inbox_(std::make_shared<Inbox>(detail::lockNode(params)->get_clock())),
+    clock_(detail::lockNode(params)->get_clock()),
+    inbox_(std::make_shared<Inbox>()),
     topic_(
-      detail::lockNode(params), *this, [inbox = inbox_](typename MessageT::ConstSharedPtr message) {
+      detail::lockNode(params), *this,
+      [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
         std::lock_guard<std::mutex> lock(inbox->mutex);
-        inbox->newest = std::move(message);
-        inbox->age.restart();
+        inbox->received = missionTime(*clock);
+        inbox->newest = inbox->received == 0 ? nullptr : std::move(message);
       })
   {
   }
@@ -555,10 +570,9 @@ protected:
 private:
   struct Inbox
   {
-    explicit Inbox(rclcpp::Clock::SharedPtr clock) : age(std::move(clock)) {}
     std::mutex mutex;
     typename MessageT::ConstSharedPtr newest;
-    MissionTimer age;
+    int64_t received{0};
   };
 
   BT::NodeStatus tick() final
@@ -570,13 +584,17 @@ private:
     typename MessageT::ConstSharedPtr message;
     {
       std::lock_guard<std::mutex> lock(inbox_->mutex);
-      if (inbox_->newest && inbox_->age.seconds() <= *max_age) {
-        message = inbox_->newest;
+      const auto age = missionTime(*clock_) - inbox_->received;
+      if (age < 0 || static_cast<double>(age) * 1e-9 > *max_age) {
+        // For good: it must not become fresh again when the clock goes back.
+        inbox_->newest = nullptr;
       }
+      message = inbox_->newest;
     }
     return message && check(*message) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
 
+  rclcpp::Clock::SharedPtr clock_;
   std::shared_ptr<Inbox> inbox_;
   detail::TopicInput<MessageT> topic_;
 };

@@ -33,6 +33,7 @@
 #include <rcutils/logging.h>
 
 #include "mission_executor/mission_executor.hpp"
+#include "mission_executor/ros_nodes.hpp"
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
@@ -90,6 +91,15 @@ private:
   std::shared_ptr<CapturedBoard> capture_;
 };
 
+// A plugin with a mistake: onResult() must decide between SUCCESS and FAILURE.
+class UndecidedTakeoff : public mission_executor::ActionNode<flight_interfaces::action::Takeoff>
+{
+public:
+  using ActionNode::ActionNode;
+  bool setGoal(Goal &) override { return true; }
+  BT::NodeStatus onResult(const Result &) override { return BT::NodeStatus::RUNNING; }
+};
+
 class TestableMissionExecutor : public MissionExecutor
 {
 public:
@@ -131,10 +141,19 @@ protected:
           return std::make_unique<InspectBoardNode>(name, cfg, cap);
         });
     }
-    if (tree_xml_.find("<BeginExecution") != std::string::npos) {
-      BT::RosNodeParams params(node());
-      params.wait_for_server_timeout = 5s;
+    BT::RosNodeParams params(node());
+    params.wait_for_server_timeout = 5s;
+    const auto uses = [this](const std::string & text) {
+      return tree_xml_.find(text) != std::string::npos;
+    };
+    if (uses("<BeginExecution") || uses("<Takeoff")) {
       RegisterRosNode(factory, FLIGHT_PLUGIN, params);
+    }
+    if (uses("<Wait")) {
+      RegisterRosNode(factory, MISSION_PLUGIN, params);
+    }
+    if (uses("<UndecidedTakeoff")) {
+      factory.registerNodeType<UndecidedTakeoff>("UndecidedTakeoff", params);
     }
     factory.registerBehaviorTreeFromText(tree_xml_);
   }
@@ -1212,6 +1231,92 @@ TEST(MissionExecutorLifecycleTest, MissionTimeoutFollowsTheSimulatorClock)
   ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
   EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
   EXPECT_TRUE(h.waitForState("failed", 1s));
+}
+
+TEST(MissionExecutorLifecycleTest, MissionTimeoutKeepsItsTimeWhenTheClockGoesBack)
+{
+  auto params = baseParams("TestMission", 1.0);
+  params.emplace_back("use_sim_time", true);
+  ExecutorHarness h(
+    params,
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Wait seconds="60"/></BehaviorTree></root>)",
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  SimClock clock;
+  clock.set(100.0);
+  h.publishCurrentState();
+  auto handle = h.sendGoal("TestMission");
+  ASSERT_NE(handle, nullptr);
+  auto result = h.action_client->async_get_result(handle);
+  clock.set(100.6);
+  clock.set(1.0);
+  EXPECT_EQ(result.wait_for(200ms), std::future_status::timeout);
+  clock.set(1.6);
+  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+}
+
+TEST(MissionExecutorLifecycleTest, MissionTimeoutStartsNoFurtherMotion)
+{
+  using Takeoff = flight_interfaces::action::Takeoff;
+  auto params = baseParams("TestMission", 1.0);
+  params.emplace_back("use_sim_time", true);
+  ExecutorHarness h(
+    params,
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Sequence><Wait seconds="2"/>
+       <Takeoff action_name="/mock/takeoff" execution_id="test" altitude_m="2" timeout_s="30"/>
+       </Sequence></BehaviorTree></root>)",
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
+  SimClock clock;
+  clock.set(100.0);
+  h.publishCurrentState();
+  auto handle = h.sendGoal("TestMission");
+  ASSERT_NE(handle, nullptr);
+  auto result = h.action_client->async_get_result(handle);
+  ASSERT_EQ(result.wait_for(300ms), std::future_status::timeout);
+  // One step past the end of the wait and of the mission.
+  clock.set(103.0);
+  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+  const auto wrapped = result.get();
+  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_FALSE(takeoff.waitForGoals(1, 500ms));
+}
+
+TEST(MissionExecutorLifecycleTest, MistakeInAPluginEndsTheMissionAndReleasesTheDrone)
+{
+  using Takeoff = flight_interfaces::action::Takeoff;
+  ExecutorHarness h(
+    baseParams("TestMission"),
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission">
+       <UndecidedTakeoff name="MyTakeoff" action_name="/mock/takeoff"/></BehaviorTree></root>)",
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
+  auto handle = h.sendGoal("TestMission");
+  ASSERT_NE(handle, nullptr);
+  ASSERT_TRUE(takeoff.waitForGoals(1));
+  takeoff.finish(0, takeoff.kSucceeded);
+  auto result = h.action_client->async_get_result(handle);
+  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
+  const auto wrapped = result.get();
+  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_NE(
+    wrapped.result->return_message.find("MyTakeoff: onResult() must return SUCCESS or FAILURE"),
+    std::string::npos)
+    << wrapped.result->return_message;
+  EXPECT_EQ(h.finish_calls, 1);
+  EXPECT_FALSE(h.last_finish_success);
 }
 
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)

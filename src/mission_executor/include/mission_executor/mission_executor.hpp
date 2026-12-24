@@ -241,6 +241,15 @@ protected:
     }
     // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
     board->set("execution_id", id_);
+    // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
+    // start a new motion. Stop the tree instead of ticking it.
+    tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
+      if (mission_time_.seconds() <= deadline_s_) {
+        return BT::NodeStatus::IDLE;
+      }
+      root.haltNode();
+      return BT::NodeStatus::FAILURE;
+    });
     logger_ = std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName());
     publish("running", "tree created");
   }

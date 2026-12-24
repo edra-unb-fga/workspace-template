@@ -22,7 +22,7 @@ public:
 };
 
 // True once a target was seen, also while this node was not ticked. The memory belongs to the
-// node: it begins when the tree is created and ends with the mission.
+// node: it begins when the tree is created and ends with the mission. The clock plays no part.
 class TargetDetected : public BT::ConditionNode
 {
 public:
@@ -81,6 +81,8 @@ private:
 };
 
 // Like the built-in Timeout, but in mission time: stops its child and fails when time is up.
+// The time comes first: a child that would finish in the first tick after the limit is too late,
+// and must not start something new in it.
 class TimeLimit : public BT::DecoratorNode
 {
 public:
@@ -98,17 +100,16 @@ public:
       seconds_ = getInput<double>("seconds").value();
       timer_.restart();
     }
+    if (timer_.seconds() >= seconds_) {
+      RCLCPP_WARN(logger_, "%s failed: %g s are over", name().c_str(), seconds_);
+      haltChild();
+      return BT::NodeStatus::FAILURE;
+    }
     const auto child = child_node_->executeTick();
     if (child != BT::NodeStatus::RUNNING) {
       resetChild();
-      return child;
     }
-    if (timer_.seconds() < seconds_) {
-      return child;
-    }
-    RCLCPP_WARN(logger_, "%s failed: %g s are over", name().c_str(), seconds_);
-    haltChild();
-    return BT::NodeStatus::FAILURE;
+    return child;
   }
 
 private:
