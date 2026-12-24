@@ -1,4 +1,5 @@
 import math
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -494,7 +495,7 @@ def test_the_recorder_wants_every_speed_to_be_valid(monkeypatch):
 
     heard, data = {}, {'estimate': []}
     node = SimpleNamespace(create_subscription=lambda kind, topic, callback, qos: heard.update({kind: callback}))
-    monkeypatch.setattr(record_flight.importlib, 'import_module', lambda name: SimpleNamespace(fly=lambda *args: None))
+    monkeypatch.setitem(sys.modules, 'flight_trial', SimpleNamespace(fly=lambda *args: None))
     node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
     record_flight.record(node, data)
     names = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
