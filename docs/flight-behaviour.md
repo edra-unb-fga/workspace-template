@@ -57,6 +57,11 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 | `Hold` | Brakes, then stays where it stopped, for a stated time or until something else ends it | The time is over. It counts from when the drone is slow, or from the braking limit. Without a time it never succeeds by itself |
 | `Land` | Brakes, then PX4 lands it straight down | Landed and disarmed |
 
+- **A `GoTo` that moves sideways and in height ends both movements together.** PX4 keeps two speeds and no line. So the adapter lowers the speed of the movement that would end first: over 12 m with 5 m of height at the default speeds, it climbs with 0.83 instead of 1 m/s.
+  - The speeds of the goal, or the defaults, are limits. No limit is exceeded, and the leg takes as long as before.
+  - It is worked out from where the drone is, again and again on the way. So it also holds after a position jump, after a gust of wind, and for a goal that replaces another one in flight.
+  - In the last 2 s of a leg the speeds only rise. PX4 brakes in proportion to the speed that it may fly, so lowering it then would make the drone fly past.
+  - On a leg that is almost level or almost vertical, the small movement gets a small speed, but never less than 0.02 m/s. If the drone is pushed away from the line, that speed rises with what is left to go.
 - **Arrived** means inside the tolerance, slow, and at the requested heading if one was given.
 - **Slow** means total speed below 0.3 m/s.
 - **Braking** means flying to a stopping point, worked out once when braking begins:
@@ -315,7 +320,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
 | Distance from the line, level leg | At most 0.4 m | Trials: 0.20 m at 2 m/s, 0.23 m at 3 m/s |
-| Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials with 5 m of height over 12 m: 0.50 m when both speeds fit the slope, 3 m/s sideways and 1.4 m/s up. **Not met at the default speeds: 0.77 m up, 0.62 m down.** There the height is finished before the distance |
+| Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials at the default speeds: 0.25 m up and 0.09 m down with 5 m of height over 12 m, 0.22 m with 5 m over 40 m, 0.13 m with 8 m over 4 m. At 3.2 m/s 0.36 m. **Not always met when a goal replaces another one in flight:** the drone does not stop, so it begins with a curve. 0.67 m when it was still climbing and had to descend |
 | Requested heading | Within 6° of PX4's own estimate | Measure |
 | Cancel at 3 m/s | Stops within 5 m and stays in the air. At steady speed, PX4's estimated speed never rises more than 0.2 m/s above what it was. While still speeding up it first rises a little more, about 0.3 m/s at 3 m/s and more at higher speeds | Measured: 3.4 m. From just under 5 m/s: 7.2 m |
 | Braking limit | 10 s | Measure |
