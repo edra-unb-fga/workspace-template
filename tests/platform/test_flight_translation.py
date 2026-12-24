@@ -182,6 +182,13 @@ def test_a_pose_that_is_not_known_is_nan_everywhere(known, changes):
     assert all(map(math.isnan, (p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z)))
 
 
+def test_speed_is_the_drones_own():
+    """Looking north, flying east at 5 m/s and climbing at 1: to the right, which is minus y in ROS."""
+    msg = translate.odometry(an_odometry(q=[1.0, 0.0, 0.0, 0.0], velocity=[0.0, 5.0, -1.0]), 1.0, True)
+    v = msg.twist.twist.linear
+    assert (v.x, v.y, v.z) == pytest.approx((0.0, -5.0, 1.0), abs=1e-6)
+
+
 def test_transforms():
     pose = translate.odometry(an_odometry(), 2.5, True)
     sent = {t.child_frame_id: t for t in translate.transforms(pose, ((7.0, 8.0, 9.0), math.pi / 2))}

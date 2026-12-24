@@ -15,6 +15,7 @@ from px4_msgs.msg import (
     GotoSetpoint,
     OffboardControlMode,
     TrajectorySetpoint,
+    VehicleCommand,
     VehicleLandDetected,
     VehicleLocalPosition,
     VehicleOdometry,
@@ -75,6 +76,8 @@ def test_all_four_goals_fly_and_answer(world):
     for at, msg in world.sent(GotoSetpoint, TrajectorySetpoint):
         assert kinds.setdefault(msg.timestamp, type(msg)) is type(msg), f'both kinds at {at}'
     beats = [msg.timestamp / 1e6 for _, msg in world.sent(OffboardControlMode)]
+    first_command = world.sent(VehicleCommand)[0][1]
+    assert first_command.param2 == 6.0 and first_command.timestamp / 1e6 - beats[0] >= 1.2  # Offboard
     assert beats and all(msg.timestamp / 1e6 in beats for _, msg in world.sent(GotoSetpoint))
 
 
@@ -228,17 +231,19 @@ def test_px4_restarts_between_two_flights_of_one_mission(world):
     assert world.px4.place[2] == pytest.approx(3.0, abs=0.4)
 
 
-def test_takeover_by_a_pilot_silences_the_node(world):
+@pytest.mark.parametrize('gone', [0.5, 0.02], ids=['a while', 'less than a tick'])
+def test_takeover_by_a_pilot_silences_the_node(world, gone):
     world.start()
     world.begin()
     world.take_off()
     leg = world.go_to(10.0, 0.0, 3.0)
     world.run(1.0)
     world.px4.pilot_takes()
+    world.run(gone)
+    world.px4.pilot_returns_offboard()
     leg.ends('PILOT_TOOK_OVER')
     world.run(0.3)
     at = world.px4.time
-    world.px4.pilot_returns_offboard()
     world.run(3.0)
     assert not world.sent(since=at)
     assert world.state.phase == VehicleState.PHASE_HANDED_OVER

@@ -112,10 +112,11 @@ def ft_mission(core):
     return Mission('m', ft.Limits(), core.position.position, 0.0, core.now)
 
 
-def test_a_pose_next_to_an_invalid_position_is_not_known(inside):
+@pytest.mark.parametrize('wrong', [{'z_valid': False}, {'x': math.nan}, {'vy': math.inf}, {'heading': math.nan}])
+def test_a_pose_next_to_an_invalid_position_is_not_known(inside, wrong):
     inside.position(0)
     inside.odometry(10)
-    inside.position(20, z_valid=False)
+    inside.position(20, **wrong)
     assert inside.stamps() == [10] and math.isnan(inside.poses[0].pose.pose.position.x)
     assert not inside.sent
 
