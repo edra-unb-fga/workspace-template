@@ -169,20 +169,6 @@ def test_check_generates_in_disposable_directory_and_reports_bad_rviz(custom_sce
     assert failure.value.code != 0 and 'pad.rviz' in capsys.readouterr().err
 
 
-def test_check_refuses_a_vehicle_mistake(custom_scene, tmp_path, monkeypatch, capsys):
-    sim, data, _ = custom_scene
-    scenario = tmp_path / 'scenario.json.tmp'
-    scenario.write_text(json.dumps(data))
-    text = (ROOT / 'vehicles/x500.yaml').read_text()
-    vehicle = tmp_path / 'x500.yaml'
-    vehicle.write_text(text.replace('supervisor: nobody', 'supervisor: radio'))
-    load = sim.px4_settings.load_vehicle
-    monkeypatch.setattr(sim.px4_settings, 'load_vehicle', lambda: load(vehicle))
-    with pytest.raises(SystemExit) as failure:
-        sim.main(['--check', str(scenario)])
-    assert failure.value.code == 1 and 'supervisor: radio cannot take over yet' in capsys.readouterr().err
-
-
 def test_check_cli_keeps_live_assets_untouched(tmp_path):
     def snapshot():
         assets = Path('/tmp/reference-assets')

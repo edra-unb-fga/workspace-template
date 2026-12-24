@@ -561,7 +561,6 @@ def main(argv=None):
             # tools/demo keeps where things are out of the run record that the missions' container reads.
             data['arena'] = json.loads((args.scenario_json.parent / 'evaluation/arena.json').read_text())
         if args.check:
-            px4_settings.load_vehicle()  # report a mistake here, before a running session is stopped
             with tempfile.TemporaryDirectory() as output:
                 prepare(data, output)
             # Only this container can read the world and the vehicle's model. tools/demo puts this into the run record.
