@@ -236,6 +236,7 @@ class Position:
 
     valid: PX4 marks position, height and both speeds as valid.
     heading_aligned: EstimatorStatusFlags.cs_yaw_align.
+    ros_stamp: the same moment as other programs name it. The core only keeps it, for the shell.
     """
 
     stamp: float
@@ -251,6 +252,7 @@ class Position:
     height_delta: float = 0.0
     heading_resets: int = 0
     heading_delta: float = 0.0
+    ros_stamp: float = 0.0
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,21 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
-from flight_world import COMMAND, DT, KILL, LAND, LANDING, OFFBOARD, POSITION_MODE, RADIO, STICK, UNUSED, Rig, ft
+from flight_world import (
+    COMMAND,
+    DT,
+    KILL,
+    LAND,
+    LANDING,
+    OFFBOARD,
+    POSITION_MODE,
+    RADIO,
+    STICK,
+    UNUSED,
+    Rig,
+    flight_core,
+    ft,
+)
 
 Phase, Code, Ground = ft.Phase, ft.Code, ft.Ground
 
@@ -2050,10 +2064,35 @@ def test_a_restart_of_px4_ends_the_mission(phase, mode_since):
     r.give(r.status())
     assert r.core.vehicle_state().estimate_epoch > epoch
     r.run(6.0, until=lambda: r.phase == Phase.IDLE)
-    asking = phase == Phase.TAKING_OFF  # that arm command stays open, and is the last thing to tell
-    assert r.core.vehicle_state().last_mission_code == (Code.ARM_NOT_ANSWERED if asking else Code.MAP_LOST)
-    assert phase == Phase.WAITING or r.code() == (Code.MAP_LOST if asking else r.code())
+    asking = phase == Phase.TAKING_OFF  # that arm command stays open. Nothing is known about the drone, so silence
+    assert r.core.vehicle_state().last_mission_code == (Code.PX4_DATA_LOST if asking else Code.MAP_LOST)
+    assert r.code() == {Phase.PREPARING: Code.PREPARATION_FAILED, Phase.TAKING_OFF: Code.PX4_DATA_LOST}.get(phase)
     assert r.ask(ft.BeginMission('m2')).accepted != asking
+
+
+def test_nothing_the_old_px4_said_counts_for_the_new_one():
+    """Each report was fresh when PX4 started again, so only its age would not tell."""
+    r = Rig().to(Phase.IDLE)
+    r.hear(r.position(), r.landed(True), r.battery(ft.BatteryLevel.LOW))
+    r.hear(r.status(boot=1))
+    state = r.core.vehicle_state()
+    assert not state.position_valid and state.ground == Ground.UNKNOWN and state.battery == ft.BatteryLevel.UNKNOWN
+    refused = r.ask(ft.BeginMission('m1'))
+    assert not refused.accepted and 'no new position' in refused.message
+    r.hear(r.position())
+    refused = r.ask(ft.BeginMission('m2'))
+    assert not refused.accepted and 'no new landed report' in refused.message
+    r.hear(r.landed(True))
+    assert r.ask(ft.BeginMission('m3')).accepted
+
+
+def test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command():
+    r = asked()
+    r.up.waiting.clear()
+    r.run(20.0, until=lambda: r.sent(ft.Disarm))
+    r.give(r.ack('DISARM'))
+    r.hear(r.status(boot=1), r.landed(True), r.status(boot=1), r.landed(True))
+    assert isinstance(r.core.flight, flight_core.Asked)
 
 
 def test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost():

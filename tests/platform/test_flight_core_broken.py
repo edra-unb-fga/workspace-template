@@ -206,6 +206,21 @@ BROKEN = {
         'if new.mode_since < old.mode_since:',
         rules.test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost,
     ),
+    'the position of the old PX4 counts for the new one': (
+        'self.landed = self.position = self.battery = self.resets = None\n',
+        'self.landed = self.battery = self.resets = None\n',
+        rules.test_nothing_the_old_px4_said_counts_for_the_new_one,
+    ),
+    'the landed report of the old PX4 counts for the new one': (
+        'self.landed = self.position = self.battery = self.resets = None\n',
+        'self.position = self.battery = self.resets = None\n',
+        rules.test_nothing_the_old_px4_said_counts_for_the_new_one,
+    ),
+    'a disarm of the old PX4 settles the arm command': (
+        'isinstance(self.flight, Asked):\n                self._forget_disarm()',
+        'isinstance(self.flight, Asked):\n                pass',
+        rules.test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command,
+    ),
     'a button on the radio counts as a command': (
         'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL)',
         'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL, Why.RC_BUTTON)',
@@ -550,9 +565,9 @@ SEEDS = {
     'each request to begin causes a disarm at once': 0,
     'a disarm is sent while an accepted one waits for its reports': 25,
     'a flight that no status showed is overlooked': 15,
-    'a restart of PX4 goes unnoticed': 374,
+    'a restart of PX4 goes unnoticed': 4273,
     'a restart of PX4 is guessed from the time of its mode': 4273,
-    'whoever arms in Offboard, the flight is ours': 129,
+    'whoever arms in Offboard, the flight is ours': 194,
     'a pilot who gives Offboard back between two reports goes unnoticed': 935,
     'a flight goes on after PX4 has disarmed': 3081,
     'it climbs before the drone is ours': 0,
@@ -573,7 +588,7 @@ SEEDS = {
 
 # These only cost the mission something. The drone stays safe.
 LATE_SEEDS = {
-    'an armed status with the stamp of the command is not ours': 120,
+    'an armed status with the stamp of the command is not ours': 480,
     'a refusal with the stamp of the command is ignored': 402,
 }
 

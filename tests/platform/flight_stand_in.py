@@ -284,7 +284,10 @@ class StandIn:
             case ft.Landed():
                 return VehicleLandDetected(timestamp=us, landed=item.landed)
             case ft.Ack():
-                return VehicleCommandAck(timestamp=us, target_component=item.sender, result=item.result)
+                asked = {191: 176, 192: 400, 193: 400, 194: 21}[item.sender]
+                return VehicleCommandAck(
+                    timestamp=us, command=asked, target_system=1, target_component=item.sender, result=item.result
+                )
             case ft.Battery():
                 level = {ft.BatteryLevel.OK: 0, ft.BatteryLevel.LOW: 1, ft.BatteryLevel.CRITICAL: 2}[item.level]
                 return FailsafeFlags(timestamp=us, battery_warning=level)

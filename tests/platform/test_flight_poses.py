@@ -4,10 +4,12 @@ import math
 import re
 import sys
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import rclpy
+from flight_interfaces_next.action import GoTo, Hold
 from flight_stand_in import STEP, StandIn, ft
 from flight_world import Px4, Rig
 from geometry_msgs.msg import TransformStamped
@@ -20,8 +22,10 @@ from px4_msgs.msg import (
     VehicleOdometry,
     VehicleStatus,
 )
+from rclpy.clock import ClockType
 from rclpy.parameter import Parameter
 from rclpy.time import Time
+from rclpy.timer import TimerInfo
 from tf2_ros import StaticTransformBroadcaster
 
 import edra_pytest
@@ -158,12 +162,17 @@ def test_a_pose_next_to_an_invalid_position_is_not_known(inside, wrong):
 
 
 def test_poses_go_on_after_the_clock_ran_backwards(inside):
+    """The whole simulator started again. The status says so, and comes at least twice a second."""
+    inside.node._on_status(VehicleStatus(timestamp=105_000_000))
     inside.position(5000)
     inside.odometry(5010)
-    for at in (0, 20, 40):
+    inside.odometry(0)
+    inside.position(0)
+    inside.node._on_status(VehicleStatus(timestamp=100_010_000))
+    for at in (20, 40):
         inside.odometry(at)
         inside.position(at)
-    assert inside.stamps() == [20, 40]  # the first position of the new time only shows that it is new
+    assert inside.stamps() == [20, 40]
 
 
 def test_px4s_messages_reach_the_core_in_the_order_they_arrived(inside):
@@ -280,6 +289,145 @@ def test_no_heartbeat_when_px4_stamps_with_a_wall_clock(inside):
     inside.node._tick()
     assert drone.phase == ft.Phase.HANDED_OVER and not drone.beats
     assert 'UXRCE_DDS_SYNCT' in drone.core.vehicle_state().not_ready_reason
+
+
+class Handle:
+    """As much of a ROS goal as the node needs."""
+
+    def __init__(self, request):
+        self.request, self.answer = request, None
+
+    def execute(self, finish):
+        self.finish = finish
+
+    def publish_feedback(self, feedback):
+        pass
+
+    def ended(self):
+        """Its answer, or None. Without ROS around it."""
+        try:
+            self.finish(self).send(None)
+        except StopIteration as done:
+            return done.value
+        return None
+
+    is_cancel_requested = False
+
+    def abort(self):
+        pass
+
+    succeed = canceled = abort
+
+
+def goals(node, count, first=100):
+    made = [Handle(Hold.Goal(mission_id='m1', sequence=first + n, duration=1.0)) for n in range(count)]
+    for handle in made:
+        node._on_goal(handle)
+    return made
+
+
+def timer(ms):
+    """The timer's word that this tick had to wait so long."""
+    return TimerInfo(expected_call_time=10**9, actual_call_time=10**9 + ms * 10**6, clock_type=ClockType.STEADY_TIME)
+
+
+def test_a_tick_that_comes_too_late_sends_nothing(inside):
+    drone = RealDrone(inside.node)
+    drone.tell()
+    inside.node._on_timer(timer(190))
+    assert len(drone.beats) == 1
+    inside.node._on_timer(timer(210))
+    assert len(drone.beats) == 1
+    inside.node._on_timer(timer(0))
+    assert len(drone.beats) == 2
+
+
+def test_too_many_goals_at_once_are_refused_and_the_flight_goes_on(inside):
+    drone = RealDrone(inside.node)
+    drone.tell()
+    made = goals(inside.node, 53)
+    assert made[-4].ended() is None and [handle.ended().code for handle in made[-3:]] == [ft.Code.NOT_READY] * 3
+    assert [handle.ended().code for handle in made[:49]] == [ft.Code.REPLACED] * 49
+    assert drone.phase == ft.Phase.HOLDING and drone.core.goal.sequence == 149
+    inside.node._on_timer(timer(500))  # the line is still long
+    assert goals(inside.node, 1, 200)[0].ended().code == ft.Code.NOT_READY
+    inside.node._on_timer(timer(0))
+    assert goals(inside.node, 1, 200)[0].ended() is None and drone.core.goal.sequence == 200
+
+
+@pytest.mark.parametrize('phase', [ft.Phase.PREPARING, ft.Phase.HOVERING])
+def test_after_a_stop_nothing_goes_to_px4(inside, phase):
+    """Also in the middle of what the node is doing. In the first case the next order would be to arm."""
+    node, rig, sent = inside.node, Rig().to(phase), []
+    rig.run(20.0, until=lambda: phase == ft.Phase.HOVERING or rig.core.state.aimed)
+    rig.px4.time += 0.01
+    node.core, node.stops = rig.core, []
+    node.time.now = lambda: rig.now
+    for publisher in node.to_px4.values():
+        publisher.publish = sent.append
+    expected = {ft.Phase.PREPARING: 'VehicleCommand', ft.Phase.HOVERING: 'GotoSetpoint'}[phase]
+    decide, goal = node.core.step, node.core.goal
+    node.goals[id(goal)] = goal, Handle(None), None
+
+    def signal_arrives(clock, *inputs):
+        out = decide(clock, *inputs)
+        node.stops.append(True)
+        assert expected in [type(flight_node.translate.to_px4(i)).__name__ for i in out if isinstance(i, ft.TO_PX4)]
+        return out
+
+    node.core.step = signal_arrives
+    node._tick()
+    assert not sent
+
+
+def test_nothing_of_the_old_px4_makes_a_mission_possible(inside):
+    node, now = inside.node, 100.0
+    node.core = Rig().to(ft.Phase.IDLE).core
+    node.core.now, node.time = None, flight_node.ComputerTime(lambda: WALL)
+    begin = node.core.now = node.time.now()
+    for item in (node.core.status, node.core.landed, node.core.position):
+        object.__setattr__(item, 'stamp', begin)
+    node.time.see_status(VehicleStatus(timestamp=round(now * 1e6)))
+    node._on_estimator(EstimatorStatusFlags(cs_yaw_align=True))
+    for us in (50_000, 250_000):  # the first words of the new one
+        node._on_status(VehicleStatus(timestamp=us, arming_state=1))
+    state = node.core.vehicle_state()
+    assert not (state.position_valid or state.heading_valid or state.px4_connected)
+    assert not node.step(ft.BeginMission('after the restart')).accepted
+    assert node.heard == flight_node.Heard()
+
+
+def test_a_pose_the_state_and_the_end_of_a_goal_name_one_moment_alike(inside):
+    """Once a measurement is out with a ROS time, a step of the wall clock does not give it another one."""
+    drone, node, states = RealDrone(inside.node), inside.node, []
+    node.state_pub.publish = states.append
+    drone.tell()
+    position = StandIn.as_px4(None, drone.position())
+    position.timestamp_sample -= 50_000_000
+    node._on_position(position)
+    node._on_odometry(VehicleOdometry(timestamp_sample=position.timestamp_sample, pose_frame=1, velocity_frame=1))
+    drone.wall += 3600.0
+    leg = Handle(GoTo.Goal(mission_id='m1', sequence=2))
+    leg.request.target.header.frame_id, leg.request.target.point.z = 'mission', 5.0
+    node._on_goal(leg)
+    node.step(ft.Cancel('m1', 2))
+    end = leg.ended()
+    assert end.code == ft.Code.CANCELLED
+    assert end.final_pose.header.stamp == inside.poses[-1].header.stamp == states[-1].header.stamp
+
+
+def test_no_mission_frames_for_a_pose_from_before_the_mission(inside):
+    core = inside.node.core
+    inside.position(0)
+    core.mission = ft_mission(core)
+    inside.odometry(10)
+    inside.position(20)
+    inside.odometry(20)
+    core.mission = replace(core.mission, id='the next one')
+    inside.odometry(30)
+    inside.position(40)
+    inside.odometry(40)
+    assert [len(sent) for sent in inside.sent] == [2, 4, 2, 4]
 
 
 # ---- a delayed image ----

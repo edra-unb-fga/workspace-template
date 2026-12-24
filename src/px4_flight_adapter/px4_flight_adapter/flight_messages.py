@@ -26,6 +26,14 @@ from .frames import attitude, swap, swap_heading, yaw
 
 NAN = math.nan
 OFFBOARD_MODE = (1.0, 6.0)  # VEHICLE_CMD_DO_SET_MODE: custom mode, offboard
+SYSTEM = 1  # PX4's and ours
+ARM_OR_DISARM = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
+COMMANDS = {  # what each sender sends
+    ft.Sender.OFFBOARD: VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+    ft.Sender.ARM: ARM_OR_DISARM,
+    ft.Sender.DISARM: ARM_OR_DISARM,
+    ft.Sender.LAND: VehicleCommand.VEHICLE_CMD_NAV_LAND,
+}
 
 
 def time_msg(seconds):
@@ -54,7 +62,7 @@ def status(msg, stamp, boot):
     )
 
 
-def position(msg, stamp, heading_aligned):
+def position(msg, stamp, heading_aligned, ros_stamp=0.0):
     east, north, _ = swap((*msg.delta_xy, 0.0))
     return ft.Position(
         stamp,
@@ -70,6 +78,7 @@ def position(msg, stamp, heading_aligned):
         height_delta=-msg.delta_z,
         heading_resets=msg.heading_reset_counter,
         heading_delta=-msg.delta_heading,
+        ros_stamp=ros_stamp,
     )
 
 
@@ -85,6 +94,9 @@ def battery(flags, stamp, newest):
 
 
 def ack(msg, stamp):
+    """None if this answers somebody else. PX4 repeats who asked, and what for."""
+    if msg.target_system != SYSTEM or COMMANDS.get(msg.target_component) != msg.command:
+        return None
     return ft.Ack(stamp, msg.target_component, msg.result)
 
 
@@ -117,24 +129,22 @@ def to_px4(item):
                 yawspeed=NAN,
             )
         case ft.SelectOffboard():
-            return _command(item, VehicleCommand.VEHICLE_CMD_DO_SET_MODE, *OFFBOARD_MODE)
+            return _command(item, *OFFBOARD_MODE)
         case ft.Arm():
-            return _command(item, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
-        case ft.Disarm():
-            return _command(item, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0)
-        case ft.AskToLand():
-            return _command(item, VehicleCommand.VEHICLE_CMD_NAV_LAND)
+            return _command(item, 1.0)
+        case ft.Disarm() | ft.AskToLand():
+            return _command(item)
     raise TypeError(f'nothing in PX4 for {item}')
 
 
-def _command(item, command, param1=0.0, param2=0.0):
+def _command(item, param1=0.0, param2=0.0):
     return VehicleCommand(
-        command=command,
+        command=COMMANDS[item.sender],
         param1=param1,
         param2=param2,
-        target_system=1,
+        target_system=SYSTEM,
         target_component=1,
-        source_system=1,
+        source_system=SYSTEM,
         source_component=int(item.sender),
         from_external=True,
     )
@@ -196,12 +206,13 @@ def final_pose(pose, stamp):
 
 
 # ---- state and pose ----
-def vehicle_state(state, stamp, to_ros):
+def vehicle_state(state, stamp, last_jump):
+    """stamp: of the newest position in it. last_jump: when the newest jump was measured. Both in ROS time, or 0."""
     msg = VehicleState()
     msg.header.stamp, msg.header.frame_id = time_msg(stamp), 'map'
     for name, value in vars(state).items():
         if name == 'last_jump':
-            msg.last_jump = time_msg(0.0 if value is None else to_ros(value))
+            msg.last_jump = time_msg(last_jump)
         elif isinstance(value, bool | str | float):
             setattr(msg, name, value)
         else:
@@ -261,13 +272,12 @@ def odometry(msg, stamp, known):
     return out
 
 
-def transforms(pose, mission):
-    """map to everything, from one odometry message. mission: the core's, or None."""
+def transforms(pose, mission_id='', origin=None, heading=0.0):
+    """map to everything, from one odometry message. The rest is the core's mission, if there is one."""
     p, o = pose.pose.pose.position, pose.pose.pose.orientation
     stamp, place, q = seconds(pose.header.stamp), (p.x, p.y, p.z), (o.x, o.y, o.z, o.w)
     out = [transform('base_link', stamp, place, q), transform('body_level', stamp, place, level(yaw(q)))]
-    if mission is not None:
-        origin, heading = mission
+    if mission_id:
         out.append(transform('mission', stamp, origin, level(0.0)))
         out.append(transform('takeoff', stamp, origin, level(heading)))
     return out

@@ -394,8 +394,12 @@ class FlightCore:
         before = (old.arm_reason, old.disarm_reason)
         if new.boot != old.boot:
             # PX4 started again. Its map is a new one, as after a missed jump, and it has forgotten the reasons.
+            # Nothing that the old one said is true of the new one.
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
             before = (0, 0)
+            self.landed = self.position = self.battery = self.resets = None
+            if isinstance(self.flight, Asked):
+                self._forget_disarm()
         # An arming reason of 0 only says that PX4 has not armed since it started.
         changed = (new.arm_reason, new.disarm_reason) != before and new.arm_reason != 0
         flight = self.flight

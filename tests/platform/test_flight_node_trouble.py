@@ -56,6 +56,10 @@ step = flight_node.FlightCore.step
 def slow(self, clock, *inputs):
     if any(getattr(item, 'completed_ticks', 0) == 900 for item in inputs):
         flight_node.time.sleep({BLOCK})
+        print('free', flight_node.time.monotonic(), file=flight_node.traceback.sys.stderr)
+    for item in inputs:
+        if isinstance(item, (flight_node.ft.EndMission, flight_node.ft.Hold)):
+            print(type(item).__name__, flight_node.time.monotonic(), file=flight_node.traceback.sys.stderr)
     return step(self, clock, *inputs)
 flight_node.FlightCore.step = slow
 """
@@ -111,6 +115,37 @@ def test_no_order_gets_lost_in_a_crowd(world, busy, order, code, others, sender)
     world.hold.ends(code, seconds=5.0)
     answers = 10 if sender is USUAL else others + 1  # the usual sender drops the older ones itself
     world.run(5.0, until=lambda: sum(call.done() for call in calls) >= answers)
+
+
+def test_fifty_waiting_goals_delay_the_end_of_the_mission_by_less_than_a_fifth_of_a_second(world, busy):
+    world.actions[Hold] = ActionClient(world.node, Hold, 'flight/hold', goal_service_qos_profile=PATIENT)
+    world.run(1.0)
+
+    def crowd():
+        for _ in range(50):
+            world.sequence += 1
+            goal = Hold.Goal(mission_id='m1', sequence=world.sequence, duration=9.0)
+            world.last = world.actions[Hold].send_goal_async(goal)
+
+    busy()
+    crowd()
+    world.answer(world.last)
+    world.run(0.5)
+    crowd()
+    sent = time.monotonic()
+    assert world.answer(end_it(world, first=True)).accepted
+    code, log = world.flight_node.stop()
+    world.flight_node = None
+    at = {'free': [], 'Hold': [], 'EndMission': []}
+    for word, moment in (line.split() for line in log.splitlines() if line.split()[0] in at):
+        at[word].append(float(moment))
+    free, end = at['free'][0], at['EndMission'][0]
+    waited = [moment for moment in at['Hold'] if moment > free][:50]
+    print(
+        f'50 goals: {(waited[-1] - free) * 1000:.0f} ms. The end of the mission behind 50: {(end - sent) * 1000:.0f} ms'
+    )
+    # Nobody promises that ROS keeps the order between a goal and a request, so both count.
+    assert code == 0 and len(waited) == 50 and waited[-1] - free < 0.2 and end - sent < 0.2
 
 
 def test_a_cancel_by_number_does_not_get_lost_in_a_crowd(world, busy):

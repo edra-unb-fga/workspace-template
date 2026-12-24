@@ -124,6 +124,8 @@ string message
 ```text
 # What the drone is doing, who controls it, and what is known.
 # Published on every change and at least 5 times a second.
+# header.stamp: when PX4 measured the newest position in here, the same as in flight/odometry. 0 without a position.
+# It is not the time of publication, and stays the same while no new position comes.
 std_msgs/Header header
 string mission_id               # empty when there is no mission
 string last_mission_id          # the last one released

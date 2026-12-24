@@ -9,7 +9,8 @@ It translates, keeps the time and passes on. Every flight decision is in flight_
   relies on that: the core decides on what it knows by then, and goals and signs of life carry their own time;
 - every order. A queue with a fixed length drops the oldest request without a word, and that may be the one that
   ends the mission. See ORDERS;
-- a ``Tick`` 20 times a second, on the computer's steady clock, so that it also comes when the simulation stands still;
+- a ``Tick`` 20 times a second, on the computer's steady clock, so that it also comes when the simulation stands still.
+  One that had to wait for long sends nothing: what came after it is not known yet;
 - silence when anything here fails. PX4 lands a drone about 1 s after the heartbeat stops, so an exception ends the
   process at once. A heartbeat from a node that no longer thinks would be worse.
 """
@@ -21,7 +22,7 @@ import signal
 import time
 import traceback
 from collections import deque
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 import rclpy
 from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
@@ -57,6 +58,8 @@ from .flight_core import FlightCore
 from .flight_time import ComputerTime, SimulatorTime
 
 TICK = 0.05  # s
+LATE = 0.2  # s. A tick that waited longer than this sends no heartbeat
+GOALS_AT_ONCE = 50  # new ones between two ticks. One costs about 1 ms, so all of them are done well before LATE
 STATE_EVERY = 0.15  # s, also when nothing changed. The contract asks for 5 a second at least
 CAN_BE_OFF = ('mission_dead_after', 'hover_limit')
 STOP = (signal.SIGINT, signal.SIGTERM)
@@ -76,14 +79,27 @@ class Known:
     """What the core knew after one position message of PX4. sample: PX4's own stamp of it."""
 
     sample: int
+    ros_stamp: float
     epoch: int
     valid: bool
-    mission: tuple | None  # where the mission and takeoff frames begin in map, and the takeoff frame's heading
+    mission: tuple  # its ID, where its frames begin in map, and the takeoff frame's heading. Empty without one
+
+
+@dataclass
+class Heard:
+    """What PX4 said since it started, and what the core does not keep. A new start of PX4 brings an empty one."""
+
+    heading_aligned: bool = False
+    battery: BatteryStatus | None = None
+    odometry: deque = field(default_factory=lambda: deque(maxlen=100))  # waiting for the position after it
+    known: deque = field(default_factory=lambda: deque(maxlen=2))
 
 
 class FlightNode(Node):
-    def __init__(self):
+    def __init__(self, stops=()):
+        """stops: not empty from the moment when somebody wants the node to stop."""
         super().__init__('flight_node')
+        self.stops = stops
         self.actions = []
         self.core = FlightCore(self._numbers())
 
@@ -96,11 +112,10 @@ class FlightNode(Node):
         simulated = self.get_parameter('use_sim_time').value
         self.time = SimulatorTime(ros_now) if simulated else ComputerTime(ros_now)
         self.goals = {}  # id of the core's goal: (that goal, its ROS handle, the future of its result)
-        self.heading_aligned = False
-        self.newest_battery = None
-        self.odometry = deque(maxlen=100)  # waiting for the position message that says whether the map has jumped
-        self.known = deque(maxlen=2)
+        self.new_goals = 0  # since the last tick that came in time
+        self.heard = Heard()
         self.state, self.state_at = None, -math.inf
+        self.epoch, self.last_jump = 0, 0.0  # in ROS time, worked out once
 
         self.to_px4 = {
             kind: self.create_publisher(kind, topic, 10)
@@ -150,7 +165,7 @@ class FlightNode(Node):
             )
             for name, action in ACTIONS.items()
         ]
-        self.create_timer(TICK, self._or_silence(self._tick), clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self.create_timer(TICK, self._or_silence(self._on_timer), clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def destroy_node(self):
         for server in self.actions:
@@ -187,7 +202,7 @@ class FlightNode(Node):
         now = self.time.now()
         outputs = self.core.step(ft.Clock(now, time.monotonic(), self.time.unreadable), *inputs)
         for item in outputs:
-            if isinstance(item, ft.TO_PX4):
+            if isinstance(item, ft.TO_PX4) and not self.stops:
                 msg = translate.to_px4(item)
                 self.to_px4[type(msg)].publish(msg)
         reply = None
@@ -196,8 +211,7 @@ class FlightNode(Node):
                 case ft.Result():
                     _, _, result = self.goals.pop(id(item.goal))
                     # The pose in it is from this step, so its time has to be, too. The future waits for its turn.
-                    measured = self.core.position.stamp if self.core.position else now
-                    result.set_result((item, self.time.to_ros(measured)))
+                    result.set_result((item, self._measured()))
                 case ft.Feedback():
                     _, handle, _ = self.goals[id(item.goal)]
                     feedback = {name: float(value) for name, value in item.values.items()}
@@ -210,25 +224,39 @@ class FlightNode(Node):
                         self.get_logger().warning(f'{item.code.name}: {item.message}')
                 case ft.Reply():
                     reply = item
-        self._publish_state(now)
+        if self.core.epoch != self.epoch:
+            self.epoch, self.last_jump = self.core.epoch, self.time.to_ros(self.core.last_jump)
+        self._publish_state()
         return reply
 
+    def _measured(self):
+        """When PX4 measured the newest position, in ROS time, or 0."""
+        return self.core.position.ros_stamp if self.core.position else 0.0
+
+    def _on_timer(self, info):
+        if (info.actual_call_time - info.expected_call_time).nanoseconds > LATE * 1e9:
+            # Whatever waits behind this tick may end the mission, so it is no proof that the flight should go on.
+            self.step()
+        else:
+            self._tick()
+
     def _tick(self):
+        self.new_goals = 0
         self.step(ft.Tick())
 
-    def _publish_state(self, now):
+    def _publish_state(self):
         # vars: a dictionary compares equal to itself also when it holds NaN.
         state, at = self.core.vehicle_state(), time.monotonic()
         if self.state is None or vars(state) != vars(self.state) or at - self.state_at >= STATE_EVERY:
             self.state, self.state_at = state, at
-            self.state_pub.publish(translate.vehicle_state(state, self.time.to_ros(now), self.time.to_ros))
+            self.state_pub.publish(translate.vehicle_state(state, self._measured(), self.last_jump))
 
     # ---- from PX4 ----
     def _on_status(self, msg):
         boots = self.time.boots
         self.time.see_status(msg)
         if self.time.boots != boots:
-            self.heading_aligned, self.newest_battery = False, None  # the old PX4 said so
+            self.heard = Heard()
         self._hear(msg.timestamp, lambda stamp: translate.status(msg, stamp, self.time.boots))
 
     def _on_landed(self, msg):
@@ -238,53 +266,57 @@ class FlightNode(Node):
         self._hear(msg.timestamp, lambda stamp: translate.ack(msg, stamp))
 
     def _on_estimator(self, msg):
-        self.heading_aligned = msg.cs_yaw_align
+        self.heard.heading_aligned = msg.cs_yaw_align
 
     def _on_battery(self, msg):
-        self.newest_battery = msg
+        self.heard.battery = msg
 
     def _on_failsafe_flags(self, msg):
-        self._hear(msg.timestamp, lambda stamp: translate.battery(msg, stamp, self.newest_battery))
+        self._hear(msg.timestamp, lambda stamp: translate.battery(msg, stamp, self.heard.battery))
 
     def _on_position(self, msg):
-        if self.known and msg.timestamp_sample < self.known[-1].sample:
-            self.known.clear()  # the clock ran backwards
-            self.odometry.clear()
-        if self._hear(msg.timestamp_sample, lambda stamp: translate.position(msg, stamp, self.heading_aligned)):
-            mission = self.core.mission and (self.core.mission.origin, self.core.mission.heading)
-            valid = self.core.vehicle_state().position_valid
-            self.known.append(Known(msg.timestamp_sample, self.core.epoch, valid, mission))
+        def translated(stamp):
+            return translate.position(msg, stamp, self.heard.heading_aligned, self.time.to_ros(stamp))
+
+        core, position = self.core, self._hear(msg.timestamp_sample, translated)
+        if position and core.position is position:  # otherwise it was an old one
+            mission = (core.mission.id, core.mission.origin, core.mission.heading) if core.mission else ()
+            valid = core.vehicle_state().position_valid
+            self.heard.known.append(Known(msg.timestamp_sample, position.ros_stamp, core.epoch, valid, mission))
             self._publish_poses()
 
     def _on_odometry(self, msg):
-        self.odometry.append(msg)
+        self.heard.odometry.append(msg)
         self._publish_poses()
 
     def _hear(self, stamp, translated):
-        """One message, one step. Returns False if nobody can tell yet when PX4 measured it."""
+        """One message, one step. Returns what the core heard: nothing if nobody can tell yet when PX4 measured it, or
+        if it is not for us."""
         flight = self.time.flight(stamp)
-        if flight is None:
-            return False
-        self.step(translated(flight))
-        return True
+        item = None if flight is None else translated(flight)
+        if item is not None:
+            self.step(item)
+        return item
 
     def _publish_poses(self):
         """PX4 sends its pose twice as often as its position, and only the position says that the map has jumped.
         So a pose waits for the position after it. Between two positions with a jump in between, it is dropped."""
-        while self.odometry and self.known and self.odometry[0].timestamp_sample <= self.known[-1].sample:
-            msg = self.odometry.popleft()
-            before, after = self.known[0], self.known[-1]
+        waiting, known = self.heard.odometry, self.heard.known
+        while waiting and known and waiting[0].timestamp_sample <= known[-1].sample:
+            msg = waiting.popleft()
+            before, after = known[0], known[-1]
+            stamp = self.time.to_ros(self.time.flight(msg.timestamp_sample))
             if msg.timestamp_sample == before.sample:
-                after = before
+                after, stamp = before, before.ros_stamp
             elif msg.timestamp_sample == after.sample:
-                before = after
+                before, stamp = after, after.ros_stamp
             elif msg.timestamp_sample < before.sample or before.epoch != after.epoch:
                 continue
-            stamp = self.time.to_ros(self.time.flight(msg.timestamp_sample))
             pose = translate.odometry(msg, stamp, before.valid and after.valid)
             self.odometry_pub.publish(pose)
             if math.isfinite(pose.pose.pose.position.x):
-                self.tf.sendTransform(translate.transforms(pose, after.mission))
+                mission = after.mission if before.mission == after.mission else ()
+                self.tf.sendTransform(translate.transforms(pose, *mission))
 
     # ---- from the mission program ----
     def _on_progress(self, msg):
@@ -313,8 +345,15 @@ class FlightNode(Node):
     def _on_goal(self, handle):
         goal = translate.goal(handle.request, self.time.from_ros)
         result = Future()
-        self.goals[id(goal)] = goal, handle, result
-        self.step(goal)
+        self.new_goals += 1
+        if self.new_goals > GOALS_AT_ONCE:
+            text = (
+                f'more than {GOALS_AT_ONCE} new goals at once. The node did not look at this one: send it again later'
+            )
+            result.set_result((ft.Result(goal, ft.Code.NOT_READY, text), self._measured()))
+        else:
+            self.goals[id(goal)] = goal, handle, result
+            self.step(goal)
 
         async def finish(handle):  # rclpy only waits for a real coroutine function
             return self._or_silence(self._end_goal)(handle, *await result)
@@ -345,6 +384,7 @@ class FlightNode(Node):
 
 def main():
     """Fly until somebody stops it. SIGINT and SIGTERM only set a flag, and the callback that is running ends first.
+    From the flag on, ``step`` sends nothing to PX4 any more.
 
     ROS's and Python's own handlers strike in the middle of it. Python's raises KeyboardInterrupt wherever the program
     is. While rclpy turns a message into a Python object, that becomes "Unable to convert call argument '0'". ROS's
@@ -354,7 +394,7 @@ def main():
     for number in STOP:
         signal.signal(number, lambda *_: stops.append(True))
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-    node, executor, stopped = FlightNode(), EventsExecutor(), Future()
+    node, executor, stopped = FlightNode(stops), EventsExecutor(), Future()
     # Python runs a signal handler only between two steps of Python code, so something has to happen now and then.
     node.create_timer(TICK, lambda: stops and stopped.set_result(None), clock=Clock(clock_type=ClockType.STEADY_TIME))
     executor.add_node(node)
