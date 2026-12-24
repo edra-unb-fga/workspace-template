@@ -896,8 +896,8 @@ class FlightCore:
         phase, down = self.phase, self._safe() and isinstance(self.state, Idle | Waiting)
         match item:
             case EndMission():
-                # Safe to repeat: the last mission may be ended again.
-                known = item.mission_id in {self.mission and self.mission.id, self.last_mission[0]} - {None, ''}
+                # Safe to repeat: without a mission, the last one may be ended again.
+                known = item.mission_id == (self.mission.id if self.mission else self.last_mission[0]) != ''
                 text = self.detail if known else f'{item.mission_id!r} is not the current mission'
                 self._reply(item, known, Code.OK if known else Code.WRONG_MISSION, text, on_ground=down)
             case LandNow():
@@ -927,7 +927,7 @@ class FlightCore:
             raise Refused(Code.INVALID_REQUEST, 'a mission needs an ID')
         if request.mission_id in self.used_ids:
             raise Refused(Code.WRONG_MISSION, f'{request.mission_id!r} was used before')
-        # INTERPRETED: only a mission that started uses up its ID, so a refused start may be tried again.
+        self.used_ids.add(request.mission_id)  # also when it is refused below
         if TABLE['new mission'][self.phase] == 'refuse':
             silent = isinstance(self.state, HandedOver)
             raise Refused(Code.NOT_IN_CONTROL if silent else Code.WRONG_PHASE, f'not possible now: {self.detail}')
@@ -950,7 +950,6 @@ class FlightCore:
             raise Refused(Code.OUTSIDE_LIMITS, f'heights must stay within {n.min_height:g} to {n.max_height:g} m')
         limits = Limits(*(getattr(asked, name) or getattr(n, name) for name in names), True, low, high)
         self.mission = Mission(request.mission_id, limits, self.position.position, self.position.heading, self.now)
-        self.used_ids.add(request.mission_id)
         self._enter(Waiting(), 'the mission has started')
         return limits
 

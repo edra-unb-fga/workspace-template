@@ -635,6 +635,15 @@ def test_a_finished_takeoff_is_off_the_ground():
     r.run(3.0, until=lambda: r.code() == Code.OK)
 
 
+def test_only_the_present_mission_can_be_ended():
+    r = Rig().to(Phase.WAITING)
+    r.ask(ft.EndMission('m1'))
+    assert r.ask(ft.EndMission('m1')).accepted and not r.ask(ft.EndMission('')).accepted
+    r.begin('m2')
+    reply = r.ask(ft.EndMission('m1'))
+    assert (reply.accepted, reply.code, r.phase) == (False, Code.WRONG_MISSION, Phase.WAITING)
+
+
 def test_goal_numbers_only_grow_also_after_a_refusal():
     r = Rig().to(Phase.HOVERING)
     r.sequence = 9
@@ -947,10 +956,11 @@ def test_begin_mission():
     assert r.begin('m1').code == Code.NOT_READY
     r.px4.valid = True
     r.run(0.1)
-    assert r.begin('m1').accepted  # a refused start did not use up its name
-    assert r.ask(ft.BeginMission('m2')).code == Code.WRONG_PHASE
-    assert r.ask(ft.EndMission('m1')).accepted and r.phase == Phase.IDLE
-    assert r.begin('m1').code == Code.WRONG_MISSION
+    assert r.begin('m1').code == Code.WRONG_MISSION  # a refused start has used up its name as well
+    assert r.begin('m2').accepted
+    assert r.ask(ft.BeginMission('m3')).code == Code.WRONG_PHASE
+    assert r.ask(ft.EndMission('m2')).accepted and r.phase == Phase.IDLE
+    assert [r.begin(old).code for old in ('m1', 'm2', 'm3')] == [Code.WRONG_MISSION] * 3
 
 
 # ---- time ----

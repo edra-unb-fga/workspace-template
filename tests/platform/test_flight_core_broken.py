@@ -210,6 +210,16 @@ BROKEN = {
         'arrived = self._near',
         rules.test_a_finished_takeoff_is_off_the_ground,
     ),
+    'a refused start does not use up its ID': (
+        'self.used_ids.add(request.mission_id)',
+        'pass',
+        rules.test_begin_mission,
+    ),
+    'the mission before the present one can be ended': (
+        'known = item.mission_id == (self.mission.id if self.mission else self.last_mission[0])',
+        'known = item.mission_id in (self.mission and self.mission.id, self.last_mission[0])',
+        rules.test_only_the_present_mission_can_be_ended,
+    ),
     'two messages of PX4 in one step are taken': (
         'for item in inputs) > 1:',
         'for item in inputs) > 9:',
