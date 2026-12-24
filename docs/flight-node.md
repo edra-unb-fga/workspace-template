@@ -37,7 +37,7 @@ All of them are in PX4 v1.18's own topic list.
 |---|---|---|
 | Flight time, for all limits | The simulator's clock | The computer's steady clock |
 | Stamps of our messages | The simulator's clock | The computer's wall clock |
-| PX4's stamps | The simulator's clock, because PX4 runs on it and `UXRCE_DDS_SYNCT=0` sends them unchanged | PX4 converts them to the wall clock with its own estimate. `flight_time.py` takes that out again, with `timesync_status` |
+| PX4's stamps | The simulator's clock, because PX4 runs on it and `UXRCE_DDS_SYNCT=0` sends them unchanged. Recorded: within 8 ms of `/clock` | PX4 converts them to the wall clock with its own estimate. `flight_time.py` takes that out again, with `timesync_status` |
 
 So a step of the wall clock changes nothing in flight. PX4 itself needs about 11 s to follow such a step. The ticks always use the computer's steady clock.
 
@@ -45,12 +45,12 @@ So a step of the wall clock changes nothing in flight. PX4 itself needs about 11
 
 Its map is a new one then, so the mission ends. The core learns it from `Status.boot`, which the node counts:
 
-- **On a real drone** from PX4's raw clock. `timesync_status` gives a reading of it, and "now minus that reading" is the moment when PX4 started. If that moves later by more than 2 s, PX4 has started again. A step of the wall clock cancels out. Normally it moves by the delay of a message, some milliseconds. A message would have to be 2 s late to look like a restart, and after 0.5 s without a position the flight is over anyway.
-- **In simulation** `timesync_status` is silent. PX4 remembers for as long as it runs why it last armed, so an arming reason that returns to "none" means a new PX4. So do stamps that run backwards by more than 2 s, which is a restart of the whole simulator. A new PX4 in the same simulation before the first arming is missed. The drone has not moved by then.
+- **On a real drone** from PX4's raw clock. `timesync_status` gives a reading of it, and "now minus that reading" is the moment when PX4 started. If that moves later by more than 2 s, PX4 has started again. A step of the wall clock cancels out. Normally it only moves by the delay of a message. A message would have to be 2 s late to look like a restart, and after 0.5 s without a position the flight is over anyway. Tested with simulated clocks only, not yet with a flight controller.
+- **In simulation** `timesync_status` is silent. PX4 remembers for as long as it runs why it last armed, so an arming reason that returns to "none" means a new PX4. So do stamps that run backwards by more than 2 s, which is a restart of the whole simulator. Tried in the simulator: a new PX4 in the same Gazebo goes on with the same clock, its arming reason is 0, and the mission ended with `MAP_LOST`. A new PX4 before the first arming is missed. The drone has not moved by then.
 
 ## When it fails
 
-An exception anywhere in the node ends the process, and nothing more is sent from the moment it happens. PX4 lands about 1 s later. This includes exceptions that ROS would otherwise log and forget. After a start the node is silent until PX4 has reported landed and disarmed for 5 s.
+An exception in any callback is logged and ends the process at once, without tidying up. PX4 lands about 1 s later. This includes exceptions that ROS would otherwise log and forget. After a start the node is silent until PX4 has reported landed and disarmed for 5 s.
 
 ## Numbers of a vehicle
 

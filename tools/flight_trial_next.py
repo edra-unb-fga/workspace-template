@@ -15,6 +15,7 @@ import signal
 import subprocess
 import time
 
+from ament_index_python.packages import get_package_prefix
 from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
 from flight_interfaces_next.msg import FlightCode, MissionProgress, VehicleState
 from flight_interfaces_next.srv import BeginMission, EndMission
@@ -80,9 +81,16 @@ class Trial:
         return self.send(GoTo, target=goal.target, **fields)
 
     def cancel_at_speed(self, sent):
-        """Returns the flight time of the cancel, on PX4's clock."""
-        speed = CANCEL_SPEED if self.data['case'] != 'tour' else CANCEL_SPEED - 0.1  # it flies at 3 m/s, not above
-        self.wait(lambda: self.data['estimate'][-1]['speed'] >= speed, 20)
+        """Once it flies at a steady 3 m/s. Returns the flight time of the cancel, on PX4's clock.
+
+        While it still speeds up, a cancel is another trial: PX4 needs some tenths of a second to stop doing that.
+        """
+
+        def steady():
+            before, last = self.data['estimate'][-10], self.data['estimate'][-1]  # 0.2 s
+            return last['speed'] >= CANCEL_SPEED and abs(last['speed'] - before['speed']) < 0.03
+
+        self.wait(steady, 20)
         at = max(self.now(), self.data['estimate'][-1]['t'])
         if not self.answer(sent[0].cancel_goal_async()).goals_canceling:
             raise RuntimeError('cancel rejected')
@@ -98,19 +106,9 @@ class Trial:
 
 def fly(node, data, now, wait, ready):
     os.kill(adapter_pid(), signal.SIGSTOP)
-    program = subprocess.Popen(
-        [
-            'ros2',
-            'run',
-            '--prefix',
-            'exec',
-            'px4_flight_adapter',
-            'flight_node',
-            '--ros-args',
-            '-p',
-            'use_sim_time:=true',
-        ]
-    )
+    # Not through "ros2 run": killing that would leave the node alive.
+    node_file = f'{get_package_prefix("px4_flight_adapter")}/lib/px4_flight_adapter/flight_node'
+    program = subprocess.Popen([node_file, '--ros-args', '-p', 'use_sim_time:=true'])
     trial = Trial(node, data, now, wait)
     try:
         ready_to_begin = VehicleState.GROUND_CAN_BE_PREPARED
@@ -151,7 +149,7 @@ def fly_reported(trial, _program):
     data.update(height=height, target=target, heading_deg=0.0, takeoff=now())
     trial.complete(trial.send(Takeoff, height=height))
     data['goto'] = now()
-    speed = {} if case == 'leg' else {'max_horizontal_speed': CANCEL_SPEED + 0.2}
+    speed = {} if case == 'leg' else {'max_horizontal_speed': CANCEL_SPEED + 0.05}
     # 5 m of height over 12 m, at that speed.
     if case in ('climb', 'descend'):
         speed['max_vertical_speed'] = 1.4
@@ -181,7 +179,7 @@ def tour(trial, _program):
     trial.complete(trial.send(Hold, duration=5.0))
     drift = math.dist(first, trial.truth()['p'])
     data['second'] = now()
-    sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=3.0)
+    sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=CANCEL_SPEED + 0.05)
     data['cancel'] = trial.cancel_at_speed(sent)
     at = min(trial.data['truth'], key=lambda row: abs(row['t'] - data['cancel']))
     trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
