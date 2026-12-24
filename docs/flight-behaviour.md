@@ -1,6 +1,6 @@
 # Flight behaviour
 
-> **Agreed, not built yet.** This is the contract for the new flight code (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
+> **Agreed, not in use yet.** This is the contract for the new flight code, which [`flight_node`](flight-node.md) runs (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
 
 What the drone does in the air, in every situation, and the messages that ask for it. The numbers come from [measurements in simulation](flight-behaviour-measurements.md).
 
