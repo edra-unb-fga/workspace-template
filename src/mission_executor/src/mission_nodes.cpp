@@ -1,0 +1,128 @@
+#include <atomic>
+#include <memory>
+
+#include <behaviortree_cpp/decorator_node.h>
+#include <behaviortree_ros2/plugins.hpp>
+#include <vision_msgs/msg/detection3_d_array.hpp>
+
+#include "mission_executor/ros_nodes.hpp"
+
+// Private to this file, so another plugin's class with the same name cannot replace these.
+namespace
+{
+
+using vision_msgs::msg::Detection3DArray;
+
+// True while the detector sees a target. False at once when it reports nothing.
+class TargetVisible : public mission_executor::ConditionNode<Detection3DArray>
+{
+public:
+  using ConditionNode::ConditionNode;
+  bool check(const Detection3DArray & message) override { return !message.detections.empty(); }
+};
+
+// True once a target was seen, also while this node was not ticked. The memory belongs to the
+// node: it begins when the tree is created and ends with the mission.
+class TargetDetected : public BT::ConditionNode
+{
+public:
+  TargetDetected(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : ConditionNode(name, config),
+    detected_(std::make_shared<std::atomic<bool>>(false)),
+    topic_(
+      mission_executor::detail::lockNode(params), *this,
+      [detected = detected_](Detection3DArray::ConstSharedPtr message) {
+        if (!message->detections.empty()) {
+          *detected = true;
+        }
+      })
+  {
+  }
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<std::string>("topic_name", "Topic to listen to")};
+  }
+  BT::NodeStatus tick() override
+  {
+    return *detected_ ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+
+private:
+  std::shared_ptr<std::atomic<bool>> detected_;
+  mission_executor::detail::TopicInput<Detection3DArray> topic_;
+};
+
+// Like the built-in Sleep, but in mission time.
+class Wait : public BT::StatefulActionNode
+{
+public:
+  Wait(const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : StatefulActionNode(name, config),
+    timer_(mission_executor::detail::lockNode(params)->get_clock())
+  {
+  }
+  static BT::PortsList providedPorts() { return {BT::InputPort<double>("seconds")}; }
+  BT::NodeStatus onStart() override
+  {
+    seconds_ = getInput<double>("seconds").value();
+    timer_.restart();
+    return onRunning();
+  }
+  BT::NodeStatus onRunning() override
+  {
+    return timer_.seconds() >= seconds_ ? BT::NodeStatus::SUCCESS : BT::NodeStatus::RUNNING;
+  }
+  void onHalted() override {}
+
+private:
+  mission_executor::MissionTimer timer_;
+  double seconds_{0.0};
+};
+
+// Like the built-in Timeout, but in mission time: stops its child and fails when time is up.
+class TimeLimit : public BT::DecoratorNode
+{
+public:
+  TimeLimit(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : DecoratorNode(name, config),
+    logger_(mission_executor::detail::lockNode(params)->get_logger()),
+    timer_(mission_executor::detail::lockNode(params)->get_clock())
+  {
+  }
+  static BT::PortsList providedPorts() { return {BT::InputPort<double>("seconds")}; }
+  BT::NodeStatus tick() override
+  {
+    if (status() == BT::NodeStatus::IDLE) {
+      seconds_ = getInput<double>("seconds").value();
+      timer_.restart();
+    }
+    const auto child = child_node_->executeTick();
+    if (child != BT::NodeStatus::RUNNING) {
+      resetChild();
+      return child;
+    }
+    if (timer_.seconds() < seconds_) {
+      return child;
+    }
+    RCLCPP_WARN(logger_, "%s failed: %g s are over", name().c_str(), seconds_);
+    haltChild();
+    return BT::NodeStatus::FAILURE;
+  }
+
+private:
+  rclcpp::Logger logger_;
+  mission_executor::MissionTimer timer_;
+  double seconds_{0.0};
+};
+
+}  // namespace
+
+BT_REGISTER_ROS_NODES(factory, params)
+{
+  factory.registerNodeType<TargetVisible>("TargetVisible", params);
+  factory.registerNodeType<TargetDetected>("TargetDetected", params);
+  factory.registerNodeType<Wait>("Wait", params);
+  factory.registerNodeType<TimeLimit>("TimeLimit", params);
+}

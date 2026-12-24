@@ -20,6 +20,7 @@
 #include <behaviortree_ros2/plugins.hpp>
 #include <boost/uuid/string_generator.hpp>
 #include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/action/takeoff.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>
 #include <btcpp_ros2_interfaces/srv/get_trees.hpp>
 #include <flight_interfaces/msg/flight_state.hpp>
@@ -32,6 +33,7 @@
 #include <rcutils/logging.h>
 
 #include "mission_executor/mission_executor.hpp"
+#include "test_support.hpp"
 
 using namespace std::chrono_literals;
 using ExecuteTree = btcpp_ros2_interfaces::action::ExecuteTree;
@@ -1135,6 +1137,58 @@ TEST(MissionExecutorLifecycleTest, TimedOutFinishReconcilesWhenRetrySeesRejectio
   EXPECT_EQ(h.stateNames().back(), "failed");
 }
 
+TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
+{
+  using Begin = flight_interfaces::srv::BeginExecution;
+  using Takeoff = flight_interfaces::action::Takeoff;
+  const std::string xml = R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="TestMission">
+        <Sequence>
+          <BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
+          <Takeoff action_name="/mock/takeoff" execution_id="{execution_id}" altitude_m="2"
+                   timeout_s="30"/>
+        </Sequence>
+      </BehaviorTree>
+    </root>)";
+  ExecutorHarness h(
+    baseParams("TestMission", 30.0), xml,
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  auto begin = h.harness_node->create_service<Begin>(
+    "/flight/begin_execution",
+    [](std::shared_ptr<Begin::Request>, std::shared_ptr<Begin::Response> res) {
+      res->accepted = true;
+    });
+  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
+
+  auto first = h.sendGoal("TestMission");
+  ASSERT_NE(first, nullptr);
+  ASSERT_TRUE(eventually([&] { return takeoff.goals() == 1 && takeoff.resultRequested(0); }));
+  h.action_client->async_cancel_goal(first);
+  auto cancelled = h.action_client->async_get_result(first);
+  ASSERT_EQ(cancelled.wait_for(10s), std::future_status::ready);
+  EXPECT_EQ(cancelled.get().code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_TRUE(eventually([&] { return takeoff.cancelRequested(0); }));
+
+  h.publishCurrentState();
+  auto second = h.sendGoal("TestMission");
+  ASSERT_NE(second, nullptr);
+  ASSERT_TRUE(takeoff.waitForGoals(2));
+  // The first takeoff ends only now, when the tree that sent it no longer exists.
+  takeoff.finish(0, takeoff.kCanceled);
+  std::this_thread::sleep_for(300ms);
+  Takeoff::Result up;
+  up.success = true;
+  takeoff.finish(1, takeoff.kSucceeded, up);
+  auto result = h.action_client->async_get_result(second);
+  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+}
+
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
 {
   using Land = flight_interfaces::action::Land;
@@ -1198,6 +1252,7 @@ TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
   };
 
   auto client = std::make_shared<rclcpp::Node>("land_client");
+  executor.add_node(client);  // The node gets its answers in callbacks, not in its tick.
   BT::RosNodeParams params(client);
   params.wait_for_server_timeout = 5s;
   params.server_timeout = 500ms;
