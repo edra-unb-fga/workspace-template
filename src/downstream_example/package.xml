@@ -4,7 +4,7 @@
   <description>Copyable mission resource and custom BT plugin example</description>
   <maintainer email="edra@example.invalid">EDRA</maintainer><license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <depend>flight_interfaces</depend><depend>mission_executor</depend>
+  <depend>flight_interfaces_next</depend><depend>mission_executor</depend>
   <exec_depend>reference_missions</exec_depend>
   <export><build_type>ament_cmake</build_type><edra_service>core</edra_service></export>
 </package>

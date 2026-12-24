@@ -157,6 +157,8 @@ protected:
   /// Called when the node fails, after the reason was logged. Return SUCCESS to go on anyway.
   /// Like every hook with a status, it must return SUCCESS or FAILURE.
   virtual BT::NodeStatus onFailure(Failure) { return BT::NodeStatus::FAILURE; }
+  /// For base classes: the node failed, for this reason. It is in the log already.
+  virtual void onFailed(const std::string &) {}
 
   /// Copies an input port into a message field. Logs what is wrong and returns false if it cannot.
   template <class PortT, class FieldT>
@@ -263,7 +265,9 @@ private:
 
   void logFailure(const std::string & reason)
   {
-    RCLCPP_WARN(logger_, "%s (%s) failed: %s", name().c_str(), server_.c_str(), reason.c_str());
+    const auto text = name() + " (" + server_ + ") failed: " + reason;
+    RCLCPP_WARN(logger_, "%s", text.c_str());
+    onFailed(text);
   }
 
   const BT::RosNodeParams params_;
@@ -301,6 +305,14 @@ protected:
   /// The newest feedback since the last tick.
   virtual void onFeedback(const Feedback &) {}
 
+  // For base classes. See FlightNode.
+  /// setGoal() is done and the goal goes out now.
+  virtual void onSend(Goal &) {}
+  /// The server ended the goal, in whatever way. onResult() or onFailure() follows.
+  virtual void onEnd(const Result &) {}
+  /// The goal went out, and the node no longer waits for its end.
+  virtual void onGivenUp() {}
+
 private:
   // One goal. Callbacks know only this, never the node, so replies to an old goal cannot reach
   // the next goal, nor a node that was deleted with its tree.
@@ -321,6 +333,7 @@ private:
     if (!setGoal(goal)) {
       return false;
     }
+    onSend(goal);
     attempt_ = std::make_shared<Attempt>();
     typename Client::SendGoalOptions options;
     std::weak_ptr<Client> client = this->link_->client;
@@ -380,6 +393,7 @@ private:
     if (!result) {
       return BT::NodeStatus::RUNNING;
     }
+    onEnd(*result->result);
     const auto message = detail::messageOf(*result->result, 0);
     switch (result->code) {
       case rclcpp_action::ResultCode::SUCCEEDED:
@@ -407,6 +421,7 @@ private:
         return;
       }
     }
+    onGivenUp();
     if (handle) {
       cancel(this->link_->client, handle, this->logger_);
     }

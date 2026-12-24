@@ -11,6 +11,11 @@
 #include <utility>
 #include <vector>
 
+#include <flight_interfaces_next/msg/flight_code.hpp>
+#include <flight_interfaces_next/msg/mission_progress.hpp>
+#include <flight_interfaces_next/msg/vehicle_state.hpp>
+#include <flight_interfaces_next/srv/begin_mission.hpp>
+#include <flight_interfaces_next/srv/end_mission.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 
@@ -220,6 +225,198 @@ private:
   typename rclcpp::Service<CancelGoal>::SharedPtr cancel_;
   typename rclcpp::Publisher<FeedbackMessage>::SharedPtr feedback_;
   typename rclcpp::Publisher<StatusMessage>::SharedPtr status_;
+  rclcpp::executors::SingleThreadedExecutor executor_;
+  std::thread thread_;
+};
+
+using flight_interfaces_next::msg::VehicleState;
+
+/// The result of a flight goal.
+template <class ActionT>
+typename ActionT::Result ending(uint16_t code, const std::string & message = "")
+{
+  typename ActionT::Result result;
+  result.code = code;
+  result.message = message;
+  return result;
+}
+
+// The part of the flight adapter that knows about missions. It keeps the rules of
+// docs/flight-behaviour.md for BeginMission, EndMission and VehicleState, and flies nothing: a
+// StandInServer plays each action.
+class StandInAdapter
+{
+public:
+  using Code = flight_interfaces_next::msg::FlightCode;
+  using BeginMission = flight_interfaces_next::srv::BeginMission;
+  using EndMission = flight_interfaces_next::srv::EndMission;
+  using Progress = flight_interfaces_next::msg::MissionProgress;
+  using Header = std::shared_ptr<rmw_request_id_t>;
+
+  explicit StandInAdapter(bool talks) : talks_(talks)
+  {
+    state_.phase = state_.PHASE_IDLE;
+    state_.ground = state_.GROUND_CAN_BE_PREPARED;
+    node_ = std::make_shared<rclcpp::Node>("stand_in_adapter");
+    publisher_ = node_->create_publisher<VehicleState>("flight/state", 10);
+    timer_ = node_->create_wall_timer(std::chrono::milliseconds(50), [this] {
+      std::lock_guard<std::mutex> lock(mutex_);
+      publishLocked();
+    });
+    begin_ = node_->create_service<BeginMission>(
+      "flight/begin_mission", [this](Header header, BeginMission::Request::SharedPtr request) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        BeginMission::Response reply;
+        reply.accepted = refusal_ == Code::OK;
+        reply.code = refusal_;
+        reply.message = refusal_text_;
+        if (reply.accepted) {
+          begun_.push_back(request->mission_id);
+          state_.mission_id = request->mission_id;
+          state_.phase = flies_ ? state_.PHASE_HOVERING : state_.PHASE_WAITING;
+          state_.ground = flies_ ? state_.GROUND_UNKNOWN : state_.GROUND_CAN_BE_PREPARED;
+          publishLocked();
+        }
+        if (answers_begin_) {
+          begin_->send_response(*header, reply);
+        }
+      });
+    end_ = node_->create_service<EndMission>(
+      "flight/end_mission", [this](Header header, EndMission::Request::SharedPtr request) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ends_.push_back(*request);
+        if (ends_.size() <= ignored_ends_) {
+          return;
+        }
+        EndMission::Response reply;
+        const bool current = !state_.mission_id.empty() && request->mission_id == state_.mission_id;
+        reply.accepted = current || (request->mission_id == state_.last_mission_id);
+        reply.code = reply.accepted ? Code::OK : Code::WRONG_MISSION;
+        reply.on_ground = state_.ground != state_.GROUND_UNKNOWN;
+        if (current) {
+          if (last_code_ == Code::MISSION_ENDED && request->completed) {
+            last_code_ = Code::OK;
+          }
+          state_.mission_ending = true;
+          if (reply.on_ground) {
+            releaseLocked();
+          } else if (state_.phase != state_.PHASE_HANDED_OVER) {
+            state_.phase = state_.PHASE_LANDING;
+          }
+          publishLocked();
+        }
+        end_->send_response(*header, reply);
+      });
+    progress_sub_ =
+      node_->create_subscription<Progress>("flight/mission_progress", 100, [this](Progress msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        progress_.emplace_back(std::chrono::steady_clock::now(), msg);
+      });
+    executor_.add_node(node_);
+    thread_ = std::thread([this] { executor_.spin(); });
+    eventually([this] { return executor_.is_spinning(); });
+  }
+  ~StandInAdapter()
+  {
+    executor_.cancel();
+    thread_.join();
+  }
+
+  // What a test makes it do.
+  void talk()
+  {
+    set([&] { talks_ = true; });
+  }
+  void change(const std::function<void(VehicleState &)> & edit)
+  {
+    set([&] { edit(state_); });
+  }
+  void refuseToBegin(uint16_t code, const std::string & text)
+  {
+    set([&] {
+      refusal_ = code;
+      refusal_text_ = text;
+    });
+  }
+  void beginWithoutAnswer()
+  {
+    set([&] { answers_begin_ = false; });
+  }
+  void flyWhenBegun()
+  {
+    set([&] { flies_ = true; });
+  }
+  void ignoreEnds(size_t count)
+  {
+    set([&] { ignored_ends_ = count; });
+  }
+  void endWith(uint16_t code, const std::string & detail)
+  {
+    set([&] {
+      last_code_ = code;
+      state_.detail = detail;
+    });
+  }
+  void touchDown()
+  {
+    set([&] { releaseLocked(); });
+  }
+
+  // What it saw.
+  std::vector<std::string> begun() const { return get(begun_); }
+  std::vector<EndMission::Request> ends() const { return get(ends_); }
+  std::vector<std::pair<std::chrono::steady_clock::time_point, Progress>> progress() const
+  {
+    return get(progress_);
+  }
+
+private:
+  template <class CallbackT>
+  void set(CallbackT edit)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    edit();
+    publishLocked();
+  }
+  template <class T>
+  T get(const T & value) const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return value;
+  }
+  void publishLocked()
+  {
+    if (talks_) {
+      state_.header.stamp = node_->now();
+      publisher_->publish(state_);
+    }
+  }
+  void releaseLocked()
+  {
+    state_.last_mission_id = state_.mission_id;
+    state_.last_mission_code = last_code_;
+    state_.mission_id.clear();
+    state_.mission_ending = false;
+    state_.phase = state_.PHASE_IDLE;
+    state_.ground = state_.GROUND_CAN_BE_PREPARED;
+    last_code_ = Code::MISSION_ENDED;
+  }
+
+  mutable std::mutex mutex_;
+  bool talks_, answers_begin_{true}, flies_{false};
+  uint16_t refusal_{Code::OK}, last_code_{Code::MISSION_ENDED};
+  std::string refusal_text_;
+  size_t ignored_ends_{0};
+  VehicleState state_;
+  std::vector<std::string> begun_;
+  std::vector<EndMission::Request> ends_;
+  std::vector<std::pair<std::chrono::steady_clock::time_point, Progress>> progress_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<VehicleState>::SharedPtr publisher_;
+  rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::Service<BeginMission>::SharedPtr begin_;
+  rclcpp::Service<EndMission>::SharedPtr end_;
+  rclcpp::Subscription<Progress>::SharedPtr progress_sub_;
   rclcpp::executors::SingleThreadedExecutor executor_;
   std::thread thread_;
 };
