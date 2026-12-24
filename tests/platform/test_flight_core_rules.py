@@ -10,7 +10,7 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
-from flight_world import COMMAND, DT, LAND, LANDING, OFFBOARD, POSITION_MODE, RADIO, STICK, Rig, ft
+from flight_world import COMMAND, DT, KILL, LAND, LANDING, OFFBOARD, POSITION_MODE, RADIO, STICK, UNUSED, Rig, ft
 
 Phase, Code, Ground = ft.Phase, ft.Code, ft.Ground
 
@@ -166,6 +166,17 @@ def test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds():
     assert r.phase == Phase.HANDED_OVER
     r.run(1.0)
     assert r.phase == Phase.IDLE and not r.sent()
+
+
+@pytest.mark.parametrize('reason', [RADIO, COMMAND])  # COMMAND: a ground station. Nothing of ours is open
+def test_a_flight_during_the_quiet_time_starts_it_again_also_when_no_status_showed_it(reason):
+    r = Rig()
+    r.run(4.3)
+    unseen_cycle(r, reason, reason)
+    r.run(4.9)
+    assert r.phase == Phase.HANDED_OVER and r.ask(ft.BeginMission('m1')).code == Code.NOT_IN_CONTROL
+    r.run(0.2)
+    assert r.phase == Phase.IDLE and r.ask(ft.BeginMission('m2')).accepted
 
 
 def test_landed_and_disarmed_needs_no_position():
@@ -532,12 +543,12 @@ def test_a_pilot_who_gives_offboard_back_unseen_has_still_taken_over(phase):
     assert is_silent(r)
 
 
-def unseen_cycle(r):
-    """Somebody arms with the radio and disarms again, and no status in between arrives."""
+def unseen_cycle(r, armed_by=RADIO, disarmed_by=RADIO):
+    """Somebody arms and disarms again, and no status in between arrives."""
     r.down.cut = {ft.Status}
-    r.px4.arm(RADIO)
+    r.px4.arm(armed_by)
     r.run(0.35)
-    r.px4.disarm(RADIO)
+    r.px4.disarm(disarmed_by)
     r.down.cut = set()
     return r.give(r.status())
 
@@ -558,6 +569,84 @@ def test_a_flight_of_somebody_else_shows_after_it_has_ended(phase):
     assert r.phase == Phase.IDLE and not r.sent(since=since)  # also no disarm, which could stop that pilot
     reply = r.ask(ft.BeginMission('m2'))
     assert reply.accepted != arming and (not arming or 'old arm command' in reply.message)
+
+
+@pytest.mark.parametrize('phase', [Phase.WAITING, Phase.PREPARING])
+@pytest.mark.parametrize('end', [COMMAND, LANDING])
+def test_with_nothing_of_ours_open_a_command_is_somebody_elses(phase, end):
+    """A ground station has flown."""
+    r = Rig().to(phase)
+    unseen_cycle(r, COMMAND, end)
+    assert r.core.vehicle_state().last_mission_code == Code.TAKEN_OVER
+    since = r.mark()
+    r.run(8.0)
+    assert r.phase == Phase.IDLE and not r.sent(since=since) and r.ask(ft.BeginMission('m2')).accepted
+
+
+@pytest.mark.parametrize('landing', [False, True])
+@pytest.mark.parametrize('answered', [False, True])
+@pytest.mark.parametrize(
+    'reason, code',
+    [
+        (STICK, Code.PILOT_TOOK_OVER),
+        (RADIO, Code.PILOT_TOOK_OVER),
+        (13, Code.PILOT_TOOK_OVER),
+        (KILL, Code.PILOT_TOOK_OVER),
+        (14, Code.PX4_FAILSAFE),
+    ],
+)
+def test_a_pilot_who_switches_our_flight_off_before_any_armed_status_has_taken_over(landing, answered, reason, code):
+    r = asked()
+    if landing:
+        r.land()
+    if answered:
+        r.give(r.ack('ARM', 0))
+    unseen_cycle(r, COMMAND, reason)
+    assert r.code() == code
+    since = r.mark()
+    r.run(8.0)  # a disarm of ours could stop that pilot, who may arm again
+    assert r.phase == Phase.IDLE and not r.sent(since=since)
+    assert r.ask(ft.BeginMission('m2')).message == 'clearing an old arm command, try again'
+
+
+@pytest.mark.parametrize('end', [LANDING, UNUSED, COMMAND])
+def test_our_own_flight_explains_how_it_ended_also_when_no_status_showed_it(end):
+    r = unanswered(Rig())
+    unseen_cycle(r, COMMAND, end)
+    assert r.phase == Phase.IDLE and not r.core.flight.others
+    since = r.mark()
+    r.run(1.5)
+    assert r.sent(since=since)  # it goes on to clear its arm command by itself
+
+
+def test_another_end_of_the_same_kind_of_flight_shows_a_new_flight():
+    """The pilot armed with the same switch as before."""
+    r = Rig()
+    r.px4.arm(RADIO)
+    r.run(1.0)
+    r.px4.disarm(LANDING)
+    r.to(Phase.WAITING)
+    unseen_cycle(r, RADIO, RADIO)
+    assert r.core.vehicle_state().last_mission_code == Code.PILOT_TOOK_OVER
+
+
+def test_old_reasons_that_do_not_change_mean_nothing():
+    """A pilot flew before the mission. PX4 still says so, and the first armed statuses of ours are lost."""
+    r = Rig()
+    r.px4.arm(RADIO)
+    r.run(1.0)
+    r.px4.disarm(RADIO)
+    r.to(Phase.WAITING)
+    r.takeoff()
+    r.run(5.0, until=lambda: r.phase == Phase.TAKING_OFF)
+    r.down.cut = {ft.Status}
+    r.run(0.75)
+    r.down.cut = set()
+    r.run(20.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK
+    r.land()
+    r.run(20.0, until=lambda: r.code() is not None)
+    assert (r.phase, r.code()) == (Phase.WAITING, Code.OK)
 
 
 def test_somebody_elses_flight_never_settles_our_arm_command():

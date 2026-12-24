@@ -17,6 +17,7 @@ from px4_flight_adapter import flight_core, flight_types as ft
 DT = 0.05
 OFFBOARD, LAND, DESCEND, POSITION_MODE = 14, 18, 12, 2
 STICK, RADIO, COMMAND, LANDING, UNUSED, KILL = 1, 2, 4, 6, 7, 8
+PILOT = (STICK, RADIO, KILL)
 
 
 def approach(value, wanted, step):
@@ -47,8 +48,9 @@ class Px4:
         self.armed_by = self.owner = None
         self.armed_with = None  # the command of ours that armed it last
         self.refuse_arm = False  # once, whatever the checks say
-        self.restarts = self.flights_of_others = 0
-        self.stopped = None  # the disarm of ours that stopped a pilot's drone
+        self.restarts = 0
+        self.interventions = 0  # how often a pilot armed it, flew it, or switched off a flight of the adapter
+        self.stopped = []  # each disarm of ours that stopped a pilot's drone
         self._sent = {}
 
     # ---- what the adapter sends ----
@@ -75,7 +77,8 @@ class Px4:
             case ft.Disarm():
                 accepted = self.maybe_landed() or not self.armed
                 if accepted and self.armed:
-                    self.stopped = message if self.armed_by == 'pilot' else None
+                    if 'pilot' in (self.armed_by, self.owner):
+                        self.stopped.append(message)
                     self.disarm(COMMAND)
                 self._answer(message, accepted)
             case ft.AskToLand():
@@ -110,9 +113,10 @@ class Px4:
         self.armed, self.arm_reason, self.armed_at, self.flown, self.smooth = True, reason, self.time, False, None
         self.armed_since = self.uptime
         self.armed_by = self.owner = 'adapter' if reason == COMMAND else 'pilot'
-        self.flights_of_others += self.armed_by == 'pilot'
+        self.interventions += self.armed_by == 'pilot'
 
     def disarm(self, reason):
+        self.interventions += self.armed_by == 'adapter' and reason in PILOT
         self.armed, self.disarm_reason, self.failsafe = False, reason, False
         self._enter_mode(self.selected)
         self.armed_by = self.owner = None
@@ -120,6 +124,7 @@ class Px4:
     def pilot_takes(self):
         self._mode(POSITION_MODE)
         self.owner, self.pilot_since = 'pilot', self.time
+        self.interventions += 1
 
     def pilot_returns_offboard(self):
         self._mode(OFFBOARD)
@@ -272,15 +277,18 @@ class Px4:
 
     def reports(self):
         """Position every time, the rest when it changes and at PX4's slow rates."""
-        out = [*self.acks, self.position()]
+        out = [*self.acks]
         self.acks = []
-        slow = (
+        kinds = (
+            (0.0, self.position()),
             (0.5, self.status()),
             (1.0, ft.Landed(self.time, self.landed)),
             (1.0, ft.Battery(self.time, self.battery)),
         )
-        for period, message in slow:
+        for period, message in kinds:
             at, last = self._sent.get(type(message), (-math.inf, None))
+            if self.time <= at:
+                continue  # no two of a kind have the same stamp
             if self.time - at >= period - 1e-6 or replace(message, stamp=0.0) != replace(last, stamp=0.0):
                 self._sent[type(message)] = (self.time, message)
                 out.append(message)
@@ -326,6 +334,8 @@ class World:
         self.px4, self.core = Px4(), flight_core.FlightCore(numbers)
         self.down, self.up = Link(ordered=True), Link(ordered=True)
         self.real = 0.0
+        self.slow = 1  # so many ticks bring the flight clock one step further. In between, stamps stay the same
+        self.beats = 0
         self.paused = False
         self.alive = True  # the mission program
         self.ticks = self.cancelled_through = 0
@@ -350,7 +360,9 @@ class World:
         """One step of the world."""
         self.real += DT
         if not self.paused:
-            self.px4.advance(DT)
+            self.beats += 1
+            if self.beats % self.slow == 0:
+                self.px4.advance(DT)
             if self.px4.answers_commands:
                 for message in self.up.receive(self.real):
                     self.px4.receive(message)

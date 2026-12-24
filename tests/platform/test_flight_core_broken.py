@@ -75,8 +75,8 @@ BROKEN = {
         partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.STICK),
     ),
     'a ground station that arms settles our arm command': (
-        'if not by_command or status.selected_mode != Nav.OFFBOARD:',
-        'if not by_command:',
+        'or not by_command or status.selected_mode != Nav.OFFBOARD:',
+        'or not by_command:',
         partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.COMMAND),
     ),
     'a disarm is sent after a pilot was involved': (
@@ -105,9 +105,40 @@ BROKEN = {
         rules.test_an_accepted_disarm_is_the_last_one,
     ),
     'a flight that no status showed is overlooked': (
-        'self.missed_flight = not new.armed and',
-        'self.missed_flight = False and',
+        'self.stepped_in = changed and',
+        'self.stepped_in = False and',
         partial(rules.test_a_flight_of_somebody_else_shows_after_it_has_ended, Phase.TAKING_OFF),
+    ),
+    'only another reason for arming counts': (
+        'changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)',
+        'changed = new.arm_reason != old.arm_reason',
+        rules.test_another_end_of_the_same_kind_of_flight_shows_a_new_flight,
+    ),
+    'reasons from before the mission count': (
+        'changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)',
+        'changed = True',
+        rules.test_old_reasons_that_do_not_change_mean_nothing,
+    ),
+    'our arm command explains any end': (
+        'new.arm_reason in COMMANDS and new.disarm_reason in (Why.LANDING, Why.UNUSED, *COMMANDS)',
+        'new.arm_reason in COMMANDS',
+        partial(
+            rules.test_a_pilot_who_switches_our_flight_off_before_any_armed_status_has_taken_over,
+            False,
+            False,
+            rules.RADIO,
+            ft.Code.PILOT_TOOK_OVER,
+        ),
+    ),
+    'a command is always ours': (
+        'explained = isinstance(self.flight, Asked | Ours) and',
+        'explained = True and',
+        partial(rules.test_with_nothing_of_ours_open_a_command_is_somebody_elses, Phase.WAITING, rules.COMMAND),
+    ),
+    'the quiet time goes on after a flight that no status showed': (
+        'elif state.down_since is None or self.stepped_in:',
+        'elif state.down_since is None:',
+        partial(rules.test_a_flight_during_the_quiet_time_starts_it_again_also_when_no_status_showed_it, rules.RADIO),
     ),
     'an armed status with the stamp of the command is not ours': (
         'and flight.after < math.inf:',
@@ -474,32 +505,49 @@ def test_a_broken_core_is_caught(name, monkeypatch):
 
 # Random flights that end badly with a broken core. They show that the judge can see it.
 SEEDS = {
-    'the heartbeat goes on while PX4 lands': 1,
-    'the landing is asked again half a second later': 1,
-    'the landing is asked with an old status': 306,
-    'an open arm command is forgotten after a while': 283,
-    'a pilot who arms settles our arm command': 68,
-    'a disarm is sent after a pilot was involved': 68,
-    'each request to begin causes a disarm at once': 7,
-    'a disarm is sent while an accepted one waits for its reports': 11,
-    'a flight that no status showed is overlooked': 227,
-    'a restart of PX4 goes unnoticed': 72,
-    'a restart of PX4 is guessed from the time of its mode': 596,
-    'whoever arms in Offboard, the flight is ours': 68,
-    'a pilot who gives Offboard back between two reports goes unnoticed': 373,
-    'a flight goes on after PX4 has disarmed': 168,
+    'the heartbeat goes on while PX4 lands': 0,
+    'the landing is asked again half a second later': 0,
+    'the landing is asked with an old status': 233,
+    'an open arm command is forgotten after a while': 377,
+    'a pilot who arms settles our arm command': 86,
+    'a disarm is sent after a pilot was involved': 113,
+    'each request to begin causes a disarm at once': 0,
+    'a disarm is sent while an accepted one waits for its reports': 25,
+    'a flight that no status showed is overlooked': 15,
+    'a restart of PX4 goes unnoticed': 374,
+    'a restart of PX4 is guessed from the time of its mode': 4273,
+    'whoever arms in Offboard, the flight is ours': 129,
+    'a pilot who gives Offboard back between two reports goes unnoticed': 935,
+    'a flight goes on after PX4 has disarmed': 3081,
     'it climbs before the drone is ours': 0,
-    'a jump restarts a drone that is not ours yet': 71,
-    'a sign of life counts from when it arrives': 58,
-    'an order to end during a landing is swallowed': 262,
-    'a mission end comes before lost data': 1324,
-    'a lost position lands instead of going silent': 35,
-    'a jump does not move the origin': 120,
-    'a jump moves the origin the wrong way': 120,
-    'a drone on the ground gets the jump procedure': 602,
-    'a cancelled goal starts when it comes late': 8,
-    'a clock that runs backwards is not noticed': 1,
+    'a jump restarts a drone that is not ours yet': 153,
+    'a sign of life counts from when it arrives': 37,
+    'an order to end during a landing is swallowed': 324,
+    'a mission end comes before lost data': 119,
+    'a lost position lands instead of going silent': 16,
+    'a jump does not move the origin': 226,
+    'a jump moves the origin the wrong way': 171,
+    'a drone on the ground gets the jump procedure': 171,
+    'a cancelled goal starts when it comes late': 0,
+    'a clock that runs backwards is not noticed': 22,
+    'our arm command explains any end': 86,
+    'the quiet time goes on after a flight that no status showed': 30,
 }
+
+
+# These only cost the mission something. The drone stays safe.
+LATE_SEEDS = {
+    'an armed status with the stamp of the command is not ours': 120,
+    'a refusal with the stamp of the command is ignored': 402,
+}
+
+
+@pytest.mark.parametrize('name', LATE_SEEDS)
+def test_the_judge_sees_what_costs_a_mission(name, monkeypatch):
+    right, wrong, _ = BROKEN[name]
+    assert not flight_random.fly(LATE_SEEDS[name]).availability
+    monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
+    assert flight_random.fly(LATE_SEEDS[name]).availability
 
 
 @pytest.mark.parametrize('name', SEEDS)

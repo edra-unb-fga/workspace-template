@@ -269,7 +269,7 @@ class FlightCore:
         self.restart = 0  # position messages left until goals flow again after a jump
         self.refusal = None  # PX4's, during the step that brings it
         self.last_status = None  # also across a clock that ran backwards
-        self.missed_flight = False  # somebody armed and disarmed unseen, during the step that shows it
+        self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
@@ -292,7 +292,7 @@ class FlightCore:
             raise ValueError(f'a clock must be finite: {clock}')  # every limit would pass
         if sum(isinstance(item, FROM_PX4) for item in inputs) > 1:
             raise ValueError('give each message from PX4 a step of its own')
-        self.out, self.jump, self.refusal, self.missed_flight = [], None, None, False
+        self.out, self.jump, self.refusal, self.stepped_in = [], None, None, False
         self._watch_clock(clock)
         self._watch_link()
         new_position = False
@@ -366,16 +366,20 @@ class FlightCore:
         return old is None or item.stamp > old.stamp
 
     def _see_what_was_missed(self, new):
-        """PX4 keeps why it armed and when it entered its mode, so a status also tells what happened before it."""
+        """PX4 remembers why it last armed and disarmed. If a disarmed status shows that this changed, and our own
+        flight does not explain it, somebody else stepped in. Reasons that did not change never mean anything."""
         old, self.last_status = self.last_status, new
         if old is None:
             return
         if new.boot != old.boot:
             # PX4 started again. Its map is a new one, as after a missed jump.
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
-        reasons_changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)
         # An arming reason of 0 only says that PX4 has not armed since it started.
-        self.missed_flight = not new.armed and reasons_changed and new.arm_reason not in (0, *COMMANDS)
+        changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason) and new.arm_reason != 0
+        explained = isinstance(self.flight, Asked | Ours) and (
+            new.arm_reason in COMMANDS and new.disarm_reason in (Why.LANDING, Why.UNUSED, *COMMANDS)
+        )
+        self.stepped_in = changed and not new.armed and not explained
 
     def _see_owner(self, status):
         """The one place that reads from PX4 whose flight this is. See Nobody, Asked, Ours and Over."""
@@ -383,9 +387,9 @@ class FlightCore:
         if isinstance(flight, Ours):
             if not (status.armed and by_command and status.armed_since == flight.armed_since):
                 self.flight = Over()
-        elif isinstance(flight, Asked) and (status.armed or self.missed_flight):
-            if not by_command or status.selected_mode != Nav.OFFBOARD:
-                # INTERPRETED: our command is still on its way, whatever that other flight does from here on.
+        elif isinstance(flight, Asked) and (status.armed or self.stepped_in):
+            if self.stepped_in or not by_command or status.selected_mode != Nav.OFFBOARD:
+                # INTERPRETED: our command may still be on its way, whatever that other flight does from here on.
                 flight.others = True
             elif not flight.others and flight.after < math.inf:
                 wanted = isinstance(self.state, TakingOff | Landing) and status.mode_since == flight.mode_since
@@ -565,8 +569,8 @@ class FlightCore:
         s, state = self.status, self.state
         if s is None or isinstance(state, HandedOver):
             return None
-        if self.missed_flight:
-            return self._who('somebody else armed and disarmed while no status came', s.arm_reason)
+        if self.stepped_in:
+            return self._who('somebody else armed or disarmed', s.arm_reason, s.disarm_reason)
         if not s.armed:
             # After a flight of ours, unless it ended as it should. Before one, "disarmed" is normal, or old news.
             ended_well = s.disarm_reason in (Why.LANDING, Why.UNUSED)
@@ -585,13 +589,13 @@ class FlightCore:
             return None
         return self._who(f'PX4 is in mode {s.nav}{" with a failsafe" if s.failsafe else ""}')
 
-    def _who(self, text, reason=None):
+    def _who(self, text, *reasons):
         s = self.status
-        if reason in PILOT_REASONS or s.pilot_took_over:
+        if s.pilot_took_over or any(reason in PILOT_REASONS for reason in reasons):
             return Code.PILOT_TOOK_OVER, text
-        if reason == Why.FAILSAFE or s.failsafe:
+        if s.failsafe or Why.FAILSAFE in reasons:
             return Code.PX4_FAILSAFE, text
-        if reason is None and s.nav == s.selected_mode != Nav.OFFBOARD:
+        if not reasons and s.nav == s.selected_mode != Nav.OFFBOARD:
             return Code.PILOT_TOOK_OVER, text
         return Code.TAKEN_OVER, text
 
@@ -637,7 +641,7 @@ class FlightCore:
         if isinstance(state, HandedOver):
             if not safe:
                 state.down_since = None
-            elif state.down_since is None:
+            elif state.down_since is None or self.stepped_in:
                 state.down_since = self.now
             return safe and self.now - state.down_since >= state.quiet_for
         if isinstance(state, TakingOff):
