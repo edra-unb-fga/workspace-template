@@ -260,6 +260,11 @@ BROKEN = {
         'None',
         partial(rules.test_the_missions_turning_limit_holds_without_a_goto, 'hold'),
     ),
+    'who took over is forgotten': (
+        "getattr(state, 'code', None)",
+        'None',
+        rules.test_control_agrees_with_the_result_after_a_takeover_in_offboard,
+    ),
     'the ground is not checked again before arming': (
         'self._check_space(target)  # again',
         'pass  # again',

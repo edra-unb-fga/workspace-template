@@ -182,6 +182,7 @@ class Landing:
 class HandedOver:
     phase = Phase.HANDED_OVER
     quiet_for: float  # how long PX4 must have reported landed and disarmed
+    code: int = Code.OK  # why
     down_since: float | None = None
 
 
@@ -227,7 +228,10 @@ class Asked:
 
 @dataclass
 class Ours:
-    """PX4 armed at our command, and has not disarmed or left our Offboard mode since."""
+    """PX4 armed at our command, and has not disarmed or left our Offboard mode since.
+
+    PX4 does not say who sent a command, so a ground station that arms in Offboard at the same moment looks like us.
+    """
 
     since: float
     armed_since: float  # PX4's own word for this arming and this mode, see Status
@@ -594,7 +598,10 @@ class FlightCore:
         return math.inf if item is None else self.now - item.stamp
 
     def _data_lost(self):
-        """Returns what is missing, or an empty string."""
+        """Returns what is missing, or an empty string.
+
+        What counts is the age when something is decided. A gap that a new message has just ended does not.
+        """
         n = self.numbers
         if self._clock_stopped():
             return 'the flight clock has stopped'
@@ -734,7 +741,7 @@ class FlightCore:
         self._report('warning', code, f'{text}. The adapter is silent')
         if self._is_ours():
             self.flight = Over()
-        self._enter(HandedOver(quiet_for=0.0), text)
+        self._enter(HandedOver(0.0, code), text)
 
     def _land(self, code, text):
         """Brake, then land. The mission goes on unless it is told to end as well."""
@@ -1220,8 +1227,9 @@ class FlightCore:
         elif self._is_ours():
             control = Control.ADAPTER if s.nav == Nav.OFFBOARD else Control.PX4  # PX4 lands it for us
         else:
-            who = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}
-            control = who.get(self._who('')[0], Control.UNKNOWN)
+            seen = (self._who('')[0], getattr(state, 'code', None))  # what PX4 shows now, and who took over
+            pilot, px4 = Code.PILOT_TOOK_OVER in seen, Code.PX4_FAILSAFE in seen
+            control = Control.PILOT if pilot else Control.PX4 if px4 else Control.UNKNOWN
         return VehicleState(
             mission_id=mission.id if mission else '',
             last_mission_id=self.last_mission[0],

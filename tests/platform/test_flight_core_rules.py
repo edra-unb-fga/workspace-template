@@ -1795,6 +1795,13 @@ def test_vehicle_state_says_who_flies_and_what_is_known():
     assert (lost.control, lost.position_valid, lost.px4_connected) == (ft.Control.UNKNOWN, False, False)
 
 
+def test_control_agrees_with_the_result_after_a_takeover_in_offboard():
+    r = asked()
+    r.px4.arm(RADIO)
+    r.give(r.status())
+    assert (r.code(), r.core.vehicle_state().control) == (Code.PILOT_TOOK_OVER, ft.Control.PILOT)
+
+
 def test_px4_is_in_control_while_it_lands_for_us():
     r = Rig().to(Phase.LANDING)
     assert r.core.vehicle_state().control == ft.Control.ADAPTER
