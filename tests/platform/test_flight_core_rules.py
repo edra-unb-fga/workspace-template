@@ -1289,13 +1289,113 @@ def test_the_missions_limits_are_stricter_and_never_quietly_lowered():
 
 def test_default_speeds_and_the_limits_themselves():
     r = Rig().to(Phase.HOVERING)
-    r.goto(10.0, 0.0, 5.0)
+    r.goto(10.0, 0.0, 10.0)  # 5 s for both
     r.run(0.1)
     goal = r.sent(ft.GotoSetpoint)[-1]
     speeds = (goal.max_horizontal_speed, goal.max_vertical_speed, goal.max_yaw_rate)
-    assert speeds == (2.0, 1.0, pytest.approx(math.radians(45)))
+    assert speeds == pytest.approx((2.0, 1.0, math.radians(45)), rel=0.01)
     r.goto(50.0, 0.0, 20.0, max_horizontal_speed=5.0, max_vertical_speed=2.0)
     assert r.code() is None
+
+
+def fly_slope(x, z, height=6.0, before=None, **fields):
+    """From above the start to x, and z higher. Returns the rig, the goals sent, and how far it was from the line."""
+    r = Rig()
+    r.run(6.0)
+    assert r.begin().accepted
+    r.takeoff(height)
+    r.run(30.0, until=lambda: r.code() == Code.OK)
+    r.run(1.0)
+    if before:
+        before(r)
+    start, since, away = r.here, r.mark(), []
+    r.goto(x, 0.0, start[2] + z, **fields)
+    way, length = (x - start[0], 0.0, z), math.hypot(x - start[0], z) or 1.0
+
+    def look():
+        gap = [a - b for a, b in zip(r.here, start, strict=True)]
+        along = max(0.0, min(length, sum(a * b for a, b in zip(gap, way, strict=True)) / length))
+        away.append(math.dist(gap, [along * part / length for part in way]))
+        return r.code() is not None
+
+    began = r.now
+    r.run(90.0, until=look)
+    assert r.code() == Code.OK
+    goals = [goal for goal in r.sent(ft.GotoSetpoint, since=since) if goal.max_horizontal_speed is not None]
+    return r, goals, max(away), r.now - began
+
+
+@pytest.mark.parametrize(
+    'x, z, fields, fastest',
+    [
+        (12.0, 5.0, {}, (2.0, 0.83)),
+        (12.0, -4.0, {}, (2.0, 0.67)),
+        (40.0, 5.0, {}, (2.0, 0.25)),
+        (4.0, 8.0, {}, (0.5, 1.0)),
+        (12.0, 5.0, {'max_horizontal_speed': 3.0, 'max_vertical_speed': 0.5}, (1.2, 0.5)),
+        (12.0, 5.0, {'max_horizontal_speed': 5.0, 'max_vertical_speed': 2.0}, (4.8, 2.0)),
+    ],
+    ids=['up', 'down', 'long and flat', 'steep', 'slow climb asked for', 'fast'],
+)
+def test_on_a_sloped_leg_both_movements_end_together(x, z, fields, fastest):
+    _, goals, away, _ = fly_slope(x, z, **fields)
+    first = goals[0]
+    assert (first.max_horizontal_speed, first.max_vertical_speed) == pytest.approx(fastest, abs=0.02)
+    limits = fields.get('max_horizontal_speed', 2.0), fields.get('max_vertical_speed', 1.0)
+    assert all(0 < goal.max_horizontal_speed <= limits[0] for goal in goals)
+    assert all(0 < goal.max_vertical_speed <= limits[1] for goal in goals)
+    # At high speeds the simulated drone here speeds up at another rate in each direction. PX4 does not.
+    assert away < (0.35 if fastest[0] < 3.0 else 0.8)
+
+
+@pytest.mark.parametrize('x, z', [(20.0, 0.0), (20.0, 0.005), (0.0, 6.0), (0.05, 6.0), (0.0, 0.0)])
+def test_a_leg_that_is_almost_level_or_almost_vertical_never_gets_a_speed_of_zero(x, z):
+    _, goals, away, _ = fly_slope(x, z)
+    assert all(goal.max_horizontal_speed >= 0.02 and goal.max_vertical_speed >= 0.02 for goal in goals)
+    assert away < 0.2
+
+
+def test_a_drone_that_sinks_away_from_a_level_leg_gets_the_speed_to_come_back():
+    """It falls when the goal comes, so soon there is height left to go that nobody knew of at first."""
+
+    def falls(r):
+        r.goto(0.0, 0.0, 1.5, max_vertical_speed=1.5)
+        r.run(20.0, until=lambda: r.px4.velocity[2] < -1.4)
+
+    for x in (12.0, 2.0):  # so short that it is all last part
+        r, _, _, took = fly_slope(x, 0.0, height=10.0, before=falls)
+        assert took < x / 2.0 + 5.0 and r.here[2] > 1.0
+
+
+def test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(30.0, 0.0, 5.0)
+    r.run(5.0)
+    x, _, z = r.here
+    r.goto(x + 10.0, 0.0, z + 8.0)
+    r.run(0.05)
+    goal = r.sent(ft.GotoSetpoint)[-1]
+    assert (goal.max_horizontal_speed, goal.max_vertical_speed) == pytest.approx((1.25, 1.0), abs=0.03)
+    r.px4.place[0] -= 4.0  # wind
+    r.px4.jump(height=0.2)
+    r.run(0.5)
+    goal, here = r.sent(ft.GotoSetpoint)[-1], r.core._here()
+    left = max((x + 10.0 - here[0]) / 2.0, z + 8.0 - here[2])
+    assert goal.max_horizontal_speed == pytest.approx((x + 10.0 - here[0]) / left, abs=0.05)
+    assert goal.max_vertical_speed == pytest.approx((z + 8.0 - here[2]) / left, abs=0.05)
+
+
+def test_the_speeds_never_fall_in_the_last_part():
+    """PX4 brakes in proportion to them, so it would shoot past."""
+    r = Rig().to(Phase.HOVERING)
+    r.goto(12.0, 0.0, 9.0)
+    r.run(20.0, until=lambda: r.here[0] > 9.0)
+    since = r.mark()
+    r.run(20.0, until=lambda: r.code() is not None)
+    goals = [goal for goal in r.sent(ft.GotoSetpoint, since=since) if goal.max_horizontal_speed is not None]
+    for name in ('max_horizontal_speed', 'max_vertical_speed'):
+        speeds = [getattr(goal, name) for goal in goals]
+        assert len(speeds) > 20 and all(a <= b for a, b in itertools.pairwise(speeds))
 
 
 @pytest.mark.parametrize('off', [-0.39, -0.0004, 0.0, 0.0004, 0.39])
@@ -1465,7 +1565,7 @@ def test_a_frozen_tree_does_not_look_alive():
 # ---- braking and Hold ----
 def test_the_stopping_point():
     r = Rig().to(Phase.HOVERING)
-    r.goto(40.0, 0.0, 15.0, max_horizontal_speed=3.0, max_vertical_speed=1.5)
+    r.goto(20.0, 0.0, 15.0, max_horizontal_speed=3.0, max_vertical_speed=1.5)
     r.run(5.0)
     (x, y, z), (vx, _, vz) = r.here, r.px4.velocity
     assert vx > 2.5 and vz > 1.0

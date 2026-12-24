@@ -145,11 +145,12 @@ class Moving:
     target: tuple
     angle: float | None  # to face, in mission
     face: tuple | None  # point to face, in mission
-    speeds: tuple  # sideways, vertical, turning
+    speeds: tuple  # the highest: sideways, vertical, turning
     tolerance: float
     settle_time: float
     give_up_at: float = math.inf
     settled_since: float | None = None
+    fitted: tuple = (0.0, 0.0)  # what PX4 gets, so that both movements end together: sideways, vertical
 
 
 @dataclass
@@ -248,6 +249,10 @@ class Refused(Exception):
         super().__init__(text)
         self.code = code
 
+
+# Fitting the speeds of a sloped leg, see _fit_speeds.
+SLOWEST = 0.02  # m/s
+LAST_PART = 2.0  # s. PX4 brakes in the last 1.3 s of a leg at any speed, with its default settings
 
 DIVIDED_BY = (
     'default_horizontal_speed',
@@ -1174,9 +1179,27 @@ class FlightCore:
                 target = state.target if self._is_ours() else state.ground
                 self._send_goto(target, heading, max_vertical_speed=state.climb_speed)
             case Moving():
-                self._send_goto(state.target, self._heading_to_command(), *state.speeds)
+                self._fit_speeds(state)
+                self._send_goto(state.target, self._heading_to_command(), *state.fitted, state.speeds[2])
             case _:
                 self._send_goto(state.stop.point, self._heading_to_command())
+
+    def _fit_speeds(self, state):
+        """Lower the speed of the movement that would end first, sideways or vertical, so that both end together.
+
+        PX4 keeps two speeds and no line. This looks at what is left from here, each time, so a drone that was
+        pushed away, was still moving when the goal came, or whose map has jumped, flies straight from there.
+
+        In the last part the speeds only rise: PX4 brakes in proportion to the speed that it may fly, so lowering that
+        while it brakes would let it shoot past. And they are never quite 0, because PX4 divides by them.
+        """
+        x, y, z = sub(state.target, self._here())
+        gaps, highest = (math.hypot(x, y), abs(z)), state.speeds[:2]
+        left = max(gap / speed for gap, speed in zip(gaps, highest, strict=True))
+        fitted = (gap / left if left else 0.0 for gap in gaps)
+        if left < LAST_PART:
+            fitted = map(max, fitted, state.fitted)
+        state.fitted = tuple(min(top, max(speed, SLOWEST)) for speed, top in zip(fitted, highest, strict=True))
 
     def _send_goto(self, point, heading=None, *speeds, max_vertical_speed=None):
         limits = speeds or (None, max_vertical_speed, None if heading is None else self.mission.limits.max_yaw_rate)
