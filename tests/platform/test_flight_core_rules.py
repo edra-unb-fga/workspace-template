@@ -1656,6 +1656,22 @@ def test_vehicle_state_says_who_flies_and_what_is_known():
     assert (lost.control, lost.position_valid, lost.px4_connected) == (ft.Control.UNKNOWN, False, False)
 
 
+def test_px4_is_in_control_while_it_lands_for_us():
+    r = Rig().to(Phase.LANDING)
+    assert r.core.vehicle_state().control == ft.Control.ADAPTER
+    r.run(5.0, until=lambda: r.px4.nav == LAND)
+    r.run(0.2)
+    assert (r.phase, r.core.vehicle_state().control) == (Phase.LANDING, ft.Control.PX4)
+
+
+def test_nothing_is_valid_while_the_clock_stands_still():
+    r = Rig().to(Phase.MOVING)
+    r.paused = True
+    r.run(10.2)
+    state = r.core.vehicle_state()
+    assert (state.position_valid, state.heading_valid, state.control) == (False, False, ft.Control.UNKNOWN)
+
+
 def test_a_goal_is_answered_once_and_told_how_it_goes():
     r = Rig().to(Phase.HOVERING)
     r.goto(6.0, 0.0, 5.0)

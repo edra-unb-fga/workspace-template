@@ -1175,7 +1175,8 @@ class FlightCore:
     def vehicle_state(self):
         """What VehicleState says now. Call it after a step."""
         s, p, mission, state = self.status, self.position, self.mission, self.state
-        fresh = self.now is not None and self._age(s) <= self.numbers.status_max_age
+        running = self.now is not None and not self._clock_stopped()
+        located = running and self._age(p) <= self.numbers.position_max_age
         preparing = isinstance(state, Preparing)
         why = 'nothing received from PX4' if self.now is None else self._why_not_ready()
         if not why and isinstance(state, HandedOver):
@@ -1187,12 +1188,12 @@ class FlightCore:
         else:
             ready = preparing and not self._why_px4_will_not_arm()
             ground = Ground.READY_TO_ARM if ready else Ground.CAN_BE_PREPARED
-        if not fresh:
+        if not running or self._age(s) > self.numbers.status_max_age:
             control = Control.UNKNOWN
         elif not s.armed:
             control = Control.NOBODY
         elif self._is_ours():
-            control = Control.ADAPTER
+            control = Control.ADAPTER if s.nav == Nav.OFFBOARD else Control.PX4  # PX4 lands it for us
         else:
             who = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}
             control = who.get(self._who('')[0], Control.UNKNOWN)
@@ -1207,10 +1208,8 @@ class FlightCore:
             control=control,
             px4_connected=self.now is not None and not self._data_lost(),
             armed=bool(s and s.armed),
-            position_valid=p is not None
-            and not self._position_lost()
-            and self._age(p) <= self.numbers.position_max_age,
-            heading_valid=p is not None and math.isfinite(p.heading) and p.heading_aligned,
+            position_valid=located and not self._position_lost(),
+            heading_valid=located and math.isfinite(p.heading) and p.heading_aligned,
             dead_reckoning=bool(p and p.dead_reckoning),
             estimate_epoch=self.epoch,
             last_jump=self.last_jump,
