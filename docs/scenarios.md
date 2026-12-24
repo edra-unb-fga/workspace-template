@@ -42,7 +42,7 @@ rest of this page.
 ```yaml
 schema: 1
 name: pads                       # the file's name
-world: default                   # as in a scenario, also {package, name}
+world: default                   # default, aruco or {package, name}
 takeoff:
   position_enu_m: [0.0, 0.0]
 objects:
@@ -54,6 +54,11 @@ objects:
     marker: {id: 7, size_m: 0.5} # leave it out for a pad without a marker
 ```
 
+- **Names** of arenas and objects are identifiers: letters, digits and `_`, not starting with a digit,
+  no hyphen. `objects` is always there; an arena without any says `objects: []`.
+- **`marker`** needs an `id`. `dictionary` is `DICT_4X4_50` (default), `DICT_5X5_100` or
+  `DICT_6X6_250`, and the last number says how many IDs it has, counted from 0. `size_m` is the
+  width of the coded square, 0.5 by default.
 - **Frame.** All positions are metres in the arena's own frame, which is the Gazebo world's: x
   east, y north. The takeoff point is one entry in it, so moving it moves nothing else.
 - **`height_m`** is the height above z 0 of that frame: for a takeoff point (default 0) where the
@@ -61,7 +66,10 @@ objects:
   0.001 for a marker without one.
 - **`yaw_rad`** turns anticlockwise from east (default 0).
 - **Pads are solid** from z 0 up to `height_m`, so a drone can land and disarm on them. A marker
-  without a pad is only drawn. A pad must be 1.25 times as wide as its marker, for the white border.
+  without a pad is only drawn, so it lies on the ground: a higher one is refused, except in a world of
+  your own. A pad must be 1.25 times as wide as its marker, for the white border, and pads must not
+  overlap. A pad narrower than about 0.4 m, the width of the x500's feet, is an obstacle and not a
+  place to land; startup does not check that.
 - **To start on a pad**, give the takeoff point the pad's `height_m` and keep it 0.2 m or more inside
   the edge. To start on the ground, keep it 0.4 m or more away from every pad. Startup refuses a start
   inside a pad, over its edge or in the air. In a world of your own, which can have higher ground, a

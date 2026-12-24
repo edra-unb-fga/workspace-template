@@ -442,6 +442,17 @@ def test_arena_world_must_not_bring_its_own_reference_marker(tmp_path, ground_tr
         _module('prepare_sim').prepare(data, tmp_path)
 
 
+def test_worlds_offered_for_arenas_are_those_without_a_reference_marker():
+    sim, scenario = _module('prepare_sim'), _module('scenario')
+    without = set()
+    for name in scenario.WORLDS:
+        package = None if name == 'default' else 'reference_sim'
+        source, _ = sim.resolve_world({'world': name, 'world_package': package}, Path('/opt/px4/Tools/simulation/gz'))
+        if not sim._contains_reference_marker(ET.parse(source).getroot().find('world')):
+            without.add(name)
+    assert without == scenario.ARENA_WORLDS
+
+
 @pytest.mark.parametrize('name', ['ground_plane', 'world', '__pad__', 'x500_0'])
 def test_arena_object_cannot_take_a_name_gazebo_needs(tmp_path, name):
     data = _arena_scenario(ARENA_OBJECTS[0], ARENA_OBJECTS[1] | {'name': name})

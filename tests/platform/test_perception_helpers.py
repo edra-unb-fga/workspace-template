@@ -775,6 +775,8 @@ def test_evaluator_needs_exactly_one_target_in_the_arena(others):
     marker = arena_target({'name': 'field', 'objects': [*rest, target]}, wanted)
     assert marker['size_m'] == 0.4
     assert marker['world_pose_enu']['translation'] == [3.0, -1.0, 0.5]
+    on_pad = arena_target({'name': 'field', 'objects': [target | {'pad_size_m': 1.0}]}, wanted)
+    assert on_pad['world_pose_enu']['translation'] == [3.0, -1.0, 0.501]  # Drawn 1 mm above the pad.
     assert marker['world_pose_enu']['rotation_xyzw'] == pytest.approx([0, 0, 1, 0])
     objects = [*rest, *(target for _ in others for _ in range(2))]
     with pytest.raises(SystemExit, match=f'needs one object with marker 7; arena field has {2 * len(others)}'):
