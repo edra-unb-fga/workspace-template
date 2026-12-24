@@ -134,7 +134,8 @@ def test_startup_writes_every_setting_it_checks(running, capsys):
     px4_settings.main(['env'])
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
     assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
-        'UXRCE_DDS_SYNCT': 0
+        'UXRCE_DDS_SYNCT': 0,
+        'SENS_GPS0_DELAY': 0,
     }
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
     px4_settings.main(['check'])
@@ -341,9 +342,9 @@ def startup(tmp_path):
 def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
     assert startup.ready, startup.output
-    assert 'PX4 has all 19 agreed settings' in startup.output
+    assert 'PX4 has all 20 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 19 and 'ready too early' not in startup.events
+    assert startup.events.count('read') >= 2 * 20 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output

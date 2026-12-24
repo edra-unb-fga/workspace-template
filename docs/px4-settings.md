@@ -13,6 +13,10 @@ are in the [flight behaviour](flight-behaviour.md) contract.
 | Failsafes, the same for every vehicle: [section 5](flight-behaviour.md#5-px4-settings-this-depends-on) of the contract | [`tools/px4_settings.py`](../tools/px4_settings.py) |
 | PX4's names and units for all of them | only `tools/px4_settings.py` |
 
+In simulation only, startup also writes `SENS_GPS0_DELAY` 0: PX4 expects GPS to be 110 ms late, but
+Gazebo's arrives without delay, so PX4's speed would read too high at the end of speeding up and too
+low at the end of braking. A real drone keeps the value of its own GPS receiver.
+
 `supervisor` names who can take over from the mission. Only `nobody` exists so far, and any
 other value is refused.
 

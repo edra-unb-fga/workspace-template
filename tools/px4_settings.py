@@ -110,8 +110,12 @@ def px4_settings(vehicle):
     return settings
 
 
-# Gazebo's clock is the common one, so the ROS link must not correct PX4's time.
-SIMULATION = (Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),)
+SIMULATION = (
+    # Gazebo's clock is the common one, so the ROS link must not correct PX4's time.
+    Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),
+    # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
+    Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
+)
 
 
 def check(settings, reported):
