@@ -3,7 +3,7 @@
 `scenarios/*.yaml` use schema version `2` and bind a stock PX4 Gazebo vehicle, world,
 camera contract, launch resource, perception choice and mission configuration. Schema 1
 is accepted with a migration warning. The Docker backed launcher validates the file and
-optional `--vehicle`, `--world`, `--mission` and graphics overrides before starting a simulator.
+optional `--vehicle`, `--world`, `--arena`, `--mission` and graphics overrides before starting a simulator.
 Vehicle overrides must retain the same camera contract.
 
 A mistake stops startup before a running session is touched, with one line that names the
@@ -30,6 +30,76 @@ simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s a
 | `x500_front` | `gz_x500_mono_cam` | forward RGB |
 | `x500_down` | `gz_x500_mono_cam_down` | downward RGB |
 | `x500_depth` | `gz_x500_depth` | forward RGB and depth |
+| `landing_flat_pad`, `landing_raised_pad` | `gz_x500_mono_cam_down` | downward RGB, in the arena `pads` |
+
+## Arenas
+
+An arena is a file of its own, `scenarios/arenas/<name>.yaml`: a world, a takeoff point, and
+the markers and pads in it. A scenario names it with `arena: <name>` and then has no `world`,
+`spawn_pose_enu`, `marker` or `distractors`. Scenarios without `arena` work as described in the
+rest of this page.
+
+```yaml
+schema: 1
+name: pads                       # the file's name
+world: default                   # as in a scenario, also {package, name}
+takeoff:
+  position_enu_m: [0.0, 0.0]
+objects:
+  - name: pad_raised
+    position_enu_m: [0.0, 3.0]
+    height_m: 0.5
+    yaw_rad: -0.8
+    pad_size_m: 1.2              # a solid square pad; leave it out for a marker without a pad
+    marker: {id: 7, size_m: 0.5} # leave it out for a pad without a marker
+```
+
+- **Frame.** All positions are metres in the arena's own frame, which is the Gazebo world's: x
+  east, y north. The takeoff point is one entry in it, so moving it moves nothing else.
+- **`height_m`** is the height above z 0 of that frame: for a takeoff point (default 0) where the
+  drone starts, for an object the height of its upper side. The defaults are 0.02 for a pad and
+  0.001 for a marker without one.
+- **`yaw_rad`** turns anticlockwise from east (default 0).
+- **Pads are solid** from z 0 up to `height_m`, so a drone can land and disarm on them. A marker
+  without a pad is only drawn. A pad must be 1.25 times as wide as its marker, for the white border.
+- **A takeoff point on or beside a pad** (less than 0.4 m from its edge) must be at least as high
+  as the pad, or the drone would start inside it. Startup refuses it and names the height to use.
+- **Several objects may carry the same marker.** Only names are unique, also against the world's
+  own models.
+- **World.** Everything the world file contains stays. A world that brings its own
+  `reference_marker`, such as `marker`, is refused, because the arena would not list it.
+- **The detector is separate.** `perception` says what to look for and how large it is. It is
+  not compared with the arena, so a mission can also look for a marker that is not there.
+
+`tools/demo up <scenario> --arena <other>` flies the same scenario in another arena. It needs a
+scenario that names one, and `--world` is not accepted there. In a workspace that uses the
+published images, arenas go into its own `scenarios/arenas/`; those of the platform can be named too.
+
+`landing_flat_pad` and `landing_raised_pad` land on the two pads of `pads`, which carry the same
+marker. The mission's waypoints count from the takeoff point, not from the arena's origin.
+
+### True positions
+
+The run record that the `core` container reads, `.runtime/scenario.json`, holds only the arena's
+name and the takeoff point. `tools/demo` writes the objects to `.runtime/evaluation/arena.json`,
+which the simulator and checks read (`/run/reference/evaluation/arena.json` in both containers).
+Nothing passes it to a mission or a perception node, no ROS topic carries it, and `tools/demo check`
+refuses this path and `scenarios/arenas` in `src/` (`EDRA002`). This prevents accidents; it does
+not hide the file from code that sets out to read it. With
+[Docker alone](docker-only-walkthrough.md) the record is not split and holds the objects too.
+
+A scenario with an arena may set only `evaluation.ground_truth`. `tools/demo evaluate-aruco` then
+takes the target from the arena and needs exactly one object with the detector's marker. To see
+where Gazebo has the drone or an object, for example after a landing:
+
+```bash
+sim=$(docker ps -q --filter label=reference.stack=edra-reference --filter label=com.docker.compose.service=sim)
+docker exec "$sim" bash /opt/reference/tools/inside.sh gz model -m x500_mono_cam_down_0 -p
+```
+
+The x500's own origin is 0.013 m below its feet, so on a 0.5 m pad it reports a height of 0.487 m.
+
+## Worlds and the spawn-relative marker
 
 The default `marker` world includes a project marker but no marker-guided control. Stock
 vehicles come from the PX4 asset submodule fixed by the release commit. Project SDF files
