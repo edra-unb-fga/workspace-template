@@ -67,7 +67,9 @@ out is the adapter's business: it uses its default, or works it out.
 
 `heading_mode` is `keep` (the default), `angle` with `heading` in radians, `face_point` with
 `face_x`, `face_y` and `face_frame`, or `face_path`. The drone does not turn north by itself. A
-mission with a front camera asks for it, as `hover` and `waypoint` do:
+mission with a front camera asks for it, as `hover` and `waypoint` do. In your own C++ node set both
+fields of the goal: `heading` counts only with `heading_mode = Goal::HEADING_ANGLE`, and nobody
+warns you without it.
 
 ```xml
 <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
@@ -216,6 +218,9 @@ A node that flies derives from `FlightNode<ActionT>` in
 [`flight_node.hpp`](../src/mission_executor/include/mission_executor/flight_node.hpp) instead of
 `ActionNode`. You write only `setGoal(goal)`. The class fills in the mission ID and the sequence
 number, reports a goal that the tree gave up as cancelled, and turns the code into success or failure.
+To read the result, such as `final_pose`, override `onResult(result)` and end it with
+`return FlightNode::onResult(result);`. In `onFailure(failure)`, `code()` is the adapter's code, or -1
+without an answer. A target in `body_level` needs a stamp: `goal.target.header.stamp = now();`.
 
 A complete plugin with one flight node and one condition:
 

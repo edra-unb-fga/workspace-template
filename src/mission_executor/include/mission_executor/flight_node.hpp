@@ -118,32 +118,36 @@ protected:
     return *mission_;
   }
 
+  /// The code of the last end, or kNoCode without an answer. For onFailure().
+  int code() const { return code_; }
+
   /// The adapter answered with this code.
   void answered(int code)
   {
     if (code == FlightCode::OK) {
-      this->setOutput("code", code);
+      this->setOutput("code", code_ = code);
     } else {
-      code_ = code;  // the failure follows
+      answer_ = code;  // the failure follows
     }
   }
 
 private:
   void onFailed(const std::string & reason) final
   {
-    const auto code = std::exchange(code_, kNoCode);
-    this->setOutput("code", code);
-    mission().failed(this->UID(), code, reason);
+    code_ = std::exchange(answer_, kNoCode);
+    this->setOutput("code", code_);
+    mission().failed(this->UID(), code_, reason);
   }
 
   const std::shared_ptr<FlightMission> mission_;
-  int code_{kNoCode};
+  int answer_{kNoCode}, code_{kNoCode};
 };
 
 /// Sends one goal to the flight adapter and waits until it ends.
 ///
 /// Write setGoal() as in any ActionNode, and leave mission_id and sequence alone. The node
-/// succeeds when the adapter answers with the code OK. Every other code is a failure.
+/// succeeds when the adapter answers with the code OK. Every other code is a failure. Override
+/// onResult() to read the result of a success, and onFailure() with code() to go on after a failure.
 template <class ActionT>
 class FlightNode : public CodeNode<ActionNode<ActionT>>
 {
@@ -151,6 +155,12 @@ public:
   using Goal = typename ActionT::Goal;
   using Result = typename ActionT::Result;
   using CodeNode<ActionNode<ActionT>>::CodeNode;
+
+protected:
+  BT::NodeStatus onResult(const Result & result) override
+  {
+    return result.code == FlightCode::OK ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
 
 private:
   void onSend(Goal & goal) final
@@ -163,10 +173,6 @@ private:
   {
     auto & cancelled = this->mission().cancelled_through;
     cancelled = std::max(cancelled, sequence_);
-  }
-  BT::NodeStatus onResult(const Result & result) final
-  {
-    return result.code == FlightCode::OK ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
 
   uint32_t sequence_{0};

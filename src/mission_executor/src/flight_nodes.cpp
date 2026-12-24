@@ -98,11 +98,7 @@ public:
 class GoToNode : public FlightNode<flight_interfaces_next::action::GoTo>
 {
 public:
-  GoToNode(
-    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
-  : FlightNode(name, config, params), clock_(params.nh.lock()->get_clock())
-  {
-  }
+  using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
   {
     return providedBasicPorts(numbers(
@@ -120,7 +116,7 @@ public:
   {
     auto & to = goal.target.point;
     // Every frame may have a stamp, and body_level needs one.
-    goal.target.header.stamp = goal.face_point.header.stamp = clock_->now();
+    goal.target.header.stamp = goal.face_point.header.stamp = now();
     return read<double>("x", to.x) && read<double>("y", to.y) && read<double>("z", to.z) &&
            read<std::string>("frame", goal.target.header.frame_id) && setHeading(goal) &&
            read<double>("max_horizontal_speed", goal.max_horizontal_speed) &&
@@ -171,8 +167,6 @@ private:
         return true;
     }
   }
-
-  const rclcpp::Clock::SharedPtr clock_;
 };
 
 class HoldNode : public FlightNode<flight_interfaces_next::action::Hold>

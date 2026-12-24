@@ -160,6 +160,9 @@ protected:
   /// For base classes: the node failed, for this reason. It is in the log already.
   virtual void onFailed(const std::string &) {}
 
+  /// The mission's clock, for the stamp of a message.
+  rclcpp::Time now() const { return lockNode(params_)->now(); }
+
   /// Copies an input port into a message field. Logs what is wrong and returns false if it cannot.
   template <class PortT, class FieldT>
   bool read(const std::string & port, FieldT & field)

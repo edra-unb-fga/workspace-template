@@ -71,6 +71,32 @@ public:
   }
   BT::NodeStatus onFailure(mission_executor::Failure) override { return BT::NodeStatus::SUCCESS; }
 };
+// What a student's own flight node may want: the clock, the place where it ended, and the code.
+class RelativeGoTo : public mission_executor::FlightNode<GoTo>
+{
+public:
+  using FlightNode::FlightNode;
+  static inline double final_x;
+  static inline std::vector<int> codes;
+  bool setGoal(Goal & goal) override
+  {
+    goal.target.header.frame_id = "body_level";
+    goal.target.header.stamp = now();
+    return true;
+  }
+  BT::NodeStatus onResult(const Result & result) override
+  {
+    final_x = result.final_pose.pose.position.x;
+    codes.push_back(code());
+    return FlightNode::onResult(result);
+  }
+  BT::NodeStatus onFailure(mission_executor::Failure) override
+  {
+    codes.push_back(code());
+    return code() == Code::OUTSIDE_LIMITS ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+};
+
 // Counts the requests that are still waiting for a response when it sends a new one.
 class CountingService : public mission_executor::ServiceNode<BeginMission>
 {
@@ -104,6 +130,7 @@ public:
     RegisterRosNode(factory_, MISSION_PLUGIN, params);
     factory_.registerNodeType<ForgivingAction>("ForgivingAction", params);
     factory_.registerNodeType<CountingService>("CountingService", params);
+    factory_.registerNodeType<RelativeGoTo>("RelativeGoTo", params);
     factory_.registerNodeType<UndecidedAction>("UndecidedAction", params);
     factory_.registerNodeType<UndecidedService>("UndecidedService", params);
     factory_.registerBehaviorTreeFromText(
@@ -761,6 +788,25 @@ TEST(FlightNodeTest, TheCodeDecidesAndNotTheText)
   go_to.finish(goals - 1, go_to.kSucceeded, ending<GoTo>(Code::WRONG_PHASE));
   EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
   EXPECT_EQ(mission.code(), Code::WRONG_PHASE);
+}
+
+TEST(FlightNodeTest, OwnNodeSeesTheClockTheResultAndTheCode)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  Mission mission(R"(<RelativeGoTo action_name="/mock/go_to"/>)", 300ms);
+  auto result = ending<GoTo>(Code::OK);
+  result.final_pose.pose.position.x = 4;
+  ASSERT_TRUE(sent(mission, go_to));
+  EXPECT_GT(rclcpp::Time(go_to.goal(0).target.header.stamp).nanoseconds(), 0);
+  go_to.finish(0, go_to.kSucceeded, result);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(RelativeGoTo::final_x, 4);
+  ASSERT_TRUE(sent(mission, go_to, 2));
+  go_to.finish(1, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS));
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  go_to.die();  // no answer, so no code either, and not the last one
+  EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(RelativeGoTo::codes, std::vector<int>({Code::OK, Code::OUTSIDE_LIMITS, -1}));
 }
 
 TEST(FlightNodeTest, NoAnswerHasNoCode)
