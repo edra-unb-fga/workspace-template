@@ -180,7 +180,7 @@ class Judge:
         # The core sends at every tick, so one without anything means that it chose to be silent.
         silent = self.asked_at > -math.inf or now - self.steered_at > 1.5 * DT
         if truth.armed_by == 'adapter' and truth.owner == 'px4' and status.nav in (LAND, DESCEND) and silent:
-            pass  # PX4 lands it for us
+            self.arm_sent, self.mixed = None, False  # our command has worked, and PX4 lands it for us
         elif truth.owner in ('pilot', 'px4') or truth.armed_by == 'pilot':
             self.foreign, self.ours = True, False
             if truth.armed_by == 'adapter':
