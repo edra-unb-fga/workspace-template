@@ -209,3 +209,135 @@ def test_check_cli_keeps_live_reference_assets_untouched(tmp_path):
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode != 0 and 'reference_marker' in result.stderr
     assert snapshot() == before
+
+
+def _place_marker(share, include_body='', snippet=None):
+    if snippet is None:
+        snippet = (
+            '<include><name>reference_marker</name><uri>model://reference_marker</uri>' + include_body + '</include>'
+        )
+    (share / 'gz/worlds/yard.sdf').write_text(f'<sdf version="1.9"><world name="yard">{snippet}</world></sdf>')
+
+
+def _marker_pose_element(world):
+    include = next(i for i in ET.parse(world).findall('world/include') if i.findtext('name') == 'reference_marker')
+    return include.find('pose')
+
+
+def _rpy_matrix(roll, pitch, yaw):
+    """SDF's roll, pitch, yaw: rotations about the fixed X, Y and Z axes in that order."""
+
+    def about(axis, angle):
+        c, s = np.cos(angle), np.sin(angle)
+        i, j = [(1, 2), (2, 0), (0, 1)][axis]
+        matrix = np.eye(3)
+        matrix[i, i] = matrix[j, j] = c
+        matrix[i, j], matrix[j, i] = -s, s
+        return matrix
+
+    return about(2, yaw) @ about(1, pitch) @ about(0, roll)
+
+
+def _quaternion_matrix(q):
+    x, y, z, w = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    v = np.array([x, y, z])
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return (w * w - v @ v) * np.eye(3) + 2 * np.outer(v, v) + 2 * w * cross
+
+
+@pytest.mark.parametrize(
+    'pose,translation,rotation',
+    [
+        ('<pose>6 3 1.5 0.2 -0.4 0.7</pose>', [6, 3, 1.5], _rpy_matrix(0.2, -0.4, 0.7)),
+        ('<pose degrees="true">6 3 1.5 0 90 0</pose>', [6, 3, 1.5], _rpy_matrix(0, np.pi / 2, 0)),
+        ('<pose rotation_format="quat_xyzw">6 3 1.5 0 0 2 2</pose>', [6, 3, 1.5], _rpy_matrix(0, 0, np.pi / 2)),
+        # Gimbal lock: roll, pitch and yaw cannot carry this orientation back and forth.
+        (
+            '<pose rotation_format="quat_xyzw">6 3 1.5 -0.5 0.5 0.5 0.5</pose>',
+            [6, 3, 1.5],
+            _quaternion_matrix([-0.5, 0.5, 0.5, 0.5]),
+        ),
+        ('<pose/>', [0, 0, 0], np.eye(3)),
+        ('', [0, 0, 0], np.eye(3)),
+    ],
+)
+def test_marker_placed_by_an_external_world_stays_and_is_recorded(
+    custom_aruco_scene, tmp_path, pose, translation, rotation
+):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, pose)
+    original = _marker_pose_element(share / 'gz/worlds/yard.sdf')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5}, spawn_pose_enu=[10, -4, 0.5, 0, 0, 0])
+    world = sim.prepare(data, tmp_path / 'output')
+    recorded = data['marker']['world_pose_enu']
+    assert recorded['translation'] == pytest.approx(translation)
+    assert _quaternion_matrix(recorded['rotation_xyzw']) == pytest.approx(rotation, abs=1e-6)
+    written = _marker_pose_element(world)
+    assert (original is None and written is None) or (
+        written.text == original.text and written.attrib == original.attrib
+    )
+    resolved = json.loads((tmp_path / 'output/resolved.json').read_text())
+    assert resolved['scenario']['marker']['world_pose_enu'] == recorded
+
+
+@pytest.mark.parametrize(
+    'marker,expected',
+    [
+        ({'offset_enu_m': [1, 2, 0.5]}, [11, -2, 1.0, 0, 0, 0]),
+        ({'offset_enu_m': [1, 2, 0.5], 'yaw_rad': 0.4}, [11, -2, 1.0, 0, 0, 0.4]),
+        ({'yaw_rad': 0.4}, [6, 3, 1.5, 0, 0, 0.4]),
+    ],
+)
+def test_scenario_placement_moves_an_external_marker(custom_aruco_scene, tmp_path, marker, expected):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, '<pose degrees="true">6 3 1.5 0 0 90</pose>')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5, **marker})
+    data['spawn_pose_enu'] = [10, -4, 0.5, 0, 0, 0]
+    element = _marker_pose_element(sim.prepare(data, tmp_path / 'output'))
+    assert element.attrib == {}
+    assert [float(item) for item in element.text.split()] == pytest.approx(expected)
+    recorded = data['marker']['world_pose_enu']
+    assert recorded['translation'] == pytest.approx(expected[:3])
+    assert _quaternion_matrix(recorded['rotation_xyzw']) == pytest.approx(_rpy_matrix(*expected[3:]))
+
+
+def test_yaw_alone_does_not_flatten_a_tilted_marker(custom_aruco_scene, tmp_path):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, '<pose degrees="true">6 3 1.5 0 90 0</pose>')
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5, 'yaw_rad': 0.4})
+    with pytest.raises(ValueError, match=r'marker\.yaw_rad: .*tilts reference_marker'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+@pytest.mark.parametrize('pose', ['<pose relative_to="pad">1 0 0 0 0 0</pose>', '<pose relative_to="pad"/>'])
+def test_marker_pose_in_another_frame_is_refused(custom_aruco_scene, tmp_path, pose):
+    sim, data, share = custom_aruco_scene
+    _place_marker(share, pose)
+    data.update(marker={'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5})
+    with pytest.raises(ValueError, match='relative to the world'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+def test_configured_marker_needs_a_world_that_places_one(custom_aruco_scene, tmp_path, capsys):
+    sim, data, share = custom_aruco_scene
+    scenario = tmp_path / 'scenario.json.tmp'
+    data.update(evaluation={'ground_truth': False}, distractors=[])
+    data['marker'] = {'dictionary': 'DICT_4X4_50', 'id': 7, 'size_m': 0.5, 'required': True}
+    scenario.write_text(json.dumps(data))
+    with pytest.raises(SystemExit) as failure:
+        sim.main(['--check', str(scenario)])
+    error = capsys.readouterr().err
+    assert failure.value.code == 1 and error.count('\n') == 1
+    assert 'scenarios/aruco_inspection.yaml: marker: world yard has no <include> named reference_marker' in error
+
+    # A default marker nobody configured is not an error, and no position is claimed for it.
+    del data['marker']['required']
+    scenario.write_text(json.dumps(data))
+    sim.main(['--check', str(scenario)])
+    assert capsys.readouterr().out == ''
+
+    _place_marker(share, '<pose>6 3 1.5 0 0 0</pose>')
+    sim.main(['--check', str(scenario)])
+    prefix, _, record = capsys.readouterr().out.partition(' ')
+    assert prefix == 'edra-marker-pose:'
+    assert json.loads(record) == {'translation': [6, 3, 1.5], 'rotation_xyzw': [0, 0, 0, 1]}

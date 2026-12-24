@@ -1,5 +1,7 @@
 # Flight control boundary
 
+This is how the platform flies today. The [agreed flight behaviour](flight-behaviour.md) replaces it once the new flight code is switched on (issue #92).
+
 The mission chooses *where* to go and *when* to start or finish. The adapter translates local ENU waypoints to PX4's NED frame, handles arming and Offboard entry, streams `OffboardControlMode` and `TrajectorySetpoint`, and enforces action timeouts. PX4's position controller, attitude controller, actuator allocation, estimator, and configured failsafes remain responsible for stabilization. The starter does not publish body rates, thrust, actuator, or motor commands.
 
 PX4 requires Offboard proof of life before switching modes and keeps checking it during flight. The adapter prestreams only `OffboardControlMode` for at least 1.2 seconds of PX4 time. It sends ARM once, waits for armed status and then requests Offboard if needed. It publishes `TrajectorySetpoint` only with fresh armed Offboard status, including during GoTo and the five-wall-second handoff after a successful hold. An observed loss of authority clears the handoff and revokes pending success immediately, even between control ticks. An onboard transition can still precede the corresponding status callback. The timer runs independently of BT actions. A stale telemetry sample, action timeout, or cancellation requests PX4 Land and stops the Offboard stream. PX4's configured Offboard-loss Land action provides the final guard when the process stalls entirely. Land success requires fresh landed and disarmed telemetry, using the same safety check as execution completion. Old confirmation keeps the action pending until fresh telemetry arrives or its deadline expires. The current adapter holds
@@ -45,7 +47,8 @@ vehicle in Offboard without heartbeat, or in Position mode requiring RC input, e
 of which prevents this no-RC simulator from becoming ready for another execution.
 
 Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the executor) for fresh landed/
-disarmed telemetry. If confirmation is missing, the adapter reports a fault and rejects
+disarmed telemetry. A scenario whose recovery timeout is too short to land is refused
+before startup (see the [scenario contract](scenarios.md)). If confirmation is missing, the adapter reports a fault and rejects
 new actions; inspect `/flight/state` and reset the simulation with `--restart`. Estimator
 reset counters or a backwards simulation clock invalidate the coordinate context and
 trigger the same recovery. The starter cannot guarantee a landing if PX4 or simulation
@@ -57,8 +60,16 @@ release, a request to finish successfully receives `accepted=false`, `safe=true`
 and `STATUS_RELEASED`. The executor fails that mission.
 
 The executor prefixes the ExecuteTree result message with the runtime execution
-ID. After an interrupt or timeout, the CLI cancels the assigned goal UUID and
-queries that UUID's terminal result. It requires fresh safe state naming the
+ID. Each `tools/demo mission` or `tools/demo verify` invocation creates a private file in `.runtime`
+and passes its name to the client. An image built before this option existed refuses to start the mission, so rebuild it.
+On SIGINT, SIGTERM, SIGQUIT or SIGHUP (a closed terminal) the launcher removes that file and keeps Compose attached.
+The client checks for removal while waiting for readiness, immediately before
+dispatch, and while awaiting acceptance or completion. Before dispatch it exits
+without sending a goal. After dispatch it cancels the assigned goal UUID and
+queries that UUID's terminal result. This also applies to a request timeout.
+The cancellation RPC has a five-second budget. After cancellation the client
+allows the scenario's recovery timeout (65 wall seconds by default) for the
+terminal result and landing evidence. It requires fresh safe state naming the
 same released execution. An explicit cancellation before the BeginExecution
 node starts has no reservation to release. Missing identity or release evidence
 produces an unresolved warning. The isolated failsafe test resumes its adapter
@@ -72,3 +83,23 @@ teardown, signal-driven context shutdown or process death.
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.
+
+## The flight core, not in use yet
+
+[`flight_core.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_core.py) holds
+the flight decisions of the coming adapter as one plain Python state machine, with its
+messages and numbers in [`flight_types.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_types.py).
+It has no ROS, threads or clock of its own, and nothing uses it: today's flights still
+follow the sections above. Issue #86 describes the flight behaviour that it implements,
+and issue #91 connects it to ROS.
+
+Its tests need neither ROS nor a simulator and take about a minute:
+
+```bash
+python3 -m pytest tests/platform/test_flight_core_*.py        # needs only pytest and PyYAML
+python3 tests/platform/flight_random.py --flights 5000        # many more random flights
+python3 tests/platform/flight_random.py --flights 1 --first 7 # one of them again, by its seed
+```
+
+A safety failure in a random flight is a fault in the core or in the simulated PX4.
+Find out which one, then keep that seed as a fixed test.

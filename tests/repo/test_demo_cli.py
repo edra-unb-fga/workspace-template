@@ -3,9 +3,12 @@
 import hashlib
 import json
 import os
+import pty
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -48,7 +51,10 @@ def launch(tmp_path, monkeypatch):
 if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 case " $* " in
-  *" compose "*" ps "*) echo "${STUB_PS:-running}";;
+  *" compose "*" ps --services "*) echo "${STUB_SERVICES:-core
+sim}";;
+  *" compose "*" ps -a "*) echo "${STUB_PS_ALL-${STUB_PS-running}}";;
+  *" compose "*" ps "*) echo "${STUB_PS-running}";;
   *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
   *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
   *" ps "*) echo "${STUB_DOCKER_PS:-}";;
@@ -64,6 +70,7 @@ case " $* " in
     ;;
   *"/prepare_sim.py "*)
     test -s .runtime/scenario.json.tmp || exit 90
+    echo -n "${SIM_RECORD:-}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
@@ -218,6 +225,48 @@ def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
     calls = (tmp_path / 'calls').read_text()
     assert 'prepare_sim.py --check /run/reference/scenario.json.tmp' in calls
     assert all(action not in calls for action in (' ps ', ' inspect ', '--cancel', ' down ', ' up '))
+
+
+@pytest.mark.parametrize('noise', ['', 'sourced my overlay\n', 'no newline: '])
+def test_marker_pose_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
+    scenario = json.loads(VALID) | {'marker': {'id': 7}}
+    pose = {'translation': [6.0, 3.0, 1.5], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
+    record = f'{noise}edra-marker-pose: {json.dumps(pose)}\n'
+    result = launch(output=json.dumps(scenario), extra_env={'SIM_RECORD': record})
+    assert result.returncode == 0, result.stderr
+    written = json.loads((tmp_path / '.runtime/scenario.json').read_text())
+    assert written['marker'] == {'id': 7, 'world_pose_enu': pose}
+    assert noise.strip() in result.stderr
+
+
+def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):
+    result = launch(extra_env={'SIM_RECORD': 'sourced my overlay\n'})
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+
+
+def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_path):
+    result = launch(output=f'sourced my overlay\n{VALID}\n')
+    assert result.returncode == 0 and 'sourced my overlay' in result.stderr, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+
+
+@pytest.mark.parametrize('sourced', [False, True])
+def test_scenario_resolves_on_a_host_without_ros_but_not_with_an_incomplete_one(sourced):
+    ros = ('PYTHONPATH', 'AMENT_PREFIX_PATH', 'ROS_DISTRO')
+    env = {key: value for key, value in os.environ.items() if key not in ros}
+    if sourced:
+        env['ROS_DISTRO'] = 'lyrical'
+    result = subprocess.run(
+        ['python3', ROOT / 'tools/scenario.py', 'x500'], capture_output=True, text=True, env=env, cwd=ROOT
+    )
+    if sourced:
+        assert result.returncode == 2 and result.stdout == ''
+        assert 'launch.file: cannot check it, this ROS installation is incomplete' in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['name'] == 'x500'
+    assert 'launch file was not checked' in result.stderr and 'Traceback' not in result.stderr
 
 
 @pytest.mark.parametrize('output', ['', 'junk', '{}', '[]', 'null', VALID + 'junk'])
@@ -455,6 +504,7 @@ echo "$*" >> calls
 echo "COMPOSE_REMOVE_ORPHANS=${COMPOSE_REMOVE_ORPHANS:-UNSET}" >> compose_env
 case " $* " in
   *" compose "*" ps -a -q sim core"*) echo "";;
+  *" compose "*" ps --services "*) echo core; echo sim;;
   *" compose "*" ps -q sim core"*) echo "";;
   *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
@@ -943,10 +993,10 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
 
     subprocess.run([tools / 'demo', 'verify'], capture_output=True, text=True, check=True)
     calls = (tmp_path / 'calls').read_text().splitlines()
-    exec_calls = [c for c in calls if ' exec ' in c]
+    exec_calls = [re.sub(r'mission-\w+$', 'TOKEN', c) for c in calls if ' exec ' in c]
     assert exec_calls == [
         f'{_compose(tmp_path)} exec -T sim bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --sim-only',
-        f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only',
+        f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/verify.py --core-only --launcher-token TOKEN',
     ]
     assert calls.index(f'{_compose(tmp_path)} ps -a -q sim core') < calls.index(exec_calls[0])
 
@@ -1328,6 +1378,9 @@ if args[:2] == ['image', 'inspect']:
         'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     print(json.dumps([image]))
+elif 'ps' in args and '--services' in args:
+    print('core')
+    print('sim')
 elif 'ps' in args and env.get('LIVE') and args[0] == 'compose':
     print('cid-core')
     print('cid-sim')
@@ -1592,3 +1645,166 @@ def test_mission_executor_cpp_prefers_project_root_build_core(tmp_path, monkeypa
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod._gtest_binary() == dev
+
+
+def test_unknown_command_fails(saved_stack):
+    _, run = saved_stack
+    result, calls = run('verfy')
+    assert result.returncode == 2 and 'verfy' in result.stderr and not calls
+    for args in [(), ('help',), ('--help',), ('-h',)]:
+        result, _ = run(*args)
+        assert result.returncode == 0 and 'Usage' in result.stdout
+
+
+@pytest.mark.parametrize('existing', [False, True])
+@pytest.mark.parametrize('dead', ['core', 'sim'])
+def test_up_reports_dead_service(launch, tmp_path, existing, dead):
+    live = 'sim' if dead == 'core' else 'core'
+    result = subprocess.run(
+        [tmp_path / 'tools/demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'STUB_PS': live if existing else '', 'STUB_SERVICES': live},
+    )
+    assert result.returncode != 0 and f'{dead} is not running' in result.stderr
+    assert 'tools/demo logs' in result.stderr and 'mission to run again' not in result.stderr
+
+
+def test_up_starts_a_stack_whose_containers_have_all_exited(launch, tmp_path):
+    result = subprocess.run(
+        [tmp_path / 'tools/demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'STUB_PS': '', 'STUB_PS_ALL': 'exited-core'},
+    )
+    assert result.returncode == 0, result.stderr
+    assert ' up -d --no-build sim core' in (tmp_path / 'calls').read_text()
+
+
+@pytest.fixture
+def flying_client(saved_stack, tmp_path):
+    """Replace Docker with a client that recovers slowly once its token is removed."""
+    docker = tmp_path / 'tools/docker'
+    docker.write_text("""#!/usr/bin/env python3
+import os, pathlib, sys, time
+name = os.environ['CLIENT']
+if 'exec' not in sys.argv:
+    sys.exit()
+if 'sim' in sys.argv:
+    pathlib.Path(name + '-sim').touch()
+    time.sleep(float(os.environ.get('SIM_CHECK_S', 0)))
+    sys.exit()
+pathlib.Path(name).touch()
+if '--launcher-token' not in sys.argv:
+    sys.exit(0)
+token = pathlib.Path('.runtime') / sys.argv[sys.argv.index('--launcher-token') + 1]
+deadline = time.monotonic() + 4
+while token.exists():
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+print('received cancellation', flush=True)
+time.sleep(0.3)
+print('finished recovery', flush=True)
+pathlib.Path(name + '-recovered').touch()
+sys.exit(130)
+""")
+
+    def started(name):
+        deadline = time.monotonic() + 5
+        while not (tmp_path / name).exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    return started
+
+
+@pytest.mark.parametrize('command', ['mission', 'verify'])
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'])
+def test_interrupt_only_stops_own_client(flying_client, tmp_path, sig, command):
+    def start(name):
+        return subprocess.Popen(
+            [tmp_path / 'tools/demo', command],
+            start_new_session=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ | {'CLIENT': name},
+        )
+
+    first, second = start('first'), start('second')
+    try:
+        flying_client('first')
+        flying_client('second')
+        if sig == 'SIGINT':
+            os.killpg(first.pid, signal.SIGINT)
+        else:
+            first.send_signal(getattr(signal, sig))
+        assert first.stdout.readline().strip() == 'received cancellation'
+        os.killpg(first.pid, signal.SIGINT)
+        output, error = first.communicate(timeout=5)
+        assert 'finished recovery' in output and first.returncode == 128 + getattr(signal, sig)
+        assert 'Safe landing unconfirmed' in error
+        assert second.poll() is None
+        second.terminate()
+        output, _ = second.communicate(timeout=5)
+        assert 'finished recovery' in output and second.returncode != 0
+        assert not list((tmp_path / '.runtime').glob('mission-*'))
+    finally:
+        for process in (first, second):
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+
+
+@pytest.mark.parametrize('sig', ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'])
+def test_verify_interrupted_during_the_simulator_check_never_flies(flying_client, tmp_path, sig):
+    process = subprocess.Popen(
+        [tmp_path / 'tools/demo', 'verify'],
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ | {'CLIENT': 'client', 'SIM_CHECK_S': '0.5'},
+    )
+    flying_client('client-sim')
+    process.send_signal(getattr(signal, sig))
+    _, error = process.communicate(timeout=5)
+    assert process.returncode == 128 + getattr(signal, sig) and 'Mission not sent' in error
+    assert not (tmp_path / 'client').exists()
+
+
+def test_closed_terminal_waits_for_recovery(flying_client, tmp_path):
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve(tmp_path / 'tools/demo', ['demo', 'mission'], os.environ | {'CLIENT': 'client'})
+    flying_client('client')
+    os.close(terminal)  # The kernel sends SIGHUP, and every later write fails.
+    _, status = os.waitpid(pid, 0)
+    assert (tmp_path / 'client-recovered').exists()
+    assert os.waitstatus_to_exitcode(status) == 128 + signal.SIGHUP
+
+
+def test_closed_pipe_waits_for_recovery(flying_client, tmp_path):
+    # Ctrl-C on "tools/demo mission 2>&1 | tee log" also ends tee.
+    process = subprocess.Popen(
+        [tmp_path / 'tools/demo', 'mission'],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=os.environ | {'CLIENT': 'client'},
+    )
+    flying_client('client')
+    process.stdout.close()
+    process.send_signal(signal.SIGINT)
+    assert process.wait(timeout=5) == 128 + signal.SIGINT
+    assert (tmp_path / 'client-recovered').exists()
+
+
+def test_cancel_does_not_need_a_launcher_token(saved_stack, tmp_path):
+    _, run = saved_stack
+    runtime = tmp_path / '.runtime'
+    runtime.chmod(0o500)
+    try:
+        result, calls = run('mission', '--cancel')
+    finally:
+        runtime.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    assert 'run_mission.py --cancel' in calls and '--launcher-token' not in calls

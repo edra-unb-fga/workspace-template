@@ -61,8 +61,8 @@ run `tools/demo verify`.
 The long `benchmark` mission is deliberate. The separate benchmark harness measures
 only a bounded portion of it and then cancels into confirmed landing. For a shorter
 ordinary yard flight, select `x500_down --world benchmark_yard` instead. At 0.25x,
-200 simulated seconds alone take 800 wall seconds, exceeding this scenario’s
-600-second mission watchdog. Use the bounded benchmark harness or deliberately
+200 simulated seconds alone take 800 wall seconds, exceeding the adapter's 500-second
+limit for one action in this scenario. Use the bounded benchmark harness or deliberately
 adjust scenario deadlines before attempting that full slow-clock hover. The
 [performance guide](performance.md) explains repeat trials and their tradeoffs.
 
