@@ -97,6 +97,10 @@ enables observation-driven flight.
   `reference_bringup/camera`). Both are validated by the `sim` preflight
   (`tools/prepare_sim.py --check`) before restart teardown; external world packages that
   shadow stock PX4 model directories are rejected.
+- `mission: {package, name}` selects `config/<name>.yaml` of an installed package. Its `packages`
+  lists the other packages whose trees and nodes the mission uses. The `core` preflight lets the
+  mission runner load and check all of them before teardown; see
+  [mission composition](mission-framework.md#use-trees-and-nodes-of-other-packages).
 - Declarative perception uses `perception: {kind: custom, nodes: [{package, executable, parameters}, ...]}`
   (or single-node shorthand `{package, executable, parameters}` omitting `kind`). Each
   executable is validated via `ExecutableInPackage` before teardown, duplicate critical or
