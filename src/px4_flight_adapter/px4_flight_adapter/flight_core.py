@@ -281,7 +281,7 @@ class FlightCore:
             case Status() if self._is_new(self.status, item):
                 self.status = item
                 if self.arm and item.armed and item.stamp > self.arm.after:
-                    self.arm, self.armed_at = None, self.now
+                    self._see_armed(item)
                 if isinstance(self.state, Landing) and self.state.asked_at is not None and item.nav == Nav.LAND:
                     self.state.land_mode_seen = True
             case Landed() if self._is_new(self.landed, item):
@@ -298,6 +298,16 @@ class FlightCore:
             case Ack():
                 self._take_answer(item)
         return False
+
+    def _see_armed(self, status):
+        """PX4 is armed after our arm command was sent. Is that what the command did?"""
+        self.armed_at = self.now
+        if isinstance(self.state, TakingOff | Landing) and status.nav == Nav.OFFBOARD:
+            self.arm = None
+        else:
+            # INTERPRETED: a pilot can arm while our command is still on its way. It would then stay on its way
+            # after the pilot has landed, so here only a disarm that is answered after that settles it.
+            self.arm = OpenArm(self.arm.sent_at, self.arm.after)
 
     def _is_new(self, old, item):
         # A repeated or older message must not make old news look fresh.
@@ -409,6 +419,10 @@ class FlightCore:
         goals = [item for item in inputs if isinstance(item, Takeoff | GoTo | Hold | Land)]
         for goal in sorted(goals, key=lambda goal: goal.sequence):
             self._new_goal(goal)
+        for item in inputs:
+            if isinstance(item, BeginMission) and self._answer_begin(item):
+                for order in inputs:
+                    self._remember(order)  # what came together with the start is meant for this mission too
         for item in inputs:
             self._answer_request(item)
 
@@ -814,12 +828,6 @@ class FlightCore:
     def _answer_request(self, item):
         phase, down = self.phase, self._safe() and isinstance(self.state, Idle | Waiting)
         match item:
-            case BeginMission():
-                try:
-                    limits = self._begin(item)
-                    self._reply(item, True, Code.OK, 'the mission has started', on_ground=True, limits=limits)
-                except Refused as refused:
-                    self._reply(item, False, refused.code, str(refused), on_ground=down)
             case EndMission():
                 # Safe to repeat: the last mission may be ended again.
                 known = item.mission_id in {self.mission and self.mission.id, self.last_mission[0]} - {None, ''}
@@ -836,6 +844,15 @@ class FlightCore:
                     self._reply(item, False, Code.WRONG_PHASE, 'a landing cannot be cancelled')
                 else:
                     self._reply(item, True, Code.OK, f'goal {item.sequence} is cancelled, or was over already')
+
+    def _answer_begin(self, request):
+        try:
+            limits = self._begin(request)
+        except Refused as refused:
+            self._reply(request, False, refused.code, str(refused), on_ground=self._safe())
+            return False
+        self._reply(request, True, Code.OK, 'the mission has started', on_ground=True, limits=limits)
+        return True
 
     def _begin(self, request):
         n, asked = self.numbers, request.limits

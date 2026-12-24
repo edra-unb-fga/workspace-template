@@ -111,6 +111,13 @@ class Px4:
                 self.deltas[n] = delta
 
     # ---- time ----
+    def set_clock_back(self, seconds):
+        """The simulator's clock jumps. For PX4 itself no time has passed."""
+        self.time -= seconds
+        for name in ('heartbeat_at', 'goto_at', 'armed_at', 'down_since', 'pilot_since'):
+            setattr(self, name, getattr(self, name) - seconds)
+        self._sent = {kind: (at - seconds, message) for kind, (at, message) in self._sent.items()}
+
     def advance(self, dt):
         self.time += dt
         self._failsafes()
@@ -301,6 +308,7 @@ class World:
                 for message in self.up.receive(self.real):
                     self.px4.receive(message)
             self.px4.advance(DT)
+            self.measured()
             for message in self.px4.reports():
                 self.down.send(self.real, message)
         for message in self.down.receive(self.real):
@@ -310,6 +318,9 @@ class World:
             self.ticks += 1
             requests.append(ft.MissionProgress(self.mission_id, self.ticks, self.cancelled_through))
         self.give(*requests, ft.Tick())
+
+    def measured(self):
+        """PX4 has just measured where it is. For whoever wants to remember what was true then."""
 
     def run(self, seconds, until=None):
         for _ in range(round(seconds / DT)):
