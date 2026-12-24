@@ -165,6 +165,26 @@ def test_odometry():
     assert np.diag(twist)[:3] == pytest.approx([0.8, 0.7, 0.9], abs=1e-6) and np.isnan(np.diag(twist)[3:]).all()
 
 
+def test_covariances_of_a_banked_drone():
+    """Looking east with the right side 30 degrees down. All numbers here are worked out by hand.
+
+    Forward is east then. Left points north and up: (0, cos 30, sin 30) in map. Up points south and up.
+    """
+    half = math.radians(15)
+    q = [HALF * math.cos(half), HALF * math.sin(half), HALF * math.sin(half), HALF * math.cos(half)]
+    msg = translate.odometry(an_odometry(q=q), 1.0, True)
+    pose, twist = msg.pose.covariance.reshape(6, 6), msg.twist.covariance.reshape(6, 6)
+    # Attitude, from the drone's axes (0.4, 0.5, 0.6) to the map's:
+    # north 0.75 * 0.5 + 0.25 * 0.6, up 0.25 * 0.5 + 0.75 * 0.6, both together 0.4330 * (0.5 - 0.6).
+    want = [[0.4, 0, 0], [0, 0.525, -0.0433013], [0, -0.0433013, 0.575]]
+    assert pose[3:, 3:] == pytest.approx(np.array(want), abs=1e-6)
+    # Speed, from the map's axes (east 0.8, north 0.7, up 0.9) to the drone's:
+    # left 0.75 * 0.7 + 0.25 * 0.9, up 0.25 * 0.7 + 0.75 * 0.9, both together 0.4330 * (0.9 - 0.7).
+    want = [[0.8, 0, 0], [0, 0.75, 0.0866025], [0, 0.0866025, 0.85]]
+    assert twist[:3, :3] == pytest.approx(np.array(want), abs=1e-6)
+    assert np.diag(pose)[:3] == pytest.approx([0.2, 0.1, 0.3], abs=1e-6)  # the place stays along the map's axes
+
+
 @pytest.mark.parametrize(
     'known, changes',
     [
