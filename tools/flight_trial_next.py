@@ -1,8 +1,9 @@
 """Fly the flight node, which is not in use yet, with the new messages. ``record_flight.py --next`` records it.
 
-leg, cancel, climb and descend are the report's own trials, and the report judges them. The others are judged here:
+The report judges its own trials, see ROUTES there. The others are judged here:
 
 - tour: a leg of 12 m at 2 m/s, a turn, a hold, a second leg that is cancelled at 3 m/s, and a landing;
+- replace: in the middle of a leg that climbs, another goal: on the same way, but down;
 - takeover: somebody else selects PX4's Hold mode in the air, and later its Land mode;
 - killed: the node is killed in the air.
 
@@ -22,11 +23,11 @@ from flight_interfaces_next.srv import BeginMission, EndMission
 from rclpy.action import ActionClient
 
 from failsafe import adapter_pid
-from flight_report import BRAKING_LIMIT, CANCEL_SPEED, STOP_DISTANCE, trial_route
+from flight_report import BRAKING_LIMIT, CANCEL_SPEED, CANCELLED, STOP_DISTANCE, trial_route
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
-# After its first overshoot the drone flies 0.15 m/s below the limit for half a second. That is steady, and 3 m/s.
+# At the limit the drone flies up to 0.1 m/s slower than that now and then. This keeps it above 3 m/s.
 CANCEL_LIMIT = CANCEL_SPEED + 0.2
 
 
@@ -148,16 +149,16 @@ def fly(node, data, now, wait, ready):
 def fly_reported(trial, _program):
     data, now = trial.data, trial.now
     case = data['case']
-    height, target = trial_route(case)
+    height, target = trial_route(case, long=True)
     data.update(height=height, target=target, heading_deg=0.0, takeoff=now())
     trial.complete(trial.send(Takeoff, height=height))
     data['goto'] = now()
-    speed = {} if case == 'leg' else {'max_horizontal_speed': CANCEL_LIMIT}
-    # 5 m of height over 12 m, at that speed.
+    speed = {'max_horizontal_speed': CANCEL_LIMIT} if case in CANCELLED else {}
+    # 5 m of height over each 12 m, at that speed.
     if case in ('climb', 'descend'):
         speed['max_vertical_speed'] = 1.4
     sent = trial.go_to(*target, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=0.0, **speed)
-    if case == 'leg':
+    if case not in CANCELLED:
         trial.complete(sent)
     else:
         data['cancel'] = trial.cancel_at_speed(sent)
@@ -196,6 +197,32 @@ def tour(trial, _program):
     print(' '.join(f'{name}={value:.3f}' for name, value in numbers.items()))
     if abs(off) > 6 or drift > 0.4 or stop > STOP_DISTANCE or peak > 2.4:
         raise RuntimeError('outside the limits')
+
+
+def replace(trial, _program):
+    data, now = trial.data, trial.now
+    data['takeoff'] = now()
+    trial.complete(trial.send(Takeoff, height=3.0))
+    data['goto'] = now()
+    first = trial.go_to(12.0, 0.0, 8.0)
+    start = trial.truth()['p']
+    trial.wait(lambda: trial.truth()['p'][0] - start[0] >= 6.0, 20)
+    data['replaced'], turned = now(), trial.truth()['p']
+    second = trial.go_to(18.0, 0.0, 3.0)
+    trial.complete(first, FlightCode.REPLACED)
+    trial.complete(second)
+    data['land'] = now()
+    end = trial.truth()['p']
+    way = [b - a for a, b in zip(turned, end, strict=True)]
+
+    def away(row):
+        gap = [b - a for a, b in zip(turned, row['p'], strict=True)]
+        along = min(1.0, max(0.0, sum(a * b for a, b in zip(gap, way, strict=True)) / math.hypot(*way) ** 2))
+        return math.dist(gap, [along * part for part in way])
+
+    data['away'] = max(away(row) for row in data['truth'] if data['replaced'] <= row['t'] <= data['land'])
+    print(f'after {math.hypot(*way):.1f} m, at most {data["away"]:.2f} m from the line between the two places')
+    trial.complete(trial.send(Land))
 
 
 def on_the_way(trial):
@@ -263,4 +290,4 @@ def killed(trial, program):
         raise RuntimeError('somebody still sends')
 
 
-CASES = {'tour': tour, 'takeover': takeover, 'killed': killed}
+CASES = {'tour': tour, 'replace': replace, 'takeover': takeover, 'killed': killed}

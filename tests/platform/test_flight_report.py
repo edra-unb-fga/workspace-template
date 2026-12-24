@@ -34,7 +34,7 @@ def trial(case='leg'):
         pos = min(max(0, t - 5) * 2, 12) if case == 'leg' else min(max(0, t - 5) * 3, 6)
         z = max(0, min(3, t - 1, 16 - t))
         data['truth'].append({'t': t, 'p': [pos, 0, z], 'q': [0, 0, 0, 1], 'v': [speed, 0, -1 if 13 < t <= 16 else 0]})
-        data['estimate'].append({'t': t, 'heading': 360, 'speed': speed, 'valid': True})
+        data['estimate'].append({'t': t, 'heading': 360, 'speed': speed, 'vz': 0, 'valid': True})
         data['status'].append(
             {'t': t, 'seen': t, 'armed': armed, 'offboard': armed and t < 13, 'landing': t >= 13, 'failsafe': False}
         )
@@ -418,3 +418,77 @@ def test_land_before_takeoff_is_ignored():
     data['commands'].insert(0, {'t': 0.5, 'kind': 'command', 'code': 21})
     data['commands'].insert(1, {'t': 1, 'kind': 'command', 'code': 21})
     assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize('spoiled', ['one low sample', 'one missing', 'most missing', 'slowing down'])
+def test_only_steady_evidence_excuses_a_rise_in_speed(spoiled):
+    data = trial('cancel')
+    rows = data['estimate']
+    rows[75]['speed'] = 3.7
+    match spoiled:
+        case 'one low sample':
+            rows[69]['speed'] = 2.96
+        case 'one missing':
+            rows[66]['speed'] = 1.0
+            del rows[69]
+        case 'most missing':
+            rows[66]['speed'] = rows[67]['speed'] = 1.0
+            del rows[68:70]
+        case 'slowing down':
+            for i in range(66, 70):
+                rows[i]['speed'] = 3 + 0.1 * (70 - i)
+    assert 'rise_m_s' in judge(data)[1]
+
+
+@pytest.mark.parametrize('i', [69, 75])
+def test_a_speed_that_is_not_a_number_is_no_recording(i, capsys):
+    data = trial('cancel')
+    data['estimate'][i]['speed'] = math.nan
+    with pytest.raises(ValueError, match='invalid estimate'):
+        judge(data)
+
+
+@pytest.mark.parametrize('change', [{'speed': 0.31}, {'vz': -0.31}, {'speed': 0.22, 'vz': 0.22}])
+def test_px4_has_to_think_it_is_slow_for_the_whole_settle_second(change):
+    data = trial()
+    data['estimate'][127].update(change)
+    assert judge(data)[1] == ['settle_estimate_m_s']
+
+
+@pytest.mark.parametrize('code', [21, 176, 400])
+def test_no_command_at_all_after_land(code):
+    """They share a topic with it, so the order in which they arrive is the order in which they were sent."""
+    data = trial()
+    data['commands'][-1].update(seen=13, on_arrival=True)
+    data['commands'].append({'t': 13.004, 'seen': 13.004, 'on_arrival': True, 'kind': 'command', 'code': code})
+    assert judge(data)[1] == ['commands_after_land']
+
+
+@pytest.mark.parametrize('case', ['up', 'down'])
+def test_a_sloped_leg_to_its_end(case):
+    from flight_report import trial_route
+
+    data = trial()
+    height, target = trial_route(case)
+    data.update(case=case, height=height, target=target)
+    for row in data['truth']:
+        x, _, z = row['p']
+        row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
+    assert judge(data)[1] == []
+    data['truth'][80]['p'][1] = 0.51
+    assert judge(data)[1] == ['sloped_leg_m']
+
+
+def test_only_the_routes_of_the_trials():
+    from flight_report import ROUTES, trial_route
+
+    for case in ROUTES:
+        (low, near), (high, far) = trial_route(case), trial_route(case, long=True)
+        assert (far[2] - high) * near[0] == pytest.approx((near[2] - low) * far[0])  # the same slope
+        assert max(low, high, near[2], far[2]) <= 20 and min(low, high, near[2], far[2]) >= 1
+    data = trial('cancel')
+    data['target'] = [24, 0, 3]
+    assert judge(data)[1] == []
+    data['target'] = [23, 0, 3]
+    with pytest.raises(ValueError, match='route'):
+        judge(data)

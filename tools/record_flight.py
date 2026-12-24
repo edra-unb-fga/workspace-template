@@ -7,7 +7,7 @@ import math
 import time
 from pathlib import Path
 
-from flight_report import CLOCK_STOPPED, GAPS, body_position, report, streams_ready
+from flight_report import CANCELLED, CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
 
 
 def wait_until(now, spin, predicate, seconds):
@@ -60,6 +60,7 @@ def record(node, data, trial='flight_trial'):
             {
                 't': m.timestamp / 1e6,
                 'speed': math.hypot(m.vx, m.vy),
+                'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
                 'valid': m.v_xy_valid and m.xy_valid and m.z_valid,
             }
@@ -128,8 +129,8 @@ def main():
     parser.add_argument('case', nargs='?', default='leg')
     args = parser.parse_args()
     case, trial = args.case, 'flight_trial_next' if args.next else 'flight_trial'
-    own_cases = ('tour', 'takeover', 'killed') if args.next else ()
-    if case not in ('leg', 'cancel', 'climb', 'descend', *own_cases):
+    own_cases = ('tour', 'replace', 'takeover', 'killed') if args.next else ()
+    if case not in ((*ROUTES, *own_cases) if args.next else ('leg', *CANCELLED)):
         parser.error(f'unknown case {case}')
     path = Path(f'/artifacts/flight-{case}.json')
     if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
