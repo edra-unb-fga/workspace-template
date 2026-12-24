@@ -305,3 +305,8 @@ def test_probe_defers_camera_info_subscriptions_until_requested(monkeypatch):
         '/camera/depth/camera_info',
     ]
     assert all(call.args[3] is CAMERA_INFO_QOS for call in node.create_subscription.call_args_list)
+
+    front = probe.Probe('front_optical_frame', camera='front')
+    front.create_subscription = Mock()
+    front.subscribe_calibration()
+    assert front.create_subscription.call_args.args[1] == '/front/camera_info'

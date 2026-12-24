@@ -33,6 +33,11 @@ CAMERA_INFO_QOS = QoSProfile(
 )
 
 
+def for_camera(topic_or_frame, name):
+    """The constants belong to the camera called `camera`. Another one has its name in that place."""
+    return topic_or_frame.replace('camera', name, 1)
+
+
 def wait_for_topic_publishers(node, topics, timeout_s):
     """Spin until every requested topic has a discovered publisher; return the topics still missing."""
     requested = set(topics)
@@ -146,9 +151,10 @@ def unmatched_frames(images, calibrations, *, tolerance_ns=ASSOCIATION_TOLERANCE
 
 
 class Probe(Node):
-    def __init__(self, frame, depth=False):
-        super().__init__('camera_probe')
+    def __init__(self, frame, depth=False, camera='camera'):
+        super().__init__(f'{camera}_probe')
         self.frame = frame
+        self.camera = camera
         self.image_count = self.info_count = self.depth_count = 0
         self.first_image_stamp = self.last_image_stamp = None
         self.last_info_stamp = self.last_depth_info_stamp = None
@@ -165,11 +171,13 @@ class Probe(Node):
         if self.calibration_subscriptions:
             return
         self.calibration_subscriptions.append(
-            self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, CAMERA_INFO_QOS)
+            self.create_subscription(CameraInfo, for_camera(CAMERA_INFO_TOPIC, self.camera), self.info, CAMERA_INFO_QOS)
         )
         if self.depth_required:
             self.calibration_subscriptions.append(
-                self.create_subscription(CameraInfo, DEPTH_INFO_TOPIC, self.depth_info, CAMERA_INFO_QOS)
+                self.create_subscription(
+                    CameraInfo, for_camera(DEPTH_INFO_TOPIC, self.camera), self.depth_info, CAMERA_INFO_QOS
+                )
             )
 
     def check(self, msg):
@@ -223,7 +231,10 @@ class Probe(Node):
         self.depth_calibrations.append((stamp, msg.width, msg.height))
 
 
-def observe(node, seconds):
+def observe(node, seconds, camera='camera'):
+    image_topic, info_topic = for_camera(CAMERA_IMAGE_TOPIC, camera), for_camera(CAMERA_INFO_TOPIC, camera)
+    depth_topic, depth_info_topic = for_camera(DEPTH_IMAGE_TOPIC, camera), for_camera(DEPTH_INFO_TOPIC, camera)
+
     # Image and CameraInfo have independent DDS discovery and delivery. Require
     # calibration readiness, give it a brief lead-in to buffer lagged leading
     # frames, then freeze the image window before draining trailing calibration.
@@ -244,14 +255,14 @@ def observe(node, seconds):
     # One shared deadline covers publisher discovery and the first calibration messages. BEST_AVAILABLE resolves
     # at subscription time, so CameraInfo is only subscribed after its publisher(s) are discovered.
     ready_deadline = time.monotonic() + CALIBRATION_READY_TIMEOUT_S
-    calibration_topics = [CAMERA_INFO_TOPIC, *([DEPTH_INFO_TOPIC] if node.depth_required else [])]
+    calibration_topics = [info_topic, *([depth_info_topic] if node.depth_required else [])]
     missing = wait_for_topic_publishers(node, calibration_topics, CALIBRATION_READY_TIMEOUT_S)
     if not rclpy.ok():
         return
     if missing:
-        if CAMERA_INFO_TOPIC in missing:
+        if info_topic in missing:
             node.errors.append('RGB calibration readiness timed out')
-        if node.depth_required and DEPTH_INFO_TOPIC in missing:
+        if node.depth_required and depth_info_topic in missing:
             node.errors.append('depth calibration readiness timed out')
         return
     node.subscribe_calibration()
@@ -267,9 +278,9 @@ def observe(node, seconds):
     spin_until(lambda: False, 0.5)
     if not rclpy.ok():
         return
-    subscriptions = [node.create_subscription(Image, CAMERA_IMAGE_TOPIC, node.image, qos_profile_sensor_data)]
+    subscriptions = [node.create_subscription(Image, image_topic, node.image, qos_profile_sensor_data)]
     if node.depth_required:
-        subscriptions.append(node.create_subscription(Image, DEPTH_IMAGE_TOPIC, node.depth, qos_profile_sensor_data))
+        subscriptions.append(node.create_subscription(Image, depth_topic, node.depth, qos_profile_sensor_data))
     spin_until(lambda: False, seconds)
     for subscription in subscriptions:
         node.destroy_subscription(subscription)
@@ -283,13 +294,14 @@ def observe(node, seconds):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--frame', default=OPTICAL_FRAME)
+    parser.add_argument('--camera', default='camera', help='name of the camera in the vehicle file')
+    parser.add_argument('--frame', help='expected frame, normally <camera>_optical_frame')
     parser.add_argument('--depth', action='store_true')
     parser.add_argument('--seconds', type=float, default=15)
     args = parser.parse_args()
     rclpy.init()
-    node = Probe(args.frame, args.depth)
-    observe(node, args.seconds)
+    node = Probe(args.frame or for_camera(OPTICAL_FRAME, args.camera), args.depth, args.camera)
+    observe(node, args.seconds, args.camera)
     rgb_diag = analyze_association(
         node.images,
         node.calibrations,

@@ -1,17 +1,7 @@
 schema: 2
 name: x500_depth
-vehicle: gz_x500_depth
+vehicle: x500_depth
 world: marker
-camera:
-  kind: depth
-  gazebo_rgb_sensor: IMX214
-  gazebo_depth_topic: /depth_camera
-  gazebo_depth_info_topic: /camera_info
-  expected_frame: camera_optical_frame
-  image_topic: /camera/image_raw
-  info_topic: /camera/camera_info
-  depth_topic: /camera/depth/image_raw
-  depth_info_topic: /camera/depth/camera_info
 mission:
   name: waypoint
   package: reference_missions

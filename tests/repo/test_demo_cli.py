@@ -17,7 +17,7 @@ import edra_pytest
 
 pytestmark = pytest.mark.repo
 ROOT = edra_pytest.repo_root()
-VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')))
+VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission', 'graphics')))
 
 
 def _install_launcher(tools):
@@ -230,14 +230,16 @@ def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
 
 
 @pytest.mark.parametrize('noise', ['', 'sourced my overlay\n', 'no newline: '])
-def test_marker_pose_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
+def test_the_run_record_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
     scenario = json.loads(VALID) | {'marker': {'id': 7}}
-    pose = {'translation': [6.0, 3.0, 1.5], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
-    record = f'{noise}edra-marker-pose: {json.dumps(pose)}\n'
+    filled = scenario | {
+        'marker': {'id': 7, 'world_pose_enu': {'translation': [6.0, 3.0, 1.5]}},
+        'vehicle': {'cameras': {'front': {'extrinsics': {'translation': [0.1, 0.0, 0.0]}}}},
+    }
+    record = f'{noise}edra-record: {json.dumps(filled)}\n'
     result = launch(output=json.dumps(scenario), extra_env={'SIM_RECORD': record})
     assert result.returncode == 0, result.stderr
-    written = json.loads((tmp_path / '.runtime/scenario.json').read_text())
-    assert written['marker'] == {'id': 7, 'world_pose_enu': pose}
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == filled
     assert noise.strip() in result.stderr
 
 
@@ -1094,7 +1096,9 @@ esac
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     (tmp_path / '.runtime').mkdir()
-    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}, 'world': 'marker'}))
+    (tmp_path / '.runtime/scenario.json').write_text(
+        json.dumps({'vehicle': {'cameras': {'camera': {}}}, 'world': 'marker'})
+    )
     env = os.environ | {'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
 
     for cmd in (

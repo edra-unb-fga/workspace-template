@@ -40,26 +40,23 @@ def _rotation_from_xyzw(q):
 
 
 @pytest.mark.parametrize(
-    'vehicle,expected_optical_z_body,expected_marker_body_z',
+    'vehicle,t_bo,q_bo,expected_optical_z_body,expected_marker_body_z',
     [
-        ('gz_x500_mono_cam', [1.0, 0.0, 0.0], 0.002),
-        ('gz_x500_mono_cam_down', [0.0, 0.0, -1.0], -2.14),
-        ('gz_x500_depth', [1.0, 0.0, 0.0], 0.02078),
+        ('x500_front', [0.12, 0.03, 0.002], [-0.5, 0.5, -0.5, 0.5], [1.0, 0.0, 0.0], 0.002),
+        ('x500_down', [0, 0, -0.14], [-0.7071067, 0.7071067, -3.405673e-5, 3.405673e-5], [0.0, 0.0, -1.0], -2.14),
+        ('x500_depth', [0.13233, 0, 0.02078], [-0.5, 0.5, -0.5, 0.5], [1.0, 0.0, 0.0], 0.02078),
     ],
 )
 def test_camera_mount_basis_directions_and_body_pose_transforms(
-    vehicle, expected_optical_z_body, expected_marker_body_z
+    vehicle, t_bo, q_bo, expected_optical_z_body, expected_marker_body_z
 ):
     from geometry_msgs.msg import Pose, TransformStamped
     from tf2_geometry_msgs import do_transform_pose
 
-    import yamlio
     from aruco_perception.geometry import quaternion_from_matrix
 
-    cameras = yamlio.load_unique((edra_pytest.repo_root() / 'src/reference_missions/config/cameras.yaml').read_text())
-    extrinsics = cameras[vehicle]
-    t_bo = np.array(extrinsics['translation'], dtype=np.float64)
-    q_bo = np.array(extrinsics['rotation_xyzw'], dtype=np.float64)
+    t_bo = np.array(t_bo, dtype=np.float64)
+    q_bo = np.array(q_bo, dtype=np.float64)
     assert np.isclose(np.linalg.norm(q_bo), 1.0, atol=1e-6)
     r_bo = _rotation_from_xyzw(q_bo)
     # Optical +X points right -> body -Y; optical +Z aligns with vehicle-specific mount axis.
@@ -90,7 +87,7 @@ def test_camera_mount_basis_directions_and_body_pose_transforms(
     body_pos = np.array([body_pose.position.x, body_pose.position.y, body_pose.position.z])
     expected_pos = r_bo @ tvec_opt + t_bo
     assert np.allclose(body_pos, expected_pos, atol=1e-3)
-    if vehicle == 'gz_x500_mono_cam_down':
+    if vehicle == 'x500_down':
         assert np.isclose(body_pos[2], expected_marker_body_z, atol=1e-3)
     else:
         assert np.isclose(body_pos[0], 2.0 + t_bo[0], atol=1e-3)

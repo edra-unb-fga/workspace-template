@@ -16,15 +16,8 @@ spec.loader.exec_module(scenario)
 SCENARIO = {
     'schema': 2,
     'name': 'find',
-    'vehicle': 'gz_x500_mono_cam_down',
+    'vehicle': 'x500_down',
     'arena': 'field',
-    'camera': {
-        'kind': 'mono',
-        'gazebo_rgb_sensor': 'camera',
-        'expected_frame': 'camera_optical_frame',
-        'image_topic': '/camera/image_raw',
-        'info_topic': '/camera/camera_info',
-    },
     'mission': {'name': 'hover', 'package': 'reference_missions'},
 }
 ARENA = {

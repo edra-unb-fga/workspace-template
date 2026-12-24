@@ -832,7 +832,7 @@ def test_standard_mission_retains_success_output_without_verification(verify_exe
 def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch, ground_only):
     import verify
 
-    data = {'camera': {'kind': 'none'}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
+    data = {'vehicle': {'cameras': {}}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
     if ground_only:
         data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
     run = Mock(
@@ -854,7 +854,7 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
     import verify
 
     data = {
-        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'vehicle': {'cameras': {'front': {'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'}}},
         'mission': {'parameters': {'mission_timeout_s': 60}},
     }
     timeout = subprocess.TimeoutExpired('mission', 60)
@@ -986,7 +986,7 @@ def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, di
     import verify
 
     data = {
-        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'vehicle': {'cameras': {'front': {'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'}}},
         'mission': {'parameters': {'mission_timeout_s': 60}},
     }
     run = Mock(

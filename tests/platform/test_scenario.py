@@ -31,40 +31,16 @@ spec.loader.exec_module(scenario)
 
 
 def _base_scenario(kind='mono', name=None):
-    if kind == 'none':
-        vehicle = 'gz_x500'
-        camera = {'kind': 'none'}
-        default_name = 'no_cam'
-    elif kind == 'depth':
-        vehicle = 'gz_x500_depth'
-        camera = {
-            'kind': 'depth',
-            'gazebo_rgb_sensor': 'IMX214',
-            'gazebo_depth_topic': '/depth_camera',
-            'gazebo_depth_info_topic': '/camera_info',
-            'expected_frame': OPTICAL_FRAME,
-            'image_topic': CAMERA_IMAGE_TOPIC,
-            'info_topic': CAMERA_INFO_TOPIC,
-            'depth_topic': DEPTH_IMAGE_TOPIC,
-            'depth_info_topic': DEPTH_INFO_TOPIC,
-        }
-        default_name = 'depth_cam'
-    else:
-        vehicle = 'gz_x500_mono_cam_down'
-        camera = {
-            'kind': 'mono',
-            'gazebo_rgb_sensor': 'camera',
-            'expected_frame': OPTICAL_FRAME,
-            'image_topic': CAMERA_IMAGE_TOPIC,
-            'info_topic': CAMERA_INFO_TOPIC,
-        }
-        default_name = 'mono_cam'
+    vehicle, default_name = {
+        'none': ('x500', 'no_cam'),
+        'depth': ('x500_depth', 'depth_cam'),
+        'mono': ('x500_down', 'mono_cam'),
+    }[kind]
     return {
         'schema': 2,
         'name': name or default_name,
         'vehicle': vehicle,
         'world': 'marker',
-        'camera': camera,
         'mission': {
             'name': 'waypoint',
             'package': 'reference_missions',
@@ -91,11 +67,22 @@ def _variant(tmp_path, kind='mono', **fields):
     return scenario.load_scenario(data['name'], root=tmp_path)
 
 
-def test_override_cannot_silently_change_sensor_contract(tmp_path):
+def test_another_vehicle_brings_its_own_cameras(tmp_path):
     data = _base_scenario(kind='none')
     _write_scenario(tmp_path, data)
-    with pytest.raises(ValueError, match='camera contract'):
-        scenario.load_scenario(data['name'], vehicle='gz_x500_depth', root=tmp_path)
+    assert scenario.load_scenario(data['name'], root=tmp_path)['vehicle']['cameras'] == {}
+    vehicle = scenario.load_scenario(data['name'], vehicle='x500_depth', root=tmp_path)['vehicle']
+    assert vehicle['cameras'] == {
+        'camera': {
+            'image_sensor': 'IMX214',
+            'depth_sensor': 'StereoOV7251',
+            'expected_frame': OPTICAL_FRAME,
+            'image_topic': CAMERA_IMAGE_TOPIC,
+            'info_topic': CAMERA_INFO_TOPIC,
+            'depth_topic': DEPTH_IMAGE_TOPIC,
+            'depth_info_topic': DEPTH_INFO_TOPIC,
+        }
+    }
 
 
 def test_path_traversal_rejected():
@@ -209,9 +196,8 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
         base = {
             'schema': 2,
             'name': 'bad_list',
-            'vehicle': 'gz_x500',
+            'vehicle': 'x500',
             'world': 'marker',
-            'camera': {'kind': 'none'},
             'mission': {'package': 'reference_missions', 'name': 'hover'},
         }
         _write_scenario(tmp_path, base)
@@ -263,9 +249,8 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
             {
                 'schema': 2,
                 'name': 'bad_core',
-                'vehicle': 'gz_x500',
+                'vehicle': 'x500',
                 'world': 'marker',
-                'camera': {'kind': 'none'},
                 'mission': {'package': 'reference_missions', 'name': 'waypoint'},
             },
         )
@@ -553,6 +538,8 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
         ]
     config = {'kind': 'custom', 'nodes': observers} if observers else {'kind': 'none'}
     data = _variant(tmp_path, kind=kind, perception=config)
+    for camera in data['vehicle']['cameras'].values():
+        camera['extrinsics'] = {'translation': [0.0, 0.0, -0.1], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
     scenario_file = tmp_path / 'scenario.json'
     scenario_file.write_text(json.dumps(data))
     monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
@@ -579,23 +566,7 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
         node, kwargs = nodes[observer['executable']]
         assert node not in shutdown_targets
         assert kwargs['respawn'] is True and kwargs['respawn_delay'] == 2.0
-        assert kwargs['parameters'] == [
-            {'threshold': 0.4, 'use_sim_time': False, 'optical_frame': data['camera']['expected_frame']}
-        ]
-
-
-@pytest.mark.parametrize('field', ['expected_frame', 'image_topic', 'info_topic', 'depth_topic', 'depth_info_topic'])
-@pytest.mark.parametrize('missing', [False, True])
-def test_camera_contract_rejects_missing_or_divergent_fields(tmp_path, field, missing):
-    kind = 'depth' if field.startswith('depth_') else 'mono'
-    data = _base_scenario(kind=kind)
-    if missing:
-        del data['camera'][field]
-    else:
-        data['camera'][field] = '/wrong'
-    _write_scenario(tmp_path, data)
-    with pytest.raises(ValueError, match=field):
-        scenario.load_scenario(data['name'], root=tmp_path)
+        assert kwargs['parameters'] == [{'threshold': 0.4, 'use_sim_time': False, 'optical_frame': OPTICAL_FRAME}]
 
 
 @pytest.mark.parametrize(
@@ -664,15 +635,13 @@ DISTRACTOR = {'id': 8, 'size_m': 0.3, 'offset_enu_m': [0, 1, 0.001]}
     'patch,message',
     [
         ({'wind': {'mean': 5}}, 'wind: unknown field'),
-        ({'cameras': ['a']}, 'cameras: unknown field (did you mean camera?)'),
+        ({'cameras': ['a']}, 'cameras: unknown field'),
         ({'spawn_pose': [0] * 6}, 'spawn_pose: unknown field (did you mean spawn_pose_enu?)'),
         ({'verificaton': {}}, 'verificaton: unknown field (did you mean verification?)'),
         ({'parameters': {}}, 'parameters: unknown field'),
         ({1: 2}, '1: unknown field'),
         ({'mission': {'paramters': {}}}, 'mission.paramters: unknown field (did you mean parameters?)'),
-        ({'camera': {'extrinsics': [9, 9, 9]}}, 'camera.extrinsics: unknown field'),
-        ({'camera': {'noise': 0.1}}, 'camera.noise: unknown field'),
-        ({'camera': {'depth_topic': DEPTH_IMAGE_TOPIC}}, 'camera.depth_topic: unknown field'),
+        ({'camera': {'kind': 'none'}}, 'camera: comes from the vehicle now; remove it'),
         ({'marker': {'offset_enu': [3, 0, 0]}}, 'marker.offset_enu: unknown field (did you mean offset_enu_m?)'),
         ({'marker': {'required': True}}, 'marker.required: unknown field'),
         ({'distractors': [DISTRACTOR | {'yaw': 1}]}, 'distractors[0].yaw: unknown field (did you mean yaw_rad?)'),
@@ -731,7 +700,7 @@ def _run_cli(tmp_path, *args):
 @pytest.mark.parametrize(
     'patch,message',
     [
-        ({'camera': {'extrinsics': [1]}}, 'camera.extrinsics: unknown field'),
+        ({'vehicle': 'gz_x500'}, "vehicle: Unknown vehicle 'gz_x500' (did you mean x500?)"),
         ({'launch': {'package': 'missing_pkg', 'file': 'a.launch.py'}}, 'launch.package: package missing_pkg'),
         ({'launch': {'package': 'reference_missions', 'file': 'nope.launch.py'}}, "launch.file: file 'nope.launch.py'"),
         ({'perception': {'package': 'camera_tools', 'executable': 'nope'}}, 'perception executable unavailable'),
@@ -941,6 +910,7 @@ def test_broken_graphics_profile_is_a_user_error(tmp_path, monkeypatch, content,
     (tmp_path / 'profiles').mkdir()
     (tmp_path / 'profiles/odd.yaml').write_text(content)
     monkeypatch.setattr(scenario, '__file__', str(tmp_path / 'tools/scenario.py'))
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(ROOT / 'scenarios'))  # for the vehicle
     with pytest.raises(scenario.ScenarioError) as failure:
         _variant(tmp_path, graphics={'profile': 'odd'})
     assert message in str(failure.value)
@@ -951,10 +921,3 @@ def test_overridden_world_is_still_checked(tmp_path):
     _write_scenario(tmp_path, data)
     with pytest.raises(scenario.ScenarioError, match=r'world\.path: unknown field'):
         scenario.load_scenario(data['name'], world='marker', root=tmp_path)
-
-
-def test_misspelled_camera_kind_is_named(tmp_path):
-    camera = _base_scenario()['camera']
-    camera['knid'] = camera.pop('kind')
-    with pytest.raises(scenario.ScenarioError, match=r'camera\.knid: unknown field \(did you mean kind\?\)'):
-        _variant(tmp_path, camera=camera)

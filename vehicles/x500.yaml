@@ -1,10 +1,11 @@
-# How hard the x500 may fly, and who can take over from the mission.
-# Startup writes these to PX4 and refuses to start if PX4 has something else.
-# docs/flight-behaviour.md explains them, tools/px4_settings.py turns them into PX4's settings.
+# PX4's x500 without a camera. The other vehicles are based on it and say only what differs.
+# docs/vehicles.md explains every entry and which of them act today.
 schema: 1
 name: x500
-supervisor: nobody # the only choice so far
-limits:
+model: x500 # the Gazebo model
+airframe: 4001 # PX4's own startup settings for this drone
+supervisor: nobody # who can take over from the mission; the only choice so far
+limits: # what PX4 may do; written to PX4 and checked at every start
   sideways_speed_m_s: 5.0
   climb_speed_m_s: 2.0
   descent_speed_m_s: 1.5
@@ -15,3 +16,16 @@ limits:
   tilt_deg: 45.0
   turn_speed_deg_s: 60.0
   turn_acceleration_deg_s2: 20.0
+braking: # the drone stops at: position + speed * (speed / divisor + lead)
+  divisor_m_s2: 6.0
+  lead_s: 0.4
+  measured_with:
+    sideways_speed_m_s: 5.0
+    sideways_acceleration_m_s2: 3.0
+    jerk_m_s3: 4.0
+    tilt_deg: 45.0
+allowed_space: # where a goal may be, seen from the takeoff point
+  radius_m: 50.0
+  min_height_m: 1.0
+  max_height_m: 20.0
+cameras: {}

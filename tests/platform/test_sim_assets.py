@@ -2,15 +2,23 @@
 
 import importlib.util
 import json
+import math
+import os
+import signal
 import subprocess
 import sys
+import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
+import yaml
 
 import edra_pytest
+import scenario as resolver
 
 pytestmark = pytest.mark.sim
 
@@ -28,10 +36,9 @@ def _synthetic_scenario(**overrides):
     data = {
         'schema': 2,
         'name': 'synthetic',
-        'vehicle': 'gz_x500',
+        'vehicle': resolver.load_vehicle('x500'),
         'world': 'default',
         'world_package': None,
-        'camera': {'kind': 'none'},
         'rviz_config': {'package': 'reference_bringup', 'name': 'camera'},
         'evaluation': {'ground_truth': False, 'expect_target': False, 'targets': []},
         'graphics': {},
@@ -149,7 +156,8 @@ def test_check_generates_in_disposable_directory_and_reports_bad_rviz(custom_sce
     args = ['--check', str(scenario)]
     sim.main(args)
     assert len(outputs) == 1 and not outputs[0].exists()
-    assert capsys.readouterr().out == ''
+    label, _, record = capsys.readouterr().out.partition(' ')
+    assert label == 'edra-record:' and json.loads(record) == data
     rviz = share / 'config/pad.rviz'
     rviz.write_text('Displays: [')
     with pytest.raises(SystemExit) as failure:
@@ -159,20 +167,6 @@ def test_check_generates_in_disposable_directory_and_reports_bad_rviz(custom_sce
     with pytest.raises(SystemExit) as failure:
         sim.main(args)
     assert failure.value.code != 0 and 'pad.rviz' in capsys.readouterr().err
-
-
-def test_check_refuses_a_vehicle_mistake(custom_scene, tmp_path, monkeypatch, capsys):
-    sim, data, _ = custom_scene
-    scenario = tmp_path / 'scenario.json.tmp'
-    scenario.write_text(json.dumps(data))
-    text = (ROOT / 'vehicles/x500.yaml').read_text()
-    vehicle = tmp_path / 'x500.yaml'
-    vehicle.write_text(text.replace('supervisor: nobody', 'supervisor: radio'))
-    load = sim.px4_settings.load_vehicle
-    monkeypatch.setattr(sim.px4_settings, 'load_vehicle', lambda: load(vehicle))
-    with pytest.raises(SystemExit) as failure:
-        sim.main(['--check', str(scenario)])
-    assert failure.value.code == 1 and 'supervisor: radio cannot take over yet' in capsys.readouterr().err
 
 
 def test_check_cli_keeps_live_assets_untouched(tmp_path):
@@ -213,3 +207,271 @@ def test_inspect_launch_uses_selected_rviz_config(custom_scene, tmp_path, monkey
         arguments=['-d', str(share / 'config/pad.rviz')],
         parameters=[{'use_sim_time': True}],
     )
+
+
+# Where each camera's optical frame sits on base_link, measured by hand for PX4 v1.18's models.
+FORWARD = [-0.5, 0.5, -0.5, 0.5]
+DOWNWARD = [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673]
+MOUNTS = {
+    'x500_front': ([0.12, 0.03, 0.002], FORWARD),
+    'x500_down': ([0, 0, -0.14], DOWNWARD),
+    'x500_depth': ([0.13233, 0, 0.02078], FORWARD),
+}
+
+
+@pytest.mark.parametrize('name', MOUNTS)
+def test_the_camera_position_is_read_from_the_model(tmp_path, name):
+    data = _synthetic_scenario(vehicle=resolver.load_vehicle(name))
+    module('prepare_sim').prepare(data, tmp_path)
+    recorded = json.loads((tmp_path / 'resolved.json').read_text())['scenario']['vehicle']['cameras']['camera']
+    translation, rotation = MOUNTS[name]
+    assert recorded['extrinsics']['translation'] == pytest.approx(translation, abs=1e-5)
+    assert recorded['extrinsics']['rotation_xyzw'] == pytest.approx(rotation, abs=1e-6)
+
+
+TWO_EYES = """<sdf version="1.9"><model name="two_eyes">
+  <include merge="true"><uri>x500</uri></include>
+  <include><name>nose</name><uri>model://mono_cam</uri><pose>0.2 0.05 0.25 0 0.3 0</pose></include>
+  <include><name>belly</name><uri>model://mono_cam</uri><pose>-0.1 0 0.1 0 1.5707963 0</pose></include>
+  <joint name="nose_mount" type="fixed"><parent>base_link</parent><child>nose::camera_link</child></joint>
+  <joint name="belly_mount" type="fixed"><parent>base_link</parent><child>belly::camera_link</child></joint>
+</model></sdf>"""
+
+
+@pytest.fixture
+def two_eyes(tmp_path, monkeypatch):
+    """A workspace's own vehicle: its file, and its model in a package of the workspace."""
+    share, workspace = tmp_path / 'my_robots', tmp_path / 'workspace'
+    (share / 'gz/models/two_eyes').mkdir(parents=True)
+    model = share / 'gz/models/two_eyes/model.sdf'
+    model.write_text(TWO_EYES)
+    (model.parent / 'model.config').write_text(
+        '<model><name>two_eyes</name><version>1</version><sdf version="1.9">model.sdf</sdf></model>'
+    )
+    for folder in ('scenarios', 'vehicles'):
+        (workspace / folder).mkdir(parents=True)
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(workspace / 'scenarios'))
+    sim = module('prepare_sim')
+    lookup = sim.get_package_share_directory
+    monkeypatch.setattr(
+        sim, 'get_package_share_directory', lambda pkg: str(share) if pkg == 'my_robots' else lookup(pkg)
+    )
+    vehicle = {
+        'schema': 1,
+        'name': 'two_eyes',
+        'based_on': 'x500',
+        'model': {'package': 'my_robots', 'name': 'two_eyes'},
+        'cameras': {
+            'camera': {'image_sensor': 'belly::camera_link::camera'},
+            'front': {'image_sensor': 'nose::camera_link::camera'},
+        },
+    }
+
+    def load(**fields):
+        (workspace / 'vehicles/two_eyes.yaml').write_text(yaml.safe_dump(vehicle | fields))
+        return _synthetic_scenario(vehicle=resolver.load_vehicle('two_eyes'))
+
+    return sim, load, model
+
+
+@pytest.mark.parametrize(
+    ('fields', 'old', 'new', 'message'),
+    [
+        ({'model': 'two_eyes'}, '', '', 'model: no Gazebo model two_eyes in '),
+        ({'airframe': 9999}, '', '', 'airframe: PX4 has no airframe 9999 for Gazebo'),
+        (
+            {'cameras': {'front': {'image_sensor': 'eye'}}},
+            '',
+            '',
+            'cameras.front.image_sensor: two_eyes has no sensor eye of type camera; '
+            'use one of: nose::camera_link::camera, belly::camera_link::camera',
+        ),
+        (
+            {'cameras': {'front': {'image_sensor': 'camera'}}},
+            '',
+            '',
+            'image_sensor: two_eyes has several sensors camera',
+        ),
+        (
+            {'cameras': {'front': {'image_sensor': 'nose::camera_link::camera', 'depth_sensor': 'camera'}}},
+            '',
+            '',
+            'cameras.front.depth_sensor: two_eyes has no sensor camera of type depth_camera; '
+            'use one of: none, the model has no such sensor',
+        ),
+        ({}, 'name="two_eyes"', 'name="other"', 'must be called two_eyes'),
+        ({}, 'x500</uri>', 'x5000</uri>', 'model: Gazebo cannot load two_eyes: '),
+        ({}, ' merge="true"><uri>x500<', '><uri>x500<', 'model: Gazebo cannot load two_eyes: '),
+        ({}, '</model></sdf>', '</model>', 'two_eyes'),
+        ({}, 'model name="two_eyes"', 'world name="two_eyes"', 'two_eyes'),
+    ],
+)
+def test_a_vehicle_that_does_not_fit_its_model_is_refused_before_the_start(
+    two_eyes, tmp_path, capsys, fields, old, new, message
+):
+    sim, load, model = two_eyes
+    assert old in TWO_EYES
+    text = TWO_EYES.replace(old, new) if old else TWO_EYES
+    model.write_text(text.replace('</model></sdf>', '</world></sdf>') if 'world' in new else text)
+    record = tmp_path / 'record.json'
+    record.write_text(json.dumps(load(**fields)))
+    with pytest.raises(SystemExit) as stop:
+        sim.main(['--check', str(record)])
+    error = capsys.readouterr().err
+    assert stop.value.code == 1 and error.count('\n') == 1, error
+    assert error.startswith('Cannot prepare simulation: vehicles/two_eyes.yaml: ') and message in error
+
+
+DEPTH = """<link name="extra_{name}"><pose>{x} 0 0.1 0 1.5707963 0</pose>
+  <sensor name="{name}" type="depth_camera"><topic>{topic}</topic><camera><horizontal_fov>1</horizontal_fov>
+  <image><width>64</width><height>48</height></image><clip><near>0.1</near><far>9</far></clip></camera></sensor></link>
+  <joint name="{name}_mount" type="fixed"><parent>base_link</parent><child>extra_{name}</child></joint>"""
+
+
+@pytest.mark.parametrize(
+    ('sensors', 'message'),
+    [
+        ([('deep', -0.1, 'deep')], None),
+        ([('deep', 0.3, 'deep')], 'cameras.camera.depth_sensor: sits elsewhere than image_sensor'),
+        (
+            [('deep', -0.1, 'deep'), ('other', 0.3, 'deep')],
+            'cameras.camera.depth_sensor: extra_deep::deep and extra_other::other publish on the same Gazebo topic /deep',
+        ),
+    ],
+)
+def test_depth_and_image_must_share_a_place_but_not_a_topic(two_eyes, tmp_path, sensors, message):
+    sim, load, model = two_eyes
+    extra = ''.join(DEPTH.format(name=name, x=x, topic=topic) for name, x, topic in sensors)
+    model.write_text(TWO_EYES.replace('</model>', f'{extra}</model>'))
+    data = load(cameras={'camera': {'image_sensor': 'belly::camera_link::camera', 'depth_sensor': 'deep'}})
+    if message is None:
+        sim.prepare(data, tmp_path / 'output')
+        assert data['vehicle']['cameras']['camera']['gazebo']['depth_topic'] == '/deep'
+        return
+    with pytest.raises(ValueError) as error:
+        sim.prepare(data, tmp_path / 'output')
+    assert message in str(error.value)
+
+
+def test_a_package_model_may_not_replace_a_part_of_px4(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    (model.parents[1] / 'mono_cam').mkdir()
+    with pytest.raises(ValueError, match=r'package my_robots shadows stock PX4 model: .*mono_cam'):
+        sim.prepare(load(), tmp_path / 'output')
+
+
+@pytest.fixture
+def look(tmp_path):
+    """Hang a prepared vehicle in its world, start Gazebo and the real bridge, and return the first messages."""
+    processes = []
+
+    def run(data, pose, targets=''):
+        import rclpy
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import CameraInfo, Image
+
+        output = tmp_path / 'output'
+        world = output / f'worlds/{data["world"]}.sdf'
+        model = data['vehicle']['model']
+        tree = ET.parse(world)
+        hung = f'<include><uri>model://{model}</uri><name>{model}_0</name><static>true</static><pose>{pose}</pose></include>'
+        for element in ET.fromstring(f'<all>{hung}{targets}</all>'):
+            tree.getroot().find('world').append(element)
+        tree.write(world)
+        stock = '/opt/px4/Tools/simulation/gz'
+        paths = [
+            output / 'models',
+            *json.loads((output / 'resolved.json').read_text())['resource_paths'],
+            f'{stock}/models',
+        ]
+        domain = 60 + os.getpid() % 40
+        env = os.environ | {
+            'GZ_PARTITION': uuid.uuid4().hex,
+            'GZ_SIM_RESOURCE_PATH': ':'.join(map(str, paths)),
+            'GZ_SIM_SERVER_CONFIG_PATH': f'{stock}/server.config',
+            'HOME': str(tmp_path),
+            'ROS_DOMAIN_ID': str(domain),
+        }
+        bridge = [
+            sys.executable,
+            ROOT / 'tools/bridge.py',
+            output / 'resolved.json',
+            '--output',
+            tmp_path / 'bridge.yaml',
+        ]
+        gazebo = ['gz', 'sim', '--render-engine', 'ogre2', '-r', '-s', '--headless-rendering', world]
+        with (tmp_path / 'log').open('w') as log:
+            for command in (gazebo, bridge):
+                processes.append(subprocess.Popen(command, env=env, stdout=log, stderr=log, start_new_session=True))
+        context = rclpy.Context()
+        rclpy.init(context=context, domain_id=domain)
+        node = rclpy.create_node('look', context=context)
+        executor = rclpy.executors.SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+        wanted, seen = {}, {}
+        for camera in data['vehicle']['cameras'].values():
+            for field, topic in camera.items():
+                if field.endswith('_topic'):
+                    wanted[topic] = CameraInfo if field.endswith('info_topic') else Image
+        for topic, kind in wanted.items():
+            node.create_subscription(kind, topic, lambda m, t=topic: seen.setdefault(t, m), qos_profile_sensor_data)
+        try:
+            deadline = time.monotonic() + 40
+            while set(seen) != set(wanted):
+                assert time.monotonic() < deadline, f'only {sorted(seen)}\n{(tmp_path / "log").read_text()[-3000:]}'
+                executor.spin_once(timeout_sec=0.2)
+        finally:
+            node.destroy_node()
+            context.shutdown()
+        return seen
+
+    yield run
+    for process in processes:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def _turn(x, y, z, w):
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def test_two_cameras_see_what_their_position_says(two_eyes, look, tmp_path):
+    """A red and a green ball have to appear where the recorded positions of the cameras put them."""
+    sim, load, _ = two_eyes
+    data = load() | {'graphics': {'camera_resolution': '360p'}}
+    sim.prepare(data, tmp_path / 'output')
+    place, heading = np.array([1.0, 2.0, 3.0]), 0.5
+    # Seen from the vehicle's model origin, which is 0.24 m below its base_link.
+    balls = {'front': (0, np.array([3.2, 0.45, -0.5])), 'camera': (1, np.array([0.2, -0.25, -1.9]))}
+    around = np.array(
+        [[math.cos(heading), -math.sin(heading), 0], [math.sin(heading), math.cos(heading), 0], [0, 0, 1]]
+    )
+    shapes = ''
+    for name, (channel, ball) in balls.items():
+        color = ' '.join('1' if i == channel else '0' for i in range(3))
+        material = f'<ambient>{color} 1</ambient><diffuse>{color} 1</diffuse><emissive>{color} 1</emissive>'
+        shapes += (
+            f'<model name="ball_{name}"><static>true</static><pose>{" ".join(map(str, place + around @ ball))} 0 0 0</pose>'
+            f'<link name="l"><visual name="v"><cast_shadows>false</cast_shadows><geometry><sphere><radius>0.04</radius>'
+            f'</sphere></geometry><material>{material}</material></visual></link></model>'
+        )
+    seen = look(data, f'{" ".join(map(str, place))} 0 0 {heading}', shapes)
+    assert set(seen) == {'/camera/image_raw', '/camera/camera_info', '/front/image_raw', '/front/camera_info'}
+    for name, (channel, ball) in balls.items():
+        image, info = seen[f'/{name}/image_raw'], seen[f'/{name}/camera_info']
+        assert image.header.frame_id == info.header.frame_id == f'{name}_optical_frame'
+        assert (image.width, image.height) == (info.width, info.height) == (640, 360)
+        mount = data['vehicle']['cameras'][name]['extrinsics']
+        x, y, z = _turn(*mount['rotation_xyzw']).T @ (ball - [0, 0, 0.24] - mount['translation'])
+        expected = (info.k[0] * x / z + info.k[2], info.k[4] * y / z + info.k[5])
+        pixels = np.frombuffer(image.data, np.uint8).reshape(image.height, image.width, 3).astype(int)
+        rest = np.delete(pixels, channel, axis=2).max(axis=2)
+        rows, columns = np.nonzero(pixels[:, :, channel] > rest + 80)
+        assert len(rows) > 5, f'{name} does not see its ball'
+        assert (columns.mean(), rows.mean()) == pytest.approx(expected, abs=1.5), name

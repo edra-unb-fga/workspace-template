@@ -16,13 +16,13 @@ from pathlib import Path
 import yaml
 
 import yamlio
+from px4_settings import LIMITS
 
-VEHICLES = {'gz_x500', 'gz_x500_mono_cam', 'gz_x500_mono_cam_down', 'gz_x500_depth'}
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
-CAMERAS = {'gz_x500': 'none', 'gz_x500_mono_cam': 'mono', 'gz_x500_mono_cam_down': 'mono', 'gz_x500_depth': 'depth'}
 # scenario.py also runs without the core packages. EDRA005 checks every
-# entry in this mirror against camera_tools.topics.
+# entry in this mirror against camera_tools.topics. They belong to the camera
+# called `camera`; one with another name has that name in its place.
 CAMERA_FIELDS = {
     'expected_frame': 'camera_optical_frame',
     'image_topic': '/camera/image_raw',
@@ -37,7 +37,6 @@ SCENARIO_FIELDS = (
     'arena',
     'world',
     'rviz_config',
-    'camera',
     'mission',
     'launch',
     'spawn_pose_enu',
@@ -49,6 +48,20 @@ SCENARIO_FIELDS = (
     'graphics',
     'max_rtf',
 )
+VEHICLE_FIELDS = (
+    'schema',
+    'name',
+    'based_on',
+    'model',
+    'airframe',
+    'supervisor',
+    'limits',
+    'braking',
+    'allowed_space',
+    'cameras',
+)
+# What decides where a drone stops when it brakes in level flight.
+BRAKING_LIMITS = ('sideways_speed_m_s', 'sideways_acceleration_m_s2', 'jerk_m_s3', 'tilt_deg')
 MARKER_FIELDS = ('dictionary', 'id', 'size_m', 'offset_enu_m', 'yaw_rad')
 # An arena says all of this for the scenarios that name it.
 ARENA_REPLACES = ('world', 'spawn_pose_enu', 'marker', 'distractors')
@@ -381,19 +394,22 @@ def mission_resource(package, name):
 
 
 def _find_file(name, root, kind='scenario'):
-    folder = 'arenas' if kind == 'arena' else ''
+    folder = {'scenario': '', 'arena': 'arenas', 'vehicle': '../vehicles'}[kind]
     if root is not None:
         return Path(root) / folder / f'{name}.yaml'
     search = os.environ.get('REFERENCE_SCENARIO_PATH', '')
     directories = dict.fromkeys(Path(item).resolve() for item in search.split(os.pathsep) if item)
+    own = Path(__file__).resolve().parents[1] / 'scenarios'
+    if kind == 'vehicle' and directories:
+        directories[own] = None  # A workspace adds vehicles to the platform's.
     if not directories:
-        shipped = Path(__file__).resolve().parents[1] / 'scenarios' / folder
+        shipped = (own / folder).resolve()
         if not (shipped / f'{name}.yaml').is_file():
             raise unknown_name(name, [path.stem for path in shipped.glob('*.yaml')], kind)
         return shipped / f'{name}.yaml'
     files = {}
     for directory in directories:
-        for path in sorted((directory / folder).glob('*.yaml')):
+        for path in sorted((directory / folder).resolve().glob('*.yaml')):
             if path.stem in files:
                 raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
             files[path.stem] = path
@@ -429,6 +445,130 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     except ScenarioError as exc:
         raise ScenarioError(f'{label}: {exc}') from exc
     return resolved
+
+
+def same_fields(mapping, fields, path):
+    """Require exactly these fields. `path` is empty for the file itself, or ends in a dot."""
+    if not isinstance(mapping, dict):
+        raise ScenarioError(f'{path[:-1] or "the file"} must be a mapping')
+    known_fields(mapping, fields, path)
+    for field in fields:
+        if field not in mapping:
+            raise ScenarioError(f'{path}{field}: missing')
+
+
+def positive_fields(mapping, fields, path):
+    same_fields(mapping, fields, path)
+    for field, value in mapping.items():
+        if not finite_numbers([value], 1) or value <= 0:
+            raise ScenarioError(f'{path}{field} must be a number above 0, not {value!r}')
+
+
+def check_braking(vehicle, base, own):
+    """Braking numbers hold only for the limits they were measured with."""
+    limits, braking = vehicle['limits'], vehicle['braking']
+    same_fields(braking, ('divisor_m_s2', 'lead_s', 'measured_with'), 'braking.')
+    positive_fields({k: braking[k] for k in ('divisor_m_s2', 'lead_s')}, ('divisor_m_s2', 'lead_s'), 'braking.')
+    positive_fields(braking['measured_with'], BRAKING_LIMITS, 'braking.measured_with.')
+    changed = {field for field in BRAKING_LIMITS if limits[field] != braking['measured_with'][field]}
+    if not own:
+        changed |= {field for field in LIMITS if limits[field] != base['limits'][field]}
+    if changed:
+        raise ScenarioError(
+            f'braking: no numbers that were measured with this {" and ".join(f for f in LIMITS if f in changed)}. '
+            'Measure where the drone stops from 3 m/s and from its highest speed with these limits, and write '
+            'divisor_m_s2, lead_s and measured_with into this file (docs/vehicles.md#braking-numbers)'
+        )
+
+
+def resolve_cameras(cameras):
+    if not isinstance(cameras, dict):
+        raise ScenarioError('cameras: must be a mapping from names to cameras')
+    resolved = {}
+    for name, camera in cameras.items():
+        # The name becomes part of ROS topics and frames.
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9]*(_[a-z0-9]+)*', name):
+            raise ScenarioError(f'cameras.{name}: a camera name has small letters, digits and single underscores')
+        path = f'cameras.{name}.'
+        if not isinstance(camera, dict):
+            raise ScenarioError(f'{path[:-1]}: must be a mapping with image_sensor')
+        known_fields(camera, ('image_sensor', 'depth_sensor'), path)
+        for field in dict.fromkeys(('image_sensor', *camera)):
+            if not isinstance(camera.get(field), str) or not camera[field]:
+                raise ScenarioError(f'{path}{field}: must be the name of a sensor in the model')
+        resolved[name] = camera | {
+            field: value.replace('camera', name, 1)
+            for field, value in CAMERA_FIELDS.items()
+            if 'depth_sensor' in camera or not field.startswith('depth_')
+        }
+    return resolved
+
+
+def _merge_vehicle(name, given, above):
+    if not isinstance(given, dict):
+        raise ScenarioError('the file must be a mapping')
+    known_fields(given, VEHICLE_FIELDS)
+    if given.get('schema') != 1 or given.get('name') != name:
+        raise ScenarioError(f'schema must be 1 and name must be {name}')
+    if 'based_on' not in given:
+        return None, given
+    parent = given['based_on']
+    if parent in above:
+        circle = above[above.index(parent) :]
+        raise ScenarioError(
+            f'based_on: {" and ".join(circle)} {"are based on each other" if circle[1:] else "is based on itself"}'
+        )
+    try:
+        base = _read_vehicle(parent, above)
+    except ScenarioError as exc:
+        raise ScenarioError(f'based_on: {exc}') from exc
+    merged = base | given
+    for field in ('limits', 'allowed_space'):
+        if isinstance(given.get(field), dict):
+            merged[field] = base[field] | given[field]
+    del merged['based_on']
+    return base, merged
+
+
+def _read_vehicle(name, above=()):
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ScenarioError(f'must be the name of a vehicle file, not {name!r}')
+    path = _find_file(name, None, 'vehicle')
+    label = file_label(path)
+    given = read_yaml(path, label)
+    try:
+        base, vehicle = _merge_vehicle(name, given, (*above, name))
+        same_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'], '')
+        if isinstance(vehicle['model'], dict):
+            package_resource(vehicle['model'], 'model')
+        else:
+            identifier(vehicle['model'], 'model')
+        if type(vehicle['airframe']) is not int or vehicle['airframe'] <= 0:
+            raise ScenarioError("airframe: must be the number of one of PX4's airframes, such as 4001")
+        if vehicle['supervisor'] != 'nobody':
+            raise ScenarioError(f'supervisor: {vehicle["supervisor"]} cannot take over yet. Only nobody is supported')
+        positive_fields(vehicle['limits'], LIMITS, 'limits.')
+        check_braking(vehicle, base, 'braking' in given)
+        space = vehicle['allowed_space']
+        positive_fields(space, ('radius_m', 'min_height_m', 'max_height_m'), 'allowed_space.')
+        if space['min_height_m'] >= space['max_height_m']:
+            raise ScenarioError('allowed_space.max_height_m: must be above min_height_m')
+        resolve_cameras(vehicle['cameras'])
+    except ScenarioError as exc:
+        raise ScenarioError(f'{label}: {exc}') from exc
+    return vehicle
+
+
+def load_vehicle(name):
+    """The vehicle as every part of the platform uses it, and as the run record keeps it."""
+    vehicle = _read_vehicle(name)
+    del vehicle['schema']
+    if isinstance(vehicle['model'], dict):
+        vehicle |= {'model': vehicle['model']['name'], 'model_package': vehicle['model']['package']}
+    else:
+        vehicle['model_package'] = None  # PX4's own, or the platform's
+    vehicle['cameras'] = resolve_cameras(vehicle['cameras'])
+    return vehicle
 
 
 def finite_numbers(value, count):
@@ -687,10 +827,14 @@ def _resolve(
         data['schema'] = 2
     if 'world_package' in data:
         raise ScenarioError('world_package: specify external worlds with world: {package, name}')
+    if 'camera' in data:
+        raise ScenarioError('camera: comes from the vehicle now; remove it')
     known_fields(data, SCENARIO_FIELDS)
-    data['vehicle'] = vehicle or data.get('vehicle')
-    if not isinstance(data['vehicle'], str) or data['vehicle'] not in VEHICLES:
-        raise ScenarioError('unknown vehicle')
+    try:
+        data['vehicle'] = load_vehicle(data.get('vehicle') if vehicle is None else vehicle)
+    except ScenarioError as exc:
+        raise ScenarioError(f'vehicle: {exc}') from exc
+    cameras = data['vehicle']['cameras']
     takeoff_height = 0.0
     if 'arena' in data:
         for field in ARENA_REPLACES:
@@ -714,34 +858,6 @@ def _resolve(
     data['rviz_config'] = package_resource(
         data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config'
     )
-    camera = data.get('camera')
-    mono_fields = ('kind', 'gazebo_rgb_sensor', 'expected_frame', 'image_topic', 'info_topic')
-    depth_fields = (*mono_fields, 'gazebo_depth_topic', 'gazebo_depth_info_topic', 'depth_topic', 'depth_info_topic')
-    if isinstance(camera, dict):
-        known_fields(camera, depth_fields, 'camera.')  # a misspelled `kind` is named, not reported as a mismatch
-    if not isinstance(camera, dict) or camera.get('kind') != CAMERAS[data['vehicle']]:
-        raise ScenarioError('camera contract does not match vehicle; choose another scenario')
-    known_fields(camera, {'none': ('kind',), 'mono': mono_fields, 'depth': depth_fields}[camera['kind']], 'camera.')
-    if camera['kind'] != 'none':
-        for field, expected in CAMERA_FIELDS.items():
-            if field.startswith('depth_') and camera['kind'] != 'depth':
-                continue
-            if camera.get(field) != expected:
-                raise ScenarioError(f'camera {field} must be {expected}')
-        if not isinstance(camera.get('gazebo_rgb_sensor'), str) or not camera['gazebo_rgb_sensor']:
-            raise ScenarioError('missing camera gazebo_rgb_sensor')
-        if camera['kind'] == 'depth':
-            for field, default in (('gazebo_depth_topic', ''), ('gazebo_depth_info_topic', '/camera_info')):
-                topic = camera.get(field, default)
-                if not isinstance(topic, str) or not topic.startswith('/'):
-                    raise ScenarioError(f'missing absolute {field}')
-        try:
-            from ament_index_python.packages import get_package_share_directory
-
-            camera_file = Path(get_package_share_directory('reference_missions')) / 'config/cameras.yaml'
-        except ImportError:
-            camera_file = Path(__file__).resolve().parents[1] / 'src/reference_missions/config/cameras.yaml'
-        camera['extrinsics'] = yamlio.load_unique(camera_file.read_text())[data['vehicle']]
     chosen = data.get('mission')
     if not isinstance(chosen, dict):
         raise ScenarioError('missing mission')
@@ -850,8 +966,12 @@ def _resolve(
             if field in data['evaluation']:
                 raise ScenarioError(f'evaluation.{field}: comes from the arena; only ground_truth can be set')
     perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
-    if perception['nodes'] and camera['kind'] == 'none':
+    if perception['nodes'] and not cameras:
         raise ScenarioError('perception requires a camera')
+    if 'target_id' in perception and 'camera' not in cameras:
+        raise ScenarioError(
+            f'perception: ArUco uses the camera called camera, but the vehicle has {", ".join(cameras)}'
+        )
     data['perception'] = perception
     data['verification'] = resolve_verification(data.get('verification', {'expect_flight': True}))
     data['evaluation'] = resolve_evaluation(
@@ -924,7 +1044,7 @@ def _resolve(
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('name', nargs='?', default='x500_down')
-    parser.add_argument('--vehicle', choices=sorted(VEHICLES))
+    parser.add_argument('--vehicle', help='Another vehicle: the name of a file in vehicles/')
     parser.add_argument('--arena', help='Another arena for a scenario that names one')
     parser.add_argument('--world', choices=sorted(WORLDS | {'edra_marker'}))
     parser.add_argument('--mission', help='Installed mission configuration name')

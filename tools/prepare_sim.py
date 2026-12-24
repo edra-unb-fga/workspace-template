@@ -12,12 +12,26 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import sdformat
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from gz.math import Pose3d, Quaterniond
 
 import px4_settings
 import yamlio
 from scenario import PAPER_SCALE
+
+
+def package_models(package, upstream):
+    """The folders that a package adds to Gazebo's search path."""
+    share = Path(get_package_share_directory(package)) / 'gz'
+    folders = [share / subdir for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
+    # These paths precede PX4 in Gazebo. Keep stock model dependencies pinned.
+    if package != 'reference_sim':
+        for asset in (asset for folder in folders for asset in folder.iterdir()):
+            if asset.is_dir() and (upstream / 'models' / asset.name).is_dir():
+                raise ValueError(f'package {package} shadows stock PX4 model: {asset}')
+    return [str(folder) for folder in folders]
 
 
 def resolve_world(data, upstream):
@@ -26,20 +40,151 @@ def resolve_world(data, upstream):
     source = upstream / 'worlds' / filename
     resource_paths = []
     if package is not None:
-        share = Path(get_package_share_directory(package)) / 'gz'
-        packaged = share / 'worlds' / filename
+        packaged = Path(get_package_share_directory(package)) / 'gz/worlds' / filename
         if package != 'reference_sim' or packaged.is_file():
             source = packaged
-        resource_paths = [str(share / subdir) for subdir in ('models', 'worlds') if (share / subdir).is_dir()]
     if not source.is_file():
         raise FileNotFoundError(f'world SDF not found: {source}')
-    # The world search paths precede PX4 in Gazebo. Keep stock model dependencies pinned.
-    if package not in (None, 'reference_sim'):
-        for directory in resource_paths:
-            for asset in Path(directory).iterdir():
-                if asset.is_dir() and (upstream / 'models' / asset.name).is_dir():
-                    raise ValueError(f'world package shadows stock PX4 model: {asset}')
+    if package is not None:
+        resource_paths = package_models(package, upstream)
     return source, resource_paths
+
+
+def find_model(uri, folders):
+    """The folder of an included model, or an empty string as SDFormat expects."""
+    return next((str(path) for folder in folders if (path := Path(folder) / uri.removeprefix('model://')).exists()), '')
+
+
+def model_sensors(model, place=None, scope='', topic=''):
+    """Yield every sensor as (name, Gazebo topic of its parts, sensor, pose in the vehicle's model)."""
+    place = place or Pose3d()
+    for index in range(model.link_count()):
+        link = model.link_by_index(index)
+        for number in range(link.sensor_count()):
+            sensor = link.sensor_by_index(number)
+            yield (
+                f'{scope}{link.name()}::{sensor.name()}',
+                f'{topic}/link/{link.name()}/sensor/{sensor.name()}',
+                sensor,
+                place * sensor.semantic_pose().resolve('__model__'),
+            )
+    for index in range(model.model_count()):
+        child = model.model_by_index(index)
+        yield from model_sensors(
+            child,
+            place * child.semantic_pose().resolve('__model__'),
+            f'{scope}{child.name()}::',
+            f'{topic}/model/{child.name()}',
+        )
+
+
+def gazebo_topics(sensor, scoped):
+    """Where Gazebo publishes a camera sensor's image and calibration."""
+    default = {'camera': 'image', 'depth_camera': 'depth_image'}[sensor.type_str()]
+    image = '/' + (sensor.topic() or f'{scoped}/{default}').lstrip('/')
+    info = sensor.camera_sensor().camera_info_topic() or f'{image.rpartition("/")[0]}/camera_info'
+    return image, '/' + info.lstrip('/')
+
+
+def locate_cameras(vehicle, world, source, folders):
+    """Read from the model where each camera sits and publishes, so that nobody writes it down twice."""
+    config = sdformat.ParserConfig()
+    config.set_unrecognized_elements_policy(sdformat.EnforcementPolicy.LOG)  # PX4's models have a few
+    config.set_find_callback(lambda uri: find_model(uri, folders))
+    root = sdformat.Root()
+    try:
+        root.load(str(source / 'model.sdf'), config)
+        model = root.model()
+        sensors = {name: rest for name, *rest in model_sensors(model, topic=f'/world/{world}/model/{model.name()}_0')}
+        body = model.link_by_name('base_link')
+        base = body and body.semantic_pose().resolve('__model__')
+    except sdformat.SDFErrorsException as exc:
+        first = str(exc).partition('\n')[0].rpartition('Msg: ')[2].strip()  # the others follow from it
+        raise ValueError(f'model: Gazebo cannot load {vehicle["model"]}: {first}') from exc
+    if model.name() != vehicle['model']:
+        raise ValueError(f'model: the model in {source / "model.sdf"} must be called {vehicle["model"]}')
+    if base is None:
+        raise ValueError(f'model: {vehicle["model"]} has no link base_link; include PX4\'s x500 with merge="true"')
+
+    images = {name: sensor for name, sensor in sensors.items() if sensor[1].type_str() in ('camera', 'depth_camera')}
+    published = {}
+    for name, (scoped, sensor, _) in images.items():
+        for topic in gazebo_topics(sensor, scoped):
+            published.setdefault(topic, []).append(name)
+
+    def find(wanted, kind, field):
+        choices = {name: sensor for name, sensor in images.items() if sensor[1].type_str() == kind}
+        found = [name for name in choices if f'::{name}'.endswith(f'::{wanted}')]
+        if len(found) != 1:
+            raise ValueError(
+                f'{field}: {vehicle["model"]} has {"several sensors" if found else "no sensor"} {wanted} of type {kind}; '
+                f'use one of: {", ".join(found or choices) or "none, the model has no such sensor"}'
+            )
+        scoped, sensor, pose = choices[found[0]]
+        topics = gazebo_topics(sensor, scoped)
+        for topic in topics:
+            if len(published[topic]) > 1:
+                raise ValueError(
+                    f'{field}: {" and ".join(published[topic])} publish on the same Gazebo topic {topic}; '
+                    'give each a <topic> of its own in the model'
+                )
+        return topics, base.inverse() * pose
+
+    for name, camera in vehicle['cameras'].items():
+        (image, info), pose = find(camera['image_sensor'], 'camera', f'cameras.{name}.image_sensor')
+        camera['gazebo'] = {'image_topic': image, 'info_topic': info}
+        # A sensor looks along x, with z up. An optical frame looks along z, with y down.
+        turn = pose.rot() * Quaterniond(*OPTICAL_FROM_SENSOR)
+        camera['extrinsics'] = {
+            'translation': [pose.x(), pose.y(), pose.z()],
+            'rotation_xyzw': [turn.x(), turn.y(), turn.z(), turn.w()],
+        }
+        if 'depth_sensor' in camera:
+            (depth, info), depth_pose = find(camera['depth_sensor'], 'depth_camera', f'cameras.{name}.depth_sensor')
+            camera['gazebo'] |= {'depth_topic': depth, 'depth_info_topic': info}
+            apart = pose.inverse() * depth_pose
+            if apart.pos().length() > 1e-3 or abs(apart.rot().w()) < math.cos(0.5e-3):
+                raise ValueError(
+                    f'cameras.{name}.depth_sensor: sits elsewhere than image_sensor, but one camera has one frame; '
+                    'make it a camera of its own or put both in the same place'
+                )
+
+
+def prepare_vehicle(data, output, upstream):
+    """Copy the vehicle's model, read its cameras and return the folders that hold its other models."""
+    vehicle = data['vehicle']
+    package = vehicle['model_package']
+    folders = package_models(package or 'reference_sim', upstream)
+    search = [Path(folder) for folder in folders] if package else [upstream / 'models', *map(Path, folders)]
+    source = next((path for folder in search if (path := folder / vehicle['model'] / 'model.sdf').is_file()), None)
+    if source is None:
+        raise ValueError(f'model: no Gazebo model {vehicle["model"]} in {" or ".join(map(str, search))}')
+    source = source.parent
+    airframes = px4_settings.PX4_BIN.parent / 'etc/init.d-posix/airframes'
+    if not any(airframes.glob(f'{vehicle["airframe"]}_gz_*')):
+        raise ValueError(f'airframe: PX4 has no airframe {vehicle["airframe"]} for Gazebo')
+    parts = [*folders, upstream / 'models']
+    locate_cameras(vehicle, data['world'], source, parts)
+    shutil.copytree(source, output / 'models' / vehicle['model'], dirs_exist_ok=True)
+    resolution = data.get('graphics', {}).get('camera_resolution', 'stock')
+    if resolution != 'stock':
+        names = {camera['image_sensor'].rpartition('::')[2] for camera in vehicle['cameras'].values()}
+        resize_cameras(source, output / 'models', names, {'720p': (1280, 720), '360p': (640, 360)}[resolution], parts)
+    return folders if package else []
+
+
+def resize_cameras(source, models, names, size, search):
+    """Copy every part of the vehicle that holds one of these camera sensors, with another image size."""
+    tree = ET.parse(source / 'model.sdf')
+    sensors = [s for s in tree.iter('sensor') if s.get('type') == 'camera' and s.get('name') in names]
+    if sensors:
+        for sensor in sensors:
+            for tag, pixels in zip(('width', 'height'), size, strict=True):
+                sensor.find(f'camera/image/{tag}').text = str(pixels)
+        shutil.copytree(source, models / source.name, dirs_exist_ok=True)
+        tree.write(models / source.name / 'model.sdf')
+    for include in tree.iter('include'):
+        resize_cameras(Path(find_model(include.findtext('uri').strip(), search)), models, names, size, search)
 
 
 def validate_rviz(config):
@@ -85,6 +230,10 @@ def _contains_reference_marker(world):
         if name == 'reference_marker' or uri == 'model://reference_marker':
             return True
     return any(model.get('name') == 'reference_marker' for model in world.findall('.//model'))
+
+
+# As (w, x, y, z).
+OPTICAL_FROM_SENSOR = (0.5, -0.5, 0.5, -0.5)
 
 
 def quaternion_from_rpy(roll, pitch, yaw):
@@ -170,7 +319,7 @@ def add_model(world, models, name, marker, pose, *, include_name=None, pad=None)
 
 
 def add_arena(world, models, arena, vehicle):
-    taken = {'world', f'{vehicle.removeprefix("gz_")}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
+    taken = {'world', f'{vehicle["model"]}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
     for item in world:
         uri = (item.findtext('uri') or '').strip()
         taken.add(item.get('name') or (item.findtext('name') or '').strip() or uri.rpartition('/')[2])
@@ -324,30 +473,14 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         )
     if 'arena' in data:
         add_arena(world, models, data['arena'], data['vehicle'])
-    resolution = graphics.get('camera_resolution', 'stock')
-    if resolution != 'stock':
-        width, height = {'720p': (1280, 720), '360p': (640, 360)}[resolution]
-        model_name = 'OakD-Lite' if data['camera']['kind'] == 'depth' else 'mono_cam'
-        if data['camera']['kind'] != 'none':
-            target = models / model_name
-            shutil.copytree(upstream / 'models' / model_name, target, dirs_exist_ok=True)
-            model_tree = ET.parse(target / 'model.sdf')
-            target_sensors = {'imager', 'camera', 'IMX214'}
-            rgb_sensor = data['camera'].get('gazebo_rgb_sensor')
-            if rgb_sensor:
-                target_sensors.add(rgb_sensor)
-            for sensor in model_tree.getroot().findall('.//sensor'):
-                if sensor.get('name') not in target_sensors:
-                    continue
-                sensor.find('camera/image/width').text = str(width)
-                sensor.find('camera/image/height').text = str(height)
-            model_tree.write(target / 'model.sdf')
     # PX4 spawns the top model through an absolute file URI, so resource-path
     # precedence alone only overrides included child models.
-    model_name = data['vehicle'].removeprefix('gz_')
-    target = models / model_name
-    shutil.copytree(upstream / 'models' / model_name, target, dirs_exist_ok=True)
+    try:
+        vehicle_paths = prepare_vehicle(data, output, upstream)
+    except ValueError as exc:
+        raise ValueError(f'vehicles/{data["vehicle"]["name"]}.yaml: {exc}') from exc
     if evaluation.get('ground_truth'):
+        target = models / data['vehicle']['model']
         model_tree = ET.parse(target / 'model.sdf')
         plugin = ET.SubElement(
             model_tree.getroot().find('model'),
@@ -372,7 +505,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             {
                 'world': str(destination),
                 'models': str(models),
-                'resource_paths': resource_paths,
+                'resource_paths': list(dict.fromkeys([*resource_paths, *vehicle_paths])),
                 'scenario': data,
             },
             indent=2,
@@ -392,13 +525,10 @@ def main(argv=None):
             # tools/demo keeps where things are out of the run record that the missions' container reads.
             data['arena'] = json.loads((args.scenario_json.parent / 'evaluation/arena.json').read_text())
         if args.check:
-            px4_settings.load_vehicle()  # report a mistake here, before a running session is stopped
             with tempfile.TemporaryDirectory() as output:
                 prepare(data, output)
-            # tools/demo copies this into the run record; scenario.py cannot read the world.
-            pose = data.get('marker', {}).get('world_pose_enu')
-            if pose is not None:
-                print(f'edra-marker-pose: {json.dumps(pose)}')
+            # Only this container can read the world and the vehicle's model. tools/demo puts this into the run record.
+            print(f'edra-record: {json.dumps(data, sort_keys=True)}')
         else:
             print(prepare(data))
     except (OSError, ValueError, LookupError, ET.ParseError, cv2.error) as exc:
