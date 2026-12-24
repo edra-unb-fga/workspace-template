@@ -572,6 +572,20 @@ TEST(MissionExecutorLifecycleTest, AsksForAMissionOnTheGroundAndPassesOnWhyItWas
   EXPECT_TRUE(h.adapter->ends().empty());  // the adapter said that nothing had begun
 }
 
+// Without this, a mission program that has just started would never say that it can be asked.
+TEST(MissionExecutorLifecycleTest, ReadyWhenWaitingForTheDroneIsUseless)
+{
+  ExecutorHarness h(kSleep, {}, false);
+  h.adapter->change([](VehicleState & s) {
+    s.ground = s.GROUND_SAFE;
+    s.px4_connected = s.position_valid = true;
+  });
+  h.adapter->talk();
+  EXPECT_FALSE(h.waitForState("ready", 300ms));  // the heading may still come
+  h.adapter->change([](VehicleState & s) { s.heading_valid = true; });
+  EXPECT_TRUE(h.waitForState("ready"));
+}
+
 // ---- The end of a mission ----
 
 TEST(MissionExecutorLifecycleTest, SuccessEndsTheMissionOnce)

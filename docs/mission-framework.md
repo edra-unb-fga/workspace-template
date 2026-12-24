@@ -144,9 +144,9 @@ The CLI discovers the action server and subscribes to both state topics in paral
 It requires a matching mission in `ready` or a terminal state and a ready `/flight/state`
 received within three wall seconds. An adapter with another mission blocks dispatch even when the
 executor retains a terminal state. If the drone is still not ready when the wait ends, the error says
-why. When the executor has already run a mission and the drone is on the ground, the next one is sent
-anyway: the adapter's answer to `BeginMission` says why not, and it clears an old arm command only
-when it is asked.
+why. A drone that is on the ground and not ready, although it has PX4, a position and a heading, gets
+the mission without that wait: nothing that is still missing comes by itself. The adapter's answer to
+`BeginMission` says what it is, and an old arm command is cleared only when the adapter is asked.
 
 Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transition messages
 carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.

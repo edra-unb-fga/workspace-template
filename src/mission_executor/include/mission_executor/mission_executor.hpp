@@ -498,7 +498,7 @@ private:
   {
     if (
       trees_loaded_ && !shutting_down_.load() && !busy_ && !ever_admitted_ && !ready_announced_ &&
-      isFlightReadyLocked(now)) {
+      (isFlightReadyLocked(now) || isWaitingUselessLocked(now))) {
       ready_announced_ = true;
       publish("ready", "ready for mission");
     }
@@ -511,7 +511,7 @@ private:
   }
 
   /// Enough to ask for a mission. If the drone is still not ready, the adapter's answer to
-  /// BeginMission says why. It must be asked: an old arm command is only cleared that way.
+  /// BeginMission says why.
   bool isLandedAndIdleLocked(std::chrono::steady_clock::time_point now) const
   {
     return isFreshLocked(now) && state_.phase == VehicleState::PHASE_IDLE &&
@@ -521,6 +521,14 @@ private:
   bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const
   {
     return isLandedAndIdleLocked(now) && state_.ground == VehicleState::GROUND_CAN_BE_PREPARED;
+  }
+
+  /// Not ready, although nothing is missing that comes by itself. The adapter must be asked: that
+  /// is what clears an old arm command. tools/run_mission.py has the same rule.
+  bool isWaitingUselessLocked(std::chrono::steady_clock::time_point now) const
+  {
+    return isLandedAndIdleLocked(now) && state_.ground == VehicleState::GROUND_SAFE &&
+           state_.px4_connected && state_.position_valid && state_.heading_valid;
   }
 
   bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const

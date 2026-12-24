@@ -105,6 +105,12 @@ def on_the_ground(msg):
     return msg is not None and msg.phase == VehicleState.PHASE_IDLE and msg.ground != VehicleState.GROUND_UNKNOWN
 
 
+def waiting_is_useless(msg):
+    """Not ready, although nothing is missing that comes by itself. The adapter must be asked: that is what clears an
+    old arm command. mission_executor.hpp has the same rule."""
+    return on_the_ground(msg) and msg.px4_connected and msg.position_valid and msg.heading_valid
+
+
 def released_by(msg, execution_id):
     """That mission was the last one, and the drone is down."""
     return bool(on_the_ground(msg) and execution_id and msg.last_mission_id == execution_id)
@@ -372,7 +378,9 @@ def main():
                     f'mission executor scenario mismatch: expected {target_tree}, running {mission.mission}'
                 )
             on_ground = on_the_ground(flight) and time.monotonic() - state.get('at', 0.0) <= FLIGHT_READY_MAX_AGE_S
-            flight_ready = on_ground and flight.ground == VehicleState.GROUND_CAN_BE_PREPARED
+            flight_ready = on_ground and (
+                flight.ground == VehicleState.GROUND_CAN_BE_PREPARED or waiting_is_useless(flight)
+            )
             server_ready = client.server_is_ready()
             mission_ready = mission is not None and mission.state in IDLE_MISSION_STATES
             if flight_ready and server_ready and mission_ready:

@@ -783,6 +783,18 @@ def test_drone_that_is_not_ready(verify_execution, down):
     run_mission.execute_mission.assert_not_called()
 
 
+@pytest.mark.parametrize('missing', [None, 'px4_connected', 'position_valid', 'heading_valid'])
+def test_a_drone_that_does_not_get_ready_by_itself_is_asked(verify_execution, missing):
+    """For example with an old arm command, which only the next mission clears."""
+    known = dict.fromkeys(['px4_connected', 'position_valid', 'heading_valid'], True)
+    msg = _sample(
+        10, ground=VehicleState.GROUND_SAFE, not_ready_reason='old', **{**known, missing: False} if missing else known
+    )
+    assert verify_execution([], verify=False, flight_updates=[msg] * 1000) == 0
+    waited = run_mission.rclpy.spin_once.call_count
+    assert waited == 1 if missing is None else waited > 100
+
+
 def test_reason_is_shown_before_the_first_mission(verify_execution):
     """Until the drone is ready, a mission program that has just started says nothing."""
     updates = [_sample(at, ground=VehicleState.GROUND_SAFE, not_ready_reason='no position') for at in range(10, 1000)]
