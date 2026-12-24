@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -84,6 +85,44 @@ def _contains_reference_marker(world):
     return any(model.get('name') == 'reference_marker' for model in world.findall('.//model'))
 
 
+def quaternion_from_rpy(roll, pitch, yaw):
+    """[x, y, z, w] of SDF's roll, pitch and yaw: about the fixed X, then Y, then Z axis."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
+
+
+def include_pose(include):
+    """World pose of a top-level <include>, as the translation and quaternion `camera.extrinsics` also uses."""
+    element = include.find('pose')
+    values = []
+    if element is not None:
+        if element.get('relative_to') not in (None, '', 'world'):
+            raise ValueError('reference_marker pose must be relative to the world, not to another frame')
+        values = [float(item) for item in (element.text or '').split()]
+    if not values:
+        return {'translation': [0.0, 0.0, 0.0], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
+    quaternion = element.get('rotation_format') == 'quat_xyzw'
+    expected = 7 if quaternion else 6
+    if len(values) != expected:
+        raise ValueError(f'reference_marker pose must have {expected} values')
+    if quaternion:
+        norm = math.hypot(*values[3:])
+        if not norm:
+            raise ValueError('reference_marker pose has a zero quaternion')
+        rotation = [item / norm for item in values[3:]]
+    else:
+        unit = math.radians(1) if element.get('degrees') in ('true', '1') else 1.0
+        rotation = quaternion_from_rpy(*(angle * unit for angle in values[3:]))
+    return {'translation': values[:3], 'rotation_xyzw': rotation}
+
+
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
     source, resource_paths = resolve_world(data, upstream)
     validate_rviz(data['rviz_config'])
@@ -100,6 +139,11 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     reference_include = next(
         (item for item in world.findall('include') if item.findtext('name') == 'reference_marker'), None
     )
+    if reference_include is None and data.get('marker', {}).get('required'):
+        raise ValueError(
+            f'scenarios/{data.get("name")}.yaml: marker: world {name} has no <include> named reference_marker; '
+            'remove `marker` or choose a world that places one'
+        )
     perception = data.get('perception', {})
     target_id = perception.get('target_id')
     target_dict = perception.get('dictionary')
@@ -181,12 +225,24 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
         model_tree = ET.parse(model / 'model.sdf')
         model_tree.getroot().find('.//plane/size').text = f'{marker["size_m"] * 1.25} {marker["size_m"] * 1.25}'
         model_tree.write(model / 'model.sdf')
-        offset = marker['offset_enu_m']
-        pose = [spawn[i] + offset[i] for i in range(3)] + [0, 0, marker['yaw_rad']]
-        element = reference_include.find('pose')
-        if element is None:
-            element = ET.SubElement(reference_include, 'pose')
-        element.text = ' '.join(map(str, pose))
+        # Only a scenario that states a position or yaw moves a marker the world already placed.
+        if 'offset_enu_m' in marker or 'yaw_rad' in marker:
+            if 'offset_enu_m' in marker:
+                position = [spawn[i] + marker['offset_enu_m'][i] for i in range(3)]
+            else:
+                current = include_pose(reference_include)
+                if math.hypot(*current['rotation_xyzw'][:2]) > 1e-4:
+                    raise ValueError(
+                        f'scenarios/{data.get("name")}.yaml: marker.yaw_rad: world {name} tilts reference_marker '
+                        'and yaw_rad alone would lay it flat; add offset_enu_m or remove yaw_rad'
+                    )
+                position = current['translation']
+            element = reference_include.find('pose')
+            if element is None:
+                element = ET.SubElement(reference_include, 'pose')
+            element.attrib.clear()
+            element.text = ' '.join(map(str, [*position, 0, 0, marker.get('yaw_rad', 0.0)]))
+        marker['world_pose_enu'] = include_pose(reference_include)
     for index, distractor in enumerate(data.get('distractors', [])):
         model_name = f'reference_distractor_{index}'
         target = models / model_name
@@ -279,6 +335,10 @@ def main(argv=None):
         if args.check:
             with tempfile.TemporaryDirectory() as output:
                 prepare(data, output)
+            # tools/demo copies this into the run record; scenario.py cannot read the world.
+            pose = data.get('marker', {}).get('world_pose_enu')
+            if pose is not None:
+                print(f'edra-marker-pose: {json.dumps(pose)}')
         else:
             print(prepare(data))
     except (OSError, ValueError, LookupError, ET.ParseError, cv2.error) as exc:

@@ -64,6 +64,7 @@ case " $* " in
     ;;
   *"/prepare_sim.py "*)
     test -s .runtime/scenario.json.tmp || exit 90
+    echo -n "${SIM_RECORD:-}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid;;
@@ -217,6 +218,48 @@ def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
     calls = (tmp_path / 'calls').read_text()
     assert 'prepare_sim.py --check /run/reference/scenario.json.tmp' in calls
     assert all(action not in calls for action in (' ps ', ' inspect ', '--cancel', ' down ', ' up '))
+
+
+@pytest.mark.parametrize('noise', ['', 'sourced my overlay\n', 'no newline: '])
+def test_marker_pose_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
+    scenario = json.loads(VALID) | {'marker': {'id': 7}}
+    pose = {'translation': [6.0, 3.0, 1.5], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
+    record = f'{noise}edra-marker-pose: {json.dumps(pose)}\n'
+    result = launch(output=json.dumps(scenario), extra_env={'SIM_RECORD': record})
+    assert result.returncode == 0, result.stderr
+    written = json.loads((tmp_path / '.runtime/scenario.json').read_text())
+    assert written['marker'] == {'id': 7, 'world_pose_enu': pose}
+    assert noise.strip() in result.stderr
+
+
+def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):
+    result = launch(extra_env={'SIM_RECORD': 'sourced my overlay\n'})
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+
+
+def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_path):
+    result = launch(output=f'sourced my overlay\n{VALID}\n')
+    assert result.returncode == 0 and 'sourced my overlay' in result.stderr, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+
+
+@pytest.mark.parametrize('sourced', [False, True])
+def test_scenario_resolves_on_a_host_without_ros_but_not_with_an_incomplete_one(sourced):
+    ros = ('PYTHONPATH', 'AMENT_PREFIX_PATH', 'ROS_DISTRO')
+    env = {key: value for key, value in os.environ.items() if key not in ros}
+    if sourced:
+        env['ROS_DISTRO'] = 'lyrical'
+    result = subprocess.run(
+        ['python3', ROOT / 'tools/scenario.py', 'x500'], capture_output=True, text=True, env=env, cwd=ROOT
+    )
+    if sourced:
+        assert result.returncode == 2 and result.stdout == ''
+        assert 'launch.file: cannot check it, this ROS installation is incomplete' in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['name'] == 'x500'
+    assert 'launch file was not checked' in result.stderr and 'Traceback' not in result.stderr
 
 
 @pytest.mark.parametrize('output', ['', 'junk', '{}', '[]', 'null', VALID + 'junk'])
