@@ -193,8 +193,8 @@ Define every class in a plugin source file, helpers included, inside `namespace 
 symbol table, so two that define the same class name would otherwise silently run one
 plugin's code for both ([EDRA015](linting.md#edra015--private-plugin-classes)).
 
-The example plugin has a synchronous node that logs a label and a condition,
-`Airborne`. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
+The example plugin has a synchronous node that logs a label, and a condition,
+`Airborne`: off the ground, and flown by this mission and not by a pilot. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
 completion in a tick. Use the base classes below for everything that takes time. Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
 their independently configured ENU z coordinate; they do not inherit another waypoint's height.
 

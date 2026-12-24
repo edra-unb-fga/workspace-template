@@ -33,14 +33,16 @@ private:
   std::weak_ptr<rclcpp::Node> node_;
 };
 
-// True while the drone flies, as far as fresh states of the vehicle say.
+// True while the drone is off the ground and this mission flies it, as far as fresh states say.
 class Airborne : public mission_executor::ConditionNode<flight_interfaces_next::msg::VehicleState>
 {
 public:
   using ConditionNode::ConditionNode;
   bool check(const flight_interfaces_next::msg::VehicleState & state) override
   {
-    return state.armed && state.phase > state.PHASE_TAKING_OFF;
+    // The adapter knows only when the drone is down for certain. Armed on the ground counts as flying.
+    return state.armed && state.ground == state.GROUND_UNKNOWN &&
+           state.phase != state.PHASE_HANDED_OVER;
   }
 };
 

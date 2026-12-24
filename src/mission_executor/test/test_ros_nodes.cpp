@@ -809,6 +809,43 @@ TEST(FlightNodeTest, OwnNodeSeesTheClockTheResultAndTheCode)
   EXPECT_EQ(RelativeGoTo::codes, std::vector<int>({Code::OK, Code::OUTSIDE_LIMITS, -1}));
 }
 
+// The example is what students copy.
+TEST(ExampleTest, Airborne)
+{
+  auto node = std::make_shared<rclcpp::Node>("example_airborne");
+  auto publisher = node->create_publisher<VehicleState>("/mock/state", 10);
+  BT::BehaviorTreeFactory factory;
+  RegisterRosNode(factory, EXAMPLE_COPY_a, BT::RosNodeParams(node));
+  auto tree = factory.createTreeFromText(
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Test">
+         <Airborne topic_name="/mock/state" max_age_s="5"/></BehaviorTree></root>)");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  using V = VehicleState;
+  for (const auto & [phase, ground, armed, airborne] : std::vector<std::tuple<int, int, bool, bool>>{
+         {V::PHASE_IDLE, V::GROUND_CAN_BE_PREPARED, false, false},
+         {V::PHASE_IDLE, V::GROUND_UNKNOWN, false, false},
+         {V::PHASE_TAKING_OFF, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_MOVING, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_LANDING, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_LANDING, V::GROUND_SAFE, false, false},
+         {V::PHASE_HANDED_OVER, V::GROUND_UNKNOWN, true, false}}) {
+    V state;
+    state.phase = phase;
+    state.ground = ground;
+    state.armed = armed;
+    ASSERT_TRUE(eventually([&] {
+      publisher->publish(state);
+      executor.spin_some();
+      return (tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS) == airborne;
+    }, 1s)) << phase << " " << ground;
+    // Nothing left of the state before: the newest message decides, again.
+    std::this_thread::sleep_for(20ms);
+    executor.spin_some();
+    EXPECT_EQ(tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS, airborne) << phase << " " << ground;
+  }
+}
+
 TEST(FlightNodeTest, NoAnswerHasNoCode)
 {
   StandInServer<GoTo> go_to("/mock/go_to", false, true);
