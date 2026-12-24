@@ -1583,7 +1583,7 @@ Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
-  tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
+  tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]
                   [--dev|--platform-dev] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]

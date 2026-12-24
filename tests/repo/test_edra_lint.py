@@ -173,6 +173,7 @@ def main():
         ('rviz', 'Value: /evaluation/pose'),
         ('py', 'truth = Path("/run/reference/evaluation/arena.json")'),
         ('cpp', 'std::ifstream truth("/run/reference/evaluation/arena.json");'),
+        ('py', 'truth = Path("/run/reference") / "evaluation/arena.json"'),
         ('yaml', 'arena: /opt/reference/scenarios/arenas/pads.yaml'),
     ],
 )

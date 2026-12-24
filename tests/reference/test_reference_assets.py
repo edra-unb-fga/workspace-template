@@ -383,6 +383,8 @@ def test_arena_objects_carry_their_own_marker(tmp_path):
         textures.add(Path(uri).name)
         image = cv2.imread(str(tmp_path / 'models' / uri), cv2.IMREAD_GRAYSCALE)
         assert detector.detectMarkers(image)[1].flatten().tolist() == [expected]
+        # Paint on a pad lies just above its surface; in the same plane both would flicker.
+        assert (model.findtext('.//visual/pose') == '0 0 0.001 0 0 0') == (name != 'painted')
     assert len(textures) == 3  # Equal basenames are drawn as one texture.
     assert ET.parse(tmp_path / 'models/arena_bare/model.sdf').find('.//plane') is None
 
@@ -440,9 +442,10 @@ def test_arena_world_must_not_bring_its_own_reference_marker(tmp_path, ground_tr
         _module('prepare_sim').prepare(data, tmp_path)
 
 
-def test_arena_object_cannot_take_a_name_of_the_world(tmp_path):
-    data = _arena_scenario(ARENA_OBJECTS[0], ARENA_OBJECTS[1] | {'name': 'ground_plane'})
-    with pytest.raises(ValueError, match=r'field\.yaml: objects\[1\]\.name: the world already has a ground_plane'):
+@pytest.mark.parametrize('name', ['ground_plane', 'world', '__pad__', 'x500_0'])
+def test_arena_object_cannot_take_a_name_gazebo_needs(tmp_path, name):
+    data = _arena_scenario(ARENA_OBJECTS[0], ARENA_OBJECTS[1] | {'name': name})
+    with pytest.raises(ValueError, match=rf'field\.yaml: objects\[1\]\.name: {name} is reserved or already'):
         _module('prepare_sim').prepare(data, tmp_path)
 
 

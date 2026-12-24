@@ -62,12 +62,15 @@ objects:
 - **`yaw_rad`** turns anticlockwise from east (default 0).
 - **Pads are solid** from z 0 up to `height_m`, so a drone can land and disarm on them. A marker
   without a pad is only drawn. A pad must be 1.25 times as wide as its marker, for the white border.
-- **A takeoff point on or beside a pad** (less than 0.4 m from its edge) must be at least as high
-  as the pad, or the drone would start inside it. Startup refuses it and names the height to use.
+- **To start on a pad**, give the takeoff point the pad's `height_m` and keep it 0.2 m or more inside
+  the edge. To start on the ground, keep it 0.4 m or more away from every pad. Startup refuses a start
+  inside a pad, over its edge or in the air. In a world of your own, which can have higher ground, a
+  start in the air is not noticed.
 - **Several objects may carry the same marker.** Only names are unique, also against the world's
-  own models.
+  own models and the drone.
 - **World.** Everything the world file contains stays. A world that brings its own
-  `reference_marker`, such as `marker`, is refused, because the arena would not list it.
+  `reference_marker` (`marker`, `benchmark_yard`) is refused, because the arena would not list it.
+  `aruco` is accepted, and keeps PX4's own marker.
 - **The detector is separate.** `perception` says what to look for and how large it is. It is
   not compared with the arena, so a mission can also look for a marker that is not there.
 
@@ -89,7 +92,8 @@ not hide the file from code that sets out to read it. With
 [Docker alone](docker-only-walkthrough.md) the record is not split and holds the objects too.
 
 A scenario with an arena may set only `evaluation.ground_truth`. `tools/demo evaluate-aruco` then
-takes the target from the arena and needs exactly one object with the detector's marker. To see
+takes the target from the arena and needs exactly one object with the detector's marker. It has no
+check for an absent marker there; `aruco_absent` covers that. To see
 where Gazebo has the drone or an object, for example after a landing:
 
 ```bash

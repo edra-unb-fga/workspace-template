@@ -51,9 +51,10 @@ DRAIN_DIAGNOSTICS_S = 0.35
 BODY_OFFSET_Z_M = 0.24
 
 
-def arena_target(perception, path=Path('/run/reference/evaluation/arena.json')):
+def arena_target(arena, perception):
     """The one object of the arena that carries the detector's marker."""
-    arena = json.loads(path.read_text())
+    if 'objects' not in arena:
+        arena = json.loads(Path('/run/reference/evaluation/arena.json').read_text())
     wanted = perception['dictionary'], perception['target_id']
     found = [
         item
@@ -562,7 +563,7 @@ def main():
     )
     marker = data.get('marker', {})
     if 'arena' in data:
-        marker, expect_target = arena_target(data['perception']), True
+        marker, expect_target = arena_target(data['arena'], data['perception']), True
     world_marker = None
     world_marker_rotation = None
     marker_size_m = None

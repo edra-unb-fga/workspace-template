@@ -55,6 +55,7 @@ DEFAULT_PAD_HEIGHT_M = 0.02
 PAINTED_MARKER_HEIGHT_M = 0.001
 PAPER_SCALE = 1.25  # The white paper around a marker, compared with its coded square.
 VEHICLE_RADIUS_M = 0.4  # x500 with propellers
+VEHICLE_FEET_M = 0.2  # From the x500's centre to the ends of its feet.
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
@@ -472,7 +473,7 @@ def arena_object(item, path):
         raise ScenarioError(f'{path}marker.id: is required')
     marker_identity(marker, 'id', f'{path}marker')
     positive(marker['size_m'], f'{path}marker.size_m')
-    if is_pad and marker['size_m'] * PAPER_SCALE > item['pad_size_m']:
+    if is_pad and marker['size_m'] * PAPER_SCALE > item['pad_size_m'] + 1e-9:
         raise ScenarioError(
             f'{path}pad_size_m: a {marker["size_m"]:g} m marker and its white border need a pad of '
             f'{marker["size_m"] * PAPER_SCALE:g} m or more'
@@ -499,16 +500,28 @@ def _check_arena(name, arena):
         if item['name'] in names:
             raise ScenarioError(f'objects[{index}].name: {item["name"]} is used twice')
         names.add(item['name'])
-        if 'pad_size_m' not in item or takeoff['height_m'] >= item['height_m']:
+
+
+def check_takeoff(takeoff, objects, flat_ground):
+    """Refuse a start inside a pad, over its edge or in the air: the drone falls and can turn over."""
+    height = takeoff['height_m']
+    held = height == 0 or not flat_ground
+    for item in objects:
+        if 'pad_size_m' not in item:
             continue
         east, north = (a - b for a, b in zip(takeoff['position_enu_m'], item['position_enu_m'], strict=True))
         cos, sin = math.cos(item['yaw_rad']), math.sin(item['yaw_rad'])
-        from_centre = max(abs(east * cos + north * sin), abs(north * cos - east * sin))
-        if from_centre < item['pad_size_m'] / 2 + VEHICLE_RADIUS_M:
-            raise ScenarioError(
-                f'takeoff.height_m: the drone would start inside {item["name"]}; '
-                f'use {item["height_m"]:g} to start on it, or move the takeoff point away'
-            )
+        beyond_edge = max(abs(east * cos + north * sin), abs(north * cos - east * sin)) - item['pad_size_m'] / 2
+        on_top = beyond_edge <= -VEHICLE_FEET_M
+        if height < item['height_m'] and beyond_edge < VEHICLE_RADIUS_M:
+            advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
+            raise ScenarioError(f'takeoff.height_m: the drone would start inside {item["name"]}; {advice}')
+        held = held or (on_top and math.isclose(height, item['height_m']))
+    if not held:
+        raise ScenarioError(
+            f'takeoff.height_m: nothing holds the drone at {height:g} m; use the height of a pad and stay '
+            f'{VEHICLE_FEET_M:g} m or more inside its edge, or start on the ground'
+        )
 
 
 def load_arena(name, root):
@@ -523,6 +536,8 @@ def load_arena(name, root):
     try:
         _check_arena(name, arena)
         arena['world'], arena['world_package'] = resolve_world(arena.get('world'))
+        # Only an external world can have ground or buildings that hold the drone higher up.
+        check_takeoff(arena['takeoff'], arena['objects'], arena['world_package'] in (None, 'reference_sim'))
     except ScenarioError as exc:
         raise ScenarioError(f'arena: {label}: {exc}') from exc
     del arena['schema']
@@ -788,6 +803,10 @@ def _resolve(
     ):
         raise ScenarioError('invalid spawn_pose_enu')
     marker = None if 'arena' in data else resolve_marker(data)
+    if marker is None:
+        for field in ('expect_target', 'targets'):
+            if field in (data.get('evaluation') or ()):
+                raise ScenarioError(f'evaluation.{field}: comes from the arena; only ground_truth can be set')
     perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
     if perception['nodes'] and camera['kind'] == 'none':
         raise ScenarioError('perception requires a camera')
@@ -796,8 +815,6 @@ def _resolve(
     data['evaluation'] = resolve_evaluation(
         data.get('evaluation', {}), 'target_id' in perception and marker is not None
     )
-    if marker is None and (data['evaluation']['expect_target'] or data['evaluation']['targets']):
-        raise ScenarioError('evaluation: with an arena only ground_truth can be set; the arena lists the targets')
     if marker is not None:
         check_distractors(data, marker, perception)
     cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.0)

@@ -168,15 +168,16 @@ def add_model(world, models, name, marker, pose, *, include_name=None, pad=None)
     ET.SubElement(include, 'pose').text = ' '.join(map(str, pose))
 
 
-def add_arena(world, models, arena):
-    taken = set()
+def add_arena(world, models, arena, vehicle):
+    taken = {'world', f'{vehicle.removeprefix("gz_")}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
     for item in world:
         uri = (item.findtext('uri') or '').strip()
         taken.add(item.get('name') or (item.findtext('name') or '').strip() or uri.rpartition('/')[2])
     for index, item in enumerate(arena['objects']):
-        if item['name'] in taken:
+        if item['name'] in taken or (item['name'].startswith('__') and item['name'].endswith('__')):
             raise ValueError(
-                f'scenarios/arenas/{arena["name"]}.yaml: objects[{index}].name: the world already has a {item["name"]}'
+                f'scenarios/arenas/{arena["name"]}.yaml: objects[{index}].name: '
+                f'{item["name"]} is reserved or already in the world'
             )
         add_model(
             world,
@@ -321,7 +322,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             [*position, 0, 0, distractor.get('yaw_rad', 0.0)],
         )
     if 'arena' in data:
-        add_arena(world, models, data['arena'])
+        add_arena(world, models, data['arena'], data['vehicle'])
     resolution = graphics.get('camera_resolution', 'stock')
     if resolution != 'stock':
         width, height = {'720p': (1280, 720), '360p': (640, 360)}[resolution]

@@ -65,5 +65,8 @@ def truth(files, report):
     for source in files.values():
         if source.name.startswith('src/'):
             for value, pos in source.strings():
-                if re.search(r'(?:^|:=|\s|/run/reference)/evaluation(?:/|$|:=|\s)|scenarios/arenas\b', value):
+                if re.search(
+                    r'(?:^|:=|\s|/run/reference)/evaluation(?:/|$|:=|\s)|\bevaluation/arena\.json|scenarios/arenas\b',
+                    value,
+                ):
                     report(source, pos, 'Ground truth is reserved for external evaluation')
