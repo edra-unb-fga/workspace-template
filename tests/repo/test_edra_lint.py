@@ -292,6 +292,13 @@ def test_observer_accepts_referenced_module_import_and_rejects_unused_module_imp
     ]
 
 
+def test_observer_must_not_use_the_new_flight_actions_either(tmp_path):
+    good = (FIXTURES / 'EDRA003/good.py').read_text()
+    write(tmp_path, 'src/observer/node.py', good + '\nfrom flight_interfaces_next.action import GoTo\n')
+    findings, _ = lint(tmp_path, {'EDRA003'})
+    assert [f.message for f in findings] == ['Camera observers must not import flight actions or services']
+
+
 def test_cpp_callbacks_and_test_exclusions(tmp_path):
     body = """
 // std::this_thread::sleep_for(5ms);

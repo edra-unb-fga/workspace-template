@@ -27,10 +27,11 @@ RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-c
 
 FROM core-base AS core
 COPY src/flight_interfaces /opt/reference/src/flight_interfaces
+COPY src/flight_interfaces_next /opt/reference/src/flight_interfaces_next
 COPY src/mission_executor /opt/reference/src/mission_executor
 COPY src/downstream_example /opt/reference/src/downstream_example
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select flight_interfaces mission_executor downstream_example --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select flight_interfaces flight_interfaces_next mission_executor downstream_example --symlink-install --event-handlers console_direct+
 COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
 COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/camera_tools /opt/reference/src/camera_tools

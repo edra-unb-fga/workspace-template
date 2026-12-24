@@ -1,6 +1,6 @@
 # Flight message definitions
 
-> **Agreed, not built yet.** These belong to the [flight behaviour](flight-behaviour.md) contract and replace today's `flight_interfaces` at the switch-over in issue #92. From then on the package is the source, and this page goes away.
+> **Agreed, not in use yet.** The package `flight_interfaces_next` has them, and a test compares it with this page. They belong to the [flight behaviour](flight-behaviour.md) contract and replace today's `flight_interfaces` at the switch-over in issue #92. From then on the package is the source, and this page and the test go away.
 
 ## Actions
 

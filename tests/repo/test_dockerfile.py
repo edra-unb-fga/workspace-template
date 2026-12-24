@@ -222,7 +222,12 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert len(core_copy_idx) == len(core_copies), 'Duplicate core COPY src/ path'
     core_layers = _build_layers(core_all)
     assert len(core_layers) == 2
-    assert set(core_layers[0][1]) == {'flight_interfaces', 'mission_executor', 'downstream_example'}
+    assert set(core_layers[0][1]) == {
+        'flight_interfaces',
+        'flight_interfaces_next',
+        'mission_executor',
+        'downstream_example',
+    }
     assert set(core_layers[1][1]) == {'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception'}
     core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
     core_set = {pkg.name for pkg in core_pkgs}
@@ -239,6 +244,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     for pkg in core_pkgs:
         assert idx_req_run < core_copy_idx[pkg.path] < pkg_build_idx[pkg.name]
     assert pkg_build_idx['flight_interfaces'] < pkg_build_idx['px4_flight_adapter']
+    assert pkg_build_idx['flight_interfaces_next'] < pkg_build_idx['px4_flight_adapter']
     assert pkg_build_idx['flight_interfaces'] < pkg_build_idx['reference_missions']
 
     # Check sim stage isolation, caching, and package coverage.

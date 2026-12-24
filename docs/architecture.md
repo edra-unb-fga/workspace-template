@@ -3,7 +3,7 @@
 Two Docker Compose services run on the same host over an isolated internal Docker bridge network (`N2` / `sim_bus` with `ipc: private`, `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`):
 
 - **`sim` (`reference-sim:local`, `amd64`, [`docker/entrypoint-sim.sh`](../docker/entrypoint-sim.sh)):** Hosts Gazebo Jetty, PX4 v1.18.0 SITL built from its pinned release commit, Micro XRCE-DDS Agent 2.4.x (isolated in `/opt/microxrce-install` with bundled FastDDS 2.14.8), `ros_gz_bridge` (`/clock`, selected camera streams, and optional evaluation ground-truth pose), `reference_sim`, `reference_bringup`, and RViz2 when GUI mode is active. PX4's built-in client connects to the local Agent on UDP 8888 inside `sim`, while the Agent speaks DDS across `sim_bus` (`PX4_PARAM_UXRCE_DDS_DOM_ID=$ROS_DOMAIN_ID`).
-- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `camera_tools`, `aruco_perception`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
+- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `flight_interfaces_next`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `camera_tools`, `aruco_perception`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
 
 Gazebo `/clock` is bridged to ROS, the flight adapter and mission use `use_sim_time`, and PX4 XRCE-DDS time synchronization is disabled. Gazebo is then the common simulation clock even when the host runs far below real time, as described in the [PX4 ROS 2 time guide](https://docs.px4.io/main/en/ros2/user_guide). Wall-clock deadlines still bound action ownership if the simulation stalls.
 
@@ -54,6 +54,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | Package | Service (`edra_service`) | Owner | Purpose | Notes |
 | --- | --- | --- | --- | --- |
 | `flight_interfaces` | `core` | `platform` | Cancellable Takeoff/GoTo/Land actions, execution services, and `FlightState` | C++ interface package |
+| `flight_interfaces_next` | `core` | `platform` | Messages of the [agreed flight behaviour](flight-behaviour.md), used by [`flight_node`](flight-node.md) only | Not in use yet. Replaces `flight_interfaces` |
 | `px4_flight_adapter` | `core` | `platform` | Sole PX4 Offboard owner, ENU/NED conversion, heartbeat, and recovery | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe` | Single source for camera topics |

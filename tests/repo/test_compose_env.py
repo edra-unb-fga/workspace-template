@@ -122,7 +122,7 @@ def test_docker_only_walkthrough_labels_both_services_for_single_instance_guard(
 def test_packages_discovery_and_cli(tmp_path):
     grouped = packages.by_service(ROOT)
     assert [pkg.name for pkg in grouped['sim']] == ['reference_bringup', 'reference_sim']
-    assert len(grouped['core']) == 7
+    assert len(grouped['core']) == 8
     assert grouped['core-vision'] == []
 
     sample = tmp_path / 'sample'

@@ -1,0 +1,10 @@
+string mission_id
+uint32 sequence
+float32 height                  # m above the ground here, at least 1
+float32 max_climb_speed         # m/s, 0 = default
+float32 timeout                 # s, 0 = calculated from the height
+---
+uint16 code                     # FlightCode
+string message
+---
+float32 height                  # m above the ground at this takeoff
