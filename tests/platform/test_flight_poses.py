@@ -1,0 +1,295 @@
+"""Poses of the flight node: which ones it sends, in what order it hears PX4, and where a delayed image was taken."""
+
+import math
+import sys
+import time
+
+import numpy as np
+import pytest
+import rclpy
+from flight_stand_in import STEP, StandIn, ft
+from flight_world import Px4
+from geometry_msgs.msg import TransformStamped
+from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleOdometry, VehicleStatus
+from rclpy.parameter import Parameter
+from rclpy.time import Time
+from tf2_ros import StaticTransformBroadcaster
+
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
+from px4_flight_adapter import flight_node, topics
+from px4_flight_adapter.image_pose import ImagePose, NoPose
+
+DOMAIN = 174
+
+
+# ---- inside the node ----
+class Inside:
+    """The node in this process, with a clock that the test sets and PX4's messages handed to its callbacks."""
+
+    def __init__(self, *parameters):
+        rclpy.init(domain_id=DOMAIN, args=['--ros-args', *(word for text in parameters for word in ('-p', text))])
+        self.node = flight_node.FlightNode()
+        self.px4, self.poses, self.sent = Px4(), [], []
+        self.node.time = flight_node.SimulatorTime(lambda: self.px4.time)
+        self.node.odometry_pub.publish = self.poses.append
+        self.node.tf.sendTransform = self.sent.append
+
+    def close(self):
+        self.node.destroy_node()
+        rclpy.shutdown()
+
+    def position(self, at, **changes):
+        """at: ms after 100 s."""
+        self.px4.time = 100.0 + at / 1000
+        values = {
+            'xy_valid': True,
+            'z_valid': True,
+            'v_xy_valid': True,
+            'v_z_valid': True,
+            'x': 1.0,
+            'y': 2.0,
+            'z': -3.0,
+        }
+        values |= {'delta_xy': [0.0, 5.0], 'timestamp_sample': 100_000_000 + at * 1000}
+        self.node._on_position(VehicleLocalPosition(**(values | changes)))
+
+    def odometry(self, at, east=2.0):
+        values = {'pose_frame': 1, 'velocity_frame': 1, 'position': [1.0, east, -3.0], 'q': [1.0, 0.0, 0.0, 0.0]}
+        self.node._on_odometry(VehicleOdometry(timestamp_sample=100_000_000 + at * 1000, **values))
+
+    def stamps(self):
+        """ms after 100 s."""
+        return [(p.header.stamp.sec - 100) * 1000 + p.header.stamp.nanosec // 1_000_000 for p in self.poses]
+
+
+@pytest.fixture
+def inside(request):
+    made = Inside(*getattr(request, 'param', ()))
+    try:
+        yield made
+    finally:
+        made.close()
+
+
+def test_a_pose_waits_until_px4_says_whether_the_map_jumped(inside):
+    inside.position(0)
+    inside.odometry(0)
+    inside.odometry(10)
+    assert inside.stamps() == [0]
+    inside.odometry(20)
+    inside.position(20)
+    assert inside.stamps() == [0, 10, 20]
+    # The map jumps 5 m east between 20 and 40. Nobody can tell on which side the pose at 30 is.
+    inside.odometry(30, east=7.0)
+    inside.odometry(40, east=7.0)
+    inside.position(40, xy_reset_counter=1, y=7.0)
+    assert inside.stamps() == [0, 10, 20, 40]
+    inside.odometry(50, east=7.0)
+    inside.position(60, xy_reset_counter=1, y=7.0)
+    assert inside.stamps() == [0, 10, 20, 40, 50]
+
+
+def test_the_mission_moves_with_the_map_in_the_same_message(inside):
+    inside.position(0)
+    inside.node.core.mission = ft_mission(inside.node.core)
+    for at, resets, east in ((20, 0, 2.0), (40, 1, 7.0)):
+        inside.odometry(at, east=east)
+        inside.position(at, xy_reset_counter=resets, y=east)
+    gaps = [
+        sent[0].transform.translation.x - sent[2].transform.translation.x
+        for sent in inside.sent
+        if [t.child_frame_id for t in sent] == ['base_link', 'body_level', 'mission', 'takeoff']
+    ]
+    assert gaps == pytest.approx([0.0, 0.0])
+    assert inside.sent[-1][2].transform.translation.x == pytest.approx(7.0)
+
+
+def ft_mission(core):
+    from px4_flight_adapter.flight_core import Mission
+
+    return Mission('m', ft.Limits(), core.position.position, 0.0, core.now)
+
+
+def test_a_pose_next_to_an_invalid_position_is_not_known(inside):
+    inside.position(0)
+    inside.odometry(10)
+    inside.position(20, z_valid=False)
+    assert inside.stamps() == [10] and math.isnan(inside.poses[0].pose.pose.position.x)
+    assert not inside.sent
+
+
+def test_poses_go_on_after_the_clock_ran_backwards(inside):
+    inside.position(5000)
+    inside.odometry(5010)
+    for at in (0, 20, 40):
+        inside.odometry(at)
+        inside.position(at)
+    assert inside.stamps() == [20, 40]  # the first position of the new time only shows that it is new
+
+
+def test_px4s_messages_reach_the_core_in_the_order_they_arrived(inside):
+    """They wait while the node is busy. The kinds are mixed, and no two in a row are of the same kind."""
+    sender = rclpy.create_node('sender')
+    kinds = {
+        VehicleStatus: topics.VEHICLE_STATUS_TOPIC,
+        VehicleLandDetected: topics.VEHICLE_LAND_DETECTED_TOPIC,
+        VehicleLocalPosition: topics.VEHICLE_LOCAL_POSITION_TOPIC,
+    }
+    pubs = {kind: sender.create_publisher(kind, topic, 10) for kind, topic in kinds.items()}
+    executor = flight_node.EventsExecutor()
+    executor.add_node(inside.node)
+    heard, step = [], inside.node.core.step
+
+    def listen(clock, *inputs):
+        heard.extend(type(item).__name__ for item in inputs if not isinstance(item, ft.Tick))
+        return step(clock, *inputs)
+
+    inside.node.core.step = listen
+    try:
+        until = time.monotonic() + 10
+        executor.spin_once(timeout_sec=0.05)  # it listens from its first turn on
+        while any(pub.get_subscription_count() == 0 for pub in pubs.values()) and time.monotonic() < until:
+            executor.spin_once(timeout_sec=0.05)
+        order = [VehicleLocalPosition, VehicleLandDetected, VehicleLocalPosition, VehicleStatus] * 5
+        for n, kind in enumerate(order, 1):
+            pubs[kind].publish(kind(timestamp=99_000_000 + n))
+            time.sleep(0.005)
+        while len(heard) < len(order) and time.monotonic() < until:
+            executor.spin_once(timeout_sec=0.05)
+    finally:
+        executor.shutdown()
+        sender.destroy_node()
+    names = {VehicleLocalPosition: 'Position', VehicleLandDetected: 'Landed', VehicleStatus: 'Status'}
+    assert heard == [names[kind] for kind in order]
+
+
+@pytest.mark.parametrize('inside', [('max_radius:=12.0', 'hover_limit:=0.0')], indirect=True)
+def test_a_vehicle_brings_its_own_numbers(inside):
+    numbers = inside.node.core.numbers
+    assert (numbers.max_radius, numbers.hover_limit, numbers.max_height) == (12.0, None, 20.0)
+    changed = inside.node.set_parameters([Parameter('max_radius', value=99.0)])
+    assert not changed[0].successful  # not while it runs
+
+
+def test_a_supervisor_that_is_not_built_is_refused():
+    try:
+        with pytest.raises(ValueError, match='not built yet'):
+            Inside('supervisor:=radio')
+    finally:
+        rclpy.shutdown()
+
+
+# ---- a delayed image ----
+LANDMARK = np.array([4.0, 2.0, 0.0])  # where it really is. The drone began at 0, 0, 0
+CAMERA_AT = np.array([0.2, 0.05, -0.1])  # on the drone
+
+
+def turn(axis, angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return np.array(
+        {
+            'x': [[1, 0, 0], [0, c, -s], [0, s, c]],
+            'y': [[c, 0, s], [0, 1, 0], [-s, 0, c]],
+            'z': [[c, -s, 0], [s, c, 0], [0, 0, 1]],
+        }[axis]
+    )
+
+
+class Camera:
+    """Sees the landmark from where the drone really is, and remembers it with the time."""
+
+    def __init__(self, world):
+        self.world, self.images, self.blind = world, [], False
+        self.poses = ImagePose(world.node)
+        self.static = StaticTransformBroadcaster(world.node)
+        mount = TransformStamped()
+        mount.header.frame_id, mount.child_frame_id = 'base_link', 'camera'
+        t, q = mount.transform.translation, mount.transform.rotation
+        t.x, t.y, t.z = CAMERA_AT
+        q.y, q.w = math.sin(math.radians(30)), math.cos(math.radians(30))  # 60 degrees down
+        self.static.sendTransform(mount)
+        world.on_step = self.look
+
+    def look(self):
+        """The drone rocks all the time. PX4 only sends every second pose, so half of the images fall in between."""
+        world, now = self.world, self.world.px4.time
+        world.silent = {VehicleOdometry} if self.blind or world.beat % 2 else set()
+        world.roll, world.pitch = 0.3 * math.sin(3 * now), 0.25 * math.sin(2 * now + 1)
+        # Nose up is a turn backwards about y, which points left in ROS.
+        body = turn('z', world.px4.heading) @ turn('y', -world.pitch) @ turn('x', world.roll)
+        camera = body @ turn('y', math.radians(60))
+        seen = camera.T @ (LANDMARK - np.array(world.px4.place) - body @ CAMERA_AT)
+        self.images.append((now, seen))
+
+    def resolve(self, now, seen):
+        """Where the landmark is, in mission. Raises NoPose."""
+        found = self.poses.look_up('mission', 'camera', Time(nanoseconds=round(now * 1e9)).to_msg()).transform
+        x, y, z, w = found.rotation.x, found.rotation.y, found.rotation.z, found.rotation.w
+        v, u = np.array(seen), np.array([x, y, z])
+        turned = v + 2 * np.cross(u, np.cross(u, v) + w * v)
+        return turned + np.array([found.translation.x, found.translation.y, found.translation.z])
+
+    def since(self, at):
+        return [image for image in self.images if image[0] >= at]
+
+
+@pytest.fixture
+def world():
+    stand_in = StandIn(domain=DOMAIN, speed=2.0)
+    try:
+        yield stand_in
+    finally:
+        stand_in.close()
+
+
+def test_a_delayed_image_shows_the_right_place(world):
+    camera = Camera(world)
+    world.start()
+    world.begin()
+    world.take_off()
+    start = world.px4.time
+    # Fly 6 m sideways and turn right round meanwhile.
+    leg = world.go_to(0.0, 6.0, 3.0, heading_mode=3, max_horizontal_speed=2.0)
+    world.run(1.5)
+    jumped = world.px4.time
+    world.px4.jump(sideways=(0.6, -0.5), height=0.2)
+    world.run(1.5)
+    with pytest.raises(NoPose, match='too early'):
+        camera.resolve(*camera.images[-1])
+    leg.ends('OK')
+    last = world.px4.time
+    world.run(1.0)
+    wrong, refused = [], []
+    for at, seen in camera.since(start):
+        if at > last:
+            break
+        try:
+            wrong.append((np.linalg.norm(camera.resolve(at, seen) - LANDMARK), at - jumped))
+        except NoPose as why:
+            refused.append((at - jumped, str(why)))
+    print(f'{len(wrong)} images, at most {max(wrong)[0] * 1000:.1f} mm wrong; {len(refused)} refused')
+    assert len(wrong) > 300 and max(wrong)[0] < 0.03
+    assert min(at for _, at in wrong) < -1.0 and max(at for _, at in wrong) > 1.0  # on both sides
+    assert refused and all(-0.13 < at < 0.13 and 'jumped' in why for at, why in refused)
+    assert {round(at / STEP) for at, _ in refused} >= set(range(-7, 8))
+
+    # A gap in PX4's poses. TF would draw a line across it.
+    camera.blind = True
+    gap = world.px4.time
+    world.run(0.4)
+    camera.blind = False
+    world.run(0.6)
+    with pytest.raises(NoPose, match='no pose from the time'):
+        camera.resolve(*camera.since(gap + 0.2)[0])
+    camera.poses.buffer.lookup_transform('mission', 'camera', Time(nanoseconds=round((gap + 0.2) * 1e9)))
+    camera.resolve(*camera.since(gap + 0.6)[0])
+    with pytest.raises(NoPose, match='no pose from the time'):
+        camera.resolve(1.0, (0.0, 0.0, 1.0))  # long ago
+
+    world.px4.valid = False
+    lost = world.px4.time
+    world.run(0.4)
+    with pytest.raises(NoPose, match='did not know'):
+        camera.resolve(*camera.since(lost + 0.2)[0])
