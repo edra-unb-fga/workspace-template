@@ -31,21 +31,26 @@ loss of control fails even if the adapter stays silent. After an observed
 takeover, either a later command stamp or a later receipt counts against
 silence. Older recordings have only source stamps. The first PX4 Land command
 after takeoff must be the final output. ROS can deliver different topics in
-either order on the same clock tick, so only a repeated Land counts against
-silence on that tick. The observer cannot know when the adapter processed
+either order on the same clock tick, so a heartbeat or a goal may still be
+seen up to 0.05 s after Land. Commands share one topic with Land, so no
+command at all may follow it. The observer cannot know when the adapter processed
 a status or detect every DDS loss.
 
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
 east at a nominal 2 m/s. The current action cannot express speed or heading,
 so these are test expectations. Heading error uses PX4's estimate relative
 to east during the final settle second. The distance to the target counts for
-that whole second. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
+that whole second, and so does PX4's estimate of the speed, sideways and
+vertical together. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
 horizontal speed. The report says whether the drone flew at steady speed then
-or was still speeding up. The limit for the rise in speed only counts at
-steady speed, the 5 m to stop always. Its time is the later of the simulation clock and the
+or was still speeding up. It believes the second only if the speed grew by more
+than 0.3 m/s² over the last 0.4 s, by the medians of the two halves: one odd or
+missing sample proves nothing. The limit for the rise in speed counts unless
+that is proven, the 5 m to stop always. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
-requiring 1.25 m/s vertically on the line. The report checks the direction
+requiring 1.25 m/s vertically on the line. With `--next`, a leg that will be
+cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.
 
