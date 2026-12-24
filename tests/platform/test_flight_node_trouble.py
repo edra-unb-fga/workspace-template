@@ -282,7 +282,8 @@ def now_and_then(good, after):
     return run
 """
 BROKEN = {
-    'a tick': 'flight_node.FlightCore._send = now_and_then(flight_node.FlightCore._send, 1500)',
+    # Late enough to be in the air: the 5 s of silence after the start are real ones, and this world runs faster.
+    'a tick': 'flight_node.FlightCore._send = now_and_then(flight_node.FlightCore._send, 2500)',
     'a message from the mission': """
 flight_node.ft.MissionProgress = now_and_then(flight_node.ft.MissionProgress, 60)
 """,
