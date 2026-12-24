@@ -142,12 +142,15 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
     for workflow, job_name in (
         ('ci', 'build-core'),
         ('ci', 'build-sim'),
+        ('ci', 'desktop-core'),
+        ('ci', 'desktop-missions'),
+        ('ci', 'desktop-aruco'),
         ('release', 'test-amd64'),
         ('release', 'test-arm64'),
     ):
         steps = _workflow(workflow)['jobs'][job_name]['steps']
         for step in steps:
-            script = step.get('run', '')
+            script = re.sub(r'\$\{\{.*?\}\}', 'expression', step.get('run', ''))
             for query in ('image inspect', 'local reference-core', 'local reference-sim', 'local reference-tools'):
                 if query not in script:
                     continue
@@ -156,7 +159,12 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
                     cwd=tmp_path,
                     text=True,
                     capture_output=True,
-                    env={'PATH': str(tmp_path), 'FAIL_ON': query, 'GITHUB_ENV': outputs, 'GITHUB_OUTPUT': outputs},
+                    env={
+                        'PATH': f'{tmp_path}:/usr/bin:/bin',
+                        'FAIL_ON': query,
+                        'GITHUB_ENV': outputs,
+                        'GITHUB_OUTPUT': outputs,
+                    },
                 )
                 assert result.returncode == 42, (job_name, query, result.stderr)
 
@@ -282,7 +290,8 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         (save,) = [step for step in job['steps'] if 'docker save' in step.get('run', '')]
         assert save['run'] == f'docker save {tag} | zstd -T0 -3 -o "$RUNNER_TEMP/{archive}"'
         assert save['shell'] == 'bash'  # Turns on pipefail, so a failed save stops the job.
-        assert 'if' not in image_upload
+        for step in (save, image_upload):
+            assert not {'if', 'continue-on-error'} & step.keys()
         assert image_upload['with'] == {
             'name': f'image-{target}',
             'path': '${{ runner.temp }}/' + archive,
@@ -355,6 +364,8 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         (load,) = [step for step in job['steps'] if 'docker load' in step.get('run', '')]
         (check,) = [step for step in job['steps'] if 'verify-local' in step.get('run', '')]
         first_run = next(step for step in job['steps'] if 'tools/demo up' in step.get('run', ''))
+        for step in (download, load, check):
+            assert not {'if', 'continue-on-error'} & step.keys()
         order = [job['steps'].index(step) for step in (download, load, check, first_run)]
         assert order == sorted(order)
 
