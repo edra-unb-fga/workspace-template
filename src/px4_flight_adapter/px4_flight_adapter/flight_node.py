@@ -203,8 +203,11 @@ class FlightNode(Node):
                     feedback = {name: float(value) for name, value in item.values.items()}
                     handle.publish_feedback(ACTION_OF[type(item.goal)].Feedback(**feedback))
                 case ft.Report():
-                    log = self.get_logger()
-                    (log.error if item.level == 'error' else log.warning)(f'{item.code.name}: {item.message}')
+                    # Two calls: rclpy raises if one place in the code logs a warning now and an error later.
+                    if item.level == 'error':
+                        self.get_logger().error(f'{item.code.name}: {item.message}')
+                    else:
+                        self.get_logger().warning(f'{item.code.name}: {item.message}')
                 case ft.Reply():
                     reply = item
         self._publish_state(now)

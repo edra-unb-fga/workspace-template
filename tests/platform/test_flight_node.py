@@ -201,12 +201,18 @@ def test_a_dead_mission_program_and_land_now_land_the_drone(world):
     world.begin('m2')
     world.take_off()
     hold = world.goal(Hold, until_replaced=True)
+    # A warning in the log first, and then an error. ROS refuses both from one place in the code.
+    world.px4.battery = ft.BatteryLevel.LOW
+    world.run(1.0)
     world.alive = False
     at = world.px4.time
     hold.ends('MISSION_PROGRAM_DEAD')
     assert world.px4.time - at == pytest.approx(5.0, abs=0.7)
     world.run(30.0, until=lambda: world.state.last_mission_id == 'm2')
     assert not world.px4.armed
+    code, log = world.flight_node.stop()
+    world.flight_node = None
+    assert code == 0 and 'the battery is low' in log and 'MISSION_PROGRAM_DEAD' in log, log
 
 
 def test_px4_restarts_between_two_flights_of_one_mission(world):
