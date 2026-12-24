@@ -23,6 +23,7 @@ The RViz image panel shows the real camera stream. The 3D panel is drawn relativ
 | `aruco_poses` | A route over a turned marker 7, seen from several places |
 | `aruco_front_inspection` | Marker 7 in front of the drone, which starts away from the origin |
 | `aruco_absent` | Only the wrong marker. No green square may appear |
+| `landing_flat_pad`, `landing_raised_pad` | An [arena](scenarios.md#arenas) with two pads that carry the same marker; lands on one of them |
 | `x500_down --world default` | PX4's own world |
 | `x500_down --world aruco` | PX4's marker world |
 | `x500_down --world benchmark_yard --profile fast` | Walls, a helipad covered by parked mowers, small images, no shadows |

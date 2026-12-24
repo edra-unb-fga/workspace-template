@@ -395,6 +395,24 @@ _require_running_stack() {
   done
 }
 
+# The simulator's container and when it last started. Empty without a container.
+_sim_start() {
+  local cid started
+  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 0
+  started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 0
+  echo "$cid $started"
+}
+
+# Print why the simulator refused to start. The container may hold logs of earlier starts.
+# $1 is _sim_start from before. The same again means that it did not get to start this time.
+_startup_reason() {
+  local now cid started
+  now=$(_sim_start)
+  [[ -n "$now" && "$now" != "$1" ]] || return 1
+  read -r cid started <<< "$now"
+  docker logs --since "$started" "$cid" 2>&1 | sed -n 's/^edra-startup-error: //p' | grep . >&2
+}
+
 # Runs a client that flies the drone, and replaces this shell. A terminal signal
 # removes this client's own token, which also reaches a client that is still
 # starting. The launcher stays until the client has finished. The token is an
@@ -663,6 +681,21 @@ PY
       fi
     fi
     if ((!consumer && !restart)); then _resolve_images core sim; fi
+    # Missions run in the container that reads this record, so it only names the arena. Where the
+    # objects are goes to a file of its own, for the simulator and for checks.
+    python3 - <<'PY'
+import json
+from pathlib import Path
+record = Path('.runtime/scenario.json.tmp')
+truth = Path('.runtime/evaluation/arena.json')
+truth.unlink(missing_ok=True)
+scenario = json.loads(record.read_text())
+if 'arena' in scenario:
+    truth.parent.mkdir(exist_ok=True)
+    truth.write_text(json.dumps(scenario['arena'], indent=2) + '\n')
+    scenario['arena'] = {'name': scenario['arena']['name']}
+    record.write_text(json.dumps(scenario, sort_keys=True) + '\n')
+PY
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     trap - EXIT
     python3 - "$image_identity" "${overlays[@]}" <<'PY'
@@ -678,8 +711,9 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
+    sim_start_before=$(_sim_start)
     if ! "${compose[@]}" up -d --no-build sim core; then
-      echo 'Startup failed. Inspect tools/demo logs.' >&2
+      _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
     fi
     # Detached Compose returns before core has even loaded its entrypoint.
@@ -1568,7 +1602,7 @@ Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
-  tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...] [--mission ...] [--max-rtf 0.25..1]
+  tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]
                   [--dev|--platform-dev] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
@@ -1580,8 +1614,8 @@ Usage (from repository root):
   tools/demo flight-report [leg|cancel|climb|descend]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
-In a source checkout, --dev runs its source, scenarios, profiles and tools over the built images (after
-dev-build), and test and up --dev stop when an image or development build is older than the checkout.
+In a source checkout, --dev runs its source, scenarios, profiles, vehicles and tools over the built images
+(after dev-build), and test and up --dev stop when an image or development build is older than the checkout.
 Plain up and gui only warn about it.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.

@@ -50,7 +50,7 @@ tools/demo down
 | [Builds](docs/building.md) | Building, editing code, which code runs |
 | [Scenarios](docs/scenarios.md) | Vehicle, world, camera and mission files |
 | [Missions](docs/mission-framework.md) | Writing trees and nodes. [Watching a tree](docs/behavior-tree-observability.md) |
-| [Flight control](docs/control-boundary.md) | How the drone flies today. [Agreed behaviour](docs/flight-behaviour.md) replaces it (not switched on yet) |
+| [Flight control](docs/control-boundary.md) | How the drone flies today. [Agreed behaviour](docs/flight-behaviour.md) replaces it (not switched on yet). [PX4 settings](docs/px4-settings.md) |
 | [Camera](docs/camera.md) | Topics, calibration and ArUco markers |
 | [Graphics](docs/graphics.md), [performance](docs/performance.md) | Drivers, speed and measurements |
 | [Verification](docs/verification.md), [troubleshooting](docs/troubleshooting.md) | What the checks prove, and common problems |

@@ -55,6 +55,7 @@ _OVERLAID_PATHS = (
     'scenarios',
     'tests',
     'tools',
+    'vehicles',
 )
 # --symlink-install links these, so an edit applies when the process restarts.
 _LINKED_SUFFIXES = ('.md', '.py', '.xml', '.yaml', '.yml')
