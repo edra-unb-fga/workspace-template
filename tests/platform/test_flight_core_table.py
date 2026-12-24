@@ -140,10 +140,10 @@ def happen(r, event, phase):
         case 'px4 refuses' | 'px4 is mute' if phase == Phase.PREPARING:
             px4.answers_commands = False
             r.run(1.0, until=lambda: r.sent(ft.SelectOffboard))
-            r.give(ft.Ack(r.now, ft.Sender.OFFBOARD, 2)) if event == 'px4 refuses' else r.run(5.2)
+            r.give(r.ack('OFFBOARD', 2)) if event == 'px4 refuses' else r.run(5.2)
         case 'px4 refuses':
             for sender in ft.Sender:
-                r.give(ft.Ack(r.now, sender, 2))
+                r.give(r.ack(sender.name, 2))
         case 'px4 is mute':
             r.down.cut = {ft.Ack}
             stay(r, 5.2)

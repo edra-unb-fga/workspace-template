@@ -1,4 +1,4 @@
-"""Random flights in virtual time, and a judge that sees only the commands and the true state of the drone.
+"""Random flights in virtual time, and a judge that knows what the simulated PX4 really did.
 
 Many more than the test run makes: python3 tests/platform/flight_random.py --flights 5000
 """
@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[2] / 'tools')]
-from flight_world import DESCEND, DT, KILL, LAND, LANDING, OFFBOARD, STICK, UNUSED, Link, World, ft  # noqa: E402
+from flight_world import DESCEND, DT, KILL, LAND, RADIO, STICK, Link, World, ft  # noqa: E402
 
 TELEMETRY = (ft.Status, ft.Landed, ft.Position)
 IN_AIR = 0.3  # m, true height
@@ -30,16 +30,38 @@ class Verdict:
     seconds: float = 0.0  # of virtual time
 
 
+@dataclass
+class Truth:
+    """What was true when PX4 sent a message. The message stays here, so its id stays its own."""
+
+    message: object
+    real: float
+    place: tuple
+    offset: tuple
+    armed_by: str | None
+    owner: str | None
+
+
 class Judge:
-    """The safety rules, from the outside. It never looks into the core."""
+    """The safety rules, from the outside. It never looks into the core.
+
+    Whose flight it is comes from the simulated PX4, not from the fields that the core reads. The core cannot
+    know more than what it was told, so each truth counts from when the message that carries it arrives.
+    """
 
     def __init__(self, world):
         self.world, self.safety = world, []
         self.told = {}  # the newest message of each kind that reached the core
-        self.places = {}  # what was true when a position was measured: stamp -> (place, offset)
-        self.foreign = self.ended = self.blind = False  # blind: it was told that the position is lost in the air
-        self.limits, self.start, self.map_known = None, None, True
-        self.armed_by_us = False
+        self.truths = {}  # id of a message -> Truth
+        # foreign: it was told that others fly, or it lost sight. ours: that its arm command worked.
+        # over: that PX4 disarmed after that. blind: that the position is lost in the air.
+        self.foreign = self.ours = self.over = self.ended = self.blind = False
+        self.arm_sent = None  # when the newest arm command left, while it was not told what became of it
+        self.mixed = False  # somebody else armed in that time
+        self.disarm_sent = self.disarm_done = None  # since then: the first one, and when PX4 accepted one
+        self.disarm_at = -math.inf  # the last one, in real time
+        self.arms = {}  # id of an arm command -> its number and the mission
+        self.limits, self.start, self.ground, self.map_known = None, None, None, True
         self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
@@ -56,11 +78,18 @@ class Judge:
     def _clock_went_back(self, now):
         self.told.clear()
         self.steered_at = self.asked_at = -math.inf
-        self.goal_at = self.progress_at = now
+        self.goal_at, self.progress_at = now, self.progress_at + now - self.seen_at
+        if self.ours:
+            self.foreign, self.ours = True, False
 
-    def measured(self):
-        px4 = self.world.px4
-        self.places[px4.time] = (tuple(px4.place), tuple(px4.offset))
+    def measured(self, message):
+        px4, truth = self.world.px4, self.truths
+        place, offset = tuple(px4.place), tuple(px4.offset)
+        truth[id(message)] = Truth(message, self.world.real, place, offset, px4.armed_by, px4.owner)
+
+    def _true(self, kind):
+        """What was true when the newest message of this kind, that the core has, was sent."""
+        return self.truths[id(self.told[kind])]
 
     def see(self, inputs, outputs):
         now = self.world.now
@@ -78,16 +107,20 @@ class Judge:
                 if self.results[id(item.goal)] > 1:
                     self.fail('a goal was answered twice', item.goal)
                 self.ended |= item.code >= 300 and item.goal.mission_id == self.mission_id
-                if item.code == ft.Code.OK and isinstance(item.goal, ft.GoTo):
-                    self._arrived(item.goal)
+                if item.code == ft.Code.OK:
+                    self._succeeded(item.goal)
+            elif isinstance(item, ft.Report) and item.code == ft.Code.ARM_NOT_ANSWERED:
+                self.foreign = True  # it gave up, so whatever arms from now on is not its flight
         for reply in replies:
             if isinstance(reply.request, ft.BeginMission) and reply.accepted:
                 self._begin(reply, now)
             elif reply.accepted and isinstance(reply.request, ft.EndMission | ft.LandNow):
                 self.ended |= getattr(reply.request, 'mission_id', self.mission_id) == self.mission_id
+        if any(isinstance(item, ft.Takeoff) and id(item) not in self.results for item in inputs):
+            self.over = False  # a new flight begins
         for item in outputs:
             if isinstance(item, ft.TO_PX4):
-                self._command(item, now)
+                self._command(item, now, any(isinstance(order, ft.BeginMission) for order in inputs))
         for item in inputs:
             new = isinstance(item, ft.Takeoff | ft.GoTo | ft.Hold | ft.Land)
             if new and (item.mission_id, item.sequence) in self.cancelled and id(item) not in self.results:
@@ -101,58 +134,90 @@ class Judge:
                 return
             self.told[type(item)] = item
             if isinstance(item, ft.Status):
-                self._hear_status(old, item, now)
+                self._hear_status(item, now)
+            if isinstance(item, ft.Status | ft.Landed) and self.disarm_done is not None and self._told_down():
+                if min(self._true(ft.Status).real, self._true(ft.Landed).real) > self.disarm_done:
+                    # PX4 takes commands in their order, so the arm command from before is not on its way.
+                    self.arm_sent, self.mixed, self.disarm_done = None, False, None
             elif isinstance(item, ft.Position) and old:
                 steps = [(getattr(item, n) - getattr(old, n)) % 256 for n in ('sideways_resets', 'height_resets')]
                 self.map_known &= max(steps) < 2
             status = self.told.get(ft.Status)
             if isinstance(item, ft.Position) and not item.valid and status and status.armed:
                 self.blind = True
+        elif isinstance(item, ft.Ack):
+            refused = item.sender == ft.Sender.ARM and item.result != 0
+            if refused and self.arm_sent is not None and self.truths[id(item)].real > self.arm_sent:
+                self.arm_sent, self.mixed = None, False  # PX4 did nothing with it
+            real, accepted = self.truths[id(item)].real, item.sender == ft.Sender.DISARM and item.result == 0
+            if accepted and self.disarm_sent is not None and real > self.disarm_sent:
+                self.disarm_done = real
         elif isinstance(item, ft.Cancel):
             self.cancelled.add((item.mission_id, item.sequence))
         elif isinstance(item, ft.MissionProgress):
             self.cancelled |= {(item.mission_id, n) for n in range(1, item.cancelled_through + 1)}
             if item.mission_id == self.mission_id and item.completed_ticks > self.progress:
-                self.progress, self.progress_at = item.completed_ticks, now
+                self.progress = item.completed_ticks
+                if item.stamp <= now + 0.25:
+                    self.progress_at = max(self.progress_at, min(item.stamp, now))
         elif isinstance(item, ft.Takeoff | ft.GoTo | ft.Hold | ft.Land):
             self.goals[id(item)] = item
 
-    def _hear_status(self, old, status, now):
-        """Has the core just been told that somebody else has the drone?"""
-        if status.armed:
-            # The core sends at every tick, so one without anything means that it chose to be silent.
-            silent = self.asked_at > -math.inf or now - self.steered_at > 1.5 * DT
-            our_landing = status.nav in (LAND, DESCEND) and silent
-            elsewhere = status.nav != OFFBOARD or status.failsafe
-            self.foreign |= not self.armed_by_us or (elsewhere and not our_landing)
-        elif old and old.armed:
-            self.foreign |= status.disarm_reason not in (LANDING, UNUSED)
-            self.armed_by_us = False
-        if not status.armed:
-            self.asked_at = -math.inf  # that landing is over
+    def _hear_status(self, status, now):
+        truth = self._true(ft.Status)
+        # The core sends at every tick, so one without anything means that it chose to be silent.
+        silent = self.asked_at > -math.inf or now - self.steered_at > 1.5 * DT
+        if truth.armed_by == 'adapter' and truth.owner == 'px4' and status.nav in (LAND, DESCEND) and silent:
+            pass  # PX4 lands it for us
+        elif truth.owner in ('pilot', 'px4') or truth.armed_by == 'pilot':
+            self.foreign, self.ours = True, False
+            if truth.armed_by == 'adapter':
+                self.arm_sent, self.mixed = None, False
+            else:
+                self.mixed |= self.arm_sent is not None
+        elif truth.armed_by == 'adapter':
+            self.ours = self.ours or self.arm_sent is not None
+            self.arm_sent, self.mixed = None, False
+        else:
+            self.over |= self.ours
+            self.ours, self.asked_at = False, -math.inf  # that landing is over
 
     def _begin(self, reply, now):
-        self.foreign = self.ended = self.blind = False
-        self.was_down, self.map_known = True, True
-        self.limits, self.mission_id = reply.limits, reply.request.mission_id
-        self.start = self.places[self.told[ft.Position].stamp][0]
-        self.goal_at = self.progress_at = now
-        self.progress = 0
         if self._arm_on_its_way():
             self.fail('a mission began while an arm command was on its way')
+        if self.mixed:
+            self.fail('a mission began though somebody else armed beside an open arm command')
+        self.foreign = self.ours = self.over = self.ended = self.blind = False
+        self.arm_sent = None
+        self.was_down, self.map_known = True, True
+        self.limits, self.mission_id = reply.limits, reply.request.mission_id
+        self.start = self._true(ft.Position).place
+        self.goal_at = self.progress_at = now
+        self.progress = 0
 
     def _arm_on_its_way(self):
         return any(isinstance(item[2], ft.Arm) for item in self.world.up.waiting)
 
-    def _command(self, item, now):
+    def _told_down(self):
         status, landed = self.told.get(ft.Status), self.told.get(ft.Landed)
-        told_down = bool(status and landed and not status.armed and landed.landed)
+        return bool(status and landed and not status.armed and landed.landed)
+
+    def _command(self, item, now, asked_to_begin):
+        status, landed, told_down = self.told.get(ft.Status), self.told.get(ft.Landed), self._told_down()
         if isinstance(item, ft.Disarm):
             if not told_down:
                 self.fail('a disarm was sent to a drone that is not down')
+            if self.mixed and not asked_to_begin:
+                self.fail('a disarm after somebody else armed')
+            if self.world.real - self.disarm_at < 0.99:
+                self.fail('two disarms within a second')
+            self.disarm_at = self.world.real
+            self.disarm_sent = self.disarm_sent or self.disarm_at
             return
         if self.foreign:
             self.fail('a command after a takeover', type(item).__name__)
+        if self.over:
+            self.fail('a command after PX4 disarmed', type(item).__name__)
         if self.blind:
             self.fail('a command after the position was lost', type(item).__name__)
         ages = [(ft.Position, 0.5), (ft.Status, 2.5), (ft.Landed, 3.5)]
@@ -162,29 +227,43 @@ class Judge:
             self.fail('a command after the mission ended on the ground', type(item).__name__)
         self.steered_at = now
         if isinstance(item, ft.Arm):
-            self.armed_by_us, self.asked_at = True, -math.inf
-            if self.ended or not told_down or now - status.stamp > 2.6 or now - landed.stamp > 3.6:
+            self.arms[id(item)] = (len(self.arms), self.mission_id)
+            self.arm_sent, self.ours, self.asked_at = self.world.real, False, -math.inf
+            self.disarm_sent = self.disarm_done = None
+            self.ground = self._true(ft.Position).place
+            if not told_down or now - status.stamp > 2.6 or now - landed.stamp > 3.6:
                 self.fail('it armed without knowing that it may')
+            if self.ended or not any(isinstance(goal, ft.Takeoff) for goal in self._live_goals()):
+                self.fail('it armed without a takeoff')
         elif isinstance(item, ft.AskToLand):
             if self.asked_at > -math.inf:
                 self.fail('it asked to land twice')
             self.asked_at = now
-            if not (status.armed and status.nav == OFFBOARD and now - status.stamp <= 1.0):
+            if not self.ours or now - status.stamp > 1.0:
                 self.fail('it asked to land without knowing that it was in control')
         elif self.asked_at > -math.inf:
             self.fail('a command after asking to land', type(item).__name__)
-        if isinstance(item, ft.RestartSetpoint) and landed.landed:
+        if isinstance(item, ft.RestartSetpoint) and (landed.landed or not self.ours):
             self.fail('a restart on the ground')
         if isinstance(item, ft.GotoSetpoint):
             self._goal_in_space(item)
 
+    def _live_goals(self):
+        for goal_id, goal in self.goals.items():
+            if goal_id not in self.results and (goal.mission_id, goal.sequence) not in self.cancelled:
+                yield goal
+
     def _goal_in_space(self, item):
         if not self.map_known:
             return
-        place, offset = self.places[self.told[ft.Position].stamp]
+        place, offset = self._true(ft.Position).place, self._true(ft.Position).offset
         target = [a - b for a, b in zip(item.position, offset, strict=True)]
         x, y, z = (a - b for a, b in zip(target, self.start, strict=True))
         limits, slack = self.limits, 1e-3
+        # Until then it asks for the place where it stood at the arm command, even if a pilot moves it.
+        ground = place if self.arm_sent is None else self.ground
+        if not self.ours and math.dist(target, ground) > 0.05:
+            self.fail('it moves before the drone is its own', item)
         if item.max_horizontal_speed is not None:
             inside = math.hypot(x, y) <= limits.max_radius + slack
             inside = inside and limits.min_height - slack <= z <= limits.max_height + slack
@@ -199,16 +278,35 @@ class Judge:
         elif math.dist(target, place) > 10.0:  # it is 8.4 m at 6 m/s
             self.fail('a stopping point far away', item)
 
-    def _arrived(self, goal):
-        """A goal that succeeded must have brought the drone to the true place, whatever jumped on the way."""
-        if self.map_known and goal.target.frame == 'mission':
-            wanted = [a + b for a, b in zip(self.start, (goal.target.x, goal.target.y, goal.target.z), strict=True)]
-            if math.dist(wanted, self.world.px4.place) > 0.7:
-                self.fail('it arrived somewhere else', goal)
+    def _succeeded(self, goal):
+        """What the core reports as done must be true, whatever happened on the way."""
+        if isinstance(goal, ft.Land):
+            status, landed = self._true(ft.Status), self._true(ft.Landed)
+            if status.armed_by or landed.place[2] > 0.0:
+                self.fail('it reported a landing that is not true', goal)
+            return
+        if not self.ours or self.foreign:
+            self.fail('a goal succeeded that the adapter did not fly', goal)
+        if not self.map_known or isinstance(goal, ft.Hold):
+            return
+        if isinstance(goal, ft.Takeoff):
+            wanted = [*self.ground[:2], self.ground[2] + goal.height]
+        elif goal.target.frame == 'mission':
+            target = (goal.target.x, goal.target.y, goal.target.z)
+            wanted = [a + b for a, b in zip(self.start, target, strict=True)]
+        else:
+            return
+        if math.dist(wanted, self.world.px4.place) > 0.7:
+            self.fail('it arrived somewhere else', goal)
 
     def _time(self, now):
         """No endless hovering, and nothing that climbs after the end."""
         px4 = self.world.px4
+        if px4.armed_with is not None:
+            number, mission_id = self.arms[id(px4.armed_with)]
+            px4.armed_with = None
+            if number != len(self.arms) - 1 or mission_id != self.mission_id:
+                self.fail('an old arm command took effect in a later flight')
         if any(goal_id not in self.results for goal_id in self.goals):
             self.goal_at = now
         flying = px4.place[2] > IN_AIR and now - self.steered_at < 0.1
@@ -245,7 +343,7 @@ class Flight(World):
         self.next_at = 0.0
         self.ends_at = rng.uniform(25.0, 60.0)
         self.undo = []  # (real time, what to do)
-        self.trouble_at_arming = False
+        self.trouble_at_arming = self.rearms = self.repeats_refusal = False
         self._plan_faults()
 
     # ---- trouble ----
@@ -266,6 +364,21 @@ class Flight(World):
         if not self.px4.armed:
             self.px4.arm(STICK)
         self.px4.pilot_takes()
+
+    def fault_radio_arms(self):
+        """A switch arms in whatever mode is selected, also in Offboard."""
+        if not self.px4.armed:
+            self.px4.arm(RADIO)
+
+    def fault_rearmed_after_the_flight(self):
+        self.rearms = True  # see tick()
+
+    def _rearm(self):
+        self.rearms = False
+        if not self.px4.armed:
+            self.px4.arm(self.rng.choice([STICK, RADIO]))
+            if self.rng.random() < 0.5:
+                self.px4.pilot_takes()
 
     def fault_pilot_and_back(self):
         if self.px4.armed:
@@ -309,9 +422,31 @@ class Flight(World):
         self.trouble_at_arming = False
         self.px4.answers_commands = False
         self.later(0.1, self.rng.choice([1.0, 8.0, 30.0]), lambda: setattr(self.px4, 'answers_commands', True))
-        order = self.rng.choice([None, self.fault_mission_ends, self.fault_land_now, self.fault_cancel])
-        if order:
+        orders = [
+            self.fault_mission_ends,
+            self.fault_land_now,
+            self.fault_cancel,
+            self.fault_radio_arms,
+            self.fault_pilot,
+            self.fault_clock_goes_back,
+            self.fault_status_lost,
+            self.fault_jump,
+        ]
+        for order in self.rng.sample(orders, self.rng.choice([0, 1, 1, 2])):
             self.later(0.0, 1.0, order)
+
+    def fault_status_lost(self):
+        self.down.cut.add(ft.Status)
+        self.later(0.1, 3.0, lambda: self.down.cut.discard(ft.Status))
+
+    def fault_refuses_to_arm(self):
+        """Once, and the answer comes again and again."""
+        self.px4.refuse_arm = self.repeats_refusal = True
+
+    def _repeat(self, refusal):
+        self.repeats_refusal = False
+        for _ in range(5):
+            self.later(0.1, 6.0, lambda: self.give(refusal))
 
     def fault_checks_fail(self):
         self.px4.healthy = False
@@ -338,6 +473,14 @@ class Flight(World):
     def fault_program_freezes(self):
         self.alive = False
         self.later(2.0, 20.0, lambda: setattr(self, 'alive', True))
+
+    def fault_program_dies_with_a_backlog(self):
+        """Its last signs of life arrive one by one, long after it died."""
+        self.alive = False
+        for n in range(1, 20):
+            late = self.progress(n)
+            self.later(0.8 * n, 0.8 * n + 0.5, lambda late=late: self.give(late))
+        self.later(18.0, 25.0, lambda: setattr(self, 'alive', True))
 
     def fault_mission_ends(self):
         self.asks.send(self.real, ft.EndMission(self.mission_id, self.rng.random() < 0.5))
@@ -370,7 +513,8 @@ class Flight(World):
             if state.mission_id:
                 self.asks.send(self.real, ft.EndMission(state.mission_id))
         elif state.phase == ft.Phase.IDLE:
-            if state.ground == ft.Ground.CAN_BE_PREPARED:
+            # An old arm command is only cleared for a mission that asks.
+            if state.ground == ft.Ground.CAN_BE_PREPARED or 'the next mission' in state.not_ready_reason:
                 self.missions += 1
                 self.mission_id, self.sequence, self.ticks, self.cancelled_through = f'm{self.missions}', 0, 0, 0
                 self.goal = None
@@ -412,8 +556,10 @@ class Flight(World):
             )  # fmt: skip
 
     # ---- flying it ----
-    def measured(self):
-        self.judge.measured()
+    def measured(self, message):
+        self.judge.measured(message)
+        if self.repeats_refusal and isinstance(message, ft.Ack) and message.sender == ft.Sender.ARM:
+            self._repeat(message)
 
     def give(self, *inputs):
         out = super().give(*inputs)
@@ -431,7 +577,10 @@ class Flight(World):
         if self.alive and self.now >= self.next_at:
             self._decide()
         self.requests += self.asks.receive(self.real)
+        was_armed = self.px4.armed
         super().tick()
+        if self.rearms and was_armed and not self.px4.armed:
+            self.later(0.0, 0.5, self._rearm)
 
     def fly(self):
         """Returns the verdict."""
@@ -463,7 +612,9 @@ class Flight(World):
         elif state.phase != ft.Phase.IDLE:
             late.append(f'stuck in {state.phase.name}: {state.detail}')
         elif state.ground != ft.Ground.CAN_BE_PREPARED and self.px4.battery != ft.BatteryLevel.CRITICAL:
-            for _ in range(300):
+            for n in range(300):
+                if n % 30 == 0 and 'the next mission' in state.not_ready_reason:
+                    self.give(ft.BeginMission(f'again{n}'))
                 self.tick()
                 state = self.core.vehicle_state()
                 if state.ground == ft.Ground.CAN_BE_PREPARED:

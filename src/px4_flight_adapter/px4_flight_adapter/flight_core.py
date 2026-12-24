@@ -10,14 +10,16 @@ One call of ``step`` does four things, always in this order:
 4. send what the phase that is left asks for.
 
 There is one ``state`` object. What only makes sense in one phase lives in it and disappears with it.
+Beside it, ``flight`` says whose flight this is. ``_see_owner`` alone reads that from PX4's reports.
 Points are stored in the ``mission`` frame, so correcting a jump moves one thing: the origin of that frame.
 Frames and units are described in flight_types. "INTERPRETED" marks a place where the contract left a choice.
 """
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .flight_types import (
+    FROM_PX4,
     Ack,
     Arm,
     AskToLand,
@@ -88,6 +90,8 @@ TABLE = {
 }
 # fmt: on
 
+COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL)
+OLD_ARM = 'an old arm command is still open, and somebody else flew meanwhile: the next mission that asks clears it'
 PILOT_REASONS = (Why.STICK_GESTURE, Why.RC_SWITCH, Why.KILL_SWITCH, Why.RC_BUTTON)
 
 
@@ -118,7 +122,7 @@ class Preparing:
     timeout: float
     heartbeat_since: float | None = None
     asked_at: float | None = None  # for Offboard
-    asked_stamp: float = 0.0
+    asked_after: float = 0.0  # PX4's newest stamp then
     answered: bool = False
     ground: tuple | None = None  # where it stands, once PX4 accepts arming
 
@@ -171,7 +175,6 @@ class Landing:
     stop: Stop
     since: float
     asked_at: float | None = None  # from here on the adapter is silent
-    land_mode_seen: bool = False
     logged: bool = False
 
 
@@ -200,15 +203,40 @@ class Mission:
         return goal.sequence <= self.cancelled_through or goal.sequence in self.cancelled
 
 
+# ---- whose flight is this? One of these: nobody's, we asked, ours, not ours any more ----
 @dataclass
-class OpenArm:
-    """An arm command that may still take effect. PX4's stamps are only compared with PX4's stamps."""
+class Nobody:
+    """Nothing of ours is on its way or in the air."""
+
+
+@dataclass
+class Asked:
+    """Our arm command was sent, and PX4 has not shown yet what became of it. It may still take effect.
+
+    Before it is Ours, only the heartbeat and the place on the ground are sent. Stamps are PX4's.
+    """
 
     sent_at: float
-    after: float  # PX4's newest status stamp when it was sent
-    disarm_sent_at: float = -math.inf
-    disarm_after: float = math.inf
+    after: float  # PX4's newest stamp when it was sent. Only what is newer can be about it
+    mode_since: float  # of the Offboard mode that we selected
+    others: bool = False  # somebody else armed meanwhile
+    disarm_due: float = -math.inf
+    disarm_after: float = math.inf  # as ``after``, for the first disarm that we sent
     disarm_accepted: float | None = None
+
+
+@dataclass
+class Ours:
+    """PX4 armed at our command, and has not disarmed or left our Offboard mode since."""
+
+    since: float
+    armed_since: float  # PX4's own word for this arming and this mode, see Status
+    mode_since: float
+
+
+@dataclass
+class Over:
+    """It was ours. PX4 disarmed, or somebody took it. If it arms again, that is not ours."""
 
 
 class Refused(Exception):
@@ -226,11 +254,11 @@ class FlightCore:
         self.mission = None
         self.last_mission = ('', Code.OK)
         self.used_ids = set()
-        self.arm = None  # an OpenArm, from sending it until PX4 settles it
-        self.armed_at = None  # when PX4 reported armed after our newest arm command. Until then "disarmed" is old news
+        self.flight = Nobody()  # whose flight it is: Nobody, Asked, Ours or Over
         self.heading = None  # the last one commanded in this flight, in map
         # PX4's newest message of each kind.
         self.status = self.landed = self.position = self.battery = None
+        self.newest = 0.0  # the newest stamp of them all, answers included
         self.epoch, self.last_jump, self.resets = 0, None, None
         self.jump = None  # small, large or missed, during the step that brings it
         self.restart = 0  # position messages left until goals flow again after a jump
@@ -249,9 +277,15 @@ class FlightCore:
 
     # ---- one step ----
     def step(self, clock, *inputs):
-        """Inputs given together happen together. Returns the outputs in the order they must be sent."""
+        """Inputs given together happen together. Returns the outputs in the order they must be sent.
+
+        At most one of them comes from PX4: two at once would hide what the first one said.
+        """
+        if sum(isinstance(item, FROM_PX4) for item in inputs) > 1:
+            raise ValueError('give each message from PX4 a step of its own')
         self.out, self.jump, self.refusal = [], None, None
         self._watch_clock(clock)
+        self._watch_link()
         new_position = False
         for item in inputs:
             new_position |= self._take_in(item)
@@ -264,32 +298,46 @@ class FlightCore:
 
     def _watch_clock(self, clock):
         if self.now is not None and clock.now < self.now:
-            # What was measured before cannot be compared with what comes. Forgetting it is "data lost".
-            self.status = self.landed = self.position = None
+            # What was measured before cannot be compared with what comes. Forgetting it is "data lost" for the
+            # whole step, because a step brings back one message at most.
+            self.status = self.landed = self.position = self.battery = None
+            self.newest, by = clock.now, clock.now - self.now
             if self.mission:
-                self.mission.alive_at = clock.now
-            if self.arm:
-                self.arm = OpenArm(clock.now, -math.inf)
+                self.mission.alive_at += by
+            if isinstance(self.flight, Asked):
+                # No answer that comes now is surely about it. Only a disarm that is sent from here on closes it.
+                sent_at, due = self.flight.sent_at + by, self.flight.disarm_due + by
+                self.flight = replace(self.flight, sent_at=sent_at, after=math.inf, disarm_due=due)
+                self._forget_disarm()
         if self.now is None or clock.now != self.now:
             self.real_when_moved = clock.real
         self.now, self.real = clock.now, clock.real
 
+    def _watch_link(self):
+        """A gap in PX4's reports, however short: an answered disarm proves nothing any more."""
+        n, flight = self.numbers, self.flight
+        lost = self._age(self.status) > n.status_max_age or self._age(self.landed) > n.landed_max_age
+        if isinstance(flight, Asked) and (lost or self._clock_stopped()):
+            self._forget_disarm()
+
+    def _forget_disarm(self):
+        self.flight.disarm_after, self.flight.disarm_accepted = math.inf, None
+
     # ---- 1. PX4's data ----
     def _take_in(self, item):
         """Returns True for a new position."""
+        if not isinstance(item, FROM_PX4) or item.stamp > self.now + self.numbers.stamp_max_lead:
+            return False
+        new_position = False
         match item:
             case Status() if self._is_new(self.status, item):
                 self.status = item
-                if self.arm and item.armed and item.stamp > self.arm.after:
-                    self._see_armed(item)
-                if isinstance(self.state, Landing) and self.state.asked_at is not None and item.nav == Nav.LAND:
-                    self.state.land_mode_seen = True
+                self._see_owner(item)
             case Landed() if self._is_new(self.landed, item):
                 self.landed = item
             case Position() if self._is_new(self.position, item):
-                self.position = item
+                self.position, new_position = item, True
                 self._correct_jump(item)
-                return True
             case Battery() if self._is_new(self.battery, item):
                 low = item.level == BatteryLevel.LOW and (self.battery is None or self.battery.level != item.level)
                 self.battery = item
@@ -297,35 +345,42 @@ class FlightCore:
                     self._report('warning', Code.OK, 'the battery is low')
             case Ack():
                 self._take_answer(item)
-        return False
-
-    def _see_armed(self, status):
-        """PX4 is armed after our arm command was sent. Is that what the command did?"""
-        self.armed_at = self.now
-        if isinstance(self.state, TakingOff | Landing) and status.nav == Nav.OFFBOARD:
-            self.arm = None
-        else:
-            # INTERPRETED: a pilot can arm while our command is still on its way. It would then stay on its way
-            # after the pilot has landed, so here only a disarm that is answered after that settles it.
-            self.arm = OpenArm(self.arm.sent_at, self.arm.after)
+        self.newest = max(self.newest, item.stamp)
+        return new_position
 
     def _is_new(self, old, item):
-        # A repeated or older message must not make old news look fresh.
-        return (old is None or item.stamp > old.stamp) and item.stamp <= self.now + self.numbers.stamp_max_lead
+        # A repeated or older message must not make old news look fresh. It cannot hide a takeover either:
+        # PX4's link delivers in order and drops what comes late.
+        return old is None or item.stamp > old.stamp
+
+    def _see_owner(self, status):
+        """The one place that reads from PX4 whose flight this is. See Nobody, Asked, Ours and Over."""
+        flight, by_command = self.flight, status.arm_reason in COMMANDS
+        if isinstance(flight, Ours):
+            if not (status.armed and by_command and status.armed_since == flight.armed_since):
+                self.flight = Over()
+        elif isinstance(flight, Asked) and status.armed:
+            if not by_command or status.selected_mode != Nav.OFFBOARD:
+                # INTERPRETED: our command is still on its way, also after this other flight has ended.
+                flight.others = True
+            elif status.stamp > flight.after:
+                wanted = isinstance(self.state, TakingOff | Landing) and status.mode_since == flight.mode_since
+                self.flight = Ours(self.now, status.armed_since, status.mode_since) if wanted else Over()
 
     def _take_answer(self, ack):
         """The answer to "arm" only matters when it is a refusal: only an armed status proves that it worked."""
-        refused = ack.result in Ack.REFUSED
-        if ack.sender == Sender.ARM and self.arm and ack.stamp >= self.arm.after and refused:
-            self.arm = None
-            self.refusal = 'PX4 refused to arm'
-        elif ack.sender == Sender.OFFBOARD and isinstance(self.state, Preparing) and self.state.asked_at is not None:
-            if ack.stamp >= self.state.asked_stamp:
-                self.state.answered = True
+        flight, state, refused = self.flight, self.state, ack.result in Ack.REFUSED
+        if ack.sender == Sender.OFFBOARD and isinstance(state, Preparing) and state.asked_at is not None:
+            if ack.stamp > state.asked_after:
+                state.answered = True
                 self.refusal = 'PX4 refused to select Offboard' if refused else None
-        elif ack.sender == Sender.DISARM and self.arm and ack.stamp >= self.arm.disarm_after:
-            if ack.result == Ack.ACCEPTED:
-                self.arm.disarm_accepted = ack.stamp
+        elif not isinstance(flight, Asked):
+            return
+        elif ack.sender == Sender.ARM and refused and ack.stamp > flight.after:
+            self.flight = Nobody()
+            self.refusal = 'PX4 refused to arm'
+        elif ack.sender == Sender.DISARM and ack.result == Ack.ACCEPTED and ack.stamp > flight.disarm_after:
+            flight.disarm_accepted = ack.stamp
 
     def _correct_jump(self, new):
         """PX4 corrected its estimate in one step. The drone did not move, the numbers did."""
@@ -368,8 +423,12 @@ class FlightCore:
                 mission.cancelled.add(item.sequence)
             case MissionProgress(mission_id=mission.id):
                 mission.cancelled_through = max(mission.cancelled_through, item.cancelled_through)
-                if item.completed_ticks > mission.ticks:
-                    mission.ticks, mission.alive_at = item.completed_ticks, self.now
+                # Alive when it was sent, not when it arrives. Without a stamp (0), or with one from the
+                # future, nobody knows when that was, so it is no sign of life.
+                in_time = item.stamp <= self.now + self.numbers.stamp_max_lead
+                if item.completed_ticks > mission.ticks and in_time:
+                    mission.ticks = item.completed_ticks
+                    mission.alive_at = max(mission.alive_at, min(item.stamp, self.now))
 
     # ---- 3. decide ----
     def _decide(self, inputs):
@@ -452,7 +511,7 @@ class FlightCore:
                 self._answer(code, text)
                 self._enter(Waiting(), text)
             case 'fail, hover' | 'cancel, hover' | 'shift, fail, hover':
-                if isinstance(self.state, TakingOff) and self._touches_ground():
+                if isinstance(self.state, TakingOff) and (self._touches_ground() or not self._is_ours()):
                     self._land(code, text)
                 else:
                     self._answer(code, text)
@@ -472,27 +531,30 @@ class FlightCore:
                 self._report('error', Code.TIMEOUT, text)
 
     # ---- events ----
+    def _is_ours(self):
+        return isinstance(self.flight, Ours)
+
     def _taken_over(self):
         """The one place that notices that somebody else has the drone. Returns (code, text) or None."""
         s, state = self.status, self.state
         if s is None or isinstance(state, HandedOver):
             return None
-        if isinstance(state, Idle | Waiting | Preparing):
-            return self._who('PX4 is armed, and the adapter did not ask', s.arm_reason) if s.armed else None
-        if self.armed_at is None:
-            return None  # this status is older than the effect of our arm command
         if not s.armed:
-            if s.disarm_reason in (Why.LANDING, Why.UNUSED):
+            # After a flight of ours, unless it ended as it should. Before one, "disarmed" is normal, or old news.
+            ended_well = s.disarm_reason in (Why.LANDING, Why.UNUSED)
+            if ended_well or not isinstance(self.flight, Over) or isinstance(state, Idle | Waiting | Preparing):
                 return None
             return self._who('PX4 disarmed, and not because it landed', s.disarm_reason)
-        if isinstance(state, Landing) and state.asked_at is not None:
-            if s.nav == Nav.LAND or (s.nav == Nav.DESCEND and self._position_lost()):
-                return None
-            ours = s.nav == Nav.OFFBOARD and not state.land_mode_seen
-        else:
-            # INTERPRETED: while braking to land, Land mode is not expected yet, so it counts as a takeover.
-            ours = s.nav == Nav.OFFBOARD
-        if ours and not s.failsafe:
+        if not self._is_ours():
+            return self._who('PX4 is armed, and the adapter did not ask', s.arm_reason)
+        if s.pilot_took_over:
+            return self._who('a pilot took over during a failsafe')
+        # INTERPRETED: while still braking to land, Land mode is not expected yet, so it counts as a takeover.
+        lands_for_us = s.nav == Nav.LAND or (s.nav == Nav.DESCEND and self._position_lost())
+        if lands_for_us and isinstance(state, Landing) and state.asked_at is not None:
+            return None
+        in_our_mode = s.nav == Nav.OFFBOARD and s.mode_since == self.flight.mode_since
+        if in_our_mode and not s.failsafe:
             return None
         return self._who(f'PX4 is in mode {s.nav}{" with a failsafe" if s.failsafe else ""}')
 
@@ -549,9 +611,9 @@ class FlightCore:
                 state.down_since = self.now
             return safe and self.now - state.down_since >= state.quiet_for
         if isinstance(state, TakingOff):
-            return safe and self.armed_at is not None
+            return safe and isinstance(self.flight, Over)  # before that, "disarmed" is old news
         if isinstance(state, Landing):
-            return safe and self.arm is None  # it may have begun before PX4 answered "arm"
+            return safe and not isinstance(self.flight, Asked)  # it may have begun before PX4 answered "arm"
         return safe
 
     def _position_lost(self):
@@ -572,13 +634,14 @@ class FlightCore:
                 # INTERPRETED: the table says "note" for a landing, which fits the command to land. An arm command
                 # that is still open when a takeoff turns into a landing needs the same care as in the takeoff.
                 self._give_up_arming(Code.ARM_NOT_ANSWERED, text)
-        elif isinstance(state, Landing) and state.asked_at is not None and not state.land_mode_seen:
-            still_flying = self.status is not None and self.status.armed
-            if still_flying and self.now - state.asked_at >= n.land_mode_limit:
+        elif isinstance(state, Landing) and state.asked_at is not None and self._is_ours():
+            late = self.now - state.asked_at >= n.land_mode_limit
+            if late and self.status and self.status.nav == Nav.OFFBOARD:
                 self._react('not landing', Code.LAND_NOT_CONFIRMED, 'PX4 did not start to land')
 
     def _arm_overdue(self):
-        return self.arm is not None and self.now - self.arm.sent_at >= self.numbers.command_answer
+        flight = self.flight
+        return isinstance(flight, Asked) and self.now - flight.sent_at >= self.numbers.command_answer
 
     def _mission_dead(self):
         limit, mission = self.numbers.mission_dead_after, self.mission
@@ -604,7 +667,7 @@ class FlightCore:
             case Preparing() if state.asked_at is not None and self.now - state.asked_at >= n.prepare_limit:
                 text = f'PX4 did not accept arming within {n.prepare_limit:g} s: {self._why_px4_will_not_arm()}'
                 self._react('too long', code, text)
-            case TakingOff() if self.armed_at is not None and self.now - self.armed_at > state.timeout:
+            case TakingOff() if self._is_ours() and self.now - self.flight.since > state.timeout:
                 self._react('too long', code, f'the takeoff took more than {state.timeout:.0f} s')
             case Moving() if self.now > state.give_up_at:
                 self._react('too long', code, 'the goal took too long')
@@ -613,10 +676,12 @@ class FlightCore:
 
     def _succeeded(self):
         state = self.state
+        if not self._is_ours():
+            return False  # not yet, or not any more
         match state:
             case TakingOff():
                 arrived = not self._touches_ground() and self._near(state.target, self.numbers.tolerance)
-                return self._settled(arrived and self.armed_at is not None, self.numbers.settle_time)
+                return self._settled(arrived, self.numbers.settle_time)
             case Moving():
                 heading, keeps = self._heading_to_command(), state.angle is None and state.face is None
                 turned = keeps or abs(wrap(heading - self.position.heading)) <= self.numbers.heading_tolerance
@@ -647,6 +712,8 @@ class FlightCore:
         if self.mission:
             self.mission.ending = (code, text)
         self._report('warning', code, f'{text}. The adapter is silent')
+        if self._is_ours():
+            self.flight = Over()
         self._enter(HandedOver(quiet_for=0.0), text)
 
     def _land(self, code, text):
@@ -662,7 +729,7 @@ class FlightCore:
         self._answer(code, text)
         self.mission.ending = (code, text)
         self._report('warning', code, text)
-        self._release()  # self.arm stays, and keeps the drone from being prepared
+        self._release()  # the flight stays Asked, and that keeps the drone from being prepared
 
     def _release(self):
         """The mission is over and the drone is on the ground."""
@@ -858,13 +925,18 @@ class FlightCore:
         n, asked = self.numbers, request.limits
         if not request.mission_id:
             raise Refused(Code.INVALID_REQUEST, 'a mission needs an ID')
-        # INTERPRETED: only a mission that started uses up its ID, so a refused start may be tried again.
         if request.mission_id in self.used_ids:
             raise Refused(Code.WRONG_MISSION, f'{request.mission_id!r} was used before')
+        # INTERPRETED: only a mission that started uses up its ID, so a refused start may be tried again.
         if TABLE['new mission'][self.phase] == 'refuse':
             silent = isinstance(self.state, HandedOver)
             raise Refused(Code.NOT_IN_CONTROL if silent else Code.WRONG_PHASE, f'not possible now: {self.detail}')
-        if why := self._why_not_ready():
+        why = self._why_not_ready()
+        if why == OLD_ARM:
+            # The one disarm that may follow somebody else's flight: only a mission that asks to begin causes it.
+            self._send_disarm()
+            why = 'clearing an old arm command, try again'
+        if why:
             raise Refused(Code.NOT_READY, why)
         names = ('max_horizontal_speed', 'max_climb_speed', 'max_descent_speed', 'max_yaw_rate', 'max_radius')
         need_numbers(**{name: getattr(asked, name) for name in names})
@@ -889,8 +961,8 @@ class FlightCore:
             return why
         if not self._safe():
             return 'PX4 does not report landed and disarmed'
-        if self.arm:
-            return 'an arm command is still open: PX4 has not answered it'
+        if isinstance(self.flight, Asked):
+            return OLD_ARM if self.flight.others else 'an arm command is still open: PX4 has not answered it'
         if self._position_lost():
             return 'PX4 has no valid position, height, speed or heading'
         if not self.position.heading_aligned:
@@ -901,7 +973,7 @@ class FlightCore:
 
     def _offboard_selected(self):
         s = self.status
-        return s is not None and s.nav == Nav.OFFBOARD and s.stamp > self.state.asked_stamp
+        return s is not None and s.nav == Nav.OFFBOARD and s.stamp > self.state.asked_after
 
     def _why_px4_will_not_arm(self):
         if why := self._why_not_ready():
@@ -917,7 +989,7 @@ class FlightCore:
             state.heartbeat_since = self.now
         elif state.asked_at is None:
             if self.now - state.heartbeat_since >= self.numbers.heartbeat_before_offboard:
-                state.asked_at, state.asked_stamp = self.now, self.status.stamp
+                state.asked_at, state.asked_after = self.now, self.newest
                 self.out.append(SelectOffboard())
         elif self._why_px4_will_not_arm():
             state.ground = None
@@ -925,24 +997,27 @@ class FlightCore:
             state.ground = self._here()
             self._send_goto(state.ground)
         else:
+            target = add(state.ground, (0.0, 0.0, state.goal.height))
             self._send_goto(state.ground)
             self.out.append(Arm())
-            self.arm, self.armed_at = OpenArm(self.now, self.status.stamp), None
-            target = add(state.ground, (0.0, 0.0, state.goal.height))
+            self.flight = Asked(self.now, self.newest, self.status.mode_since)
             taking_off = TakingOff(state.goal, state.ground, target, state.climb_speed, state.timeout)
             self._enter(taking_off, 'taking off')
 
     def _settle_arm(self):
         """Prove that an unanswered arm command is no longer on its way: PX4 handles commands in order."""
-        arm = self.arm
-        if self._data_lost():
-            arm.disarm_accepted, arm.disarm_after = None, math.inf  # the link was interrupted: ask again
-        elif arm.disarm_accepted is not None:
-            if self._safe() and min(self.status.stamp, self.landed.stamp) > arm.disarm_accepted:
-                self.arm, self.detail = None, 'the open arm command is settled'
-        elif self._arm_overdue() and self.now - arm.disarm_sent_at >= self.numbers.disarm_every:
-            # PX4 reports disarmed: an armed status would have closed the arm command.
-            arm.disarm_sent_at, arm.disarm_after = self.now, min(arm.disarm_after, self.status.stamp)
+        flight = self.flight
+        if flight.disarm_accepted is not None:
+            if self._safe() and min(self.status.stamp, self.landed.stamp) > flight.disarm_accepted:
+                self.flight, self.detail = Nobody(), 'the open arm command is settled'
+        elif self._arm_overdue() and not self._data_lost() and not flight.others:
+            self._send_disarm()  # with somebody else around, a disarm of ours could stop a pilot who arms again
+
+    def _send_disarm(self):
+        flight = self.flight
+        if self.now >= flight.disarm_due:
+            flight.disarm_due = self.now + self.numbers.disarm_every
+            flight.disarm_after = min(flight.disarm_after, self.newest)
             self.out.append(Disarm())
 
     # ---- braking ----
@@ -968,14 +1043,12 @@ class FlightCore:
             stop.point, stop.until = self._here(), None
             if isinstance(state, Holding):
                 self._start_counting(state)
-        if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self.arm is None:
+        if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self._is_ours():
             self._ask_to_land(state)
 
     def _ask_to_land(self, state):
         """Once, and only while PX4 shows that we are in control. Otherwise our silence makes PX4 land."""
-        s = self.status
-        in_control = s.armed and s.nav == Nav.OFFBOARD and not s.failsafe
-        if in_control and self._age(s) < self.numbers.status_max_age_to_land:
+        if self._age(self.status) < self.numbers.status_max_age_to_land:
             self.out.append(AskToLand())
         state.asked_at = self.now
 
@@ -984,11 +1057,11 @@ class FlightCore:
         self._restart_after_jump(new_position)
         if not tick:
             return
-        if isinstance(self.state, Idle) and self.arm:
+        if isinstance(self.state, Idle) and isinstance(self.flight, Asked):
             self._settle_arm()
         elif isinstance(self.state, Preparing):
             self._prepare(self.state)
-        elif self._steers():
+        elif self._steers() or (isinstance(self.state, TakingOff) and isinstance(self.flight, Asked)):
             self.out.append(Heartbeat())
             if not self.restart:
                 self._send_target()
@@ -997,11 +1070,8 @@ class FlightCore:
     def _steers(self):
         """The adapter is the one that moves the drone now."""
         state = self.state
-        if isinstance(state, TakingOff) and self.arm:
-            return True  # sent, and PX4 has not answered yet
-        flying = isinstance(state, TakingOff | Moving | Holding | Hovering)
-        braking = isinstance(state, Landing) and state.asked_at is None and self.arm is None
-        return (flying or braking) and self.status.armed
+        braking = isinstance(state, Landing) and state.asked_at is None
+        return self._is_ours() and (braking or isinstance(state, TakingOff | Moving | Holding | Hovering))
 
     def _restart_after_jump(self, new_position):
         """PX4 does not correct its smoother after a jump. Give it the present state with three position
@@ -1025,7 +1095,7 @@ class FlightCore:
             case TakingOff():
                 on_ground = self._touches_ground()
                 heading = None if on_ground else self._heading_to_command()
-                target = state.ground if self.armed_at is None else state.target
+                target = state.target if self._is_ours() else state.ground
                 self._send_goto(target, heading, max_vertical_speed=state.climb_speed)
             case Moving():
                 self._send_goto(state.target, self._heading_to_command(), *state.speeds)
@@ -1117,11 +1187,11 @@ class FlightCore:
             control = Control.UNKNOWN
         elif not s.armed:
             control = Control.NOBODY
-        elif isinstance(state, HandedOver | Idle):
+        elif self._is_ours():
+            control = Control.ADAPTER
+        else:
             who = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}
             control = who.get(self._who('')[0], Control.UNKNOWN)
-        else:
-            control = Control.ADAPTER
         return VehicleState(
             mission_id=mission.id if mission else '',
             last_mission_id=self.last_mission[0],

@@ -16,7 +16,7 @@ from px4_flight_adapter import flight_core, flight_types as ft
 
 DT = 0.05
 OFFBOARD, LAND, DESCEND, POSITION_MODE = 14, 18, 12, 2
-STICK, COMMAND, LANDING, UNUSED, KILL = 1, 4, 6, 7, 8
+STICK, RADIO, COMMAND, LANDING, UNUSED, KILL = 1, 2, 4, 6, 7, 8
 
 
 def approach(value, wanted, step):
@@ -35,13 +35,17 @@ class Px4:
         self.battery = ft.BatteryLevel.OK
         self.armed, self.landed, self.flown, self.failsafe = False, True, False, False
         self.nav = self.selected = 4
+        self.mode_since = self.armed_since = 0.0
         self.arm_reason = self.disarm_reason = 0
         self.answers_commands = True
         self.heartbeat_at = self.goto_at = self.armed_at = self.down_since = self.pilot_since = -math.inf
         self.goto = self.smooth = None  # smooth: PX4's own idea of where the goal has got to, in map
         self.smooth_velocity = [0.0, 0.0, 0.0]
         self.acks = []
-        self.owner = 'adapter'
+        # The truth: who armed for this flight, and who moves the drone now. None: nobody, it is disarmed.
+        self.armed_by = self.owner = None
+        self.armed_with = None  # the command of ours that armed it last
+        self.refuse_arm = False  # once, whatever the checks say
         self._sent = {}
 
     # ---- what the adapter sends ----
@@ -60,38 +64,53 @@ class Px4:
                     self._mode(OFFBOARD)
                 self._answer(message, accepted)
             case ft.Arm():
-                accepted = self.checks_pass()
+                accepted, self.refuse_arm = self.armed or (self.checks_pass() and not self.refuse_arm), False
                 if accepted and not self.armed:
                     self.arm(COMMAND)
+                    self.armed_with = message
                 self._answer(message, accepted)
             case ft.Disarm():
-                accepted = self.landed or not self.armed
+                accepted = self.maybe_landed() or not self.armed
                 if accepted and self.armed:
                     self.disarm(COMMAND)
                 self._answer(message, accepted)
             case ft.AskToLand():
                 self._mode(LAND)
+                self.owner = self.armed_by  # also when a pilot took over a moment before: the last one wins
                 self._answer(message, True)
 
     def _answer(self, message, accepted):
         self.acks.append(ft.Ack(self.time, message.sender, 0 if accepted else 2))
 
     def _mode(self, mode):
-        self.nav = self.selected = mode
+        self.selected = mode
+        self._enter_mode(mode)
         self.failsafe, self.smooth = False, None
+
+    def _enter_mode(self, mode):
+        if mode != self.nav:
+            self.nav, self.mode_since = mode, self.time
 
     def checks_pass(self):
         alive = self.time - self.heartbeat_at < 1.0
         good = self.valid and self.aligned and self.healthy and self.battery != ft.BatteryLevel.CRITICAL
         return self.nav == OFFBOARD and alive and good
 
+    def maybe_landed(self):
+        """PX4 accepts a disarm already now, a little before it reports the drone as landed."""
+        return self.landed or self.time - self.down_since > 0.2
+
     # ---- what others do ----
     def arm(self, reason):
+        """A pilot may do this with the sticks or a switch, and PX4 stays in the mode that is selected."""
         self.armed, self.arm_reason, self.armed_at, self.flown, self.smooth = True, reason, self.time, False, None
-        self.owner = 'adapter' if reason == COMMAND else 'pilot'
+        self.armed_since = self.time
+        self.armed_by = self.owner = 'adapter' if reason == COMMAND else 'pilot'
 
     def disarm(self, reason):
-        self.armed, self.disarm_reason, self.failsafe, self.nav = False, reason, False, self.selected
+        self.armed, self.disarm_reason, self.failsafe = False, reason, False
+        self._enter_mode(self.selected)
+        self.armed_by = self.owner = None
 
     def pilot_takes(self):
         self._mode(POSITION_MODE)
@@ -120,6 +139,8 @@ class Px4:
 
     def advance(self, dt):
         self.time += dt
+        if self.time - self.goto_at > 0.5:
+            self.goto = None  # PX4 forgets a goal that is not repeated, and goes on with its last output
         self._failsafes()
         self._move(dt)
         self._watch_ground()
@@ -134,7 +155,8 @@ class Px4:
 
     def _fail_to(self, mode):
         if self.nav != mode or not self.failsafe:
-            self.failsafe, self.nav, self.owner = True, mode, 'px4'
+            self.failsafe, self.owner = True, 'px4'
+            self._enter_mode(mode)
 
     def _move(self, dt):
         if not self.armed:
@@ -224,6 +246,8 @@ class Px4:
             checks_pass=self.checks_pass(),
             arm_reason=self.arm_reason,
             disarm_reason=self.disarm_reason,
+            armed_since=self.armed_since if self.armed else 0.0,
+            mode_since=self.mode_since,
         )
 
     def reports(self):
@@ -249,7 +273,7 @@ class Link:
 
     rng: object = None
     lost: float = 0.0
-    delay: float = 0.0
+    delay: float = 0.0  # the longest one. Most messages take about a third of it
     ordered: bool = False
     cut: set = field(default_factory=set)  # message types that do not get through
     waiting: list = field(default_factory=list)
@@ -260,7 +284,9 @@ class Link:
         if type(message) in self.cut or (self.lost and self.rng.random() < self.lost):
             return
         self.count += 1
-        late = self.rng.random() * self.delay if self.delay else 0.0
+        late = 0.0
+        if self.delay:
+            late = self.delay * (self.rng.random() if self.rng.random() < 0.2 else 0.3)
         self.waiting.append((time + late, self.count, message))
 
     def receive(self, time):
@@ -278,7 +304,7 @@ class World:
 
     def __init__(self, numbers=None):
         self.px4, self.core = Px4(), flight_core.FlightCore(numbers)
-        self.down, self.up = Link(), Link(ordered=True)
+        self.down, self.up = Link(ordered=True), Link(ordered=True)
         self.real = 0.0
         self.paused = False
         self.alive = True  # the mission program
@@ -304,23 +330,27 @@ class World:
         """One step of the world."""
         self.real += DT
         if not self.paused:
+            self.px4.advance(DT)
             if self.px4.answers_commands:
                 for message in self.up.receive(self.real):
                     self.px4.receive(message)
-            self.px4.advance(DT)
-            self.measured()
             for message in self.px4.reports():
+                self.measured(message)
                 self.down.send(self.real, message)
         for message in self.down.receive(self.real):
             self.give(message)
         requests, self.requests = self.requests, []
         if self.alive:
             self.ticks += 1
-            requests.append(ft.MissionProgress(self.mission_id, self.ticks, self.cancelled_through))
+            requests.append(self.progress())
         self.give(*requests, ft.Tick())
 
-    def measured(self):
-        """PX4 has just measured where it is. For whoever wants to remember what was true then."""
+    def progress(self, ticks=0):
+        """The mission program's sign of life, now."""
+        return ft.MissionProgress(self.mission_id, self.ticks + ticks, self.cancelled_through, self.now)
+
+    def measured(self, message):
+        """PX4 sends this now. For whoever wants to remember what was true then."""
 
     def run(self, seconds, until=None):
         for _ in range(round(seconds / DT)):
@@ -342,6 +372,10 @@ class Rig(World):
     def begin(self, mission_id='m1', **limits):
         self.mission_id, self.sequence, self.ticks = mission_id, 0, 0
         return self.ask(ft.BeginMission(mission_id, ft.Limits(**limits)))
+
+    def hear(self, *messages):
+        """Messages from PX4, in this order. Returns everything the core sends because of them."""
+        return [item for message in messages for item in self.give(message)]
 
     def ask(self, request):
         return next(item for item in self.give(request) if isinstance(item, ft.Reply))
@@ -384,6 +418,9 @@ class Rig(World):
 
     def battery(self, level):
         return self._next(ft.Battery(0.0, level), {})
+
+    def ack(self, sender, result=0):
+        return self._next(ft.Ack(0.0, ft.Sender[sender], result), {})
 
     # ---- seeing ----
     @property

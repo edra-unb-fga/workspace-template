@@ -25,13 +25,13 @@ def cell(event, phase):
 # What is wrong: (the right code, the broken code, the test that must notice).
 BROKEN = {
     'a failsafe that keeps Offboard is not a takeover': (
-        'if ours and not s.failsafe:',
-        'if ours:',
+        'if in_our_mode and not s.failsafe:',
+        'if in_our_mode:',
         partial(table.test_who_took_over, {'failsafe': True}, ft.Code.PX4_FAILSAFE),
     ),
     'the heartbeat goes on while PX4 lands': (
-        'isinstance(state, Landing) and state.asked_at is None and self.arm is None\n        return',
-        'isinstance(state, Landing) and self.arm is None\n        return',
+        'braking = isinstance(state, Landing) and state.asked_at is None',
+        'braking = isinstance(state, Landing)',
         rules.test_a_landing_is_asked_once_and_then_the_adapter_only_watches,
     ),
     'the landing is asked again half a second later': (
@@ -40,8 +40,8 @@ BROKEN = {
         rules.test_a_landing_is_asked_once_and_then_the_adapter_only_watches,
     ),
     'the landing is asked with an old status': (
-        'if in_control and self._age(s) < self.numbers.status_max_age_to_land:',
-        'if in_control:',
+        'if self._age(self.status) < self.numbers.status_max_age_to_land:',
+        'if True:',
         partial(rules.test_a_landing_is_only_asked_with_a_fresh_status, 1.1, False),
     ),
     'the landing does not brake first': (
@@ -55,33 +55,168 @@ BROKEN = {
         rules.test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds,
     ),
     '"disarmed" is believed before PX4 reported armed': (
-        'return safe and self.armed_at is not None',
+        'return safe and isinstance(self.flight, Over)',
         'return safe',
         table.test_disarmed_is_old_news_until_px4_has_reported_armed,
     ),
     'a landing is over while the arm command is still on its way': (
-        'return safe and self.arm is None',
+        'return safe and not isinstance(self.flight, Asked)',
         'return safe',
         partial(rules.check_arm_on_its_way, 'end', 'armed'),
     ),
     'an open arm command is forgotten after a while': (
-        "        if self.arm:\n            return 'an arm",
-        "        if self.arm and self.now - self.arm.sent_at < 20:\n            return 'an arm",
+        'if isinstance(self.flight, Asked):\n            return OLD',
+        'if isinstance(self.flight, Asked) and self.now - self.flight.sent_at < 20:\n            return OLD',
         rules.test_an_open_arm_command_is_settled_by_an_answered_disarm,
     ),
     'a pilot who arms settles our arm command': (
-        'if isinstance(self.state, TakingOff | Landing) and status.nav == Nav.OFFBOARD:',
+        'flight.others = True',
+        'self.flight = Over()',
+        partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.STICK),
+    ),
+    'a ground station that arms settles our arm command': (
+        'if not by_command or status.selected_mode != Nav.OFFBOARD:',
+        'if not by_command:',
+        partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.COMMAND),
+    ),
+    'a disarm is sent after a pilot was involved': (
+        'and not self._data_lost() and not flight.others:',
+        'and not self._data_lost():',
+        partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.STICK),
+    ),
+    'each request to begin causes a disarm at once': (
+        'if self.now >= flight.disarm_due:',
         'if True:',
-        partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True),
+        rules.test_each_request_causes_one_disarm_and_no_more_than_one_a_second,
+    ),
+    'whoever arms in Offboard, the flight is ours': (
+        'self.flight, status.arm_reason in COMMANDS',
+        'self.flight, True',
+        partial(rules.test_only_a_command_can_make_it_ours, 'land', rules.RADIO),
+    ),
+    'a disarm between two reports goes unnoticed': (
+        'if not (status.armed and by_command and status.armed_since == flight.armed_since):',
+        'if not status.armed:',
+        partial(rules.test_an_arming_by_somebody_else_that_hides_a_disarm_is_a_takeover, Phase.MOVING, rules.RADIO),
+    ),
+    'a new arming by a ground station goes unnoticed': (
+        'by_command and status.armed_since == flight.armed_since):',
+        'by_command):',
+        partial(rules.test_an_arming_by_somebody_else_that_hides_a_disarm_is_a_takeover, Phase.MOVING, rules.COMMAND),
+    ),
+    'a pilot who gives Offboard back between two reports goes unnoticed': (
+        's.nav == Nav.OFFBOARD and s.mode_since == self.flight.mode_since',
+        's.nav == Nav.OFFBOARD',
+        partial(rules.test_a_pilot_who_gives_offboard_back_unseen_has_still_taken_over, Phase.MOVING),
+    ),
+    'a pilot who gives Offboard back before the armed status goes unnoticed': (
+        'isinstance(self.state, TakingOff | Landing) and status.mode_since == flight.mode_since',
+        'isinstance(self.state, TakingOff | Landing)',
+        rules.test_a_pilot_who_was_there_before_the_armed_status_has_taken_over,
+    ),
+    'a flight goes on after PX4 has disarmed': (
+        'if not (status.armed and by_command and status.armed_since == flight.armed_since):',
+        'if not by_command:',
+        partial(rules.test_a_flight_is_over_once_px4_has_disarmed, Phase.MOVING, rules.COMMAND),
+    ),
+    'a goal may succeed after PX4 has disarmed': (
+        'if not self._is_ours():\n            return False',
+        'if False:\n            return False',
+        partial(rules.test_a_flight_is_over_once_px4_has_disarmed, Phase.HOVERING, rules.COMMAND),
+    ),
+    'it climbs before the drone is ours': (
+        'state.target if self._is_ours() else state.ground',
+        'state.target',
+        rules.test_it_climbs_only_after_px4_reports_armed,
+    ),
+    'a jump restarts a drone that is not ours yet': (
+        'return self._is_ours() and (braking',
+        'return (braking',
+        partial(rules.test_until_it_is_ours_only_the_ground_is_commanded, 'cancel'),
+    ),
+    'it hovers before the drone is ours': (
+        '(self._touches_ground() or not self._is_ours())',
+        'self._touches_ground()',
+        partial(rules.test_until_it_is_ours_only_the_ground_is_commanded, 'cancel'),
+    ),
+    'an arm command in a landing may stay open for ever': (
+        'isinstance(state, TakingOff | Landing) and self._arm_overdue()',
+        'isinstance(state, TakingOff) and self._arm_overdue()',
+        partial(rules.check_arm_on_its_way, 'land', 'lost'),
+    ),
+    'a pilot who takes over in a failsafe is overlooked': (
+        'if s.pilot_took_over:\n            return self',
+        'if False:\n            return self',
+        partial(rules.test_a_pilot_who_takes_over_during_a_failsafe_is_enough, False),
+    ),
+    'an old refusal closes a new arm command': (
+        'refused and ack.stamp > flight.after:',
+        'refused:',
+        rules.test_an_old_refusal_does_not_close_a_new_arm_command,
+    ),
+    'an old answer to a disarm settles an arm command': (
+        'Ack.ACCEPTED and ack.stamp > flight.disarm_after:',
+        'Ack.ACCEPTED:',
+        rules.test_an_old_answer_to_a_disarm_does_not_settle_an_arm_command,
+    ),
+    'an old answer about Offboard counts': (
+        'if ack.stamp > state.asked_after:',
+        'if True:',
+        rules.test_an_old_answer_about_offboard_does_not_count,
+    ),
+    'a gap in the reports leaves an answered disarm alone': (
+        'and (lost or self._clock_stopped()):',
+        'and self._clock_stopped():',
+        partial(rules.test_any_gap_in_the_reports_voids_an_answered_disarm, ft.Status),
+    ),
+    'an answer closes an arm command from before the clock went back': (
+        'sent_at=sent_at, after=math.inf,',
+        'sent_at=sent_at, after=clock.now,',
+        partial(rules.test_only_a_disarm_sent_later_closes_an_arm_command_after_the_clock_ran_backwards, 3.0),
+    ),
+    'no disarm until the clock is back where it was': (
+        'after=math.inf, disarm_due=due)',
+        'after=math.inf)',
+        rules.test_the_disarms_go_on_after_the_clock_ran_backwards,
+    ),
+    'the battery is remembered when the clock goes back': (
+        'self.status = self.landed = self.position = self.battery = None\n            self.newest',
+        'self.status = self.landed = self.position = None\n            self.newest',
+        rules.test_a_battery_report_from_before_the_clock_ran_backwards_is_forgotten,
+    ),
+    'a sign of life counts from when it arrives': (
+        'min(item.stamp, self.now)',
+        'self.now',
+        partial(rules.test_old_signs_of_life_do_not_keep_a_dead_program_alive, Phase.HOLDING),
+    ),
+    'a sign of life from the future counts': (
+        'if item.completed_ticks > mission.ticks and in_time:',
+        'if item.completed_ticks > mission.ticks:',
+        partial(rules.test_a_sign_of_life_needs_a_time_but_its_cancelling_does_not, lambda now: now + 60.0),
+    ),
+    'an older sign of life moves the time back': (
+        'max(mission.alive_at, min(item.stamp, self.now))',
+        'min(item.stamp, self.now)',
+        rules.test_a_sign_of_life_never_moves_the_time_back_or_ahead,
+    ),
+    'a takeoff succeeds before it is off the ground': (
+        'arrived = not self._touches_ground() and self._near',
+        'arrived = self._near',
+        rules.test_a_finished_takeoff_is_off_the_ground,
+    ),
+    'two messages of PX4 in one step are taken': (
+        'for item in inputs) > 1:',
+        'for item in inputs) > 9:',
+        rules.test_two_messages_of_px4_in_one_step_are_refused,
     ),
     'an answered disarm is enough without fresh reports': (
-        'if self._safe() and min(self.status.stamp, self.landed.stamp) > arm.disarm_accepted:',
+        'if self._safe() and min(self.status.stamp, self.landed.stamp) > flight.disarm_accepted:',
         'if self._safe():',
         rules.test_an_accepted_disarm_is_not_enough_without_fresh_reports,
     ),
     'an accepted "arm" counts as an answered disarm': (
-        'elif ack.sender == Sender.DISARM and self.arm',
-        'elif self.arm',
+        'elif ack.sender == Sender.DISARM and ack',
+        'elif ack',
         partial(rules.test_other_answers_do_not_settle_it, 'LAND', 0),
     ),
     'an order to end during a landing is swallowed': (
@@ -94,14 +229,14 @@ BROKEN = {
         'pass  # what',
         partial(rules.test_an_order_to_end_that_comes_with_the_start_of_a_mission_ends_it, ft.LandNow(), True),
     ),
-    'losing the position comes before landed and disarmed': (
-        'if self._down():\n            in_takeoff',
-        'if self._down() and not self._position_lost():\n            in_takeoff',
-        partial(rules.check_priority, 'landed', 'position lost'),
+    'a mission end comes before lost data': (
+        'if why := self._data_lost():\n            self._react',
+        'if (why := self._data_lost()) and not (self.mission and self.mission.ending):\n            self._react',
+        partial(rules.check_priority, 'data lost', 'mission end'),
     ),
     'a cancelled takeoff on the ground hovers': (
-        'if isinstance(self.state, TakingOff) and self._touches_ground():\n                    self._land',
-        'if False:\n                    self._land',
+        'if isinstance(self.state, TakingOff) and (self._touches_ground() or not self._is_ours()):',
+        'if False:',
         partial(table.test_a_takeoff_that_ends_on_the_ground_lands_and_disarms, 'goal cancelled'),
     ),
     'a lost position lands instead of going silent': (
@@ -127,7 +262,7 @@ BROKEN = {
     'a drone on the ground gets the jump procedure': (
         'if not self._steers() or self._touches_ground():',
         'if not self._steers():',
-        partial(rules.test_a_jump_on_the_ground_moves_only_the_numbers, Phase.TAKING_OFF),
+        rules.test_a_drone_that_touches_the_ground_again_in_a_takeoff_gets_no_restart,
     ),
     'the reset counter does not wrap around': (
         '((a - b) % 256 for',
@@ -165,13 +300,13 @@ BROKEN = {
         rules.test_a_cancelled_goal_cannot_start_later,
     ),
     'any sign of life counts, also from a frozen tree': (
-        'if item.completed_ticks > mission.ticks:',
-        'if item.completed_ticks >= mission.ticks:',
+        'if item.completed_ticks > mission.ticks and',
+        'if item.completed_ticks >= mission.ticks and',
         rules.test_a_frozen_tree_does_not_look_alive,
     ),
     'an older message replaces a newer one': (
-        'return (old is None or item.stamp > old.stamp) and item.stamp',
-        'return item.stamp',
+        'return old is None or item.stamp > old.stamp',
+        'return True',
         rules.test_an_older_message_does_not_replace_a_newer_one,
     ),
     'a clock that runs backwards is not noticed': (
@@ -212,23 +347,32 @@ def test_a_broken_core_is_caught(name, monkeypatch):
     right, wrong, notice = BROKEN[name]
     notice()  # the test passes with the real core
     monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
-    with pytest.raises((AssertionError, StopIteration)):
+    with pytest.raises((AssertionError, StopIteration, pytest.fail.Exception)):
         notice()
 
 
 # Random flights that end badly with a broken core. They show that the judge can see it.
 SEEDS = {
     'the heartbeat goes on while PX4 lands': 1,
-    'the landing is asked again half a second later': 11,
-    'the landing is asked with an old status': 136,
-    'an open arm command is forgotten after a while': 39,
-    'a pilot who arms settles our arm command': 118570,  # random flights found this one in the real core
-    'an order to end during a landing is swallowed': 262,
-    'a lost position lands instead of going silent': 56,
-    'a jump does not move the origin': 64,
-    'a jump moves the origin the wrong way': 64,
-    'a drone on the ground gets the jump procedure': 81,
-    'a cancelled goal starts when it comes late': 11,
+    'the landing is asked again half a second later': 1,
+    'the landing is asked with an old status': 306,
+    'an open arm command is forgotten after a while': 125,
+    'a pilot who arms settles our arm command': 125,
+    'a disarm is sent after a pilot was involved': 125,
+    'each request to begin causes a disarm at once': 7,
+    'whoever arms in Offboard, the flight is ours': 237,
+    'a pilot who gives Offboard back between two reports goes unnoticed': 255,  # random flights found this one
+    'a flight goes on after PX4 has disarmed': 74,
+    'it climbs before the drone is ours': 0,
+    'a jump restarts a drone that is not ours yet': 17,
+    'a sign of life counts from when it arrives': 58,
+    'an order to end during a landing is swallowed': 169,
+    'a mission end comes before lost data': 241,
+    'a lost position lands instead of going silent': 35,
+    'a jump does not move the origin': 97,
+    'a jump moves the origin the wrong way': 97,
+    'a drone on the ground gets the jump procedure': 641,
+    'a cancelled goal starts when it comes late': 8,
     'a clock that runs backwards is not noticed': 1,
 }
 

@@ -170,7 +170,7 @@ class Tick:
     """Input: time to send. The shell gives one about 20 times a second, on the computer's own clock."""
 
 
-# ---- PX4 data. Give the core each message in a step of its own ----
+# ---- PX4 data. Each message gets a step of its own ----
 class Nav(IntEnum):
     """The values of VehicleStatus.nav_state that the core knows. Any other one means somebody else flies."""
 
@@ -184,6 +184,8 @@ class Why(IntEnum):
 
     STICK_GESTURE = 1
     RC_SWITCH = 2
+    COMMAND_INTERNAL = 3
+    COMMAND_EXTERNAL = 4  # a command from outside PX4, as ours are
     LANDING = 6
     UNUSED = 7  # armed, but never left the ground
     KILL_SWITCH = 8
@@ -193,7 +195,12 @@ class Why(IntEnum):
 
 @dataclass(frozen=True)
 class Status:
-    """VehicleStatus. selected_mode is nav_state_user_intention."""
+    """VehicleStatus. selected_mode is nav_state_user_intention.
+
+    armed_since and mode_since are armed_time and nav_state_timestamp as PX4 sends them, not converted to flight
+    time. They are only compared with themselves: another value means that PX4 armed again, or left the mode and
+    came back, also if no status said so.
+    """
 
     stamp: float
     armed: bool
@@ -204,6 +211,8 @@ class Status:
     checks_pass: bool = False
     arm_reason: int = 0
     disarm_reason: int = 0
+    armed_since: float = 0.0
+    mode_since: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -265,6 +274,9 @@ class Ack:
     stamp: float
     sender: int
     result: int
+
+
+FROM_PX4 = (Status, Landed, Position, Battery, Ack)
 
 
 # ---- goals ----
@@ -373,9 +385,12 @@ class Cancel:
 
 @dataclass(frozen=True)
 class MissionProgress:
+    """stamp: when that tick was completed, in flight time. 0: not set, so it is no sign of life."""
+
     mission_id: str
     completed_ticks: int
     cancelled_through: int = 0
+    stamp: float = 0.0
 
 
 # ---- what the core sends to PX4 ----

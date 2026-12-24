@@ -10,7 +10,7 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
-from flight_world import DT, LAND, LANDING, OFFBOARD, POSITION_MODE, STICK, Rig, ft
+from flight_world import COMMAND, DT, LAND, LANDING, OFFBOARD, POSITION_MODE, RADIO, STICK, Rig, ft
 
 Phase, Code, Ground = ft.Phase, ft.Code, ft.Ground
 
@@ -36,6 +36,8 @@ ORDER = {
     'too long': Code.TIMEOUT,
     'new goal': Code.REPLACED,
 }
+# One message of PX4 is one step, so events of two different messages cannot happen together.
+MESSAGE = {'takeover': 1, 'landed': 1, 'battery critical': 2, 'position lost': 3, 'large jump': 3}
 IMPOSSIBLE = [
     {'takeover', 'landed'},  # one status cannot say both
     {'data lost', 'position lost'},  # no position message, or one that says "invalid"
@@ -43,47 +45,55 @@ IMPOSSIBLE = [
     {'land now', 'mission end'},  # equal: the first one names the reason
     {'succeeds', 'too long'},  # a Hold has no timeout
 ]
-PAIRS = [pair for pair in itertools.combinations(ORDER, 2) if set(pair) not in IMPOSSIBLE]
+PAIRS = [
+    pair
+    for pair in itertools.combinations(ORDER, 2)
+    if set(pair) not in IMPOSSIBLE and len({MESSAGE[event] for event in pair if event in MESSAGE}) < 2
+]
 
 
-def together(r, events, *, backwards=False):
-    """One step of the core in which all of these happen."""
-    status, position, requests, wait = {}, {}, [], 0.1
-    progress = ft.MissionProgress('m1', r.ticks + 1, 0)
-    for event in events:
-        match event:
-            case 'takeover':
-                status = {'nav': POSITION_MODE, 'selected_mode': POSITION_MODE}
-            case 'battery critical':
-                requests.append(r.battery(ft.BatteryLevel.CRITICAL))
-            case 'data lost':
-                wait = max(wait, 0.7)
-            case 'landed':
-                status = {'armed': False, 'disarm_reason': LANDING}
-            case 'position lost':
-                position['valid'] = False
-            case 'land now':
-                requests.append(ft.LandNow())
-            case 'mission end':
-                requests.append(ft.EndMission('m1'))
-            case 'large jump':
-                r.px4.jump((3.0, 0.0))
-            case 'program dead':
-                wait, progress = 5.2, None
-            case 'succeeds' | 'too long':
-                wait = max(wait, 2.2)
-            case 'cancelled':
-                requests.append(ft.Cancel('m1', r.last.sequence))
-            case 'new goal':
-                new = ft.GoTo('m1', r.last.sequence + 1, ft.Point('mission', 5.0, 0.0, 5.0))
-                requests.append(new)
-    r.px4.time += wait
-    inputs = [r.status(**status), r.landed('landed' in events), *requests]
-    if 'data lost' not in events:
-        inputs.append(r.position(**position))
-    if progress:
-        inputs.append(progress)
+def together(events, *, backwards=False):
+    """One step of the core in which all of these happen. Returns the world and the goal that was flown."""
+    r = Rig().to(Phase.HOVERING)
+    if 'program dead' in events:
+        r.alive = False
+        r.run(3.0)
+    # What is due after 2 s, or 5 s after the program died, is due in the last step.
+    if 'succeeds' in events:
+        r.hold(2.0)
+    else:
+        r.goto(30.0, 0.0, 5.0, timeout=2.0 if 'too long' in events else 0.0)
+    goal, inputs = r.last, []
+    r.run(1.5)
+    if 'data lost' in events:
+        r.down.cut = {ft.Position}
+    r.run(0.4)
+    if 'landed' in events:
+        r.give(r.landed(True))
+    r.px4.time += 0.15
+    if 'program dead' not in events:
+        inputs.append(r.progress(1))
+    if 'takeover' in events:
+        inputs.append(r.status(nav=POSITION_MODE, selected_mode=POSITION_MODE))
+    if 'landed' in events:
+        inputs.append(r.status(armed=False, disarm_reason=LANDING))
+    if 'battery critical' in events:
+        inputs.append(r.battery(ft.BatteryLevel.CRITICAL))
+    if 'large jump' in events:
+        r.px4.jump((3.0, 0.0))
+    if {'large jump', 'position lost'} & set(events):
+        inputs.append(r.position(valid='position lost' not in events))
+    if 'land now' in events:
+        inputs.append(ft.LandNow())
+    if 'mission end' in events:
+        inputs.append(ft.EndMission('m1'))
+    if 'cancelled' in events:
+        inputs.append(ft.Cancel('m1', goal.sequence))
+    if 'new goal' in events:
+        inputs.append(ft.GoTo('m1', goal.sequence + 1, ft.Point('mission', 5.0, 0.0, 5.0)))
+    assert r.code(goal) is None
     r.give(*(reversed(inputs) if backwards else inputs))
+    return r, goal
 
 
 @pytest.mark.parametrize('higher, lower', PAIRS)
@@ -93,21 +103,15 @@ def test_the_higher_event_wins(higher, lower):
 
 def check_priority(higher, lower):
     for backwards in (False, True):
-        r = Rig().to(Phase.HOVERING)
-        if 'succeeds' in (higher, lower):
-            r.hold(2.0)
-        else:
-            r.goto(30.0, 0.0, 5.0, timeout=2.0 if 'too long' in (higher, lower) else 0.0)
-        goal = r.last
-        r.run(0.2)
-        together(r, (higher, lower), backwards=backwards)
+        r, goal = together((higher, lower), backwards=backwards)
         assert r.code(goal) == ORDER[higher]
-        silent = higher in ('takeover', 'battery critical', 'data lost', 'position lost')
-        if silent:
+        if higher in ('takeover', 'battery critical', 'data lost', 'position lost'):
             assert r.phase == (Phase.IDLE if lower == 'landed' else Phase.HANDED_OVER)  # down: released at once
-        if lower in ('land now', 'mission end'):  # whatever wins, the order is not forgotten
-            assert r.phase in (Phase.HANDED_OVER, Phase.IDLE)
-        if lower == 'program dead' or higher == 'program dead':
+            if lower in ('land now', 'mission end'):  # whatever wins, the order is not forgotten
+                assert r.core.vehicle_state().mission_ending
+        elif lower in ('land now', 'mission end'):
+            assert r.phase == Phase.IDLE
+        if 'program dead' in (higher, lower):
             assert r.core.vehicle_state().mission_ending or r.phase == Phase.IDLE
         if lower == 'new goal':
             assert (r.phase == Phase.MOVING) == (higher in ('large jump', 'succeeds', 'cancelled', 'too long'))
@@ -118,7 +122,8 @@ def test_an_order_to_end_in_the_step_that_finishes_a_landing_is_not_lost(complet
     r = Rig().to(Phase.LANDING)
     r.run(20.0, until=lambda: r.px4.landed)
     disarmed = {'armed': False, 'disarm_reason': LANDING}
-    r.give(r.status(**disarmed), r.landed(True), r.position(), ft.EndMission('m1', completed))
+    r.give(r.landed(True))
+    r.give(r.status(**disarmed), ft.EndMission('m1', completed))
     assert (r.code(), r.phase) == (Code.OK, Phase.IDLE)
     assert r.core.vehicle_state().last_mission_code == code
 
@@ -283,18 +288,17 @@ def test_an_open_arm_command_is_settled_by_an_answered_disarm():
     r.run(2.0)
     since = r.mark()
     r.run(3.0)
-    assert not r.sent(since=since) and r.ask(ft.BeginMission('m2')).accepted
+    assert not r.sent(since=since) and r.ask(ft.BeginMission('m3')).accepted
 
 
 def test_an_accepted_disarm_is_not_enough_without_fresh_reports():
     r = unanswered(Rig())
     r.run(1.0)
-    r.px4.time += 0.01
-    r.give(ft.Ack(r.now, ft.Sender.DISARM, 0))
+    r.give(r.ack('DISARM'))
     r.give(r.status(), ft.Tick())
     assert r.ask(ft.BeginMission('m2')).code == Code.NOT_READY  # "landed" is older than the answer
     r.give(r.landed(True), ft.Tick())
-    assert r.ask(ft.BeginMission('m2')).accepted
+    assert r.ask(ft.BeginMission('m3')).accepted
 
 
 @pytest.mark.parametrize('sender, result', [('ARM', 0), ('LAND', 0), ('OFFBOARD', 0), ('DISARM', 2), ('DISARM', 5)])
@@ -302,7 +306,7 @@ def test_other_answers_do_not_settle_it(sender, result):
     r = unanswered(Rig())
     r.run(1.0)
     r.down.cut = {ft.Ack}
-    r.give(ft.Ack(r.now + 0.01, ft.Sender[sender], result))
+    r.give(r.ack(sender, result))
     r.run(2.5)
     assert r.ask(ft.BeginMission('m2')).code == Code.NOT_READY
     assert r.sent(ft.Disarm, since=r.mark() - 200)
@@ -312,7 +316,7 @@ def test_an_interrupted_link_needs_a_new_answer():
     r = unanswered(Rig())
     r.run(0.5)
     r.down.cut = {ft.Landed, ft.Status}
-    r.give(ft.Ack(r.now + 0.01, ft.Sender.DISARM, 0))
+    r.give(r.ack('DISARM'))
     r.run(3.0)  # the reports that would complete the proof never come, and the link counts as lost
     r.down.cut = {ft.Ack}
     since = r.mark()
@@ -322,7 +326,7 @@ def test_an_interrupted_link_needs_a_new_answer():
 
 def test_a_late_arm_after_giving_up_hands_the_drone_over():
     r = unanswered(Rig())
-    r.give(r.status(armed=True, nav=OFFBOARD, selected_mode=OFFBOARD))
+    r.give(r.status(armed=True, nav=OFFBOARD, selected_mode=OFFBOARD, arm_reason=COMMAND))
     assert r.phase == Phase.HANDED_OVER
     since = r.mark()
     r.run(0.05)
@@ -330,9 +334,10 @@ def test_a_late_arm_after_giving_up_hands_the_drone_over():
 
 
 @pytest.mark.parametrize('given_up', [False, True])
-def test_a_pilot_who_arms_does_not_settle_our_arm_command(given_up):
+@pytest.mark.parametrize('reason', [STICK, COMMAND])  # COMMAND: from a ground station
+def test_a_pilot_who_arms_does_not_settle_our_arm_command(given_up, reason):
     r = unanswered(Rig()) if given_up else Rig().to(Phase.TAKING_OFF, on_ground=True, armed=False)
-    r.px4.arm(STICK)
+    r.px4.arm(reason)
     r.px4.pilot_takes()
     r.run(2.0)
     assert r.phase == Phase.HANDED_OVER
@@ -341,12 +346,61 @@ def test_a_pilot_who_arms_does_not_settle_our_arm_command(given_up):
     assert not r.sent(since=since)
     r.run(20.0, until=lambda: not r.px4.armed)
     r.run(4.0)
-    # The pilot has landed and disarmed. Our command could still arm the drone in the middle of the next mission.
-    assert r.phase == Phase.IDLE and r.ask(ft.BeginMission('m2')).code == Code.NOT_READY
-    r.up.waiting = [item for item in r.up.waiting if isinstance(item[2], ft.Disarm)]  # it was lost after all
-    r.px4.answers_commands = True
+    # The pilot has landed and disarmed. Our command could still arm the drone in the middle of the next mission,
+    # and a disarm of ours could stop a pilot who has just armed again. So it stays silent, until a mission asks.
+    r.up.waiting, r.px4.answers_commands = [], True
+    r.run(10.0)
+    assert r.phase == Phase.IDLE and not r.sent(since=since)
+    assert 'next mission' in r.core.vehicle_state().not_ready_reason
+    reply = r.ask(ft.BeginMission('m2'))
+    assert (reply.code, reply.message) == (Code.NOT_READY, 'clearing an old arm command, try again')
     r.run(3.0)
-    assert r.ask(ft.BeginMission('m2')).accepted
+    assert r.sent(since=since) == [ft.Disarm()]
+    assert r.ask(ft.BeginMission('m3')).accepted
+
+
+def after_a_pilot():
+    """Our arm command is still open, and a pilot has flown and landed."""
+    r = asked()
+    r.px4.arm(STICK)
+    r.px4.pilot_takes()
+    r.run(5.0)
+    r.px4.disarm(STICK)
+    r.run(3.0)
+    assert r.phase == Phase.IDLE
+    return r
+
+
+def test_each_request_causes_one_disarm_and_no_more_than_one_a_second():
+    r = after_a_pilot()
+    since = r.mark()
+    for n, disarms in enumerate([1, 1, 1, 2, 2]):  # a request each 0.4 s, and PX4 does not answer
+        assert r.ask(ft.BeginMission(f'x{n}')).message == 'clearing an old arm command, try again'
+        assert len(r.sent(since=since)) == disarms
+        r.run(0.4)
+    r.give(r.ack('DISARM'))
+    assert r.ask(ft.BeginMission('early')).code == Code.NOT_READY  # the reports after it are still missing
+    r.give(r.landed(True))
+    r.give(r.status(), ft.Tick())
+    r.run(2.0)
+    assert len(r.sent(since=since)) <= 3 and r.ask(ft.BeginMission('m2')).accepted
+
+
+@pytest.mark.parametrize('missing', ['landed', 'fresh reports', 'disarmed'])
+def test_a_request_causes_no_disarm_unless_the_drone_is_down(missing):
+    r = after_a_pilot()
+    if missing == 'fresh reports':
+        r.down.cut = {ft.Status}
+        r.run(3.0)
+    elif missing == 'landed':
+        r.give(r.landed(False))
+    else:
+        r.px4.arm(STICK)
+        r.give(r.status())
+    since = r.mark()
+    assert r.ask(ft.BeginMission('m2')).code == (Code.NOT_IN_CONTROL if missing == 'disarmed' else Code.NOT_READY)
+    r.run(3.0)
+    assert not r.sent(since=since)
 
 
 @pytest.mark.parametrize('order', ['cancel', 'end', 'land now', 'land'])
@@ -385,7 +439,195 @@ def check_arm_on_its_way(order, outcome):
         assert r.code() == (Code.ARM_NOT_ANSWERED if outcome == 'lost' else Code.OK)
 
 
+# ---- whose flight is it? ----
+def asked():
+    """Our arm command is on its way."""
+    return Rig().to(Phase.TAKING_OFF, on_ground=True, armed=False)
+
+
+def is_silent(r, seconds=0.2):
+    """It has handed the drone over, and sends nothing."""
+    since = r.mark()
+    r.run(seconds)
+    return r.phase == Phase.HANDED_OVER and not r.sent(since=since)
+
+
+ENDS = {
+    'nothing': lambda r: None,
+    'cancel': lambda r: r.cancel(),
+    'land': lambda r: r.land(),
+    'end': lambda r: r.ask(ft.EndMission('m1')),
+    'land now': lambda r: r.ask(ft.LandNow()),
+    'large jump': lambda r: jump_now(r, (3.0, 0.0)),
+}
+
+
+@pytest.mark.parametrize('end', ENDS)
+@pytest.mark.parametrize('reason', [STICK, RADIO, 5, 0], ids=['stick', 'radio', 'mission start', 'unknown'])
+def test_only_a_command_can_make_it_ours(end, reason):
+    """PX4 stays in Offboard when somebody arms with the radio."""
+    r = asked()
+    ENDS[end](r)
+    r.px4.arm(reason)
+    assert not [item for item in r.give(r.status()) if isinstance(item, ft.TO_PX4)]
+    assert is_silent(r, 2.0)
+
+
+@pytest.mark.parametrize('phase', [Phase.TAKING_OFF, Phase.MOVING, Phase.HOLDING, Phase.HOVERING, Phase.LANDING])
+@pytest.mark.parametrize('reason', [RADIO, COMMAND])  # COMMAND: from a ground station
+def test_an_arming_by_somebody_else_that_hides_a_disarm_is_a_takeover(phase, reason):
+    r = Rig().to(phase)
+    r.px4.arm(reason)  # it disarmed as well, and that status was lost
+    r.give(r.status())
+    assert is_silent(r)
+
+
+@pytest.mark.parametrize('phase', [Phase.TAKING_OFF, Phase.MOVING, Phase.HOLDING, Phase.HOVERING, Phase.LANDING])
+def test_a_pilot_who_gives_offboard_back_unseen_has_still_taken_over(phase):
+    """The status in between was lost. The time at which PX4 entered its mode shows it."""
+    r = Rig().to(phase)
+    r.down.cut = {ft.Status}
+    r.px4.pilot_takes()
+    r.run(0.3)
+    r.px4.pilot_returns_offboard()
+    r.down.cut = set()
+    r.give(r.status())
+    assert is_silent(r)
+
+
+def test_a_pilot_who_was_there_before_the_armed_status_has_taken_over():
+    r = asked()
+    r.down.cut = {ft.Status}
+    r.px4.arm(COMMAND)
+    r.px4.pilot_takes()
+    r.run(0.3)
+    r.px4.pilot_returns_offboard()
+    r.down.cut = set()
+    r.give(r.status())
+    assert is_silent(r)
+
+
+@pytest.mark.parametrize('asked_to_land', [False, True])
+def test_a_pilot_who_takes_over_during_a_failsafe_is_enough(asked_to_land):
+    r = Rig().to(Phase.LANDING if asked_to_land else Phase.MOVING)
+    if asked_to_land:
+        r.run(5.0, until=lambda: r.sent(ft.AskToLand))
+        r.run(0.2)
+    r.give(r.status(pilot_took_over=True))
+    assert (r.phase, r.code()) == (Phase.HANDED_OVER, Code.PILOT_TOOK_OVER)
+
+
+@pytest.mark.parametrize('phase', [Phase.TAKING_OFF, Phase.MOVING, Phase.HOLDING, Phase.HOVERING, Phase.LANDING])
+@pytest.mark.parametrize('reason', [RADIO, COMMAND])
+def test_a_flight_is_over_once_px4_has_disarmed(phase, reason):
+    r = Rig().to(phase)
+    if phase == Phase.HOVERING:
+        r.goto(0.0, 0.0, 5.0, settle_time=0.1)  # it is there already
+    since = r.mark()
+    r.down.cut = {ft.Status, ft.Landed}  # "landed" does not come
+    r.give(r.status(armed=False, disarm_reason=LANDING))
+    r.run(1.0)
+    assert not r.sent(since=since) and r.code() is None  # no command, and nothing succeeds
+    r.hold(0.1)
+    r.run(1.0)
+    assert not r.sent(since=since) and r.code() != Code.OK
+    r.give(r.status(armed=True, arm_reason=reason))  # whoever it was, it was not us
+    assert is_silent(r)
+
+
+@pytest.mark.parametrize('end', ['cancel', 'large jump', 'end', 'land'])
+def test_until_it_is_ours_only_the_ground_is_commanded(end):
+    """Also when PX4 does not report the drone as landed. And five seconds without an answer are the limit."""
+    r = asked()
+    r.px4.landed, r.px4.down_since = False, math.inf
+    r.give(r.landed(False))
+    assert setpoints(jump_now(r, (0.4, 0.0), height=0.1)) == []
+    r.run(0.3)
+    assert near(r.aimed_at(), (0.0, 0.0, 0.0)) and not r.sent(ft.RestartSetpoint)
+    ENDS[end](r)
+    late = r.hold(until_replaced=True)
+    since = r.mark()
+    assert r.phase == Phase.LANDING and r.code(late) == Code.WRONG_PHASE
+    r.run(5.0)
+    assert r.phase == Phase.IDLE and not r.sent(ft.Heartbeat, ft.GotoSetpoint, ft.RestartSetpoint, since=since)
+    assert r.core.vehicle_state().last_mission_code == Code.ARM_NOT_ANSWERED
+
+
+def test_an_old_refusal_does_not_close_a_new_arm_command():
+    """The first one is answered twice, and a report from before that answer comes late."""
+    r = asked()
+    r.px4.time += 0.01
+    late = r.px4.status()
+    refusal = r.ack('ARM', 1)
+    r.give(refusal)
+    r.up.waiting, r.up.cut, r.px4.answers_commands = [], {ft.Arm}, True
+    second = r.takeoff()
+    r.down.cut = {ft.Status}
+    r.run(1.5)
+    r.give(late)
+    r.run(0.1)
+    r.down.cut = set()
+    r.run(2.0, until=lambda: len(r.sent(ft.Arm)) == 2)
+    r.give(refusal)
+    assert (r.phase, r.code(second)) == (Phase.TAKING_OFF, None)
+    r.land()
+    r.give(refusal)
+    r.run(0.1)
+    assert (r.phase, r.code()) == (Phase.LANDING, None)
+
+
+def test_an_old_answer_about_offboard_does_not_count():
+    r = Rig().to(Phase.PREPARING)
+    old = [r.ack('OFFBOARD', result) for result in (2, 0)]
+    r.px4.answers_commands = False
+    r.run(2.0, until=lambda: r.sent(ft.SelectOffboard))
+    for answer in old:
+        r.give(answer)
+    assert r.phase == Phase.PREPARING and r.code() is None
+    r.run(5.1)
+    assert (r.phase, r.code()) == (Phase.WAITING, Code.PREPARATION_FAILED)  # nor did "accepted" count
+
+
+def test_an_old_answer_to_a_disarm_does_not_settle_an_arm_command():
+    r = asked()
+    r.run(4.0)
+    old = r.ack('DISARM')
+    r.run(1.2)
+    assert r.sent(ft.Disarm)
+    r.give(old)
+    r.run(2.0)
+    assert r.ask(ft.BeginMission('m2')).code == Code.NOT_READY
+
+
+@pytest.mark.parametrize('kind', [ft.Status, ft.Landed])
+def test_any_gap_in_the_reports_voids_an_answered_disarm(kind):
+    r = unanswered(Rig())
+    r.run(0.1)
+    r.give(r.ack('DISARM'))
+    old = {ft.Status: r.core.status, ft.Landed: r.core.landed}[kind]
+    limit = {ft.Status: 2.5, ft.Landed: 3.5}[kind]
+    r.px4.time = old.stamp + limit - 0.01
+    r.hear(r.position(), r.landed(True) if kind is ft.Status else r.status())
+    r.px4.time += 0.02  # one moment too long, and no tick sees it
+    r.hear(r.status(), r.landed(True), r.position())
+    r.give(ft.Tick())
+    assert r.ask(ft.BeginMission('m2')).code == Code.NOT_READY
+
+
 # ---- goals: order, cancelling, answers ----
+def test_a_finished_takeoff_is_off_the_ground():
+    r = Rig().to(Phase.WAITING)
+    r.takeoff()
+    r.run(5.0, until=lambda: r.core.vehicle_state().armed)
+    r.down.cut = {ft.Landed}
+    for _ in range(300):
+        r.give(r.landed(True))  # PX4 has not seen yet that it left the ground
+        r.tick()
+    assert abs(r.here[2] - 5.0) < 0.1 and r.code() is None
+    r.down.cut = set()
+    r.run(3.0, until=lambda: r.code() == Code.OK)
+
+
 def test_goal_numbers_only_grow_also_after_a_refusal():
     r = Rig().to(Phase.HOVERING)
     r.sequence = 9
@@ -658,9 +900,9 @@ def test_the_vehicles_limits(target, fields, word):
 def test_the_missions_limits_are_stricter_and_never_quietly_lowered():
     r = Rig().to(Phase.IDLE)
     for wrong in ({'max_horizontal_speed': 5.5}, {'max_radius': 60.0}, {'set_heights': True, 'max_height': 25.0}):
-        assert r.begin(**wrong).code == Code.OUTSIDE_LIMITS
-    assert r.begin(max_climb_speed=math.nan).code == Code.INVALID_REQUEST
-    assert r.begin(set_heights=True, min_height=5.0, max_height=4.0).code == Code.INVALID_REQUEST
+        assert r.begin(f'{wrong}', **wrong).code == Code.OUTSIDE_LIMITS
+    assert r.begin('a', max_climb_speed=math.nan).code == Code.INVALID_REQUEST
+    assert r.begin('b', set_heights=True, min_height=5.0, max_height=4.0).code == Code.INVALID_REQUEST
     begun = r.begin(max_horizontal_speed=1.5, max_radius=10.0, set_heights=True, min_height=2.0, max_height=6.0)
     assert begun.accepted and (begun.limits.max_horizontal_speed, begun.limits.max_climb_speed) == (1.5, 2.0)
     r.takeoff(7.0)
@@ -757,12 +999,47 @@ def test_the_waiting_limits_can_be_turned_off():
     assert r.phase == Phase.HOVERING and not r.reports()
 
 
+@pytest.mark.parametrize('phase', [Phase.WAITING, Phase.HOLDING, Phase.HOVERING])
+def test_old_signs_of_life_do_not_keep_a_dead_program_alive(phase):
+    """They were on their way when it died, and arrive one by one."""
+    r = Rig().to(phase)
+    r.alive = False
+    backlog = [r.progress(n) for n in range(1, 4)]
+    for late in backlog:
+        r.run(1.8)
+        r.give(late)
+    assert r.reports() == [Code.MISSION_PROGRAM_DEAD]
+
+
+@pytest.mark.parametrize('stamp', [lambda now: 0.0, lambda now: now + 60.0], ids=['none', 'from the future'])
+def test_a_sign_of_life_needs_a_time_but_its_cancelling_does_not(stamp):
+    r = Rig().to(Phase.MOVING)
+    going = r.last
+    r.alive = False
+    for n in range(1, 8):
+        r.run(0.8)
+        if r.phase == Phase.MOVING:
+            r.give(replace(r.progress(n), stamp=stamp(r.now), cancelled_through=going.sequence if n == 2 else 0))
+    assert r.code(going) == Code.CANCELLED and r.reports() == [Code.MISSION_PROGRAM_DEAD]
+
+
+def test_a_sign_of_life_never_moves_the_time_back_or_ahead():
+    r = Rig().to(Phase.HOVERING)
+    r.alive = False
+    r.give(replace(r.progress(1), stamp=r.now + 0.2))
+    r.give(replace(r.progress(2), stamp=r.now - 4.0))
+    r.run(4.9)
+    assert not r.reports()
+    r.run(0.15)
+    assert r.reports() == [Code.MISSION_PROGRAM_DEAD]
+
+
 def test_a_frozen_tree_does_not_look_alive():
     r = Rig().to(Phase.HOLDING)
     r.alive = False
     for _ in range(12):
         r.run(0.5)
-        r.give(ft.MissionProgress('m1', r.ticks), ft.MissionProgress('other', 10**6))
+        r.give(r.progress(), replace(r.progress(10**6), mission_id='other'))
     assert r.code() == Code.MISSION_PROGRAM_DEAD
 
 
@@ -933,7 +1210,7 @@ def test_losing_the_position_while_px4_lands_is_not_a_takeover():
     r.run(5.0, until=lambda: r.sent(ft.AskToLand))
     r.run(0.5)
     r.px4.valid = False
-    r.give(r.position(valid=False), r.status(nav=12, failsafe=True))
+    r.hear(r.position(valid=False), r.status(nav=12, failsafe=True))
     assert (r.phase, r.code()) == (Phase.HANDED_OVER, Code.POSITION_LOST)
 
 
@@ -975,7 +1252,7 @@ def test_old_and_repeated_messages_do_not_look_fresh():
     r.down.cut = {ft.Status}
     for _ in range(30):
         r.run(0.1)
-        r.give(old, replace(old, stamp=old.stamp - 1.0), replace(old, stamp=r.now + 5.0))
+        r.hear(old, replace(old, stamp=old.stamp - 1.0), replace(old, stamp=r.now + 5.0))
     assert 'status' in r.core.vehicle_state().not_ready_reason
 
 
@@ -1004,6 +1281,75 @@ def test_a_clock_that_runs_backwards(phase):
         assert r.phase == Phase.IDLE and not r.sent(since=since)
     r.run(10.0)
     assert not r.reports()  # and the mission program is not taken for dead
+
+
+@pytest.mark.parametrize('first', ['status', 'position', 'landed'])
+def test_a_clock_that_runs_backwards_is_noticed_beside_fresh_data(first):
+    r = Rig().to(Phase.MOVING)
+    r.px4.set_clock_back(1.0)
+    fresh = {'status': r.status(), 'position': r.position(), 'landed': r.landed(False)}[first]
+    r.give(fresh, ft.Tick())
+    state = r.core.vehicle_state()
+    assert (r.phase, r.code()) == (Phase.HANDED_OVER, Code.PX4_DATA_LOST)
+    assert not state.px4_connected and is_silent(r)
+
+
+def test_a_battery_report_from_before_the_clock_ran_backwards_is_forgotten():
+    r = Rig().to(Phase.WAITING)
+    r.give(r.battery(ft.BatteryLevel.OK))
+    r.px4.set_clock_back(10.0)
+    r.px4.battery = ft.BatteryLevel.CRITICAL
+    r.run(0.2)
+    assert r.core.vehicle_state().battery == ft.BatteryLevel.CRITICAL
+    r.takeoff()
+    assert r.code() == Code.NOT_READY
+
+
+def test_a_program_that_died_stays_dead_when_the_clock_runs_backwards():
+    r = Rig().to(Phase.WAITING)
+    r.alive = False
+    for _ in range(3):
+        r.run(1.8)
+        r.px4.set_clock_back(1.0)
+    assert r.reports() == [Code.MISSION_PROGRAM_DEAD]
+
+
+@pytest.mark.parametrize('back', [0.02, 3.0, 30.0])
+def test_only_a_disarm_sent_later_closes_an_arm_command_after_the_clock_ran_backwards(back):
+    r = asked()
+    r.run(2.0)
+    refusal, disarmed = r.ack('ARM', 1), r.ack('DISARM')
+    r.px4.set_clock_back(back)
+    r.give(ft.Tick())
+    r.run(1.0)
+    for old in (refusal, disarmed, r.ack('ARM', 1), r.ack('DISARM')):
+        r.give(old)
+        r.run(0.2)
+        assert r.ask(ft.BeginMission(f'{old}')).code == Code.NOT_READY
+    r.run(5.0, until=lambda: r.sent(ft.Disarm))
+    r.up.waiting = [item for item in r.up.waiting if isinstance(item[2], ft.Disarm)]
+    r.px4.answers_commands = True
+    r.run(2.0)
+    assert r.ask(ft.BeginMission('m2')).accepted
+
+
+def test_the_disarms_go_on_after_the_clock_ran_backwards():
+    r = unanswered(Rig())
+    r.run(2.0)
+    r.px4.set_clock_back(30.0)
+    since = r.mark()
+    r.run(5.0, until=lambda: r.phase == Phase.IDLE and r.sent(ft.Disarm, since=since))
+    r.run(3.0)
+    assert len(r.sent(ft.Disarm, since=since)) == 3
+
+
+def test_two_messages_of_px4_in_one_step_are_refused():
+    r = Rig().to(Phase.MOVING)
+    before = repr(r.core.vehicle_state())
+    pilot, back = r.status(nav=POSITION_MODE), r.status()
+    with pytest.raises(ValueError, match='step of its own'):
+        r.core.step(ft.Clock(r.now, r.real), pilot, ft.EndMission('m1'), back)
+    assert repr(r.core.vehicle_state()) == before and r.phase == Phase.MOVING
 
 
 def test_a_waiting_mission_survives_a_clock_that_starts_again():
@@ -1083,7 +1429,8 @@ def test_the_drone_does_not_follow_a_jump(phase, jump):
     before, faced = r.here, r.px4.heading
     r.px4.jump(**jump)
     r.run(5.0)
-    assert near(r.here, before, 0.05) and abs(r.px4.heading - faced) < 0.05
+    # The simulated PX4 turns 3 degrees towards the old goal before the jump is seen.
+    assert near(r.here, before, 0.05) and abs(r.px4.heading - faced) < 0.06
 
 
 @pytest.mark.parametrize('cut', [None, ft.RestartSetpoint])
@@ -1149,8 +1496,8 @@ def test_a_heading_jump_while_turning():
     assert heading_after(r) == pytest.approx(2.5)  # an angle aims again with the better heading
     faced = r.px4.heading
     r.px4.jump(heading=-0.4)
-    assert heading_after(r, 1.0) == pytest.approx(2.1)  # keep holds where it really faces
-    assert r.px4.heading == pytest.approx(faced, abs=0.02)
+    assert heading_after(r, 1.0) == pytest.approx(2.1, abs=0.06)  # keep holds where it really faces
+    assert r.px4.heading == pytest.approx(faced, abs=0.06)
 
 
 def test_a_missed_heading_jump_keeps_the_heading_the_drone_has():
@@ -1200,8 +1547,7 @@ def test_a_jump_together_with_a_takeover_sends_nothing():
     r = Rig().to(Phase.MOVING)
     r.px4.jump((0.5, 0.0))
     r.px4.pilot_takes()
-    out = r.give(r.position(), r.status())
-    assert not [item for item in out if isinstance(item, ft.TO_PX4)]
+    assert not [item for item in r.hear(r.status(), r.position()) if isinstance(item, ft.TO_PX4)]
     # And one that comes in the middle of the procedure stops the rest of it.
     r = Rig().to(Phase.MOVING)
     jump_now(r, (0.5, 0.0))
