@@ -1,6 +1,7 @@
 """Record an isolated x500 trial on the simulator clock and judge it."""
 
 import argparse
+import importlib
 import json
 import math
 import time
@@ -26,13 +27,14 @@ def wait_until(now, spin, predicate, seconds):
             raise RuntimeError('trial timeout')
 
 
-def record(node, data):
+def record(node, data, trial='flight_trial'):
     import rclpy
     from geometry_msgs.msg import PoseStamped
     from rclpy.qos import qos_profile_sensor_data
 
-    from flight_trial import fly
     from px4_flight_adapter import topics
+
+    fly = importlib.import_module(trial).fly
 
     def now():
         return node.get_clock().now().nanoseconds / 1e9
@@ -119,8 +121,13 @@ def main():
     from rclpy.parameter import Parameter
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['leg', 'cancel', 'climb', 'descend'], nargs='?', default='leg')
-    case = parser.parse_args().case
+    parser.add_argument('--next', action='store_true', help='fly flight_node, which is not in use yet')
+    parser.add_argument('case', nargs='?', default='leg')
+    args = parser.parse_args()
+    case, trial = args.case, 'flight_trial_next' if args.next else 'flight_trial'
+    own_cases = ('tour', 'takeover', 'killed') if args.next else ()
+    if case not in ('leg', 'cancel', 'climb', 'descend', *own_cases):
+        parser.error(f'unknown case {case}')
     path = Path(f'/artifacts/flight-{case}.json')
     if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
@@ -129,13 +136,13 @@ def main():
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
-        record(node, data)
+        record(node, data, trial)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
-    return report(data)
+    return 0 if case in own_cases else report(data)  # its own cases have judged themselves
 
 
 if __name__ == '__main__':
