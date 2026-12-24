@@ -885,6 +885,49 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
         probe.kill.assert_not_called()
 
 
+@pytest.mark.parametrize('failing', [None, 'camera', 'front'])
+def test_verify_core_probes_every_camera_and_each_must_pass(monkeypatch, failing):
+    import verify
+
+    cameras = {
+        name: {'image_topic': f'/{name}/image', 'info_topic': f'/{name}/info', 'expected_frame': f'{name}_frame'}
+        for name in ('camera', 'front')
+    }
+    cameras['camera']['depth_topic'] = '/camera/depth'
+    data = {'vehicle': {'cameras': cameras}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
+    topics = ['/clock', '/camera/image', '/camera/info', '/camera/depth', '/front/image', '/front/info']
+    listed = iter([topics[:-1], topics])  # the last camera appears late
+
+    def run(command, **_):
+        if command[:3] == ['ros2', 'action', 'list']:
+            return SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n')
+        if command[:3] == ['ros2', 'topic', 'list']:
+            return SimpleNamespace(stdout='\n'.join(next(listed)))
+        return SimpleNamespace(returncode=0)
+
+    probes = []
+
+    def probe(command):
+        probes.append(command)
+        code = int(command[command.index('--camera') + 1] == failing)
+        return Mock(**{'wait.return_value': code, 'poll.return_value': code})
+
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    monkeypatch.setattr(verify.subprocess, 'Popen', probe)
+    monkeypatch.setattr(verify.time, 'sleep', lambda _: None)
+    if failing:
+        with pytest.raises(SystemExit):
+            verify.verify_core(data, verify.time.monotonic() + 5)
+    else:
+        verify.verify_core(data, verify.time.monotonic() + 5)
+    assert next(listed, None) is None
+    start = ['ros2', 'run', 'camera_tools', 'camera_probe', '--camera']
+    assert probes == [
+        [*start, 'camera', '--frame', 'camera_frame', '--seconds', '30', '--depth'],
+        [*start, 'front', '--frame', 'front_frame', '--seconds', '30'],
+    ]
+
+
 def test_interrupt_waits_for_recovery_and_reports_outcome(monkeypatch, terminal, capsys):
     node = Mock()
     state = _fresh_state()

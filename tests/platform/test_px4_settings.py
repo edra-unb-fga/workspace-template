@@ -237,7 +237,7 @@ case "${0##*/} $*" in
     if mkdir "$FAKE/pgrep-failed" 2>/dev/null; then exit 3; fi
     exec /usr/bin/pgrep "$@";;
   'MicroXRCEAgent '*) if [[ "$PROBLEM" != 'no link' ]]; then note agent; fi; exec sleep 1000;;
-  'ros2 topic list '*) echo /clock;;
+  'ros2 topic list '*) echo /clock; if [[ -e "$FAKE/topics" ]]; then cat "$FAKE/topics"; fi;;
   *) exec sleep 1000;; # Gazebo and the bridges
 esac
 """
@@ -257,6 +257,7 @@ def startup(tmp_path):
     for path in [*programs, *(fake / 'px4/bin' / name for name in modules)]:
         path.write_text(FAKE_PROGRAM)
         path.chmod(0o755)
+    (root / 'tools/bridge.py').write_text('import time\ntime.sleep(1000)\n')
     (root / 'tools/prepare_sim.py').write_text(
         'import pathlib\n'
         f'assets = pathlib.Path("{fake}/reference-assets")\n'
@@ -331,6 +332,26 @@ def test_the_numbers_model_and_airframe_of_the_run_record_reach_px4(startup):
     assert startup.ready, startup.output
     assert 'MPC_Z_V_AUTO_UP=1.25\n' in (startup.fake / 'settings').read_text()
     assert (startup.fake / 'model').read_text() == 'gz_my_drone 4002\n'
+
+
+@pytest.mark.parametrize('complete', [False, True])
+def test_startup_waits_for_every_camera_topic(startup, complete):
+    vehicle = scenario.load_vehicle('x500_depth')
+    (startup.fake / 'scenario.json').write_text(json.dumps(startup.record | {'vehicle': vehicle}))
+    (startup.fake / 'reference-bridge.yaml').write_text('there')
+    text = startup.script.read_text()
+    # The script removes what an earlier start left, and the fake bridge writes nothing.
+    text = text.replace(f'rm -rf {startup.fake}/reference-bridge.yaml', 'rm -rf')
+    assert 'SECONDS + 90' in text
+    startup.script.write_text(text.replace('SECONDS + 90', 'SECONDS + 3'))
+    camera = vehicle['cameras']['camera']
+    topics = sorted(value for field, value in camera.items() if field.endswith('_topic'))
+    assert len(topics) == 4
+    (startup.fake / 'topics').write_text('\n'.join(topics if complete else topics[1:]) + '\n')
+    startup()
+    assert startup.ready is complete, startup.output
+    missing = f'Simulator bridges did not become ready (missing: {topics[0]})'
+    assert (missing in startup.output) is not complete
 
 
 @pytest.mark.parametrize(

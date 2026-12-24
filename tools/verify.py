@@ -39,7 +39,7 @@ def verify_sim(data, deadline):
     if not data['vehicle']['cameras'] and any(
         model_path.search(topic) and '/sensor/' in topic and '/image' in topic for topic in topics.splitlines()
     ):
-        raise SystemExit('base x500 unexpectedly exposes a camera image')
+        raise SystemExit(f'model {model} publishes camera images, but its vehicle file has no cameras')
 
 
 def verify_core(data, deadline, token=None):

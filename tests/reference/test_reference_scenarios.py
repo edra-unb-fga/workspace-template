@@ -135,6 +135,39 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
 
 
+@pytest.mark.parametrize('main', ['camera', 'belly'])
+def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch, main):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+    data = scenario.load_scenario('aruco_inspection')
+    data['vehicle']['cameras'] = {
+        name: {'expected_frame': f'{name}_optical_frame', 'extrinsics': {'translation': [x, 0.0, 0.0]}}
+        for name, x in (('a_first', 0.1), (main, 0.2))
+    }
+    monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
+    monkeypatch.setattr(app, '_write_executor_params_file', lambda _: '/nowhere')
+    monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    context = LaunchContext()
+    for action in app.generate_launch_description().entities:
+        action.execute(context)
+    calls = [call.kwargs for call in app.Node.call_args_list]
+    frames = {
+        call['name']: (call['parameters'][0]['optical_frame'], call['parameters'][0]['translation'])
+        for call in calls
+        if call['executable'] == 'camera_frames'
+    }
+    assert frames == {
+        'a_first_frames': ('a_first_optical_frame', [0.1, 0.0, 0.0]),
+        f'{main}_frames': (f'{main}_optical_frame', [0.2, 0.0, 0.0]),
+    }
+    (perception,) = [call['parameters'][0] for call in calls if call['executable'] == 'aruco_node']
+    # Perception listens to the topics of `camera`. Without one it must not get the frame of another camera.
+    assert perception.get('optical_frame') == ('camera_optical_frame' if main == 'camera' else None)
+
+
 @pytest.mark.parametrize(
     'name,vehicle,expected_target,expected_distractor_count',
     [

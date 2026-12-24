@@ -145,10 +145,10 @@ def _launch_nodes(context):
                 ],
             )
         )
-    # Perception looks through the camera called `camera`, or through the only one.
+    # The topics in camera_tools.topics belong to the camera called `camera`, so perception gets its frame.
     perception_params = {'use_sim_time': use_sim_time}
-    if cameras:
-        perception_params['optical_frame'] = cameras.get('camera', next(iter(cameras.values())))['expected_frame']
+    if 'camera' in cameras:
+        perception_params['optical_frame'] = cameras['camera']['expected_frame']
     for node in scenario['perception'].get('nodes', []):
         perception_nodes.append(
             Node(
