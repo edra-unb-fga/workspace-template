@@ -6,7 +6,6 @@ from px4_msgs.msg import (
     FailsafeFlags,
     GotoSetpoint,
     OffboardControlMode,
-    TimesyncStatus,
     TrajectorySetpoint,
     VehicleCommand,
     VehicleCommandAck,
@@ -34,4 +33,3 @@ VEHICLE_ODOMETRY_TOPIC = versioned_px4_topic('/fmu/out/vehicle_odometry', Vehicl
 ESTIMATOR_STATUS_FLAGS_TOPIC = versioned_px4_topic('/fmu/out/estimator_status_flags', EstimatorStatusFlags)
 FAILSAFE_FLAGS_TOPIC = versioned_px4_topic('/fmu/out/failsafe_flags', FailsafeFlags)
 BATTERY_STATUS_TOPIC = versioned_px4_topic('/fmu/out/battery_status', BatteryStatus)
-TIMESYNC_STATUS_TOPIC = versioned_px4_topic('/fmu/out/timesync_status', TimesyncStatus)

@@ -89,15 +89,14 @@ def ack(msg, stamp):
 
 
 # ---- to PX4 ----
-def to_px4(item, stamp):
-    """The message for one output of the core."""
+def to_px4(item):
+    """The message for one output of the core. None of them has a timestamp: PX4 puts in the moment of arrival."""
     match item:
         case ft.Heartbeat():
             # PX4 has no name of its own for a goto command here. Both kinds that we send are position control.
-            return OffboardControlMode(timestamp=stamp, position=True)
+            return OffboardControlMode(position=True)
         case ft.GotoSetpoint():
             return GotoSetpoint(
-                timestamp=stamp,
                 position=swap(item.position),
                 flag_control_heading=item.heading is not None,
                 heading=NAN if item.heading is None else swap_heading(item.heading),
@@ -110,7 +109,6 @@ def to_px4(item, stamp):
             )
         case ft.RestartSetpoint():
             return TrajectorySetpoint(
-                timestamp=stamp,
                 position=swap(item.position),
                 velocity=swap(item.velocity),
                 acceleration=[NAN] * 3,
@@ -119,19 +117,18 @@ def to_px4(item, stamp):
                 yawspeed=NAN,
             )
         case ft.SelectOffboard():
-            return _command(item, stamp, VehicleCommand.VEHICLE_CMD_DO_SET_MODE, *OFFBOARD_MODE)
+            return _command(item, VehicleCommand.VEHICLE_CMD_DO_SET_MODE, *OFFBOARD_MODE)
         case ft.Arm():
-            return _command(item, stamp, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
+            return _command(item, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
         case ft.Disarm():
-            return _command(item, stamp, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0)
+            return _command(item, VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0)
         case ft.AskToLand():
-            return _command(item, stamp, VehicleCommand.VEHICLE_CMD_NAV_LAND)
+            return _command(item, VehicleCommand.VEHICLE_CMD_NAV_LAND)
     raise TypeError(f'nothing in PX4 for {item}')
 
 
-def _command(item, stamp, command, param1=0.0, param2=0.0):
+def _command(item, command, param1=0.0, param2=0.0):
     return VehicleCommand(
-        timestamp=stamp,
         command=command,
         param1=param1,
         param2=param2,

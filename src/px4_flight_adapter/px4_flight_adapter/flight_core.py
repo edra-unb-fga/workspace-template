@@ -277,6 +277,7 @@ class FlightCore:
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
+        self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
 
@@ -326,7 +327,7 @@ class FlightCore:
                 self._forget_disarm()
         if self.now is None or clock.now != self.now:
             self.real_when_moved = clock.real
-        self.now, self.real = clock.now, clock.real
+        self.now, self.real, self.unreadable = clock.now, clock.real, clock.unreadable
 
     def _watch_link(self):
         """A gap in PX4's reports, however short: an answered disarm proves nothing any more."""
@@ -622,6 +623,8 @@ class FlightCore:
         n = self.numbers
         if self._clock_stopped():
             return 'the flight clock has stopped'
+        if self.unreadable:
+            return self.unreadable
         if self._age(self.position) > n.position_max_age:
             return 'no new position from PX4'
         if self._age(self.status) > n.status_max_age:

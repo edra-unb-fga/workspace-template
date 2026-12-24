@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import rclpy
 from flight_stand_in import STEP, StandIn, ft
-from flight_world import Px4
+from flight_world import Px4, Rig
 from geometry_msgs.msg import TransformStamped
 from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleOdometry, VehicleStatus
 from rclpy.parameter import Parameter
@@ -195,6 +195,56 @@ def test_a_wrong_number_is_refused_at_the_start(wrong, sentence):
             Inside(wrong)
     finally:
         rclpy.shutdown()
+
+
+# ---- the clock of a real drone ----
+WALL = 1_700_000_000.0
+
+
+class RealDrone(Rig):
+    """The real node, flying the simulated PX4 of flight_world. It gets PX4's status as a message, and the rest not."""
+
+    def __init__(self, node):
+        super().__init__()
+        self.run(6)
+        assert self.begin().accepted
+        self.takeoff()
+        self.run(20)
+        assert self.phase == ft.Phase.HOVERING
+        for name in ('armed_since', 'mode_since'):  # a message has them in us
+            setattr(self.core.flight, name, round(getattr(self.core.flight, name) * 1e6))
+        self.node, self.wall, self.beats, node.core = node, WALL, [], self.core
+        node.time = flight_node.ComputerTime(lambda: self.wall)
+        node.time.now = lambda: self.now
+        node.to_px4[flight_node.OffboardControlMode].publish = self.beats.append
+
+    def tell(self, failsafe=False, wrong_setting=False):
+        """PX4 started 50 s after this computer."""
+        self.px4.time += 0.02
+        msg = StandIn.as_px4(None, self.status(failsafe=failsafe))
+        msg.timestamp = round((self.wall if wrong_setting else self.now - 50.0) * 1e6)
+        self.node._on_status(msg)
+
+
+@pytest.mark.parametrize('step', [0.0, 3600.0, -3600.0, 1.0, -1.0])
+def test_a_failsafe_is_heard_right_after_a_step_of_the_wall_clock(inside, step):
+    drone = RealDrone(inside.node)
+    drone.tell()
+    drone.wall += step
+    inside.node._tick()
+    assert drone.beats and drone.phase == ft.Phase.HOVERING  # the step itself does nothing
+    drone.tell(failsafe=True)
+    drone.beats.clear()
+    inside.node._tick()
+    assert drone.phase == ft.Phase.HANDED_OVER and not drone.beats
+
+
+def test_no_heartbeat_when_px4_stamps_with_a_wall_clock(inside):
+    drone = RealDrone(inside.node)
+    drone.tell(wrong_setting=True)
+    inside.node._tick()
+    assert drone.phase == ft.Phase.HANDED_OVER and not drone.beats
+    assert 'UXRCE_DDS_SYNCT' in drone.core.vehicle_state().not_ready_reason
 
 
 # ---- a delayed image ----

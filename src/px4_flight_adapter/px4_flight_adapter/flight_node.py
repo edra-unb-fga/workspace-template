@@ -29,7 +29,6 @@ from px4_msgs.msg import (
     FailsafeFlags,
     GotoSetpoint,
     OffboardControlMode,
-    TimesyncStatus,
     TrajectorySetpoint,
     VehicleCommand,
     VehicleCommandAck,
@@ -114,7 +113,6 @@ class FlightNode(Node):
             (EstimatorStatusFlags, topics.ESTIMATOR_STATUS_FLAGS_TOPIC, self._on_estimator),
             (FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, self._on_failsafe_flags),
             (BatteryStatus, topics.BATTERY_STATUS_TOPIC, self._on_battery),
-            (TimesyncStatus, topics.TIMESYNC_STATUS_TOPIC, self.time.see_timesync),
         ):
             self.create_subscription(kind, topic, self._or_silence(callback), from_px4)
         self.create_subscription(MissionProgress, 'flight/mission_progress', self._or_silence(self._on_progress), 10)
@@ -167,10 +165,10 @@ class FlightNode(Node):
     def step(self, *inputs):
         """The only way to the core. Sends and answers what it returns. Returns its Reply, if there is one."""
         now = self.time.now()
-        outputs = self.core.step(ft.Clock(now, time.monotonic()), *inputs)
+        outputs = self.core.step(ft.Clock(now, time.monotonic(), self.time.unreadable), *inputs)
         for item in outputs:
             if isinstance(item, ft.TO_PX4):
-                msg = translate.to_px4(item, self.time.px4(now))
+                msg = translate.to_px4(item)
                 self.to_px4[type(msg)].publish(msg)
         reply = None
         for item in outputs:

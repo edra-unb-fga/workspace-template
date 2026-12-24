@@ -220,17 +220,17 @@ def test_transforms():
 
 
 def test_what_goes_to_px4():
-    goto = translate.to_px4(ft.GotoSetpoint((1.0, 2.0, 3.0), None, 2.0, None, None), 77)
-    assert (list(goto.position), goto.timestamp) == ([2.0, 1.0, -3.0], 77)
+    goto = translate.to_px4(ft.GotoSetpoint((1.0, 2.0, 3.0), None, 2.0, None, None))
+    assert (list(goto.position), goto.timestamp) == ([2.0, 1.0, -3.0], 0)
     assert not goto.flag_control_heading and goto.flag_set_max_horizontal_speed
     assert not (goto.flag_set_max_vertical_speed or goto.flag_set_max_heading_rate)
-    restart = translate.to_px4(ft.RestartSetpoint((1.0, 2.0, 3.0), (0.1, 0.2, 0.3), 0.0), 77)
+    restart = translate.to_px4(ft.RestartSetpoint((1.0, 2.0, 3.0), (0.1, 0.2, 0.3), 0.0))
     assert list(restart.position) == [2.0, 1.0, -3.0]
     assert list(restart.velocity) == pytest.approx([0.2, 0.1, -0.3])
     assert restart.yaw == pytest.approx(math.pi / 2)  # east
     assert all(map(math.isnan, (*restart.acceleration, *restart.jerk, restart.yawspeed)))
     with pytest.raises(TypeError):
-        translate.to_px4(ft.Tick(), 77)
+        translate.to_px4(ft.Tick())
 
 
 def test_topics_carry_the_message_versions():
@@ -239,41 +239,47 @@ def test_topics_carry_the_message_versions():
     assert topics.BATTERY_STATUS_TOPIC == '/fmu/out/battery_status_v1'
     assert topics.VEHICLE_COMMAND_ACK_TOPIC == '/fmu/out/vehicle_command_ack_v1'
     assert topics.VEHICLE_ODOMETRY_TOPIC == '/fmu/out/vehicle_odometry'
-    assert topics.TIMESYNC_STATUS_TOPIC == '/fmu/out/timesync_status'
 
 
 # ---- time on a real drone ----
 class Drone:
-    """A computer and PX4, each with its own clock, and PX4's estimate of the offset between them."""
+    """A computer and PX4, each with its own clock. PX4 sends its own one as it is."""
 
     def __init__(self, monkeypatch):
-        self.steady, self.wall, self.booted = 1000.0, 1.7e9, 950.0
-        self.estimate = None  # us, PX4's clock minus the wall clock as PX4 believes it
+        self.steady, self.wall, self.px4 = 1000.0, 1.7e9, 50.0
+        self.faster = 0.0  # PX4's clock runs faster by this part
+        self.arm_reason = 0
         monkeypatch.setattr(flight_time, 'time', SimpleNamespace(monotonic=lambda: self.steady))
         self.time = flight_time.ComputerTime(lambda: self.wall)
-
-    @property
-    def px4(self):
-        return self.steady - self.booted
 
     def wait(self, seconds):
         self.steady += seconds
         self.wall += seconds
-
-    def sync(self, late=0.0, settled=True):
-        """One TimesyncStatus, which arrives this much later."""
-        observed = round((self.px4 - self.wall) * 1e6)
-        if self.estimate is None or settled:
-            self.estimate = observed
-        msg = SimpleNamespace(
-            remote_timestamp=round(self.wall * 1e6), observed_offset=observed, estimated_offset=self.estimate
-        )
-        self.wait(late)
-        self.time.see_timesync(msg)
+        self.px4 += seconds * (1 + self.faster)
 
     def stamp(self):
         """What a message says that is measured now."""
-        return round(self.px4 * 1e6) - self.estimate
+        return round(self.px4 * 1e6)
+
+    def status(self, late=0.0, stamp=None):
+        """One VehicleStatus, which arrives this much later."""
+        msg = SimpleNamespace(timestamp=stamp or self.stamp(), latest_arming_reason=self.arm_reason)
+        self.wait(late)
+        self.time.see_status(msg)
+
+    def fly(self, seconds, late=lambda n: 0.0):
+        """Two statuses a second."""
+        for n in range(round(seconds * 2)):
+            self.status(late(n))
+            self.wait(0.5 - late(n))
+
+    def error(self):
+        """By how much flight time is wrong for a message that is measured now."""
+        return self.time.flight(self.stamp()) - self.steady
+
+    def restart(self, silent=4.0):
+        self.wait(silent)
+        self.px4, self.arm_reason = 2.0, 0
 
 
 @pytest.fixture
@@ -282,55 +288,121 @@ def drone(monkeypatch):
 
 
 def test_flight_time_is_the_steady_clock(drone):
-    assert drone.time.flight(12345) is None and drone.time.px4(drone.steady) == 0  # nothing known yet
-    drone.sync()
-    assert drone.time.flight(drone.stamp()) == pytest.approx(drone.steady, abs=1e-5)
-    assert drone.time.px4(drone.steady) == pytest.approx(drone.stamp(), abs=10)
+    assert drone.time.flight(12345) is None  # nothing known yet
+    drone.status()
+    assert drone.error() == pytest.approx(0.0, abs=1e-5)
     assert drone.time.to_ros(drone.steady - 1.0) == pytest.approx(drone.wall - 1.0, abs=1e-5)
     assert drone.time.from_ros(drone.wall - 1.0) == pytest.approx(drone.steady - 1.0, abs=1e-5)
 
 
-@pytest.mark.parametrize('step', [3600.0, -3600.0, 0.5])
+@pytest.mark.parametrize('step', [3600.0, -3600.0, 1.0, -1.0])
 def test_a_step_of_the_wall_clock_changes_nothing(drone, step):
-    for _ in range(50):
-        drone.sync()
-        drone.wait(0.1)
+    drone.fly(10)
     drone.wall += step
-    for n in range(300):
-        drone.sync(settled=n > 110)  # PX4 needs about 11 s to believe it
-        assert drone.time.flight(drone.stamp()) == pytest.approx(drone.steady, abs=1e-3)
-        drone.wait(0.1)
+    for _ in range(60):
+        assert drone.error() == pytest.approx(0.0, abs=1e-3)
+        drone.fly(0.5)
+    assert drone.time.boots == 0
+    assert drone.time.to_ros(drone.steady) == pytest.approx(drone.wall, abs=1e-5)
+
+
+@pytest.mark.parametrize('faster', [1e-4, -1e-4])
+def test_two_clocks_that_run_apart_for_an_hour(drone, faster):
+    """With delays of up to 30 ms, and only one message in ten without any."""
+    drone.faster = faster
+    worst = 0.0
+    for _ in range(360):
+        drone.fly(10, late=lambda n: 0.003 * (n % 11))
+        worst = max(worst, abs(drone.error()))
+    assert worst < 0.002 and drone.time.boots == 0
+
+
+def test_a_late_message_shifts_nothing_and_is_no_restart(drone):
+    drone.fly(10)
+    old, drone.arm_reason = drone.stamp(), 4  # it arms now
+    for _ in range(20):
+        drone.fly(5, late=lambda n: 1.5 if n % 3 == 1 else 0.0)
+        assert drone.error() == pytest.approx(0.0, abs=0.003)
+        drone.time.see_status(SimpleNamespace(timestamp=old, latest_arming_reason=0))  # out of order
+        assert drone.error() == pytest.approx(0.0, abs=0.003)
     assert drone.time.boots == 0
 
 
-def test_late_messages_are_no_restart_and_do_not_shift_the_time(drone):
-    for n in range(600):
-        drone.sync(late=1.5 if n % 7 == 3 else 0.02 if n % 2 else 0.0)
-        assert drone.time.flight(drone.stamp()) == pytest.approx(drone.steady, abs=0.005)
-        drone.wait(0.1)
+def test_a_burst_after_a_silence(drone):
+    drone.fly(10)
+    waiting = []
+    for _ in range(6):
+        waiting.append(drone.stamp())
+        drone.wait(0.5)
+    for stamp in waiting:
+        drone.status(stamp=stamp)
+        assert drone.time.flight(stamp) == pytest.approx(drone.steady - (drone.px4 - stamp / 1e6), abs=0.002)
     assert drone.time.boots == 0
 
 
-def test_px4s_clock_may_run_a_little_faster_or_slower(drone):
-    for drift in (1e-4, -1e-4):
-        for _ in range(6000):  # 10 minutes
-            drone.sync()
-            drone.wait(0.1)
-            drone.booted += 0.1 * drift
-        assert drone.time.flight(drone.stamp()) == pytest.approx(drone.steady, abs=0.002)
+def test_a_delay_that_grows_is_seen_as_age(drone):
+    """A serial link that is full. The age that the core sees is the real one."""
+    drone.fly(10)
+    for n in range(100):
+        delay = 0.05 * min(n, 60)  # up to 3 s, and then it stays there
+        late = round((drone.px4 - delay) * 1e6)
+        drone.status(stamp=late)
+        assert drone.steady - drone.time.flight(late) == pytest.approx(delay, abs=0.02)
+        drone.wait(0.5)
     assert drone.time.boots == 0
 
 
-def test_a_restart_of_px4_is_seen(drone):
-    drone.sync()
-    drone.wait(30.0)
-    drone.booted = drone.steady - 3.0
-    drone.sync()
+def test_what_nobody_can_see(drone):
+    """These are the limits that the documentation names. If they get better, change it."""
+    for _ in range(20):  # a delay that is there from the first message on
+        drone.status(stamp=round((drone.px4 - 0.2) * 1e6))
+        drone.wait(0.5)
+    assert drone.steady - drone.time.flight(round((drone.px4 - 0.2) * 1e6)) == pytest.approx(0.0, abs=1e-3)
+    drone.status()
+    assert drone.error() == pytest.approx(0.0, abs=1e-5)  # one message without it is enough
+    # A delay that stays is forgotten: 0.5 s after 0.5 / CREEP, 42 minutes.
+    late = round((drone.px4 - 0.5) * 1e6)
+    drone.status(stamp=late)
+    assert drone.steady - drone.time.flight(late) == pytest.approx(0.5, abs=1e-3)
+    for _ in range(4900):
+        drone.wait(0.5)
+        late = round((drone.px4 - 0.5) * 1e6)
+        drone.status(stamp=late)
+    assert 0.0 < drone.steady - drone.time.flight(late) < 0.05
+
+
+@pytest.mark.parametrize('ran', [3.0, 3600.0], ids=['after 3 s', 'after an hour'])
+@pytest.mark.parametrize('armed', [False, True])
+def test_a_restart_of_px4_is_seen(drone, ran, armed):
+    drone.px4 = 2.0
+    drone.arm_reason = 4 if armed else 0
+    drone.fly(ran)
+    drone.restart()
+    drone.fly(1.0)
     assert drone.time.boots == 1
-    assert drone.time.flight(drone.stamp()) == pytest.approx(drone.steady, abs=1e-5)
-    drone.wait(10.0)
-    drone.sync()
+    assert drone.error() == pytest.approx(0.0, abs=1e-5)
+    drone.fly(20.0)
     assert drone.time.boots == 1
+
+
+def test_a_restart_that_was_not_heard_for_long_is_seen_by_the_arming_reason(drone):
+    drone.arm_reason = 4
+    drone.fly(10.0)
+    drone.restart()
+    drone.wait(300.0)  # the new PX4 has now run for longer than the old one
+    drone.fly(0.5)
+    assert drone.time.boots == 1 and drone.error() == pytest.approx(0.0, abs=1e-5)
+
+
+@pytest.mark.parametrize('clock', ['computer', 'simulator'])
+def test_stamps_of_a_wall_clock_name_the_setting(drone, clock):
+    if clock == 'simulator':
+        drone.time = flight_time.SimulatorTime(lambda: drone.steady)
+    drone.status(stamp=1_700_000_000_000_000)
+    assert 'UXRCE_DDS_SYNCT' in drone.time.unreadable and drone.time.flight(1_700_000_000_000_000) is None
+    drone.restart()  # with the right setting
+    drone.fly(1.0)
+    assert not drone.time.unreadable and drone.time.flight(drone.stamp()) is not None
 
 
 # ---- time in simulation ----
@@ -341,10 +413,12 @@ def test_restarts_in_simulation():
         clock.see_status(SimpleNamespace(timestamp=round(stamp * 1e6), latest_arming_reason=reason))
         return clock.boots
 
-    assert [see(10.0, 0), see(20.0, 4), see(30.0, 4), see(29.5, 1)] == [0, 0, 0, 0]
+    assert [see(10.0, 0), see(20.0, 4), see(30.0, 4), see(29.5, 1), see(30.5, 4)] == [0, 0, 0, 0, 0]
     assert see(31.0, 0) == 1  # a new PX4 has forgotten why the old one armed
     assert see(32.0, 0) == 1
-    assert see(3.0, 0) == 2  # the whole simulator started again
+    assert see(3.0, 0) == 1  # one message out of order would look the same
+    assert see(3.5, 0) == 2  # the whole simulator started again
+    assert see(4.0, 0) == 2
 
 
 def test_stamps_are_translated_to_ros_messages():

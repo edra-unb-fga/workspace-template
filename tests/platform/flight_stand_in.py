@@ -36,6 +36,7 @@ from px4_msgs.msg import (
 )
 from rclpy.action import ActionClient
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from tf2_msgs.msg import TFMessage
 
@@ -61,9 +62,8 @@ class NodeProcess:
     """flight_node, as it runs on a drone."""
 
     def __init__(self, domain, *parameters, before=''):
-        arguments = ['use_sim_time:=true', *parameters]
         command = [sys.executable, '-c', RUN + before + '\nflight_node.main()', '--ros-args']
-        for argument in arguments:
+        for argument in parameters:
             command += ['-p', argument]
         self.process = subprocess.Popen(
             command, env={**os.environ, 'ROS_DOMAIN_ID': str(domain)}, stderr=subprocess.PIPE, text=True
@@ -111,8 +111,11 @@ class Seen:
 class StandIn:
     """PX4, the simulator's clock and a mission program. All of it runs in the test's own thread."""
 
-    def __init__(self, domain, speed=3.0):
+    def __init__(self, domain, speed=3.0, simulated=True):
         self.domain, self.speed = domain, speed  # speed: flight seconds in one real second
+        # Otherwise as on a real drone: no /clock, PX4 stamps with the time since its start, and speed must be 1.
+        self.simulated = simulated
+        self.stamps_from = 0.0  # s. PX4's own clock is right at 0
         self.flight_node = None
         self.context = rclpy.Context()
         rclpy.init(context=self.context, domain_id=domain)
@@ -170,7 +173,8 @@ class StandIn:
 
     def start(self, *parameters, before=''):
         """Start the node, and wait until it says something."""
-        self.flight_node = NodeProcess(self.domain, *parameters, before=before)
+        clock = f'use_sim_time:={str(self.simulated).lower()}'
+        self.flight_node = NodeProcess(self.domain, clock, *parameters, before=before)
         heard = len(self.seen.states)
 
         def said():
@@ -193,6 +197,7 @@ class StandIn:
 
     def _reader(self, read):
         def received(msg):
+            assert msg.timestamp == 0, msg  # PX4 puts in the moment of arrival
             self._keep(self.seen.sent, msg)
             if self.px4.answers_commands:
                 self.px4.receive(read(msg))
@@ -250,6 +255,9 @@ class StandIn:
     # ---- what PX4 sends ----
     def send(self, msg):
         if type(msg) not in self.silent:
+            for name in ('timestamp', 'timestamp_sample'):
+                if getattr(msg, name, 0):
+                    setattr(msg, name, getattr(msg, name) + round(self.stamps_from * 1e6))
             self.pubs[type(msg)].publish(msg)
 
     def stamp(self):
@@ -323,14 +331,17 @@ class StandIn:
         )
 
     # ---- time ----
+    def ros_time(self):
+        """As the mission program sees it."""
+        return Time(seconds=self.px4.time if self.simulated else time.time()).to_msg()
+
     def step(self):
         """One step of the world, at its real moment. In between, whatever arrives is handled."""
         self.beat += 1
         if self.clock_runs:
             self.px4.advance(STEP)
-            clock = Clock()
-            clock.clock.sec, clock.clock.nanosec = divmod(round(self.px4.time * 1e9), 1_000_000_000)
-            self.send(clock)
+            if self.simulated:
+                self.send(Clock(clock=self.ros_time()))
             if self.on_step:
                 self.on_step()
             self.send(self.odometry())
@@ -343,7 +354,7 @@ class StandIn:
         if self.beat % 10 == 0 and self.alive and self.mission_id:
             self.ticks += 1
             msg = MissionProgress(mission_id=self.mission_id, completed_ticks=self.ticks)
-            msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(round(self.px4.time * 1e9), 1_000_000_000)
+            msg.header.stamp = self.ros_time()
             self.progress.publish(msg)
         self.due = max(self.due + STEP / self.speed, time.monotonic() - 0.05)
         while (left := self.due - time.monotonic()) > 0:

@@ -3,36 +3,41 @@
 Flight time is in seconds. All limits of the flight core count in it. ROS time is what other programs stamp their
 messages with. In simulation both are the simulator's clock. On a real drone ROS time is the computer's wall clock,
 which can be set to another time at any moment, so flight time is the steady clock there.
+
+PX4 must send its own clock as it is, the time since it started: ``UXRCE_DDS_SYNCT=0``. Otherwise it mixes its guess
+of our wall clock into every stamp, and nobody can take that out again for sure.
 """
 
 import time
 
-RESTART = 2.0  # s. How far PX4's start must seem to move before it counts as a new one
+WALL_CLOCK = 1e9  # s. PX4's own clock gets there after 31 years, and a wall clock was there in 2001
+WRONG_SETTING = 'PX4 stamps its messages with a wall clock: set UXRCE_DDS_SYNCT to 0 and restart PX4'
 
 
 class SimulatorTime:
-    """One clock for everything. PX4 runs on the simulator's clock, and with UXRCE_DDS_SYNCT=0 it sends it unchanged.
+    """One clock for everything: PX4 runs on the simulator's clock.
 
-    So PX4's clock does not show a restart: a new PX4 in the same simulation goes on with the same time. What does:
+    PX4 has started again
 
-    - why PX4 last armed. It is remembered for as long as PX4 runs, so it only returns to "never" in a new one;
-    - PX4's stamps running backwards. Then the whole simulator started again, and PX4 with it.
+    - when the stamps of its status run backwards. One such status can be a late one, so it takes two in a row; or
+    - when it has forgotten why it last armed. It remembers that for as long as it runs. A new PX4 in the same
+      simulation goes on with the same clock, so there it is the only sign.
 
-    What this misses: a new PX4 in the same simulation before the first arming. The drone has not moved by then.
+    Only the status counts, which comes at least twice a second. Other messages may arrive late, and say nothing.
+    What this misses: a new PX4 that is first heard when its clock is already past the old one's, or in simulation,
+    if the old one had never armed. Nothing can have flown then.
     """
 
     def __init__(self, ros_now):
         self.now = ros_now
         self.boots = 0
-        self._arm_reason = self._newest = 0
+        self.unreadable = ''  # why nobody can read PX4's stamps
+        self._newest = self._arm_reason = 0
+        self._late = False  # the last status was older than the one before it
 
     def flight(self, stamp):
         """PX4's stamp (us) in flight time, or None as long as nobody can tell."""
-        return stamp / 1e6
-
-    def px4(self, now):
-        """Flight time as PX4 wants it on a message (us)."""
-        return round(now * 1e6)
+        return None if self.unreadable else stamp / 1e6
 
     def to_ros(self, flight):
         return flight
@@ -41,61 +46,55 @@ class SimulatorTime:
         return stamp
 
     def see_status(self, msg):
-        """Count PX4's starts, from each VehicleStatus before it goes to the core."""
-        again = self._forgot_arming(msg) or msg.timestamp / 1e6 < self._newest - RESTART
-        self._newest = msg.timestamp / 1e6
-        self.boots += again
+        """Take each VehicleStatus before it goes to the core. Counts PX4's starts."""
+        self.unreadable = WRONG_SETTING if msg.timestamp / 1e6 > WALL_CLOCK else ''
+        before, self._late = self._late, msg.timestamp < self._newest
+        if self._late and not before:
+            return
+        if self._late or (self._arm_reason != 0 and msg.latest_arming_reason == 0):
+            self.boots += 1
+            self._late = False
+            self._forget()
+        self._newest, self._arm_reason = msg.timestamp, msg.latest_arming_reason
+        self._learn(msg.timestamp / 1e6)
 
-    def _forgot_arming(self, msg):
-        old, self._arm_reason = self._arm_reason, msg.latest_arming_reason
-        return old != 0 and self._arm_reason == 0
+    def _forget(self):
+        """A new PX4 has a new clock."""
 
-    def see_timesync(self, msg):
-        """PX4 does not send it in simulation."""
+    def _learn(self, stamp):
+        """PX4's clock showed this (s) just before now."""
 
 
 class ComputerTime(SimulatorTime):
     """A real drone. Flight time is this computer's steady clock.
 
-    PX4 stamps a message with this computer's wall clock, as well as it knows it: its own clock (time since it
-    started) minus ``estimated_offset``. That estimate follows a step of the wall clock only after about 11 s, so
-    the wall clock is taken out again. ``timesync_status`` has what is needed for that:
+    "Now minus the stamp" of a message that has just arrived is the moment when PX4 started, plus the delay of that
+    message. So the smallest one is the best one. It may grow slowly, because no two clocks run equally fast.
 
-    - ``remote_timestamp + observed_offset`` is one reading of PX4's own clock. The wall clock cancels out, so a
-      step of it changes nothing;
-    - now minus that reading is the moment when PX4 started. A message that comes late makes it look a little
-      later. A restart moves it by all the time that the old PX4 had been running, never less than some seconds.
+    This cannot see a delay that every message has had since PX4 or this node started. All data is older by that
+    much than it seems. A delay that grows later is seen in full, as the age of the data, unless it grows by less than CREEP.
     """
 
-    CREEP = 2e-4  # how much faster than PX4's clock ours may run
+    CREEP = 2e-4  # s per s. How much faster than PX4's clock ours may run
 
     def __init__(self, ros_now):
         super().__init__(time.monotonic)
         self._ros_now = ros_now
-        self._offset = self._started = self._reading = None
+        self._started = self._learned_at = None
 
-    def see_timesync(self, msg):
-        reading = (msg.remote_timestamp + msg.observed_offset) / 1e6
-        started = self.now() - reading
-        if self._started is None:
-            self._started = started
-        elif started > self._started + RESTART:
-            self.boots += 1
-            self._started = started
-        else:
-            # The earliest is the best one: it came with the least delay.
-            self._started = min(started, self._started + self.CREEP * (reading - self._reading))
-        self._reading, self._offset = reading, msg.estimated_offset
+    def _forget(self):
+        self._started = None
 
-    def see_status(self, msg):
-        self.boots += self._forgot_arming(msg)
+    def _learn(self, stamp):
+        now = self.now()
+        started = now - stamp
+        if self._started is not None:
+            started = min(started, self._started + self.CREEP * (now - self._learned_at))
+        self._started, self._learned_at = started, now
 
     def flight(self, stamp):
-        return None if self._started is None else (stamp + self._offset) / 1e6 + self._started
-
-    def px4(self, now):
-        # 0 lets PX4 use the moment of arrival.
-        return 0 if self._started is None else round((now - self._started) * 1e6) - self._offset
+        flight = super().flight(stamp)
+        return None if flight is None or self._started is None else flight + self._started
 
     def to_ros(self, flight):
         return flight + self._ros_now() - self.now()
