@@ -851,6 +851,14 @@ def test_airborne_duration_does_not_bridge_grounded_or_inactive_samples(verify_e
         verify_execution(samples)
 
 
+@pytest.mark.parametrize('error', ['MyNode: broken', 'MyNode: run-1 is broken; run-2 too', 'two\nlines'])
+def test_result_after_an_error_in_the_tree_names_its_mission(error):
+    """As TreeExecutionServer and mission_executor.hpp put it together."""
+    ours = f'the tree threw an error: {error}; landed and disarmed confirmed'
+    reply = SimpleNamespace(result=SimpleNamespace(return_message=f'Behavior Tree exception:{error}; {RUN} {ours}'))
+    assert run_mission.execution_result(reply) == (RUN, ours)
+
+
 @pytest.mark.parametrize('result_id', [RUN[4:], 'run-not-a-uuid', 'run-32eeac55-e18f-4b2d-b7c1-9b3933093763'])
 def test_execution_id_must_be_canonical_and_match_active_owner(verify_execution, result_id):
     with pytest.raises(RuntimeError, match='no matching active'):

@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import json
 import math
+import re
 import sys
 import time
 import uuid
@@ -117,7 +118,9 @@ def released_by(msg, execution_id):
 
 
 def execution_result(reply):
-    execution_id, _, detail = reply.result.return_message.partition(' ')
+    # When the tree threw an error, the server puts that in front, and we put it into the detail as well.
+    text = re.sub(r'(?s)^Behavior Tree exception:.*; (?=run-[0-9a-f-]{36} )', '', reply.result.return_message)
+    execution_id, _, detail = text.partition(' ')
     try:
         run_id = uuid.UUID(execution_id.removeprefix('run-'))
     except ValueError:
