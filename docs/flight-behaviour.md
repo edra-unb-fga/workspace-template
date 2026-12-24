@@ -42,9 +42,11 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 
 **An open arm command.** An arm command that got no answer within 5 s, and was not followed by an armed status, may still take effect. The goal fails, the mission ends, and the adapter stops all output. While PX4 reports disarmed, it sends a normal (never forced) disarm each second. That command carries its own sender number, so its answer cannot be confused with the answer to "arm". PX4 drops messages on this link that arrive out of order, so an accepted disarm, followed by fresh "landed" and "disarmed" reports, proves that the arm command is no longer on its way. This holds because one program sends both over one connection. If that connection is interrupted in between, the disarm is sent and answered again. Time alone never closes it. If PX4 reports armed instead, the phase becomes *handed over*.
 
+**If somebody else armed while our arm command was open**, the adapter sends no disarm by itself, not even after they have landed, because that could stop a pilot who is arming again. The next mission that asks to start is refused with "clearing an old arm command, try again", and only that request causes one disarm. Once it is settled as above, the next request can start.
+
 **After the adapter starts**, the phase is *handed over*: silent, until PX4 has reported landed and disarmed for 5 s without a break. It sends no disarm of its own, because that could stop a pilot who has just armed.
 
-**On the ground, PX4's selected mode does not matter.** PX4 changes it by itself after a landing: it even reports Offboard again, with the failsafe cleared. Only arming that the adapter did not ask for counts as a takeover there. To stop a waiting mission from taking off again, use "land now", or a switch that keeps PX4 from arming.
+**On the ground, PX4's selected mode does not matter.** PX4 changes it by itself after a landing: it even reports Offboard again, with the failsafe cleared. Only arming that the adapter did not ask for counts as a takeover there. PX4 says why it armed: a radio switch or stick is never ours, also while Offboard is selected and our own arm command is open. To stop a waiting mission from taking off again, use "land now", or a switch that keeps PX4 from arming.
 
 ## 3. Goals
 
@@ -256,6 +258,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 - **When the adapter goes silent**, PX4 takes about 1 s to react. In the meantime the drone goes on with its last command. At 2 m/s without GPS it went about 3 m further, came back, and landed about 2 m from where the silence began (three trials).
 - **If a pilot takes over in the same moment** as the adapter asks for Land, the land command can win. PX4 reports its state at most five times a second, so this window is usually a few tenths of a second. The report it relies on is at most 1 s old, and the command needs a moment to arrive. The pilot's next command wins, because the adapter never repeats its own.
 - **After a pilot takes over, landing is up to the pilot.**
+- **A mission that is ended just as the drone arms** may still let it rise briefly before it lands: about 0.4 m in tests of the logic alone. If the clock stops just after a climb command, about 1 m.
 - **The heading is only as good as PX4's estimate.** In simulation that was already about 6° away from the true heading.
 - **Everything measured so far is simulation without wind.** Real position corrections from GPS or a camera, jumps while braking, climbing, turning or touching the ground, and braking while climbing or descending are not tested yet. Issues #87 and #89 must do that before the switch-over.
 - **PX4 does not send its settings to ROS.** In simulation they are checked once at the start. On a real drone they are checked before the flight.
@@ -302,7 +305,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Quantity | Value | Basis |
 |---|---|---|
 | Default speed | 2 m/s sideways, 1 m/s up and down, 45°/s turning | Chosen. 2 m/s peaked at 2.1 m/s in trials |
-| Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down | Measure |
+| Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down, 60°/s turning | Measure. The turning speed is PX4's default |
 | Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s | Trials |
