@@ -635,6 +635,15 @@ def test_a_finished_takeoff_is_off_the_ground():
     r.run(3.0, until=lambda: r.code() == Code.OK)
 
 
+def test_nothing_is_reached_while_no_position_comes():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(0.0, 0.0, 5.0, settle_time=0.4)  # it is there already
+    r.run(0.2)
+    r.down.cut = {ft.Position}
+    r.run(1.0)
+    assert (r.code(), r.phase) == (Code.PX4_DATA_LOST, Phase.HANDED_OVER)
+
+
 def test_the_ground_may_drift_before_a_takeoff():
     r = Rig().to(Phase.WAITING)
     r.takeoff(20.0)

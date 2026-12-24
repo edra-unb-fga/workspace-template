@@ -210,6 +210,11 @@ BROKEN = {
         'arrived = self._near',
         rules.test_a_finished_takeoff_is_off_the_ground,
     ),
+    'the time without positions counts as having stayed there': (
+        'settled_since = self.position.stamp\n        return self.position.stamp - ',
+        'settled_since = self.now\n        return self.now - ',
+        rules.test_nothing_is_reached_while_no_position_comes,
+    ),
     'the ground is not checked again before arming': (
         'self._check_space(target)  # again',
         'pass  # again',
@@ -392,6 +397,7 @@ SEEDS = {
     'a lost position lands instead of going silent': 35,
     'a jump does not move the origin': 97,
     'a jump moves the origin the wrong way': 97,
+    'the time without positions counts as having stayed there': 40321,  # and this one
     'a drone on the ground gets the jump procedure': 641,
     'a cancelled goal starts when it comes late': 8,
     'a clock that runs backwards is not noticed': 1,

@@ -693,12 +693,13 @@ class FlightCore:
         return self._slow() and math.dist(self._here(), target) <= tolerance
 
     def _settled(self, arrived, settle_time):
+        """It stayed there for this long. Only time with positions counts: without them nobody knows."""
         if not arrived:
             self.state.settled_since = None
             return False
         if self.state.settled_since is None:
-            self.state.settled_since = self.now
-        return self.now - self.state.settled_since >= settle_time
+            self.state.settled_since = self.position.stamp
+        return self.position.stamp - self.state.settled_since >= settle_time
 
     # ---- changing phase ----
     def _enter(self, state, detail):
