@@ -198,7 +198,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
     try:
         scenario.mission_resource = lambda _pkg, _name: {
             'tree': 'Hover',
-            'plugins': [],
+            'packages': [],
             'parameters': {
                 'takeoff_m': 2.0,
                 'mission_timeout_s': 60.0,
@@ -220,7 +220,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
 
         scenario.mission_resource = lambda _pkg, _name: {
             'tree': 'Waypoint',
-            'plugins': [],
+            'packages': [],
             'parameters': {
                 'takeoff_m': 2.0,
                 'waypoint_enu_m': [2.0, 0.0, 2.0],
@@ -233,7 +233,7 @@ def test_scenario_rejects_unsupported_lists_duplicate_blackboard_keys_and_forwar
 
         scenario.mission_resource = lambda _pkg, _name: {
             'tree': 'Hover',
-            'plugins': [],
+            'packages': [],
             'parameters': {
                 'takeoff_m': 2.0,
                 'mission_timeout_s': 60.0,
@@ -272,7 +272,7 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
 
         scenario.mission_resource = lambda _pkg, _name: {
             'tree': 'Waypoint',
-            'plugins': [],
+            'packages': [],
             'parameters': {
                 'takeoff_m': 2.0,
                 'waypoint_enu_m': 2.0,
@@ -284,7 +284,7 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
 
         scenario.mission_resource = lambda _pkg, _name: {
             'tree': 'Hover',
-            'plugins': [],
+            'packages': [],
             'parameters': {
                 'takeoff_m': 'bad',
                 'mission_timeout_s': 60.0,
@@ -296,7 +296,7 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
         for bad_plural in ('bad', 3, [[1.0, 2.0, 3.0]]):
             scenario.mission_resource = lambda _pkg, _name, val=bad_plural: {
                 'tree': 'Route',
-                'plugins': [],
+                'packages': [],
                 'parameters': {
                     'takeoff_m': 2.0,
                     'waypoints_enu_m': val,
@@ -795,7 +795,7 @@ def test_launch_file_that_fails_to_load_is_a_user_error(tmp_path, monkeypatch, c
 
 def _declared_recovery(monkeypatch, **parameters):
     declared = {'takeoff_m': 2.0, 'mission_timeout_s': 60.0, 'recovery_timeout_s': 65.0} | parameters
-    definition = {'tree': 'Hover', 'plugins': [], 'parameters': declared}
+    definition = {'tree': 'Hover', 'packages': [], 'parameters': declared}
     monkeypatch.setattr(scenario, 'mission_resource', lambda _package, _name: copy.deepcopy(definition))
 
 
@@ -886,7 +886,7 @@ def test_loading_a_launch_file_keeps_stdout_for_the_resolved_scenario(tmp_path, 
 
 
 def test_default_recovery_timeout_is_checked_like_a_written_one(tmp_path, monkeypatch):
-    definition = {'tree': 'Hover', 'plugins': [], 'parameters': {'takeoff_m': 20.0, 'mission_timeout_s': 60.0}}
+    definition = {'tree': 'Hover', 'packages': [], 'parameters': {'takeoff_m': 20.0, 'mission_timeout_s': 60.0}}
     monkeypatch.setattr(scenario, 'mission_resource', lambda _package, _name: copy.deepcopy(definition))
     assert _variant(tmp_path, mission={'name': 'hover'})
     with pytest.raises(scenario.ScenarioError) as failure:
@@ -919,12 +919,67 @@ def test_unknown_field_in_a_mission_resource(tmp_path, monkeypatch):
     (tmp_path / 'share/ament_index/resource_index/packages/own_missions').write_text('')
     (tmp_path / 'share/own_missions/config').mkdir(parents=True)
     (tmp_path / 'share/own_missions/config/own.yaml').write_text(
-        'tree: Own\nplguins: [own_missions/plugins]\nparameters: {mission_timeout_s: 60.0}\n'
+        'tree: Own\npackges: [shared_search]\nparameters: {mission_timeout_s: 60.0}\n'
     )
     monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
     with pytest.raises(scenario.ScenarioError) as failure:
         _variant(tmp_path, mission={'package': 'own_missions', 'name': 'own'})
-    assert 'own_missions/config/own.yaml: plguins: unknown field (did you mean plugins?)' in str(failure.value)
+    assert 'own_missions/config/own.yaml: packges: unknown field (did you mean packages?)' in str(failure.value)
+
+
+def _install_mission(prefix, monkeypatch, extra='', tree='<AlwaysSuccess/>'):
+    """An own_missions package with the mission `own`, installed the way colcon does it."""
+    share = prefix / 'share/own_missions'
+    for directory in (prefix / 'share/ament_index/resource_index/packages', share / 'config', share / 'trees'):
+        directory.mkdir(parents=True)
+    (prefix / 'share/ament_index/resource_index/packages/own_missions').write_text('')
+    (share / 'config/own.yaml').write_text(f'tree: Own\n{extra}parameters: {{hold_s: 1.0, mission_timeout_s: 60.0}}\n')
+    (share / 'trees/own.xml').write_text(
+        f'<root BTCPP_format="4">\n<BehaviorTree ID="Own">\n{tree}\n</BehaviorTree>\n</root>\n'
+    )
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{prefix}{os.pathsep}{os.environ["AMENT_PREFIX_PATH"]}')
+    return _base_scenario() | {'mission': {'package': 'own_missions', 'name': 'own'}}
+
+
+@pytest.mark.parametrize(
+    'extra,message',
+    [
+        ('plugins: [own_missions/plugins]\n', 'plugins: remove it'),
+        ('packages: shared_search\n', 'packages: must be a list'),
+        ('packages: [../shared]\n', 'packages: not a valid ROS package name'),
+    ],
+)
+def test_packages_of_a_mission_are_names(tmp_path, monkeypatch, extra, message):
+    data = _install_mission(tmp_path, monkeypatch, extra)
+    with pytest.raises(scenario.ScenarioError, match=rf'own_missions/config/own\.yaml: {message}'):
+        _variant(tmp_path, mission=data['mission'])
+
+
+@pytest.mark.parametrize(
+    'extra,tree,message',
+    [
+        ('', '<Wait seconds="{hold_s}"/>', None),
+        ('packages: [downstream_example]\n', '<Airborne topic_name="/flight/state"/>', None),
+        (
+            '',
+            '<Airborne topic_name="/flight/state"/>',
+            'own_missions/trees/own.xml:3: node Airborne is in no package of this mission; downstream_example has it',
+        ),
+        ('packages: [shared_search]\n', '<AlwaysSuccess/>', 'package shared_search is not installed'),
+        ('', '<Wait seconds="{hold}"/>', 'own_missions/trees/own.xml:3: {hold} is never set'),
+    ],
+)
+def test_mission_is_checked_before_the_simulator_starts(tmp_path, monkeypatch, extra, tree, message):
+    data = _install_mission(tmp_path, monkeypatch, extra, tree)
+    file = _write_scenario(tmp_path, data)
+    result = _run_cli(tmp_path, data['name'])
+    if message is None:
+        assert result.returncode == 0 and json.loads(result.stdout)['mission']['tree'] == 'Own', result.stderr
+    else:
+        assert result.returncode == 2 and result.stdout == ''
+        assert result.stderr.startswith(f'{file}: own_missions/config/own.yaml: the mission cannot fly\n{message}'), (
+            result.stderr
+        )
 
 
 @pytest.mark.parametrize(

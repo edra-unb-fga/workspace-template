@@ -26,6 +26,7 @@ _QuotedStrDumper.add_representer(
 )
 
 
+# tools/scenario.py also uses these two to check a mission before the simulator starts.
 def _executor_parameters(mission, use_sim_time=True):
     params = mission['parameters']
     double_keys, double_vals = [], []
@@ -61,8 +62,7 @@ def _executor_parameters(mission, use_sim_time=True):
         'action_name': '/mission/execute',
         'tick_frequency': 20,
         'ros_plugins_timeout': 5000,
-        'plugins': ['mission_executor/plugins', *mission.get('plugins', [])],
-        'behavior_trees': [mission['package'] + '/trees'],
+        'mission_packages': [mission['package'], *mission.get('packages', [])],
         'mission': mission['tree'],
         'mission_timeout_s': float(params['mission_timeout_s']),
     }

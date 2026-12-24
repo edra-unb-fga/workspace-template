@@ -24,6 +24,7 @@
 #include <flight_interfaces/msg/mission_state.hpp>
 #include <flight_interfaces/srv/finish_execution.hpp>
 
+#include "mission_executor/mission_loader.hpp"
 #include "mission_executor/mission_timer.hpp"
 
 class TransitionLogger : public BT::StatusChangeLogger
@@ -89,6 +90,9 @@ public:
   {
     using namespace std::chrono_literals;
     mission_ = node->declare_parameter<std::string>("mission", "Waypoint");
+    // The mission's own package, then the others it uses.
+    packages_ = node->declare_parameter<std::vector<std::string>>(
+      "mission_packages", std::vector<std::string>{});
     deadline_s_ = node->declare_parameter<double>("mission_timeout_s", 300.0);
     recovery_s_ = node->declare_parameter<double>("recovery_timeout_s", 65.0);
     finish_rpc_timeout_s_ = node->declare_parameter<double>("finish_rpc_timeout_s", 3.0);
@@ -143,6 +147,27 @@ public:
 
   ~MissionExecutor() override { shutdown(); }
 
+  /// Loads the mission from its packages and checks it. Call it once, before the node is spun.
+  /// Throws MissionError when the mission must not fly.
+  void loadMission()
+  {
+    for (const auto & unchecked : {"plugins", "behavior_trees"}) {
+      if (!node()->get_parameter(unchecked).as_string_array().empty()) {
+        throw mission_executor::MissionError(
+          std::string("parameter ") + unchecked +
+          " is not used: list packages in mission_packages");
+      }
+    }
+    BT::RosNodeParams params(node());
+    params.server_timeout = params.wait_for_server_timeout =
+      std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
+    auto loader =
+      std::make_unique<mission_executor::MissionLoader>(packages_, mission_, factory(), params);
+    loader->registerTrees(factory());
+    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board, "check"); });
+    loader_ = std::move(loader);
+  }
+
   void shutdown()
   {
     {
@@ -158,6 +183,15 @@ public:
 
 protected:
   uint64_t stateUpdateCount() const { return state_updates_.load(std::memory_order_acquire); }
+
+  // Runs when the node starts to spin, and again after a parameter of the server changed. The
+  // server drops its trees first, but keeps the nodes.
+  void registerNodesIntoFactory(BT::BehaviorTreeFactory & factory) override
+  {
+    if (loader_) {
+      loader_->registerTrees(factory);
+    }
+  }
 
   bool onGoalReceived(const std::string & name, const std::string & payload) override
   {
@@ -229,18 +263,7 @@ protected:
 
   void onTreeCreated(BT::Tree & tree) override
   {
-    auto board = tree.subtrees.front()->blackboard;
-    for (const auto & [key, value] : double_values_) {
-      board->set(key, value);
-    }
-    for (const auto & [key, value] : string_values_) {
-      board->set(key, value);
-    }
-    for (const auto & [key, value] : bool_values_) {
-      board->set(key, static_cast<bool>(value));
-    }
-    // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
-    board->set("execution_id", id_);
+    setMissionValues(*tree.rootBlackboard(), id_);
     // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
     // start a new motion. Stop the tree instead of ticking it.
     tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
@@ -321,6 +344,21 @@ protected:
   std::optional<std::string> onLoopFeedback() override { return id_ + " running " + treeName(); }
 
 private:
+  void setMissionValues(BT::Blackboard & board, const std::string & execution_id) const
+  {
+    for (const auto & [key, value] : double_values_) {
+      board.set(key, value);
+    }
+    for (const auto & [key, value] : string_values_) {
+      board.set(key, value);
+    }
+    for (const auto & [key, value] : bool_values_) {
+      board.set(key, value);
+    }
+    // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
+    board.set("execution_id", execution_id);
+  }
+
   template <typename T>
   void loadTypedParameters(
     const rclcpp::Node::SharedPtr & node, const std::string & keys_param,
@@ -552,6 +590,8 @@ private:
   std::atomic<bool> shutting_down_{false};
   std::atomic<uint64_t> state_updates_{0};
   std::string id_, mission_;
+  std::vector<std::string> packages_;
+  std::unique_ptr<mission_executor::MissionLoader> loader_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
