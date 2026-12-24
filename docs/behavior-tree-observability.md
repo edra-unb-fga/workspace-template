@@ -11,10 +11,10 @@ Start a scenario, then open `tools/demo shell`. In that container shell:
 ```bash
 ros2 topic echo /mission/transitions    # live node UID/name and previous/current status
 # Ctrl-C, then inspect the latest lifecycle state:
-ros2 topic echo --once /mission/state --qos-durability transient_local
+ros2 topic echo --once /mission/state --qos-durability transient_local --qos-reliability reliable
 ros2 topic echo --once /flight/state
 # Record before sending tools/demo mission from another host terminal:
-timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state \
+timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state --topics \
   /clock /mission/state /mission/transitions /flight/state
 ```
 

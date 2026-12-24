@@ -33,7 +33,7 @@ tools/demo logs                     # Ctrl-C stops following, not the simulator
 | Image quality | `--profile fast` for smaller images and no shadows; see [performance](performance.md) |
 | Speed | `--max-rtf 0.5` for at most half speed (0.25 to 1.0). An overloaded machine can still be slower |
 
-The same options work with `up`, which starts without windows. If a container has stopped right after startup, both commands say so: read `tools/demo logs`, fix the cause and retry with `--restart`. `tools/demo help` lists all commands.
+The same options work with `up`, which starts without windows. [What was checked](verification.md#walkthrough-on-two-containers-2026-12-24-issue-104) of this page on the current system, and what was not, is recorded separately. If a container has stopped right after startup, both commands say so: read `tools/demo logs`, fix the cause and retry with `--restart`. `tools/demo help` lists all commands.
 
 ## 3. Check the camera and fly
 
@@ -78,13 +78,13 @@ ros2 topic hz /camera/image_raw   # Ctrl-C after observing a rate
 The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/image_raw`. See the [camera contract](camera.md) for frame and topic details. To save a rosbag, start this command inside `tools/demo shell`, then run `tools/demo mission` in another host terminal before the timeout:
 
 ```bash
-timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint \
+timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint --topics \
   /fmu/out/vehicle_status_v4 /fmu/out/vehicle_local_position_v1 \
   /clock /mission/state /mission/transitions /flight/state \
   /camera/image_raw /camera/camera_info
 ```
 
-SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`. Image recording can consume much more disk than the state-only example in the Behavior Tree guide. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
+SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`. With images at stock resolution, 70 seconds took 4.3 GiB; the Behavior Tree guide has a state-only example. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
 
 ## 5. Repeat, change, and develop
 
