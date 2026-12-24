@@ -177,7 +177,9 @@ class FlightNode(Node):
             match item:
                 case ft.Result():
                     _, _, result = self.goals.pop(id(item.goal))
-                    result.set_result(item)
+                    # The pose in it is from this step, so its time has to be, too. The future waits for its turn.
+                    measured = self.core.position.stamp if self.core.position else now
+                    result.set_result((item, self.time.to_ros(measured)))
                 case ft.Feedback():
                     _, handle, _ = self.goals[id(item.goal)]
                     feedback = {name: float(value) for name, value in item.values.items()}
@@ -294,15 +296,17 @@ class FlightNode(Node):
         self.step(goal)
 
         async def finish(handle):  # rclpy only waits for a real coroutine function
-            return self._or_silence(self._end_goal)(handle, await result)
+            return self._or_silence(self._end_goal)(handle, *await result)
 
         handle.execute(finish)
 
     def _on_cancel(self, handle):
+        if not any(known is handle for _, known, _ in self.goals.values()):
+            return CancelResponse.REJECT  # it has its answer already. Another goal may have the same number
         reply = self.step(ft.Cancel(handle.request.mission_id, handle.request.sequence))
         return CancelResponse.ACCEPT if reply.accepted else CancelResponse.REJECT
 
-    def _end_goal(self, handle, item):
+    def _end_goal(self, handle, item, measured):
         if item.code == ft.Code.OK:
             handle.succeed()
         elif item.code == ft.Code.CANCELLED and handle.is_cancel_requested:
@@ -312,8 +316,7 @@ class FlightNode(Node):
         action = ACTION_OF[type(item.goal)]
         response = action.Result(code=int(item.code), message=item.message)
         if action is GoTo:
-            measured = self.core.position.stamp if self.core.position else self.time.now()
-            response.final_pose = translate.final_pose(item.final_pose, self.time.to_ros(measured))
+            response.final_pose = translate.final_pose(item.final_pose, measured)
         return response
 
 
