@@ -292,6 +292,15 @@ def test_observer_accepts_referenced_module_import_and_rejects_unused_module_imp
     ]
 
 
+def test_detector_built_on_the_shared_node_must_not_fly(tmp_path):
+    base = 'from camera_tools.detector import DetectorNode\n'
+    write(tmp_path, 'src/good/node.py', base)
+    write(tmp_path, 'src/bad/node.py', base + 'from flight_interfaces.action import Land\n')
+    write(tmp_path, 'src/worse/node.py', base + 'client = ActionClient(node, Land, topic)\n')
+    findings, _ = lint(tmp_path, {'EDRA003'})
+    assert [(f.path, f.rule) for f in findings] == [('src/bad/node.py', 'EDRA003'), ('src/worse/node.py', 'EDRA003')]
+
+
 def test_cpp_callbacks_and_test_exclusions(tmp_path):
     body = """
 // std::this_thread::sleep_for(5ms);

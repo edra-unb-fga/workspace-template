@@ -2,12 +2,14 @@
 """Evaluation-only truth comparison; flight/perception never subscribe to truth."""
 
 import argparse
+import itertools
 import json
 import math
 import time
 from collections import deque
 from pathlib import Path
 
+import cv2
 import numpy as np
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
@@ -49,6 +51,12 @@ FLIGHT_STATE_MAX_GAP_NS = 1_000_000_000
 FLIGHT_STATE_EDGE_GAP_NS = 500_000_000
 DRAIN_DIAGNOSTICS_S = 0.35
 BODY_OFFSET_Z_M = 0.24
+# The same defaults as the observer, for a run record that leaves them out.
+DEFAULT_DICTIONARY = 'DICT_4X4_50'
+# 95 % of the errors in three directions lie within this squared distance, counted in reported deviations.
+CHI2_95 = 7.815
+DISTANCE_BINS_M = (0, 2, 4, 6, math.inf)
+ANGLE_BINS_DEG = (0, 15, 40, 60, 90)
 
 
 def rotation(q):
@@ -111,6 +119,35 @@ def distribution(values):
         'p95': float(np.percentile(a, 95)),
         'max': float(a.max()),
     }
+
+
+def within_reported(error, covariance):
+    """Return whether the reported 95 % region holds the error, or None without a usable uncertainty."""
+    if not np.isfinite(covariance).all() or np.linalg.eigvalsh(covariance)[0] <= 0.0:
+        return None
+    return bool(error @ np.linalg.solve(covariance, error) <= CHI2_95)
+
+
+def reported_uncertainty(samples):
+    """Fraction of true errors inside the reported 95 % region, overall and per distance and angle.
+
+    A sample is (distance_m, angle_deg, position_within, orientation_within). A good detector
+    gets about 0.95. Less means that it claims to know more than it does.
+    """
+    groups = {'all': samples}
+    for column, name, unit, bins in ((0, 'distance', 'm', DISTANCE_BINS_M), (1, 'angle', 'deg', ANGLE_BINS_DEG)):
+        for low, high in itertools.pairwise(bins):
+            groups[f'{name} {low}-{high} {unit}'] = [item for item in samples if low <= item[column] < high]
+    summary = {}
+    for name, members in groups.items():
+        entry = {'count': len(members)}
+        for column, key in ((2, 'position'), (3, 'orientation')):
+            judged = [item[column] for item in members if item[column] is not None]
+            entry[f'{key}_unknown'] = len(members) - len(judged)
+            entry[f'{key}_within_95'] = round(sum(judged) / len(judged), 4) if judged else None
+        if members or name == 'all':
+            summary[name] = entry
+    return summary
 
 
 def _finite_number(value):
@@ -532,8 +569,8 @@ def main():
         raise SystemExit('evaluation.expect_target must be a boolean')
 
     target_id_int = int(data['perception']['target_id'])
-    target_id = str(target_id_int)
     target_dict = data['perception'].get('dictionary')
+    target_class = f'{target_dict or DEFAULT_DICTIONARY}:{target_id_int}'
     expected_distractor_ids = sorted(
         {
             int(item['id'])
@@ -581,6 +618,7 @@ def main():
     ineligible_reasons = {}
     positions = []
     angles = []
+    uncertainty_samples = []
     unmatched = 0
     frames = 0
     empty = 0
@@ -682,8 +720,11 @@ def main():
             duplicate_observer_frames += 1
         else:
             seen_observer_stamps.add(t_obs)
-        target_matches = [detection for detection in msg.detections if detection.id == target_id]
-        pose_matches = [detection for detection in target_matches if detection.results]
+        pose_matches = target_matches = [
+            detection
+            for detection in msg.detections
+            if detection.results and detection.results[0].hypothesis.class_id == target_class
+        ]
         if target_matches:
             if t_obs <= 0:
                 errors.append('observation timestamp invalid')
@@ -704,7 +745,9 @@ def main():
                 seen_pose_stamps.add(t_obs)
                 duplicate_pose_observations += len(pose_matches) - 1
                 if expect_target:
-                    pending_poses.append((t_obs, *pose_values(pose_matches[0].results[0].pose.pose)))
+                    observed = pose_matches[0].results[0].pose
+                    covariance = np.reshape(observed.covariance, (6, 6))
+                    pending_poses.append((t_obs, *pose_values(observed.pose), covariance))
 
     def _record_ineligible(reason):
         ineligible_reasons[reason] = ineligible_reasons.get(reason, 0) + 1
@@ -713,7 +756,7 @@ def main():
         nonlocal unmatched, truth_matched_camera_frames
         if expect_target:
             while pending_poses and truth and (flush or pending_poses[0][0] <= truth[-1][0]):
-                at, observed_p, observed_q = pending_poses.popleft()
+                at, observed_p, observed_q, covariance = pending_poses.popleft()
                 actual = interpolate(truth, at)
                 if actual is None:
                     unmatched += 1
@@ -728,6 +771,21 @@ def main():
                 positions.append(float(np.linalg.norm(estimated_p - world_marker)))
                 relative = world_marker_rotation.T @ estimated_rotation
                 angles.append(float(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1)))))
+                # The reported uncertainty is in the body frame, so the errors must be too.
+                actual_p = r.T @ (world_marker - body_p)
+                actual_rotation = r.T @ world_marker_rotation
+                turn = cv2.Rodrigues(actual_rotation @ rotation(observed_q).T)[0].reshape(3)
+                to_camera = np.asarray((extrinsics or {}).get('translation', [0.0] * 3)) - actual_p
+                distance = float(np.linalg.norm(to_camera))
+                incidence = np.degrees(np.arccos(np.clip(actual_rotation[:, 2] @ to_camera / distance, -1, 1)))
+                uncertainty_samples.append(
+                    (
+                        distance,
+                        float(incidence),
+                        within_reported(actual_p - observed_p, covariance[:3, :3]),
+                        within_reported(turn, covariance[3:, 3:]),
+                    )
+                )
             if flush and pending_poses:
                 unmatched += len(pending_poses)
                 pending_poses.clear()
@@ -832,6 +890,7 @@ def main():
             'expected_distractor_ids': expected_distractor_ids,
             'position_error_m': distribution(positions) if expect_target else None,
             'orientation_error_deg': distribution(angles) if expect_target else None,
+            'reported_uncertainty': reported_uncertainty(uncertainty_samples) if expect_target else None,
             'received_frames': frames,
             'valid_observer_frames': valid_observer_frames,
             'aligned_observer_frames': aligned_observer_frames,

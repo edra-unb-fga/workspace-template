@@ -58,7 +58,7 @@ Keep /evaluation and its descendants out of src, including launch remaps, XML an
 
 ### EDRA003 — perception-observer-contract
 
-Camera observers use shared topics, sensor QoS, LatestSlot and evaluate_freshness. Keep OpenCV work outside image callbacks and flight control outside observers.
+Camera observers use shared topics, sensor QoS, LatestSlot and evaluate_freshness. camera_tools.detector.DetectorNode does all of that. Keep OpenCV work outside image callbacks and flight control outside observers.
 
 ### EDRA004 — non-blocking-callbacks
 

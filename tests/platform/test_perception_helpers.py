@@ -5,6 +5,7 @@ import sys
 import threading
 from dataclasses import FrozenInstanceError
 
+import numpy as np
 import pytest
 from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticStatus
@@ -423,8 +424,9 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         return Time(sec=ns // 10**9, nanosec=ns % 10**9)
 
     def _det(ns, target='7'):
-        det = Detection3D(id=target)
+        det = Detection3D()
         hyp = ObjectHypothesisWithPose()
+        hyp.hypothesis.class_id = f'DICT_4X4_50:{target}'
         pose = Pose()
         pose.position.z = -2.239
         pose.orientation.w = 1.0
@@ -874,7 +876,9 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         hypothesis = ObjectHypothesisWithPose()
         hypothesis.pose.pose.position.z = -2.239
         hypothesis.pose.pose.orientation.w = 1.0
-        detection = Detection3D(id='7', results=[hypothesis])
+        hypothesis.hypothesis.class_id = 'DICT_4X4_50:7'
+        hypothesis.pose.covariance = np.diag([0.01] * 3 + [0.1] * 3).flatten().tolist()
+        detection = Detection3D(results=[hypothesis])
         callbacks['/perception/aruco/body'](
             Detection3DArray(header=Header(stamp=header.stamp, frame_id='base_link'), detections=[detection])
         )
@@ -888,3 +892,35 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['position_error_m']['p95'] == pytest.approx(0.0, abs=1e-6)
     assert report['orientation_error_deg']['p95'] == pytest.approx(orientation_error_deg, abs=1e-5)
+    # 120 degrees off is far outside the reported 18 degrees per axis.
+    uncertainty = report['reported_uncertainty']
+    assert uncertainty['all'] == {
+        'count': 1,
+        'position_unknown': 0,
+        'position_within_95': 1.0,
+        'orientation_unknown': 0,
+        'orientation_within_95': float(orientation_error_deg == 0.0),
+    }
+    assert uncertainty['distance 2-4 m'] == uncertainty['all']
+
+
+def test_reported_uncertainty_is_compared_with_the_true_error():
+    from evaluate_aruco import reported_uncertainty, within_reported
+
+    region = np.diag([0.01, 0.01, 0.04])  # 0.1 m sideways, 0.2 m in depth.
+    assert within_reported(np.array([0.0, 0.0, 0.5]), region) is True
+    assert within_reported(np.array([0.5, 0.0, 0.0]), region) is False
+    # Missing (all zero) or unknown (infinite) uncertainty is not a miss, and not a hit either.
+    assert within_reported(np.zeros(3), np.zeros((3, 3))) is None
+    assert within_reported(np.zeros(3), np.diag([math.inf] * 3)) is None
+    summary = reported_uncertainty([(1.0, 5.0, True, True), (3.0, 5.0, True, False), (3.0, 50.0, False, None)])
+    assert summary['all'] == {
+        'count': 3,
+        'position_unknown': 0,
+        'position_within_95': 0.6667,
+        'orientation_unknown': 1,
+        'orientation_within_95': 0.5,
+    }
+    assert summary['distance 2-4 m']['position_within_95'] == 0.5
+    assert summary['angle 0-15 deg']['orientation_within_95'] == 0.5
+    assert 'distance 4-6 m' not in summary

@@ -26,7 +26,7 @@ def _callback(source, call):
 
 
 def observers(files, report):
-    """Camera observers use shared topics, sensor QoS, LatestSlot and evaluate_freshness. Keep OpenCV work outside image callbacks and flight control outside observers."""
+    """Camera observers use shared topics, sensor QoS, LatestSlot and evaluate_freshness. camera_tools.detector.DetectorNode does all of that. Keep OpenCV work outside image callbacks and flight control outside observers."""
     for source in files.values():
         if not source.name.startswith('src/') or source.name.startswith('src/camera_tools/') or source.suffix != '.py':
             continue
@@ -37,6 +37,8 @@ def observers(files, report):
             and source.symbol(node.func).split('.')[-1] == 'create_subscription'
             and source.symbol(argument(node, 0, 'msg_type')).split('.')[-1] in MESSAGES
         ]
+        if subscriptions or any(name.startswith('camera_tools.detector') for name in source.imports.values()):
+            _no_flight_control(source, report)
         if not subscriptions:
             continue
         callbacks = set()
@@ -64,13 +66,16 @@ def observers(files, report):
             qualified = f'camera_tools.perception.{name}'
             if qualified not in source.imports.values() and qualified not in referenced_symbols:
                 report(source, subscriptions[0], f'Import {name} from camera_tools.perception')
-        for node in source.nodes:
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                prefix = f'{node.module}.' if isinstance(node, ast.ImportFrom) else ''
-                if any(re.match(r'flight_interfaces\.(action|srv)(\.|$)', prefix + item.name) for item in node.names):
-                    report(source, node, 'Camera observers must not import flight actions or services')
-            if isinstance(node, ast.Call) and source.symbol(node.func).split('.')[-1] == 'ActionClient':
-                report(source, node, 'Camera observers must not create an ActionClient')
+
+
+def _no_flight_control(source, report):
+    for node in source.nodes:
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            prefix = f'{node.module}.' if isinstance(node, ast.ImportFrom) else ''
+            if any(re.match(r'flight_interfaces\.(action|srv)(\.|$)', prefix + item.name) for item in node.names):
+                report(source, node, 'Camera observers must not import flight actions or services')
+        if isinstance(node, ast.Call) and source.symbol(node.func).split('.')[-1] == 'ActionClient':
+            report(source, node, 'Camera observers must not create an ActionClient')
 
 
 def callbacks(files, report):
