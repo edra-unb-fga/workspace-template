@@ -15,7 +15,7 @@ tools/demo gui x500_down  # opens Gazebo and RViz at a requested 1x; does not fl
 # Accessible Intel/AMD /dev/dri is used automatically; otherwise a warning explains software fallback.
 # Force software: add --software. NVIDIA: add --nvidia (hardware unverified).
 # To reduce simulation speed: add --max-rtf 0.5.
-# Another drone? Replace x500_down with x500_front, x500_depth, or x500.
+# Another drone? Add --vehicle x500_front, x500_depth, x500_depth_down or x500.
 # Another world? Add --world aruco.
 # Another mission? Add --mission route or --mission hover.
 tools/demo camera            # checks real ROS image and camera-info frames
@@ -41,7 +41,7 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `reference_sim` | Project world and future project-owned models |
 | `reference_bringup` | Saved RViz view and inspection launch |
 
-See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [flight control boundary](docs/control-boundary.md), [agreed flight behaviour](docs/flight-behaviour.md) (not built yet), [PX4 settings](docs/px4-settings.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).
+See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [vehicles](docs/vehicles.md), [flight control boundary](docs/control-boundary.md), [agreed flight behaviour](docs/flight-behaviour.md) (not built yet), [PX4 settings](docs/px4-settings.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).
 
 The [deployment guide](docs/deployment.md) describes the `N2` split networking contract between `sim` and `core`, the shared multi-arch `core` image (`amd64` + `arm64`), and real-hardware boundary assumptions.
 The [dependency record](docs/dependencies.md) lists the source and base image pins.

@@ -57,7 +57,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `px4_flight_adapter` | `core` | `platform` | Sole PX4 Offboard owner, ENU/NED conversion, heartbeat, and recovery | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe` | Single source for camera topics |
-| `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`), camera extrinsics | `ament_cmake` in late core layer |
+| `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations; no flight control | Non-critical respawned observer |
 | `reference_sim` | `sim` | `template` | Project Gazebo worlds and marker model templates | `sim` sidecar only |

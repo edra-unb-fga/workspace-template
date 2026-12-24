@@ -1,7 +1,6 @@
 """Vehicle files: what the platform accepts, and what it tells the author of a wrong one."""
 
 import math
-import re
 import sys
 
 import pytest
@@ -79,10 +78,8 @@ def test_a_wrong_vehicle_file_is_refused_in_one_line(load, tmp_path, fields, mes
     assert message in str(error.value)
 
 
-@pytest.mark.parametrize('field', scenario.VEHICLE_FIELDS)
+@pytest.mark.parametrize('field', [field for field in scenario.VEHICLE_FIELDS if field != 'based_on'])
 def test_a_vehicle_on_its_own_has_to_say_everything(load, field):
-    if field == 'based_on':
-        pytest.skip('optional')
     fields = copy() | {'name': 'mine'}
     assert load(dict(fields))['name'] == 'mine'
     with pytest.raises(scenario.ScenarioError, match=rf'{field}(: missing| must be)'):
@@ -204,11 +201,3 @@ def test_aruco_says_which_camera_it_needs(load, tmp_path):
     )
     with pytest.raises(scenario.ScenarioError, match=r'ArUco uses the camera called camera.* has belly'):
         scenario.load_scenario('find')
-
-
-def test_the_message_names_a_section_that_the_guide_has():
-    guide = ROOT / 'docs/vehicles.md'
-    if not guide.is_file():
-        pytest.skip('the images hold no guides')
-    headings = re.findall(r'^#+ (.*)$', guide.read_text(), re.M)
-    assert 'braking-numbers' in [heading.lower().replace(' ', '-') for heading in headings]

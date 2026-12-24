@@ -8,10 +8,9 @@ affect flight actions in this milestone.
 The public contract is `sensor_msgs/Image` plus calibrated `sensor_msgs/CameraInfo`,
 coherent simulation timestamps and `camera_optical_frame` (right/down/forward).
 The bridge overrides the stock Gazebo header with this optical frame, and `camera_frames`
-publishes the audited static transform from body `base_link` (forward/left/up).
-Stock camera translations and rotations are in `reference_missions/config/cameras.yaml`.
-They include the sensor pose and subtract the merged base model's 0.24 m offset:
-the SDF camera include pose and fixed joint anchor are different frames.
+publishes the static transform from body `base_link` (forward/left/up). Startup reads it from
+the [vehicle's](vehicles.md#cameras) model and records it in `.runtime/scenario.json`. It includes
+the sensor's own pose in its part, and `base_link` is 0.24 m above the x500's model origin.
 Front RGB and downward RGB have different mounting transforms. Depth/RGB use the same
 mounting pose on this stock sensor but have different intrinsics and resolutions.
 
@@ -82,7 +81,7 @@ For each received camera frame timestamp `t_img` in positive-control mode
 (`evaluation.expect_target: true`), the evaluator associates a valid calibrated
 `CameraInfo` (matching dimensions/frame within 50 ms) and interpolated vehicle truth,
 projects the 4 world-ENU coded square corners through `base_link` (`z = +0.24 m` above the
-root-model origin) and `camera.extrinsics` into `camera_optical_frame`, and marks `t_img`
+root-model origin) and the camera's recorded `extrinsics` into `camera_optical_frame`, and marks `t_img`
 eligible iff all five conditions hold:
 
 1. All 4 corners lie in front of the camera at stand-off depth `z >= 0.4 m`.
