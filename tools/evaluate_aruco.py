@@ -51,6 +51,25 @@ DRAIN_DIAGNOSTICS_S = 0.35
 BODY_OFFSET_Z_M = 0.24
 
 
+def arena_target(perception, path=Path('/run/reference/evaluation/arena.json')):
+    """The one object of the arena that carries the detector's marker."""
+    arena = json.loads(path.read_text())
+    wanted = perception['dictionary'], perception['target_id']
+    found = [
+        item
+        for item in arena['objects']
+        if 'marker' in item and (item['marker']['dictionary'], item['marker']['id']) == wanted
+    ]
+    if len(found) != 1:
+        raise SystemExit(f'evaluation needs one object with marker {wanted[1]}; arena {arena["name"]} has {len(found)}')
+    half_yaw = found[0]['yaw_rad'] / 2.0
+    pose = {
+        'translation': [*found[0]['position_enu_m'], found[0]['height_m']],
+        'rotation_xyzw': [0.0, 0.0, math.sin(half_yaw), math.cos(half_yaw)],
+    }
+    return {'size_m': found[0]['marker']['size_m'], 'world_pose_enu': pose}
+
+
 def rotation(q):
     arr = np.asarray(q, dtype=np.float64)
     norm = float(np.linalg.norm(arr))
@@ -542,6 +561,8 @@ def main():
         }
     )
     marker = data.get('marker', {})
+    if 'arena' in data:
+        marker, expect_target = arena_target(data['perception']), True
     world_marker = None
     world_marker_rotation = None
     marker_size_m = None

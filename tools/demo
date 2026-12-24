@@ -663,6 +663,21 @@ PY
       fi
     fi
     if ((!consumer && !restart)); then _resolve_images core sim; fi
+    # Missions run in the container that reads this record, so it only names the arena. Where the
+    # objects are goes to a file of its own, for the simulator and for checks.
+    python3 - <<'PY'
+import json
+from pathlib import Path
+record = Path('.runtime/scenario.json.tmp')
+truth = Path('.runtime/evaluation/arena.json')
+truth.unlink(missing_ok=True)
+scenario = json.loads(record.read_text())
+if 'arena' in scenario:
+    truth.parent.mkdir(exist_ok=True)
+    truth.write_text(json.dumps(scenario['arena'], indent=2) + '\n')
+    scenario['arena'] = {'name': scenario['arena']['name']}
+    record.write_text(json.dumps(scenario, sort_keys=True) + '\n')
+PY
     mv .runtime/scenario.json.tmp .runtime/scenario.json
     trap - EXIT
     python3 - "$image_identity" "${overlays[@]}" <<'PY'

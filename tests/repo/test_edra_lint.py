@@ -171,6 +171,9 @@ def main():
         ('cpp', 'auto topic = "/evaluation";'),
         ('xml', '<remap from="topic" to="/evaluation/pose"/>'),
         ('rviz', 'Value: /evaluation/pose'),
+        ('py', 'truth = Path("/run/reference/evaluation/arena.json")'),
+        ('cpp', 'std::ifstream truth("/run/reference/evaluation/arena.json");'),
+        ('yaml', 'arena: /opt/reference/scenarios/arenas/pads.yaml'),
     ],
 )
 def test_ground_truth_isolation(tmp_path, ext, content):

@@ -762,6 +762,31 @@ def test_evaluator_requires_bounded_duration(monkeypatch, value):
     assert error.value.code == 2
 
 
+def test_evaluator_takes_its_target_from_the_arena(tmp_path):
+    import json
+    import math
+
+    from evaluate_aruco import arena_target
+
+    def place(**marker):
+        return {'position_enu_m': [3.0, -1.0], 'height_m': 0.5, 'yaw_rad': math.pi, 'marker': marker}
+
+    record = tmp_path / 'arena.json'
+    wanted = {'dictionary': 'DICT_4X4_50', 'target_id': 7}
+    target = place(id=7, dictionary='DICT_4X4_50', size_m=0.4)
+    bare = {'position_enu_m': [9.0, 9.0], 'height_m': 0.02, 'yaw_rad': 0.0, 'pad_size_m': 1.0}
+    others = [bare, place(id=8, dictionary='DICT_4X4_50'), place(id=7, dictionary='DICT_5X5_100')]
+    record.write_text(json.dumps({'name': 'field', 'objects': [*others, target]}))
+    marker = arena_target(wanted, record)
+    assert marker['size_m'] == 0.4
+    assert marker['world_pose_enu']['translation'] == [3.0, -1.0, 0.5]
+    assert marker['world_pose_enu']['rotation_xyzw'] == pytest.approx([0, 0, 1, 0])
+    for objects, count in ((others, 0), ([target, target], 2)):
+        record.write_text(json.dumps({'name': 'field', 'objects': objects}))
+        with pytest.raises(SystemExit, match=f'needs one object with marker 7; arena field has {count}'):
+            arena_target(wanted, record)
+
+
 @pytest.mark.parametrize('tool', ['aruco_probe', 'evaluate_aruco'])
 def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, tool):
     import importlib
