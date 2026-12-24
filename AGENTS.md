@@ -8,7 +8,7 @@ Two-container PX4–ROS 2 starter: `sim` (`reference-sim:local`, `amd64`) runs P
 
 - [README.md](README.md) — quick start and package overview.
 - [docs/architecture.md](docs/architecture.md) — container split and Package & Service Module Map.
-- [docs/linting.md](docs/linting.md) — active static checks (`EDRA000`–`EDRA014`) and exemptions.
+- [docs/linting.md](docs/linting.md) — active static checks (`EDRA000`–`EDRA015`) and exemptions.
 - Topic guides in `docs/` (`control-boundary.md`, `camera.md`, `scenarios.md`, `building.md`, `verification.md`) and [.github/WORKFLOW.md](.github/WORKFLOW.md).
 
 ## Commands

@@ -1,49 +1,60 @@
 # EDRA PX4–ROS 2 reference starter
 
-This private, forkable starter demonstrates a two-container split architecture on Linux x86-64 Docker: a **`sim` sidecar** (`reference-sim:local`, `amd64`) running PX4 v1.18.0 SITL, Gazebo Jetty, Micro XRCE-DDS Agent, `ros_gz_bridge`, and RViz2, paired over an isolated Docker bridge network (`N2`) with a swappable **`core` container** (`reference-core:local`, multi-arch `amd64`/`arm64`) running ROS 2 Lyrical, the Python flight adapter, BehaviorTree.CPP mission execution, and calibrated perception. The default mission arms, takes off, flies to one local ENU point, holds, and lands. Route and hover missions are also selectable. PX4 continues to stabilize the aircraft and handle its configured failsafes. No host ROS or PX4 installation is used.
+A forkable starter for drone missions with PX4 and ROS 2, on a simulated drone. Everything runs in two Docker containers, so the host needs no ROS, PX4 or Gazebo:
 
-Gazebo supplies the shared PX4/ROS simulation clock, so the control demo remains coherent when rendering makes simulation slower than wall time. Flight actions retain bounded wall-clock deadlines.
+- **`sim`** has the simulated world: PX4 v1.18.0, Gazebo Jetty, the PX4–ROS link and RViz. It runs on x86-64.
+- **`core`** has the ROS 2 Lyrical programs that fly the drone: missions as behaviour trees, the flight adapter and marker detection. It also builds for ARM64.
 
-## Run the GUI demonstration
+The default mission takes off, flies to one point, holds, and lands. PX4 stabilises the drone and keeps its own failsafes. Real hardware has not been flown.
 
-From the repository root (the directory containing `compose.yaml` and `tools/demo`), use a Linux x86-64 X11 desktop with Docker, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), and `xauth`. Accessible Intel/AMD graphics is selected automatically; use the [graphics guide](docs/graphics.md) for host checks, software fallback or NVIDIA. The first source build is large. The separate [Docker-only walkthrough](docs/docker-only-walkthrough.md) works on a host without Compose.
+## Run the demonstration
+
+You need a Linux x86-64 host with Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) and Python 3.11 or newer. The GUI also needs an X11 desktop and `xauth`. The first build compiles PX4 and takes long; the finished images use about 11 GB.
 
 ```bash
 docker compose version
 tools/demo build
-tools/demo gui x500_down  # opens Gazebo and RViz at a requested 1x; does not fly yet
-# Accessible Intel/AMD /dev/dri is used automatically; otherwise a warning explains software fallback.
-# Force software: add --software. NVIDIA: add --nvidia (hardware unverified).
-# To reduce simulation speed: add --max-rtf 0.5.
-# Another drone? Add --vehicle x500_front, x500_depth, x500_depth_down or x500.
-# Another world? Add --world aruco.
-# Another mission? Add --mission route or --mission hover.
-tools/demo camera            # checks real ROS image and camera-info frames
-tools/demo mission           # explicit takeoff, waypoint, hold, and landing
+tools/demo gui x500_down     # opens Gazebo and RViz; does not fly yet
+tools/demo camera            # checks real camera images and calibration
+tools/demo mission           # take off, fly to a point, hold, land
 tools/demo down
 ```
 
-Run `camera` and `mission` after Gazebo finishes loading. The [Compose walkthrough](docs/walkthrough.md) shows the complete run and inspection path; [GUI replay](docs/gui-audit.md) lists every mission and perception example for review. `--dri` requires an accessible Intel/AMD render device; `--max-rtf` caps the requested simulation rate to 0.25–1.0. For an automated headless flight and camera check, use `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
+Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are used when available, otherwise software rendering, which is slow. Options for `gui`:
 
-The host launcher calls Docker only for setup and execution; it also uses shell, standard Unix utilities, Python standard library for reading generated JSON, and `xauth` for GUI mode. All ROS, PX4, Gazebo, and test commands run inside the container.
-
-## Packages
-
-| Package | Role |
+| To change | Use |
 | --- | --- |
-| `flight_interfaces` | Cancellable takeoff, go-to, and land ROS actions |
-| `px4_flight_adapter` | Sole PX4 Offboard owner; ENU/NED conversion, heartbeat, timeouts |
-| `mission_executor` | Official BT.ROS2 execution server, task plugins and transition logging |
-| `reference_missions` | Selectable XML trees and scenario launch/configuration resources |
-| `downstream_example` | Copyable mission resources and a package-local C++ BT plugin |
-| `camera_tools` | Actual Image/CameraInfo frame observer |
-| `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |
-| `reference_sim` | Project worlds and models |
-| `reference_bringup` | Saved RViz view and inspection launch |
+| Drone | `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down`, or `--vehicle x500_depth_down` |
+| World | `--world aruco` |
+| Mission | `--mission route` or `--mission hover` |
+| Graphics | `--software`, or `--nvidia` (never tried on hardware); see [graphics](docs/graphics.md) |
+| Speed | `--max-rtf 0.5` for at most half speed (0.25 to 1.0) |
 
-See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [vehicles](docs/vehicles.md), [flight control boundary](docs/control-boundary.md), [agreed flight behaviour](docs/flight-behaviour.md) (not built yet), [PX4 settings](docs/px4-settings.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).
+Without a screen, this flies the same mission and checks flight, landing and camera:
 
-The [deployment guide](docs/deployment.md) describes the `N2` split networking contract between `sim` and `core`, the shared multi-arch `core` image (`amd64` + `arm64`), and real-hardware boundary assumptions.
-The [dependency record](docs/dependencies.md) lists the source and base image pins.
+```bash
+tools/demo up x500_down
+tools/demo verify
+tools/demo down
+```
 
-This repository is a GitHub template. Keep scenario variants in files in this repository; a separate worlds submodule is warranted only when the world assets gain independent users or releases.
+`tools/demo help` lists all commands. The [walkthrough](docs/walkthrough.md) explains each step.
+
+## Documentation
+
+| Page | About |
+| --- | --- |
+| [Walkthrough](docs/walkthrough.md) | One mission from build to cleanup. [Without Compose](docs/docker-only-walkthrough.md) |
+| [Examples](docs/gui-audit.md) | Every scenario and what to look for |
+| [Architecture](docs/architecture.md) | Containers, packages and how they connect. [Deployment](docs/deployment.md) has the network between them |
+| [Builds](docs/building.md) | Building, editing code, which code runs |
+| [Scenarios](docs/scenarios.md) | World, mission and vehicle of a run. [Vehicles](docs/vehicles.md) has the drones, their cameras and limits |
+| [Missions](docs/mission-framework.md) | Writing trees and nodes. [Watching a tree](docs/behavior-tree-observability.md) |
+| [Flight control](docs/control-boundary.md) | How the drone flies today. [Agreed behaviour](docs/flight-behaviour.md) replaces it (not switched on yet). [PX4 settings](docs/px4-settings.md) |
+| [Camera](docs/camera.md) | Topics, calibration and ArUco markers |
+| [Graphics](docs/graphics.md), [performance](docs/performance.md) | Drivers, speed and measurements |
+| [Verification](docs/verification.md), [troubleshooting](docs/troubleshooting.md) | What the checks prove, and common problems |
+| [Dependencies](docs/dependencies.md) | Pinned versions. [Older released image](docs/released-baseline.md) |
+| [Roadmap](docs/roadmap.md), [decisions](docs/decisions/README.md) | What comes next, what was decided and why |
+
+To contribute, read [AGENTS.md](AGENTS.md) and the [workflow](.github/WORKFLOW.md). This repository is a GitHub template: until images are published, start your own project from a copy of it.
