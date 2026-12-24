@@ -60,7 +60,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations; no flight control | Non-critical respawned observer |
-| `reference_sim` | `sim` | `template` | Project Gazebo worlds and marker model templates | `sim` sidecar only |
+| `reference_sim` | `sim` | `template` | Project Gazebo worlds, the `x500_depth_down` vehicle model and marker model templates | `sim` sidecar only |
 | `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 
 This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).

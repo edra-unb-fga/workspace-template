@@ -54,7 +54,9 @@ A camera's name is the first part of its topics and of its frame:
 | `front` | `/front/image_raw`, `/front/camera_info`, and so on | `front_optical_frame` |
 
 A vehicle can have several. The ArUco observer, RViz and the benchmark use the one called `camera`,
-so give that name to the main camera. `tools/demo camera` and `tools/demo verify` check all of them.
+so give that name to the main camera. The topic constants in `camera_tools.topics`, which `tools/demo check`
+requires in perception nodes, exist only for that camera. `tools/demo camera` and `tools/demo verify`
+check all of them.
 
 **Nobody writes down where a camera sits.** Startup reads it from the model, publishes it as the
 transform from `base_link` to the camera's frame, and records it as
@@ -65,6 +67,14 @@ If two parts of the model have a sensor of the same name, write the part in fron
 `depth_sensor` belongs to an image sensor in the same place, because one camera has one frame. A
 depth sensor elsewhere needs an image sensor of its own beside it.
 
+On `x500_depth_down`, the middle of the depth picture gives the height above whatever is below, once the
+tilt is taken out. In one flight up to 2 m over the ground and a 0.5 m pad (`landing_raised_pad`), it was within
+2 mm of Gazebo's true height above both. The simulated camera has no noise and sees nothing closer than
+0.2 m, so it goes blind just before touchdown.
+
+A camera must be fixed to `base_link`, directly or through other parts, by joints of type `fixed`. One on a
+gimbal is refused, because its position is read once.
+
 ## Make a vehicle
 
 1. **Model.** Write a short SDF model that includes PX4's x500 and adds parts to it. Start from
@@ -73,6 +83,10 @@ depth sensor elsewhere needs an image sensor of its own beside it.
    - Include the x500 with `merge='true'`, so that its body stays called `base_link`.
    - Give two cameras of the same kind different names: `<include><name>nose</name>...`, without `merge`.
      A joint must not have the same name as such a part.
+   - A sensor with a `<topic>` needs a folder in it, such as `front/image`. Gazebo puts the calibration into the
+     same folder, so `front` and `belly` would both send theirs to `/camera_info`.
+   - PX4's depth camera, `OakD-Lite`, has a fixed topic for depth. A vehicle can use the depth of one only if it has
+     no second one.
 2. **File.** Write `vehicles/<name>.yaml` with `based_on`.
 3. **Check.** `tools/demo up <scenario> --vehicle <name>` checks both before it touches a running session.
 
@@ -98,12 +112,13 @@ four limits they were measured with. Startup refuses a vehicle
 
 To measure them for new limits, in simulation and without wind:
 
-1. Start with `divisor_m_s2` at twice the sideways acceleration and `lead_s` 0.4.
+1. Write the new limits, `measured_with` and first guesses into the file, or startup refuses it:
+   `divisor_m_s2` twice the sideways acceleration and `lead_s` 0.4.
 2. Fly level at 3 m/s, then send the stopping point as a `GotoSetpoint` without a speed. Do the same at the
    highest sideways speed. Repeat each three times, and record Gazebo's true position.
 3. If the drone comes back by more than 0.5 m, move the point away: a smaller divisor if it happens at
    high speed, a larger lead if it happens at 3 m/s.
-4. Write the numbers and the four limits into the file.
+4. Replace the guesses with what you measured.
 
 The [measurements for the x500](flight-behaviour-measurements.md#braking-detail-3-runs-each-ranges)
 show what to expect: 3.4 m from 3 m/s and 7.2 m from 5 m/s, coming back less than 0.5 m.
@@ -126,6 +141,8 @@ Each stops the start with one line that names the file.
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
 | A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |
 | Two cameras with the same sensor name | `cameras.front.image_sensor: two_eyes has several sensors camera of type camera; use one of: ...` |
+| A camera without a `fixed` joint | `cameras.front.image_sensor: nose::camera_link is not fixed to base_link; connect them with joints of type fixed, because the position of a camera is read once, at the start` |
+| A package that is not built | `model: there is no package my_robots; is it built?` |
 | A model that does not exist | `model: no Gazebo model two_eyes in ...` |
 | A joint named like a part | `model: Gazebo cannot load two_eyes: Joint with name [nose] in model with name [two_eyes] has a name collision. Please rename this joint.` |
 | `camera:` left in a scenario | `camera: comes from the vehicle now; remove it` |

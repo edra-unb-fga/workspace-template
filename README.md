@@ -38,7 +38,7 @@ The host launcher calls Docker only for setup and execution; it also uses shell,
 | `downstream_example` | Copyable mission resources and a package-local C++ BT plugin |
 | `camera_tools` | Actual Image/CameraInfo frame observer |
 | `aruco_perception` | Calibrated optical/body fiducial observations; no flight control |
-| `reference_sim` | Project world and future project-owned models |
+| `reference_sim` | Project worlds and models |
 | `reference_bringup` | Saved RViz view and inspection launch |
 
 See [architecture](docs/architecture.md), [scenario contract](docs/scenarios.md), [vehicles](docs/vehicles.md), [flight control boundary](docs/control-boundary.md), [agreed flight behaviour](docs/flight-behaviour.md) (not built yet), [PX4 settings](docs/px4-settings.md), [camera contract](docs/camera.md), [walkthrough](docs/walkthrough.md), [local builds](docs/building.md), [graphics setup](docs/graphics.md), [performance](docs/performance.md), [Behavior Tree observability](docs/behavior-tree-observability.md), [verification](docs/verification.md), [mission extension](docs/mission-framework.md), and [roadmap](docs/roadmap.md).

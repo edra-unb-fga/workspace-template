@@ -147,7 +147,7 @@ evaluators inherit this same visible-target recall and absent-target negative-co
 ## Depth camera contract and upcoming synthetic reference-pad detection
 
 The stock depth vehicle also publishes `/camera/depth/camera_info`. Its pinned Gazebo
-source is the global `/camera_info` topic (explicitly selected by the scenario), while RGB
+source is the global `/camera_info` topic (startup reads it from the model), while RGB
 calibration comes from the scoped IMX214 sensor topic. The stock RGB and depth sensors
 share the same SDF pose and optical transform but have different intrinsics, fields of
 view and resolutions. Depth pixels are not directly aligned with RGB pixels; unproject

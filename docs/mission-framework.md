@@ -1,6 +1,6 @@
 # Mission composition and execution
 
-A scenario selects vehicle, world, camera mapping, a ROS launch resource, and an installed
+A scenario selects vehicle, world, a ROS launch resource, and an installed
 mission configuration. `reference_missions/config` supplies YAML parameters; its `trees`
 directory supplies BT XML. ROS launch owns the persistent node graph. The tree coordinates
 tasks; the Python adapter alone owns PX4 messages and recovery. Perception publishes observations.

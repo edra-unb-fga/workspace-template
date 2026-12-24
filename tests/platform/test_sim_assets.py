@@ -230,11 +230,12 @@ def test_the_camera_position_is_read_from_the_model(tmp_path, name):
     assert recorded['extrinsics']['rotation_xyzw'] == pytest.approx(rotation, abs=1e-6)
 
 
-TWO_EYES = """<sdf version="1.9"><model name="two_eyes">
+NOSE_MOUNT = '<joint name="nose_mount" type="fixed"><parent>base_link</parent><child>nose::camera_link</child></joint>'
+TWO_EYES = f"""<sdf version="1.9"><model name="two_eyes">
   <include merge="true"><uri>x500</uri></include>
   <include><name>nose</name><uri>model://mono_cam</uri><pose>0.2 0.05 0.25 0 0.3 0</pose></include>
   <include><name>belly</name><uri>model://mono_cam</uri><pose>-0.1 0 0.1 0 1.5707963 0</pose></include>
-  <joint name="nose_mount" type="fixed"><parent>base_link</parent><child>nose::camera_link</child></joint>
+  {NOSE_MOUNT}
   <joint name="belly_mount" type="fixed"><parent>base_link</parent><child>belly::camera_link</child></joint>
 </model></sdf>"""
 
@@ -243,6 +244,7 @@ TWO_EYES = """<sdf version="1.9"><model name="two_eyes">
 def two_eyes(tmp_path, monkeypatch):
     """A workspace's own vehicle: its file, and its model in a package of the workspace."""
     share, workspace = tmp_path / 'my_robots', tmp_path / 'workspace'
+    (tmp_path / 'empty_robots').mkdir()
     (share / 'gz/models/two_eyes').mkdir(parents=True)
     model = share / 'gz/models/two_eyes/model.sdf'
     model.write_text(TWO_EYES)
@@ -255,7 +257,9 @@ def two_eyes(tmp_path, monkeypatch):
     sim = module('prepare_sim')
     lookup = sim.get_package_share_directory
     monkeypatch.setattr(
-        sim, 'get_package_share_directory', lambda pkg: str(share) if pkg == 'my_robots' else lookup(pkg)
+        sim,
+        'get_package_share_directory',
+        lambda pkg: str(tmp_path / pkg) if pkg in ('my_robots', 'my_worlds', 'empty_robots') else lookup(pkg),
     )
     vehicle = {
         'schema': 1,
@@ -297,7 +301,7 @@ def two_eyes(tmp_path, monkeypatch):
             {'cameras': {'front': {'image_sensor': 'nose::camera_link::camera', 'depth_sensor': 'camera'}}},
             '',
             '',
-            'cameras.front.depth_sensor: two_eyes has no sensor camera of type depth_camera; '
+            'cameras.front.depth_sensor: two_eyes has no sensor camera of type depth_camera (it is of type camera); '
             'use one of: none, the model has no such sensor',
         ),
         ({}, 'name="two_eyes"', 'name="other"', 'must be called two_eyes'),
@@ -305,6 +309,35 @@ def two_eyes(tmp_path, monkeypatch):
         ({}, ' merge="true"><uri>x500<', '><uri>x500<', 'model: Gazebo cannot load two_eyes: '),
         ({}, '</model></sdf>', '</model>', 'two_eyes'),
         ({}, 'model name="two_eyes"', 'world name="two_eyes"', 'two_eyes'),
+        ({}, TWO_EYES, '<sdf version="1.9"><world name="two_eyes"/></sdf>', 'model.sdf holds no <model>'),
+        ({}, '<uri>x500</uri>', '<uri></uri>', 'model: Gazebo cannot load two_eyes: '),
+        (
+            {'model': {'package': 'nobody_built_this', 'name': 'two_eyes'}},
+            '',
+            '',
+            'model: there is no package nobody_built_this; is it built?',
+        ),
+        (
+            {'model': {'package': 'empty_robots', 'name': 'two_eyes'}},
+            '',
+            '',
+            'model: package empty_robots does not install a folder gz/models',
+        ),
+        (
+            {'cameras': {'front': {'image_sensor': 'imu_sensor'}}},
+            '',
+            '',
+            'two_eyes has no sensor imu_sensor of type camera (it is of type imu); use one of: nose::',
+        ),
+        ({}, NOSE_MOUNT, '', 'cameras.front.image_sensor: nose::camera_link is not fixed to base_link'),
+        (
+            {},
+            NOSE_MOUNT,
+            NOSE_MOUNT.replace('type="fixed"', 'type="revolute"').replace(
+                '</joint>', '<axis><xyz>0 1 0</xyz></axis></joint>'
+            ),
+            'cameras.front.image_sensor: nose::camera_link is not fixed to base_link',
+        ),
     ],
 )
 def test_a_vehicle_that_does_not_fit_its_model_is_refused_before_the_start(
@@ -323,7 +356,8 @@ def test_a_vehicle_that_does_not_fit_its_model_is_refused_before_the_start(
     assert error.startswith('Cannot prepare simulation: vehicles/two_eyes.yaml: ') and message in error
 
 
-DEPTH = """<link name="extra_{name}"><pose>{x} 0 0.1 0 1.5707963 0</pose>
+DOWN = 1.5707963
+DEPTH = """<link name="extra_{name}"><pose>{x} 0 0.1 0 {pitch} 0</pose>
   <sensor name="{name}" type="depth_camera"><topic>{topic}</topic><camera><horizontal_fov>1</horizontal_fov>
   <image><width>64</width><height>48</height></image><clip><near>0.1</near><far>9</far></clip></camera></sensor></link>
   <joint name="{name}_mount" type="fixed"><parent>base_link</parent><child>extra_{name}</child></joint>"""
@@ -332,26 +366,90 @@ DEPTH = """<link name="extra_{name}"><pose>{x} 0 0.1 0 1.5707963 0</pose>
 @pytest.mark.parametrize(
     ('sensors', 'message'),
     [
-        ([('deep', -0.1, 'deep')], None),
-        ([('deep', 0.3, 'deep')], 'cameras.camera.depth_sensor: sits elsewhere than image_sensor'),
+        ([('deep', -0.1, DOWN, 'deep')], None),
+        ([('deep', 0.3, DOWN, 'deep')], 'cameras.camera.depth_sensor: sits elsewhere than image_sensor'),
+        ([('deep', -0.1, 1.5, 'deep')], 'cameras.camera.depth_sensor: sits elsewhere than image_sensor'),
         (
-            [('deep', -0.1, 'deep'), ('other', 0.3, 'deep')],
+            [('deep', -0.1, DOWN, 'deep'), ('other', 0.3, DOWN, 'deep')],
             'cameras.camera.depth_sensor: extra_deep::deep and extra_other::other publish on the same Gazebo topic /deep',
         ),
+        ([('deep', -0.1, DOWN, 'a/deep'), ('other', 0.3, DOWN, 'b/deep')], None),
+        # Gazebo puts both calibrations on /camera_info.
+        ([('deep', -0.1, DOWN, 'deep'), ('other', 0.3, DOWN, 'other')], 'give each a <topic> with a folder of its own'),
     ],
 )
 def test_depth_and_image_must_share_a_place_but_not_a_topic(two_eyes, tmp_path, sensors, message):
     sim, load, model = two_eyes
-    extra = ''.join(DEPTH.format(name=name, x=x, topic=topic) for name, x, topic in sensors)
+    extra = ''.join(DEPTH.format(name=name, x=x, pitch=pitch, topic=topic) for name, x, pitch, topic in sensors)
     model.write_text(TWO_EYES.replace('</model>', f'{extra}</model>'))
     data = load(cameras={'camera': {'image_sensor': 'belly::camera_link::camera', 'depth_sensor': 'deep'}})
     if message is None:
         sim.prepare(data, tmp_path / 'output')
-        assert data['vehicle']['cameras']['camera']['gazebo']['depth_topic'] == '/deep'
+        assert data['vehicle']['cameras']['camera']['gazebo']['depth_topic'] == f'/{sensors[0][3]}'
         return
     with pytest.raises(ValueError) as error:
         sim.prepare(data, tmp_path / 'output')
     assert message in str(error.value)
+
+
+def test_a_calibration_topic_from_the_model_is_used(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    text = DEPTH.format(name='deep', x=-0.1, pitch=DOWN, topic='deep')
+    text = text.replace('<camera>', '<camera><camera_info_topic>numbers</camera_info_topic>')
+    model.write_text(TWO_EYES.replace('</model>', f'{text}</model>'))
+    data = load(cameras={'camera': {'image_sensor': 'belly::camera_link::camera', 'depth_sensor': 'deep'}})
+    sim.prepare(data, tmp_path / 'output')
+    assert data['vehicle']['cameras']['camera']['gazebo']['depth_info_topic'] == '/numbers'
+
+
+def test_gazebo_finds_the_parts_of_a_model_from_a_package(two_eyes, tmp_path):
+    """In the package itself, in the platform's package and, as Gazebo does, in the world's package first."""
+    sim, load, model = two_eyes
+    folder = model.parents[1]
+    mast = '<sdf version="1.9"><model name="mast"><link name="camera_link"><pose>0 0 {} 0 0 0</pose>{}</link></model></sdf>'
+    sensor = '<sensor name="camera" type="camera"><camera><image><width>64</width><height>48</height></image></camera></sensor>'
+    config = (model.parent / 'model.config').read_text().replace('two_eyes', 'mast')
+    (folder / 'mast').mkdir()
+    (folder / 'mast/model.config').write_text(config)
+    (folder / 'mast/model.sdf').write_text(mast.format(0.5, sensor))
+    text = TWO_EYES.replace('<uri>x500</uri>', '<uri>model://x500_depth_down</uri>')
+    model.write_text(text.replace('<uri>model://mono_cam</uri><pose>0.2', '<uri>model://mast</uri><pose>0.2'))
+    cameras = {'camera': {'image_sensor': 'IMX214'}, 'front': {'image_sensor': 'nose::camera_link::camera'}}
+    data = load(cameras=cameras)
+    sim.prepare(data, tmp_path / 'one')
+    first = data['vehicle']['cameras']['front']['extrinsics']['translation'][2]
+    assert json.loads((tmp_path / 'one/resolved.json').read_text())['resource_paths'] == [str(folder)]
+
+    worlds = tmp_path / 'my_worlds/gz'
+    (worlds / 'models/mast').mkdir(parents=True)
+    (worlds / 'models/mast/model.sdf').write_text(mast.format(1.5, sensor))
+    (worlds / 'models/mast/model.config').write_text(config)
+    (worlds / 'worlds').mkdir()
+    (worlds / 'worlds/yard.sdf').write_text('<sdf version="1.9"><world name="yard"/></sdf>')
+    data = load(cameras=cameras) | {'world': 'yard', 'world_package': 'my_worlds'}
+    sim.prepare(data, tmp_path / 'two')
+    paths = json.loads((tmp_path / 'two/resolved.json').read_text())['resource_paths']
+    assert paths == [str(worlds / 'models'), str(worlds / 'worlds'), str(folder)]
+    assert data['vehicle']['cameras']['front']['extrinsics']['translation'][2] == pytest.approx(
+        first + math.cos(0.3), abs=1e-6
+    )
+
+
+def test_only_the_cameras_of_the_file_get_another_image_size(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    extra = DEPTH.format(name='tail', x=-0.3, pitch=0, topic='tail/image').replace('depth_camera', 'camera')
+    text = TWO_EYES.replace('</model>', f'{extra}</model>').replace('model://mono_cam<', 'model://mono_cam/model.sdf<')
+    model.write_text(text)
+    sim.prepare(load() | {'graphics': {'camera_resolution': '360p'}}, tmp_path / 'output')
+    models = tmp_path / 'output/models'
+    assert ET.parse(models / 'mono_cam/model.sdf').findtext('.//image/width') == '640'
+    assert ET.parse(models / 'two_eyes/model.sdf').findtext('.//image/width') == '64'
+    data = load(cameras={'camera': {'image_sensor': 'tail'}}) | {'graphics': {'camera_resolution': '360p'}}
+    sim.prepare(data, tmp_path / 'other')
+    assert ET.parse(tmp_path / 'other/models/two_eyes/model.sdf').findtext('.//image/width') == '640'
+    model.write_text(text.replace('<image><width>64</width><height>48</height></image>', ''))
+    with pytest.raises(ValueError, match=r'^vehicles/two_eyes.yaml: model: sensor tail has no <image> with a width'):
+        sim.prepare(data, tmp_path / 'none')
 
 
 def test_a_package_model_may_not_replace_a_part_of_px4(two_eyes, tmp_path):
