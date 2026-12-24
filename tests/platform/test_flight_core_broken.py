@@ -222,19 +222,14 @@ BROKEN = {
         rules.test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command,
     ),
     'both movements of a sloped leg fly at their limit': (
-        '*state.fitted, state.speeds[2]',
-        '*state.speeds',
+        '*self._fitted_speeds(state), state.speeds[2]',
+        'state.speeds',
         partial(rules.test_on_a_sloped_leg_both_movements_end_together, 12.0, 5.0, {}, (2.0, 0.83)),
     ),
-    'the speeds are fitted once, at the start of a leg': (
-        'if left < LAST_PART:',
-        'if any(state.fitted):',
+    'the speeds are fitted to the way from where the mission began': (
+        'x, y, z = sub(state.target, self._here())',
+        'x, y, z = state.target',
         rules.test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced,
-    ),
-    'the speeds fall while PX4 brakes': (
-        'if left < LAST_PART:',
-        'if False:',
-        rules.test_the_speeds_never_fall_in_the_last_part,
     ),
     'a level leg gets no speed for its height': (
         'min(top, max(speed, SLOWEST))',

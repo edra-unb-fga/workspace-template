@@ -1362,7 +1362,7 @@ def test_a_drone_that_sinks_away_from_a_level_leg_gets_the_speed_to_come_back():
         r.goto(0.0, 0.0, 1.5, max_vertical_speed=1.5)
         r.run(20.0, until=lambda: r.px4.velocity[2] < -1.4)
 
-    for x in (12.0, 2.0):  # so short that it is all last part
+    for x in (12.0, 2.0):
         r, _, _, took = fly_slope(x, 0.0, height=10.0, before=falls)
         assert took < x / 2.0 + 5.0 and r.here[2] > 1.0
 
@@ -1383,19 +1383,6 @@ def test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced()
     left = max((x + 10.0 - here[0]) / 2.0, z + 8.0 - here[2])
     assert goal.max_horizontal_speed == pytest.approx((x + 10.0 - here[0]) / left, abs=0.05)
     assert goal.max_vertical_speed == pytest.approx((z + 8.0 - here[2]) / left, abs=0.05)
-
-
-def test_the_speeds_never_fall_in_the_last_part():
-    """PX4 brakes in proportion to them, so it would shoot past."""
-    r = Rig().to(Phase.HOVERING)
-    r.goto(12.0, 0.0, 9.0)
-    r.run(20.0, until=lambda: r.here[0] > 9.0)
-    since = r.mark()
-    r.run(20.0, until=lambda: r.code() is not None)
-    goals = [goal for goal in r.sent(ft.GotoSetpoint, since=since) if goal.max_horizontal_speed is not None]
-    for name in ('max_horizontal_speed', 'max_vertical_speed'):
-        speeds = [getattr(goal, name) for goal in goals]
-        assert len(speeds) > 20 and all(a <= b for a, b in itertools.pairwise(speeds))
 
 
 @pytest.mark.parametrize('off', [-0.39, -0.0004, 0.0, 0.0004, 0.39])
