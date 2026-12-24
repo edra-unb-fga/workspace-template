@@ -24,6 +24,8 @@
 #include <flight_interfaces/msg/mission_state.hpp>
 #include <flight_interfaces/srv/finish_execution.hpp>
 
+#include "mission_executor/mission_timer.hpp"
+
 class TransitionLogger : public BT::StatusChangeLogger
 {
 public:
@@ -43,7 +45,7 @@ public:
     BT::Duration, const BT::TreeNode & node, BT::NodeStatus previous,
     BT::NodeStatus current) override
   {
-    // The service wrapper enters RUNNING before constructing or sending Begin.
+    // The node reports RUNNING no later than in the tick that sends Begin.
     // Once observed, even a missing service response may hide a reservation.
     if (node.registrationName() == "BeginExecution" && current == BT::NodeStatus::RUNNING) {
       begin_started_ = true;
@@ -82,7 +84,8 @@ public:
   // onGoalReceived never outlives client acceptance or starves serialized cancel.
   static constexpr double kMaxReadyWaitS = 5.0;
 
-  explicit MissionExecutor(const rclcpp::Node::SharedPtr & node) : TreeExecutionServer(node)
+  explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
+  : TreeExecutionServer(node), mission_time_(node->get_clock())
   {
     using namespace std::chrono_literals;
     mission_ = node->declare_parameter<std::string>("mission", "Waypoint");
@@ -206,7 +209,7 @@ protected:
         trees_loaded_ ? 1 : 0, state_age_ms);
       return false;
     }
-    // A steady clock measures deadlines, but its epoch can repeat after reboot.
+    // A random ID cannot repeat after a reboot, unlike one made from a clock.
     id_ = "run-" + boost::uuids::to_string(boost::uuids::random_generator()());
     busy_ = true;
     ever_admitted_ = true;
@@ -219,7 +222,7 @@ protected:
     initial_finish_safe_ = false;
     initial_finish_status_ = FinishSrv::Response::STATUS_REJECTED;
     final_detail_.clear();
-    started_ = std::chrono::steady_clock::now();
+    mission_time_.restart();
     publish("accepted", "checking execution ownership");
     return true;
   }
@@ -238,14 +241,24 @@ protected:
     }
     // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
     board->set("execution_id", id_);
+    // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
+    // start a new motion. Stop the tree instead of ticking it.
+    tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
+      if (mission_time_.seconds() <= deadline_s_) {
+        return BT::NodeStatus::IDLE;
+      }
+      root.haltNode();
+      return BT::NodeStatus::FAILURE;
+    });
     logger_ = std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName());
     publish("running", "tree created");
   }
 
+  // Limits are compared so that not-a-number means that the time is over, here and above.
   std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override
   {
     using namespace std::chrono_literals;
-    if (std::chrono::steady_clock::now() - started_ > std::chrono::duration<double>(deadline_s_)) {
+    if (!(mission_time_.seconds() <= deadline_s_)) {
       forced_abort_ = true;
       forced_abort_reason_ = "mission timeout";
       return BT::NodeStatus::FAILURE;
@@ -543,7 +556,8 @@ private:
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;
-  std::chrono::steady_clock::time_point started_, state_at_;
+  mission_executor::MissionTimer mission_time_;
+  std::chrono::steady_clock::time_point state_at_;
   std::mutex mutex_;
   std::condition_variable cv_;
   FlightState state_;

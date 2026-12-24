@@ -32,21 +32,37 @@ from client cancellations (`cancelled`), and forwards declared mission parameter
 blackboard via `mission_{double,string,bool}_{keys,values}` while keeping `execution_id`
 runtime-owned. Cancellation is not confirmed safe until `/flight/finish_execution` confirms safe release (`STATUS_RELEASED` with `safe=true`) or fresh landed/disarmed telemetry and released ownership are observed on `/flight/state`. An unconfirmed recovery rejects
 new commands; use a full restart or explicitly re-establish safe state through the
-completion service. Holds use simulation time. Action/recovery/mission watchdogs use wall
-time. No tree or vision node sends stabilization or rate commands.
+completion service. Holds and the mission timeout use simulation time. The adapter's action
+and recovery watchdogs use wall time. No tree or vision node sends stabilization or rate commands.
 
 ## Clocks and blocking
 
-`RosActionNode` and `RosServiceNode` measure their request timeouts on the ROS node
-clock. With `use_sim_time`, a paused simulator stops those clocks. At a real-time
-factor of 0.25, one simulated second takes about four wall seconds. The adapter
-still enforces its own action and recovery deadlines in wall time.
+Mission time is the simulator's clock with `use_sim_time`, else a steady clock. Everything the
+tree measures uses it: `mission_timeout_s`, the search for a server, request timeouts,
+`max_age_s` of a condition, `Wait` and `TimeLimit`. A paused simulator stops mission time. At a
+real-time factor of 0.25, one simulated second takes about four wall seconds. The built-in
+`Sleep`, `Delay` and `Timeout` know nothing about the simulator: use `Wait` and `TimeLimit`.
 
-`TreeExecutionServer` schedules ticks on a steady clock. The executor checks
-`mission_timeout_s` on that clock between ticks. It cannot interrupt a blocked
-tick. Keep synchronous plugins brief and return `RUNNING` while asynchronous
-work is pending. Never sleep, spin or wait for a flight result in a tick or
-callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).
+| Node | Port | Meaning |
+|---|---|---|
+| `Wait` | `seconds` | Succeeds when the time has passed |
+| `TimeLimit` | `seconds` | Stops its child and fails when the time has passed |
+
+`TimeLimit` and `mission_timeout_s` look at the time before they tick, so nothing new starts
+once the time is over. A child that would finish in the first tick after the limit is too late.
+
+If the simulator's clock goes back, timers keep the time they counted before and go on from
+there, so nothing gets its full time again. A message whose age is unknown counts as too old:
+one that arrived before the clock started, or before the clock went back. During a flight the
+adapter also invalidates the execution and lands, which fails the mission.
+
+The adapter still enforces its own action and recovery deadlines in wall time, and
+`tools/demo mission` limits its wait for the result in wall time.
+
+`TreeExecutionServer` schedules ticks on a steady clock. The executor checks `mission_timeout_s`
+between ticks. It cannot interrupt a blocked tick. Keep synchronous plugins brief and return
+`RUNNING` while asynchronous work is pending. Never sleep, spin or wait for a flight result in a
+tick or callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).
 
 The launch graph treats `camera_frames` as flight-critical alongside the adapter
 and mission runner. Each has a targeted exit handler that shuts down the graph.
@@ -58,12 +74,17 @@ outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fau
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
 with Lyrical `ros-lyrical-behaviortree-cpp` (`4.10.*` or `4.11.*`, enforced at build time by `docker/check-bt-version.sh` on both desktop and ARM64 images). A small tracked patch runs the completion hook on exceptions,
 joins `TreeExecutionServer`'s worker thread on destruction, and
-corrects action-handle initialization/assignment. The official action/service wrappers and
-plugin loader remain in use. `mission_executor/plugins` holds flight task plugins; XML uses
+corrects action-handle initialization/assignment. The execution server and plugin loader remain
+in use. Nodes derive from [our own base classes](#write-a-node), not from the upstream
+`RosActionNode` and `RosServiceNode`: those wait inside a tick, up to twice the server timeout when
+they are stopped, and a result that arrives after that wait calls into the deleted node.
+`mission_executor/plugins` holds the flight nodes, and the target conditions and timers
+(`mission_nodes`); XML uses
 explicit ROS action/service names. `/mission/execute` is the upstream ExecuteTree action.
 The active scenario permits only its selected tree and an empty payload; it rejects overlap.
 The launch file sets `ros_plugins_timeout: 5000` (milliseconds) for ROS action and service
-plugins, covering server discovery and request timeouts.
+plugins, covering server discovery and request timeouts. A missing server fails the node that
+needs it, not the creation of the tree.
 
 Tree registration is asynchronous. The executor rejects a goal immediately if the selected
 tree has yet to register, so the registration callback can run. Once registered, direct
@@ -117,8 +138,118 @@ Define every class in a plugin source file, helpers included, inside `namespace 
 symbol table, so two that define the same class name would otherwise silently run one
 plugin's code for both ([EDRA015](linting.md#edra015--private-plugin-classes)).
 
-The example plugin logs the execution ID and returns immediately. Synchronous tree nodes
-must remain brief. Use the official asynchronous ROS action/service wrappers for cancellable,
-long-lived work; never spin, sleep, or wait for flight completion in a tree's synchronous tick.
-Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
+The example plugin has a synchronous node that logs the execution ID and a condition,
+`Airborne`. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
+completion in a tick. Use the base classes below for everything that takes time. Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
 their independently configured ENU z coordinate; they do not inherit another waypoint's height.
+
+## Write a node
+
+[`mission_executor/ros_nodes.hpp`](../src/mission_executor/include/mission_executor/ros_nodes.hpp)
+has a base class for each kind of ROS node. Your code runs only inside a tick, on the tree's
+thread, so it needs no locks.
+
+| Base class | You write | You may also write |
+|---|---|---|
+| `ActionNode<ActionT>` | `setGoal(goal)` | `onResult(result)`, `onFeedback(feedback)`, `onFailure(failure)` |
+| `ServiceNode<ServiceT>` | `setRequest(request)`, `onResponse(response)` | `onFailure(failure)` |
+| `ConditionNode<MessageT>` | `check(message)` | |
+
+Each class brings the ports it needs itself: `action_name`, `service_name`, or `topic_name` and
+`max_age_s`. If your node has more ports, pass them through `providedBasicPorts` in
+`providedPorts`, as below.
+
+A complete plugin with one action node and one condition:
+
+```cpp
+#include <behaviortree_ros2/plugins.hpp>
+#include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/msg/flight_state.hpp>
+#include <mission_executor/ros_nodes.hpp>
+
+namespace
+{
+
+using flight_interfaces::action::Land;
+using flight_interfaces::msg::FlightState;
+
+class LandHere : public mission_executor::ActionNode<Land>
+{
+public:
+  using ActionNode::ActionNode;
+  static BT::PortsList providedPorts()
+  {
+    return providedBasicPorts(
+      {BT::InputPort<std::string>("execution_id"), BT::InputPort<double>("timeout_s")});
+  }
+  bool setGoal(Goal & goal) override
+  {
+    return read<std::string>("execution_id", goal.execution_id) &&
+           read<double>("timeout_s", goal.timeout_s);
+  }
+  BT::NodeStatus onResult(const Result & result) override
+  {
+    return result.success ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+};
+
+class OnGround : public mission_executor::ConditionNode<FlightState>
+{
+public:
+  using ConditionNode::ConditionNode;
+  bool check(const FlightState & state) override { return state.landed; }
+};
+
+}  // namespace
+
+BT_REGISTER_ROS_NODES(factory, params)
+{
+  factory.registerNodeType<LandHere>("LandHere", params);
+  factory.registerNodeType<OnGround>("OnGround", params);
+}
+```
+
+```xml
+<LandHere action_name="/flight/land" execution_id="{execution_id}" timeout_s="60"/>
+<OnGround topic_name="/flight/state" max_age_s="2"/>
+```
+
+A service node names its server in the port `service_name`:
+
+```xml
+<BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
+```
+
+In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
+[the example](../src/downstream_example/CMakeLists.txt) does.
+
+**Stopping an action** never waits. The node asks the server to cancel and forgets the goal in
+the same tick. If the server accepts the goal only later, the cancel follows then. Late answers
+to an old goal cannot reach the next one. The next goal can therefore arrive before the server
+has finished cancelling: the server decides what happens then. Today's flight adapter lands on
+every cancel, so do not replace a flight goal in the air yet.
+
+**A failure** is logged with its reason, such as `GoTo (/flight/go_to) failed: refused`. The
+others are `no server`, `timed out`, `aborted`, `cancelled by the server` and `invalid input`,
+followed by the message of the result if there is one. Override `onFailure(failure)` to go on
+anyway. The timeout covers only the answer to the request. Once a goal is accepted, its result
+may take any time, also when the server has died. Put a `TimeLimit` around the node to limit
+that.
+
+**Every hook that returns a status** (`onResult`, `onResponse`, `onFailure`) must return
+`SUCCESS` or `FAILURE`. The goal is already over, so there is nothing to keep waiting for.
+Anything else is an error that names the node and ends the mission.
+
+**A condition** looks at the newest message only. It is true while `check()` accepts that
+message and the message arrived at most `max_age_s` ago (default 0.5 s). Choose an age of
+several message periods, so that a tree that ticks faster than the messages arrive does not
+flicker. Write `topic_name` in the tree itself, not as a parameter of the mission: the node
+subscribes when the tree is created, and the parameters from the mission's YAML file arrive only
+after that.
+
+Two conditions for `vision_msgs/Detection3DArray` are included. Both have the port `topic_name`:
+
+| Node | True |
+|---|---|
+| `TargetVisible` | While the newest detections contain a target. False at once when the detector reports nothing, and after `max_age_s` when it is silent |
+| `TargetDetected` | Once a target was seen, even between two ticks. Each node in the tree has its own memory, from the creation of the tree until the mission ends. The clock plays no part: it stays true when the clock goes back |

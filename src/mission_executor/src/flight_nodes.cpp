@@ -1,36 +1,31 @@
-#include <behaviortree_ros2/bt_action_node.hpp>
-#include <behaviortree_ros2/bt_service_node.hpp>
 #include <behaviortree_ros2/plugins.hpp>
 #include <flight_interfaces/action/takeoff.hpp>
 #include <flight_interfaces/action/go_to.hpp>
 #include <flight_interfaces/action/land.hpp>
 #include <flight_interfaces/srv/begin_execution.hpp>
 
+#include "mission_executor/ros_nodes.hpp"
+
 // Private to this file, so another plugin's class with the same name cannot replace these.
 namespace
 {
 
 template <class Action>
-class FlightAction : public BT::RosActionNode<Action>
+class FlightAction : public mission_executor::ActionNode<Action>
 {
 public:
-  using Base = BT::RosActionNode<Action>;
-  using Base::Base;
-  BT::NodeStatus onResultReceived(const typename Base::WrappedResult & result) override
+  using mission_executor::ActionNode<Action>::ActionNode;
+
+protected:
+  using Goal = typename Action::Goal;
+  bool context(Goal & goal)
   {
-    return result.result && result.result->success ? BT::NodeStatus::SUCCESS
-                                                   : BT::NodeStatus::FAILURE;
+    return this->template read<std::string>("execution_id", goal.execution_id) &&
+           this->template read<double>("timeout_s", goal.timeout_s);
   }
-  bool context(typename Action::Goal & goal)
+  BT::NodeStatus onResult(const typename Action::Result & result) override
   {
-    auto id = this->template getInput<std::string>("execution_id");
-    auto timeout = this->template getInput<double>("timeout_s");
-    if (!id || !timeout) {
-      return false;
-    }
-    goal.execution_id = id.value();
-    goal.timeout_s = timeout.value();
-    return true;
+    return result.success ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
 };
 class TakeoffNode : public FlightAction<flight_interfaces::action::Takeoff>
@@ -45,12 +40,7 @@ public:
   }
   bool setGoal(Goal & goal) override
   {
-    auto altitude = getInput<double>("altitude_m");
-    if (!context(goal) || !altitude) {
-      return false;
-    }
-    goal.altitude_m = altitude.value();
-    return true;
+    return context(goal) && read<double>("altitude_m", goal.altitude_m);
   }
 };
 class GoToNode : public FlightAction<flight_interfaces::action::GoTo>
@@ -66,17 +56,9 @@ public:
   }
   bool setGoal(Goal & goal) override
   {
-    auto x = getInput<double>("x"), y = getInput<double>("y"), z = getInput<double>("z"),
-         tol = getInput<double>("tolerance_m"), hold = getInput<double>("hold_s");
-    if (!context(goal) || !x || !y || !z || !tol || !hold) {
-      return false;
-    }
-    goal.position_enu_m.x = x.value();
-    goal.position_enu_m.y = y.value();
-    goal.position_enu_m.z = z.value();
-    goal.tolerance_m = tol.value();
-    goal.hold_s = hold.value();
-    return true;
+    return context(goal) && read<double>("x", goal.position_enu_m.x) &&
+           read<double>("y", goal.position_enu_m.y) && read<double>("z", goal.position_enu_m.z) &&
+           read<double>("tolerance_m", goal.tolerance_m) && read<double>("hold_s", goal.hold_s);
   }
 };
 class LandNode : public FlightAction<flight_interfaces::action::Land>
@@ -90,26 +72,21 @@ public:
   }
   bool setGoal(Goal & goal) override { return context(goal); }
 };
-class BeginNode : public BT::RosServiceNode<flight_interfaces::srv::BeginExecution>
+class BeginNode : public mission_executor::ServiceNode<flight_interfaces::srv::BeginExecution>
 {
 public:
-  using RosServiceNode::RosServiceNode;
+  using ServiceNode::ServiceNode;
   static BT::PortsList providedPorts()
   {
     return providedBasicPorts({BT::InputPort<std::string>("execution_id")});
   }
-  bool setRequest(Request::SharedPtr & req) override
+  bool setRequest(Request & request) override
   {
-    auto id = getInput<std::string>("execution_id");
-    if (!id) {
-      return false;
-    }
-    req->execution_id = id.value();
-    return true;
+    return read<std::string>("execution_id", request.execution_id);
   }
-  BT::NodeStatus onResponseReceived(const Response::SharedPtr & reply) override
+  BT::NodeStatus onResponse(const Response & reply) override
   {
-    return reply->accepted ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    return reply.accepted ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
 };
 
