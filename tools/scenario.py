@@ -437,6 +437,8 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     data = read_yaml(path, label)
     if overrides.get('arena') is not None:
         find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
+    if overrides.get('vehicle') is not None:
+        find_vehicle(overrides['vehicle'], '--vehicle')
     try:
         resolved = _resolve(name, data, root=root, **overrides)
         if preflight:
@@ -569,6 +571,13 @@ def load_vehicle(name):
         vehicle['model_package'] = None  # PX4's own, or the platform's
     vehicle['cameras'] = resolve_cameras(vehicle['cameras'])
     return vehicle
+
+
+def find_vehicle(name, field):
+    try:
+        return load_vehicle(name)
+    except ScenarioError as exc:
+        raise ScenarioError(f'{field}: {exc}') from exc
 
 
 def finite_numbers(value, count):
@@ -830,10 +839,7 @@ def _resolve(
     if 'camera' in data:
         raise ScenarioError('camera: comes from the vehicle now; remove it')
     known_fields(data, SCENARIO_FIELDS)
-    try:
-        data['vehicle'] = load_vehicle(data.get('vehicle') if vehicle is None else vehicle)
-    except ScenarioError as exc:
-        raise ScenarioError(f'vehicle: {exc}') from exc
+    data['vehicle'] = find_vehicle(data.get('vehicle') if vehicle is None else vehicle, 'vehicle')
     cameras = data['vehicle']['cameras']
     takeoff_height = 0.0
     if 'arena' in data:

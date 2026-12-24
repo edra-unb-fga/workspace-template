@@ -110,7 +110,7 @@ show what to expect: 3.4 m from 3 m/s and 7.2 m from 5 m/s, coming back less tha
 
 ## Common mistakes
 
-Each stops the start with one line that begins with the file's name.
+Each stops the start with one line that names the file.
 
 | Mistake | Message |
 | --- | --- |

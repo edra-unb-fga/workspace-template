@@ -145,6 +145,13 @@ def test_a_workspace_adds_vehicles_to_the_platforms(load, monkeypatch, tmp_path)
         load({'based_on': 'x500'}, name='x500_front')
 
 
+def test_a_wrong_option_is_not_blamed_on_the_scenario(load):
+    with pytest.raises(scenario.ScenarioError, match=r"^--vehicle: Unknown vehicle 'x50'"):
+        scenario.load_scenario('x500', root=ROOT / 'scenarios', vehicle='x50')
+    with pytest.raises(scenario.ScenarioError, match=r'^scenarios/x500\.yaml: '):
+        scenario.load_scenario('x500', root=ROOT / 'scenarios', max_rtf=9)
+
+
 def test_each_camera_has_names_of_its_own(load):
     cameras = {
         'camera': {'image_sensor': 'a'},
