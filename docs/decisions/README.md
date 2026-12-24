@@ -22,6 +22,7 @@ What was decided, what is still open, and what waits, each with the reason. "Loo
 | No trained models in Git or in the images | The images stay small, and a new model needs no new image | – | [#31](https://github.com/edra-unb-fga/workspace-template/issues/31), [#47](https://github.com/edra-unb-fga/workspace-template/issues/47) |
 | This repository holds the platform and examples. Event-specific missions, datasets and models live in private workspaces | The platform stays public and reusable | – | [#1](https://github.com/edra-unb-fga/workspace-template/issues/1) |
 | Workspaces will use published images instead of copying this repository | Fixes arrive with a new version instead of a merge by hand | The upgrade test in [#47](https://github.com/edra-unb-fga/workspace-template/issues/47) fails | [#47](https://github.com/edra-unb-fga/workspace-template/issues/47) |
+| One node remembers one position for each target, and a target must be seen again from close above before a landing | The drone's position drifts, so an old position is good for flying there but not for landing on it | The starting numbers are measured: 0.15 m position error, 2 m between identical pads | [#101](https://github.com/edra-unb-fga/workspace-template/issues/101) |
 | Published images will be public | Nobody needs a token to start | – | [#11](https://github.com/edra-unb-fga/workspace-template/issues/11) |
 | The release waits for the first mission | The mission is there to find what is wrong with the foundation | [#32](https://github.com/edra-unb-fga/workspace-template/issues/32) passes | [#1](https://github.com/edra-unb-fga/workspace-template/issues/1) |
 
@@ -29,7 +30,6 @@ What was decided, what is still open, and what waits, each with the reason. "Loo
 
 | Question | State | Decided in |
 | --- | --- | --- |
-| How are targets remembered? | One node keeps one position for each target. Its design needs approval before it is built. Starting numbers: 0.15 m position error, 2 m between identical pads | [#101](https://github.com/edra-unb-fga/workspace-template/issues/101) |
 | How close must a marker landing be? | Starting number 0.3 m, to be confirmed by measurement | [#32](https://github.com/edra-unb-fga/workspace-template/issues/32) |
 | When does a mission give up on a lost target? | Starting numbers: 1 s without a sighting, two new searches | [#102](https://github.com/edra-unb-fga/workspace-template/issues/102) |
 | Which flight numbers hold in the air? | Those marked "Measure" in the [flight behaviour](../flight-behaviour.md#7-numbers) are starting values | [#92](https://github.com/edra-unb-fga/workspace-template/issues/92) |

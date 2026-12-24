@@ -186,7 +186,7 @@ build they would use is older than the checkout ([which code runs](building.md#w
 
 Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
-`tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The native ARM64 CI job also builds and loads `--target core` and runs `test_mission_executor` plus `pytest -m core`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
+`tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The native ARM64 CI job also builds and loads `--target core` and runs the core isolation check and `pytest -m core`, which includes `test_mission_executor`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 
 ## What runs on hosted runners
 
