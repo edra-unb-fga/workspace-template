@@ -240,6 +240,16 @@ BROKEN = {
         'settled_since = self.now\n        return self.now - ',
         rules.test_nothing_is_reached_while_no_position_comes,
     ),
+    'a position from before the goal counts': (
+        'if not arrived or self.position.stamp <= self.entered_at:',
+        'if not arrived:',
+        rules.test_a_position_from_before_the_goal_does_not_count,
+    ),
+    'the ground is the one from the tick before arming': (
+        'state.aimed = True\n            self._send_goto(self._here())\n        else:\n            ground = self._here()',
+        'state.aimed = self._here()\n            self._send_goto(state.aimed)\n        else:\n            ground = state.aimed',
+        partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
+    ),
     'the ground is not checked again before arming': (
         'self._check_space(target)  # again',
         'pass  # again',

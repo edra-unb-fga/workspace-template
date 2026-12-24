@@ -124,7 +124,7 @@ class Preparing:
     asked_at: float | None = None  # for Offboard
     asked_after: float = 0.0  # PX4's newest stamp then
     answered: bool = False
-    ground: tuple | None = None  # where it stands, once PX4 accepts arming
+    aimed: bool = False  # PX4 accepts arming, and has a goal where the drone stands
 
 
 @dataclass
@@ -251,6 +251,7 @@ class FlightCore:
         if self.numbers.supervisor != 'nobody':
             raise ValueError(f"supervisor {self.numbers.supervisor!r} is not built yet: only 'nobody' is")
         self.state = HandedOver(self.numbers.quiet_after_start)
+        self.entered_at = 0.0  # when this phase or goal began
         self.mission = None
         self.last_mission = ('', Code.OK)
         self.used_ids = set()
@@ -712,8 +713,8 @@ class FlightCore:
         return self._slow() and math.dist(self._here(), target) <= tolerance
 
     def _settled(self, arrived, settle_time):
-        """It stayed there for this long. Only time with positions counts: without them nobody knows."""
-        if not arrived:
+        """It stayed there for this long. Only time with positions from after the goal's start counts."""
+        if not arrived or self.position.stamp <= self.entered_at:
             self.state.settled_since = None
             return False
         if self.state.settled_since is None:
@@ -722,7 +723,7 @@ class FlightCore:
 
     # ---- changing phase ----
     def _enter(self, state, detail):
-        self.state, self.detail = state, detail
+        self.state, self.detail, self.entered_at = state, detail, self.now
         if isinstance(state, Waiting | Idle):
             self.heading = None
 
@@ -1010,22 +1011,23 @@ class FlightCore:
                 state.asked_at, state.asked_after = self.now, self.newest
                 self.out.append(SelectOffboard())
         elif self._why_px4_will_not_arm():
-            state.ground = None
-        elif state.ground is None:
-            state.ground = self._here()
-            self._send_goto(state.ground)
+            state.aimed = False
+        elif not state.aimed:
+            state.aimed = True
+            self._send_goto(self._here())
         else:
-            target = add(state.ground, (0.0, 0.0, state.goal.height))
+            ground = self._here()  # now, because the estimate may have drifted since the last tick
+            target = add(ground, (0.0, 0.0, state.goal.height))
             try:
-                self._check_space(target)  # again, because the ground may have drifted since the goal was accepted
+                self._check_space(target)  # again, as it may have drifted since the goal was accepted
             except Refused as refused:
                 self._answer(refused.code, str(refused))
                 self._enter(Waiting(), str(refused))
                 return
-            self._send_goto(state.ground)
+            self._send_goto(ground)
             self.out.append(Arm())
             self.flight = Asked(self.now, self.newest, self.status.mode_since)
-            taking_off = TakingOff(state.goal, state.ground, target, state.climb_speed, state.timeout)
+            taking_off = TakingOff(state.goal, ground, target, state.climb_speed, state.timeout)
             self._enter(taking_off, 'taking off')
 
     def _settle_arm(self):

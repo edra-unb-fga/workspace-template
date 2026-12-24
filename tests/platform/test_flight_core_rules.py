@@ -700,6 +700,36 @@ def test_nothing_is_reached_while_no_position_comes():
     assert (r.code(), r.phase) == (Code.PX4_DATA_LOST, Phase.HANDED_OVER)
 
 
+def test_a_position_from_before_the_goal_does_not_count():
+    r = Rig().to(Phase.HOVERING)
+    r.down.cut = {ft.Position}
+    r.run(0.4)
+    r.goto(0.0, 0.0, 5.0, settle_time=0.3)  # it is there already
+    r.give(r.status())
+    r.give(r.position())
+    r.px4.time += 0.29
+    r.give(r.position())
+    assert r.code() is None
+    r.px4.time += 0.02
+    r.give(r.position())
+    assert r.code() == Code.OK
+
+
+@pytest.mark.parametrize('height', [19.95, 1.0])
+def test_the_ground_may_drift_in_the_last_step_before_arming(height):
+    r = Rig().to(Phase.WAITING)
+    r.takeoff(height)
+    r.run(3.0, until=lambda: r.sent(ft.GotoSetpoint))
+    r.px4.offset[2] += 0.1
+    r.tick()
+    if height == 1.0:
+        assert r.sent(ft.Arm) and near(r.aimed_at(), (0.0, 0.0, 0.0))
+        r.run(1.0)
+        assert near(r.aimed_at(), (0.0, 0.0, 1.0))
+    else:
+        assert r.code() == Code.OUTSIDE_LIMITS and not r.sent(ft.Arm)
+
+
 def test_the_ground_may_drift_before_a_takeoff():
     r = Rig().to(Phase.WAITING)
     r.takeoff(20.0)
