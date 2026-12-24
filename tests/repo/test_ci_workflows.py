@@ -25,6 +25,10 @@ def _build_steps(job):
     return [step for step in job['steps'] if step.get('uses', '').startswith('docker/build-push-action@')]
 
 
+def _action_steps(job, action):
+    return [step for step in job['steps'] if step.get('uses', '').startswith(f'{action}@')]
+
+
 def _needs(job):
     needs = job.get('needs', [])
     return {needs} if isinstance(needs, str) else set(needs)
@@ -269,11 +273,26 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         runs = _runs(job)
         assert f'tools/image_fingerprint.py local {tag}' in runs
         assert id_file in runs
-        upload_steps = [
-            step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/upload-artifact@')
-        ]
-        assert len(upload_steps) == 1 and upload_steps[0].get('if') == 'always()'
-        assert upload_steps[0]['with']['name'] == artifact_name
+        image_upload, log_upload = _action_steps(job, 'actions/upload-artifact')
+        assert log_upload.get('if') == 'always()'
+        assert log_upload['with']['name'] == artifact_name
+
+        # The tested image itself goes to the test jobs; the shared cache only speeds up the build.
+        archive = f'{target}.tar.zst'
+        (save,) = [step for step in job['steps'] if 'docker save' in step.get('run', '')]
+        assert save['run'] == f'docker save {tag} | zstd -T0 -3 -o "$RUNNER_TEMP/{archive}"'
+        assert save['shell'] == 'bash'  # Turns on pipefail, so a failed save stops the job.
+        assert 'if' not in image_upload
+        assert image_upload['with'] == {
+            'name': f'image-{target}',
+            'path': '${{ runner.temp }}/' + archive,
+            'if-no-files-found': 'error',
+            'compression-level': 0,
+            'retention-days': 1,
+        }
+        tests = [step for step in job['steps'] if 'pytest' in step.get('run', '')]
+        order = [job['steps'].index(step) for step in (*tests, save, image_upload)]
+        assert tests and order == sorted(order)
 
     bc_runs = _runs(jobs['build-core'])
     assert 'docker rmi reference-core:ci' not in bc_runs
@@ -324,22 +343,20 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         assert _needs(job) == {'build-core', 'build-sim'}
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
-        assert any(u.startswith('docker/setup-buildx-action@') for u in uses_list)
-
-        bsteps = _build_steps(job)
-        assert len(bsteps) == 2
-        for bstep, scope, tag, target in (
-            (bsteps[0]['with'], 'type=gha,scope=core-amd64', 'reference-core:ci', 'core'),
-            (bsteps[1]['with'], 'type=gha,scope=sim-amd64', 'reference-sim:ci', 'sim'),
-        ):
-            assert bstep['file'] == 'docker/Dockerfile'
-            assert bstep['target'] == target
-            assert bstep['tags'] == tag
-            assert bstep['load'] is True
-            assert bstep['provenance'] is False
-            assert bstep['cache-from'] == scope
-            assert 'cache-to' not in bstep
-            assert bstep.get('no-cache') is not True
+        # Only images of this run: no build, no shared cache and no registry in a test job.
+        assert not _build_steps(job)
+        assert 'cache-from' not in str(job) and 'docker pull' not in _runs(job)
+        (download,) = _action_steps(job, 'actions/download-artifact')
+        assert download['with'] == {
+            'pattern': 'image-*',
+            'path': '${{ runner.temp }}/images',
+            'merge-multiple': True,
+        }
+        (load,) = [step for step in job['steps'] if 'docker load' in step.get('run', '')]
+        (check,) = [step for step in job['steps'] if 'verify-local' in step.get('run', '')]
+        first_run = next(step for step in job['steps'] if 'tools/demo up' in step.get('run', ''))
+        order = [job['steps'].index(step) for step in (download, load, check, first_run)]
+        assert order == sorted(order)
 
         joined_runs = _runs(job)
         assert 'artifacts/image-id.txt' in joined_runs
@@ -498,6 +515,29 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'artifacts/image-digests.txt' in upload_step['with']['path']
     assert 'artifacts/platform.json' in upload_step['with']['path']
     assert 'platform_index=' in pub_runs
+
+
+def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):
+    images = tmp_path / 'images'
+    images.mkdir()
+    docker = tmp_path / 'docker'
+    docker.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\ngrep -q good "$3"\n')
+    docker.chmod(0o755)
+    calls = tmp_path / 'calls'
+    env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'CALLS': str(calls)}
+    jobs = _workflow('ci')['jobs']
+    for name in ('desktop-core', 'desktop-missions', 'desktop-aruco'):
+        (load,) = [step['run'] for step in jobs[name]['steps'] if 'docker load' in step.get('run', '')]
+        for bad in (None, 'core', 'sim'):
+            for image in ('core', 'sim'):
+                (images / f'{image}.tar.zst').write_text('broken' if image == bad else 'good')
+            calls.write_text('')
+            result = subprocess.run(['/bin/bash', '-e', '-c', load], cwd=tmp_path, env=env)
+            assert (result.returncode == 0) == (bad is None), (name, bad)
+            if bad is None:
+                assert calls.read_text().splitlines() == [
+                    f'load --input {images}/{image}.tar.zst' for image in ('core', 'sim')
+                ]
 
 
 def _find_step_index(steps, name_fragment):
