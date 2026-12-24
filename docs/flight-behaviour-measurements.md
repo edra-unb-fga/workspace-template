@@ -82,7 +82,7 @@ The trials above ran while PX4's position was 0.11 s ahead of the true one, beca
 | | 4.85 | 6.83 | 6.88 | 6.67 | 0.17 | 18 |
 | 0.7 s | 3.10 | 3.78 | 3.54 | 3.35 | 0.13 | 16 |
 
-The node uses 0.6 s. The drone stops where it would stop anyway, 0.1 m further at 3 m/s than with 0.4 s, and swings back least.
+The node uses 0.6 s. At 3 m/s the drone flies 0.1 to 0.2 m further than with 0.4 s, and moves less than half as much afterwards. 0.7 s, flown once, gained little more and puts the point 0.2 m beyond where the drone turns round.
 
 ## Limits
 

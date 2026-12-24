@@ -19,7 +19,7 @@ from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
 
 # In whole nanoseconds, as the stamps are.
-GAP = 100_000_000  # between the two transforms around the image
+GAP = 100_000_000  # between the two transforms around the image. Not above NEAR_JUMP: the states must reach as far
 NEAR_JUMP = 100_000_000  # the contract's limit for a detection near a jump
 KEPT = 10_000_000_000  # as long as TF keeps its transforms
 
