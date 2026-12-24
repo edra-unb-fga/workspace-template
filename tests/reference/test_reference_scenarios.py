@@ -139,6 +139,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     [
         ('aruco_inspection', 'gz_x500_mono_cam_down', 7, 1),
         ('aruco_front_inspection', 'gz_x500_mono_cam', 7, 1),
+        ('aruco_poses', 'gz_x500_mono_cam_down', 7, 1),
     ],
 )
 def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(

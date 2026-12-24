@@ -38,7 +38,8 @@ live under `src/reference_sim/gz/worlds` and `src/reference_sim/gz/models`.
 Mission configurations live in `reference_missions/config`, with XML trees in `trees`.
 A scenario selects a package/name pair and may override validated parameters. Named
 examples `mission_route`, `mission_hover` and `mission_multi_flight` demonstrate composition.
-`aruco_inspection` selects hover plus calibrated fiducial observations. `aruco_absent` runs
+`aruco_inspection` selects hover plus calibrated fiducial observations. `aruco_poses` flies
+a route over a yawed marker to judge the same observer from several poses. `aruco_absent` runs
 the same downward observer in the marker-free stock `default` world with a non-target
 distractor for negative-control evaluation. Neither passes perception targets to the flight
 adapter.
