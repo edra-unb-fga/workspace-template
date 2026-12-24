@@ -161,7 +161,8 @@ the harness cancels it into confirmed landing after its sample.
 `downstream_example` selects a separate mission/plugin package and forwards its custom
 `inspection_label: downstream-scenario` blackboard parameter to `ReportExecution`.
 All mission parameters live in each mission's `config/<name>.yaml`; scenario overrides are
-validated against that mission's declared keys. Selecting a different mission via `--mission <name>` replaces the
+validated against that mission's declared keys. `tolerance_m` and `timeout_s` are refused:
+set the ports `tolerance` and `timeout` of the [flight nodes](mission-framework.md#flight-nodes) instead. Selecting a different mission via `--mission <name>` replaces the
 scenario's parameters with the requested mission's own configuration, whereas selecting
 the scenario's own mission preserves its overrides. Perception configuration never implicitly
 enables observation-driven flight.

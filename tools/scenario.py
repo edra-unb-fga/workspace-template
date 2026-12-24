@@ -796,18 +796,23 @@ def _resolve(
     params = definition['parameters'] | overrides
     positive_flight_keys = {
         'takeoff_m',
-        'tolerance_m',
         'hold_s',
-        'timeout_s',
         'mission_timeout_s',
         'recovery_timeout_s',
     }
     vector_flight_keys = {'waypoint_enu_m', 'route_waypoint_enu_m'}
     unsupported_flight_keys = {'waypoints_enu_m'}
+    # The flight node had these for all goals. Now every goal has its own, and nothing reads them.
+    goal_ports = {'tolerance_m': 'tolerance', 'timeout_s': 'timeout'}
     for key, value in params.items():
         identifier(key, 'mission parameter')
         if key in unsupported_flight_keys:
             raise ScenarioError(f'unsupported mission parameter {key}')
+        if key in goal_ports:
+            raise ScenarioError(
+                f'mission parameter {key} no longer has any effect; '
+                f"set the port {goal_ports[key]} of the flight nodes in the mission's tree instead"
+            )
         if key in vector_flight_keys:
             if (
                 not isinstance(value, list)
@@ -848,11 +853,6 @@ def _resolve(
     if len(expanded_keys) != len(set(expanded_keys)):
         raise ScenarioError('mission parameters produce duplicate blackboard keys')
     positive(params.get('mission_timeout_s'), 'mission mission_timeout_s')
-    if 'timeout_s' in params:
-        if not 1 <= params['timeout_s'] <= 600:
-            raise ScenarioError('mission timeout_s must be between 1 and 600 seconds')
-        if 'hold_s' in params and params['timeout_s'] <= params['hold_s']:
-            raise ScenarioError('invalid mission timeout')
     data['mission'] = {
         'name': name,
         'package': package,

@@ -795,15 +795,12 @@ def _recovery(tmp_path, value, **fields):
     return _variant(tmp_path, mission=mission, **fields)
 
 
-def test_timeout_of_a_mission_that_declares_one(tmp_path, monkeypatch):
-    _declared_recovery(monkeypatch, timeout_s=90.0)
-    for value, message in ((90.0, None), (601.0, '600')):
-        mission = {'name': 'hover', 'parameters': {'timeout_s': value}}
-        if message is None:
-            assert _variant(tmp_path, mission=mission)['mission']['parameters']['timeout_s'] == value
-            continue
-        with pytest.raises(ValueError, match=message):
-            _variant(tmp_path, mission=mission)
+@pytest.mark.parametrize('key, port', [('tolerance_m', 'tolerance'), ('timeout_s', 'timeout')])
+def test_a_limit_that_every_goal_now_has_itself_is_refused(tmp_path, monkeypatch, key, port):
+    _declared_recovery(monkeypatch, **{key: 90.0})
+    for parameters in ({key: 80.0}, {}):
+        with pytest.raises(scenario.ScenarioError, match=f'parameter {key} no longer .* port {port} '):
+            _variant(tmp_path, mission={'name': 'hover', 'parameters': parameters})
 
 
 @pytest.mark.parametrize(
