@@ -147,7 +147,7 @@ the mission without that wait: nothing that is still missing comes by itself. Th
 `BeginMission` says what it is, and an old arm command is cleared only when the adapter is asked.
 
 Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transition messages
-carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.
+carry the mission ID, tree, node UID/name, and old/new status. Logs contain the same transitions.
 The upstream server provides a Groot2 socket, but no Groot2 GUI is bundled. FOSS graphical
 viewer work remains deferred; execution never depends on a viewer.
 
