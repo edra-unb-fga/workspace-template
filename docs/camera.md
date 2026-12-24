@@ -71,12 +71,13 @@ corners to subpixel precision and fits the pose to them. A marker is rejected on
 in front of the camera fits its corners within 2 pixels.
 
 **Where its uncertainty comes from.** The error of the corners in the image is carried to the pose
-through the camera model. So distance, angle and size in the image count by themselves. Corners
-of small markers are found less exactly, and all four can be off in the same way, which makes the
-marker look too far away or turned. A flat marker seen from the front fits two orientations
-almost equally well. The more plausible the second one is, the larger the reported uncertainty
-of the orientation; the position stays good. The uncertainty covers finding the corners. It does
-not cover a wrong marker size, calibration or camera mount, or motion blur. See
+through the camera model. So distance, angle and size in the image count by themselves. Three
+errors are counted: each corner by itself, larger on small markers; all four sides a little inside
+the true square, which makes the marker look too far away; and half a pixel for the whole image,
+because a calibration does not say whether it counts from the centre or the edge of a pixel. A flat
+marker seen from the front fits two orientations almost equally well. The more plausible the second
+one is, the larger the reported uncertainty of the orientation; the position stays good. A wrong
+marker size, a wrong calibration or camera mount, and motion blur are not included. See
 [how it compares with truth](detections.md#aruco-uncertainty-against-truth).
 
 Known marker placement is used to construct the scene, never to generate observations.

@@ -59,3 +59,35 @@ of a known diameter and knows where they are, but not which way they face.
 Give the uncertainty a reason, such as "the box is right to 2 pixels", and calculate what that
 means in metres at this distance. Then compare it with truth, as below: about 95 % of the true
 errors should lie inside the 95 % region. Fewer means that the detector claims too much.
+
+## ArUco uncertainty against truth
+
+How often the true error lies inside the reported 95 % region. It should be about 95 %. Under
+90 % would be too confident; the limits were chosen before looking at results. The formula was
+tuned on other recordings and other rendered images than these:
+
+| | Simulator: position | orientation | Rendered: position | orientation |
+|---|---|---|---|---|
+| **All** (1245 and 3857 detections) | 99.8 % | 97.5 % | 100 % | 99.5 % |
+| Closer than 2 m | 96.3 % | 97.6 % | 100 % | 99.6 % |
+| 2 to 4 m | 100 % | 100 % | 100 % | 99.6 % |
+| 4 to 6 m | 100 % | 99.7 % | 100 % | 99.4 % |
+| Farther than 6 m | 100 % | 95.0 % | 100 % | 99.6 % |
+| Seen at 0 to 15° from the front | 100 % | 100 % | 100 % | 100 % |
+| 15 to 40° | 99.4 % | 99.6 % | 100 % | 99.8 % |
+| 40 to 60° | 100 % | 99.4 % | 100 % | 99.6 % |
+| 60 to 90° | 100 % | 92.1 % | 100 % | 98.3 % |
+
+Simulator: 0.5 m markers, two flights, down camera at 640x360 and front camera at stock
+resolution, software rendering. Rendered: 0.2 to 0.6 m markers, focal length 300 to 650 px, with
+blur and noise.
+
+**Slightly too confident:** the orientation of markers seen at more than 60°.
+
+**Too careful:** the position nearly everywhere, most of all in rendered images. In the simulator
+every side of a marker appears about 0.4 pixels inside the true one, at any distance. That makes a
+marker look 1 to 3 % too far away. The error always goes the same way, so averaging over many
+images does not remove it, and the reported position has to be wide enough to hold it. Also too
+careful is the orientation close to the front, because either of two orientations may be true.
+
+Real cameras are not measured. `tools/demo evaluate-aruco` reports the same comparison for a flight.
