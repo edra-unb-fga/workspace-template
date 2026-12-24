@@ -245,19 +245,22 @@ def test_an_unreadable_vehicle_file_is_refused(tmp_path):
 
 # Stands in for every program that the startup script runs. $FAKE holds what happened.
 FAKE_PROGRAM = r"""#!/usr/bin/env bash
-note() { echo "$*" >> "$FAKE/events"; }
+note() {
+  echo "$*" >> "$FAKE/events"
+  if [[ -e "$FAKE/reference-sim-ready" ]]; then echo 'ready too early' >> "$FAKE/events"; fi
+}
 case "${0##*/} $*" in
   'px4 '*)
-    [[ ! -e "$FAKE/reference-sim-ready" ]] || note 'old ready file'
+    note PX4
     env | sed -n 's/^PX4_PARAM_//p' > "$FAKE/settings"
     if [[ "$PROBLEM" == 'PX4 dies' ]]; then exit 1; fi
     if [[ "$PROBLEM" == 'script hangs' ]]; then sleep 1000; fi
     # Its startup script goes on after the controller has started, and has the last word.
-    bash -c 'sleep 0.4; if [[ "$PROBLEM" == "wrong value" ]]; then echo COM_LOW_BAT_ACT=3 >> "$FAKE/settings"; fi'
+    bash -c 'touch "$FAKE/controller"; sleep 0.4; if [[ "$PROBLEM" == "wrong value" ]]; then echo COM_LOW_BAT_ACT=3 >> "$FAKE/settings"; fi'
     exec sleep 1000;;
   'px4-param show -q '*) note read; sed -n "s/^$3=//p" "$FAKE/settings" | tail -1 | grep .;;
   'px4-perf '*) echo "mc_pos_control: cycle time: ${EPOCHREALTIME/./} events, 5us elapsed";;
-  'px4-mc_pos_control status') ;;
+  'px4-mc_pos_control status') [[ -e "$FAKE/controller" ]];;
   'px4-uxrce_dds_client status') if grep -q agent "$FAKE/events"; then echo 'Running, connected'; fi;;
   'pgrep '*) # does not work the first time
     if mkdir "$FAKE/pgrep-failed" 2>/dev/null; then exit 3; fi
@@ -340,7 +343,7 @@ def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     assert startup.ready, startup.output
     assert 'PX4 has all 19 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 19 and 'old ready file' not in startup.events
+    assert startup.events.count('read') >= 2 * 19 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
@@ -365,7 +368,7 @@ def test_startup_stops_and_says_why(startup, problem, reason):
         startup.script.write_text(text.replace('{1..180}', '{1..20}'))
     assert startup(problem) == 1, startup.output
     assert f'{px4_settings.ERROR_LABEL}{reason}\n' in startup.output
-    assert not startup.ready and 'agent' not in startup.events and 'old ready file' not in startup.events
+    assert not startup.ready and 'agent' not in startup.events and 'ready too early' not in startup.events
 
 
 def test_an_old_ready_file_is_gone_even_if_startup_stops_at_once(startup):
