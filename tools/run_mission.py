@@ -41,7 +41,7 @@ IDLE_MISSION_STATES = frozenset({'ready', 'succeeded', 'failed', 'cancelled', 'r
 FLIGHT_READY_MAX_AGE_S = 3.0
 SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
-STATE_MAX_GAP_S = 1.0  # Adapter publishes at 5 Hz on a steady timer.
+STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
 
 
@@ -140,7 +140,7 @@ class FlightEvidence:
             raise RuntimeError('missing fresh grounded /flight/state and /flight/odometry baseline')
         self.threshold_m = min(0.5 * params['takeoff_m'], 1.0) if 'takeoff_m' in params else 0.5
         self.at = state['at']
-        self.stamp = state_stamp(msg)
+        self.stamp, self.stamp_at = state_stamp(msg), state['at']
         self.owner = None
         self.since = None
         self.longest_s = 0.0
@@ -157,26 +157,29 @@ class FlightEvidence:
         stamp = state_stamp(msg)
         if not 0 < at - self.at <= STATE_MAX_GAP_S or stamp < self.stamp:
             self.error = 'stale or non-monotonic /flight/state'
-        advancing = stamp > self.stamp
-        self.at, self.stamp = at, stamp
+        # The stamp is when PX4 measured the position. A state that is published because something else changed can
+        # repeat it. That neither proves flight nor ends it, but without a new one for this long there is no proof.
+        self.at, advancing = at, stamp > self.stamp
+        silent = at - self.stamp_at > STATE_MAX_GAP_S
+        if advancing:
+            self.stamp, self.stamp_at = stamp, at
         if msg.mission_id:
             if self.owner and msg.mission_id != self.owner:
                 self.error = 'inconsistent mission ID'
             self.owner = msg.mission_id
-        if (
-            advancing
-            and msg.mission_id
+        if not (
+            msg.mission_id
             and msg.phase != VehicleState.PHASE_HANDED_OVER
             and not msg.mission_ending
             and msg.armed
             and msg.ground == VehicleState.GROUND_UNKNOWN
             and self.height(at) - self.baseline_z >= self.threshold_m
         ):
-            if self.since is None:
+            self.since = None
+        elif advancing:
+            if self.since is None or silent:
                 self.since = at
             self.longest_s = max(self.longest_s, at - self.since)
-        else:
-            self.since = None
 
     def confirm(self, node, state, result):
         run_id, _ = execution_result(result)

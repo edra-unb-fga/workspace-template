@@ -855,11 +855,22 @@ def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
     elif bad_sample == 'stamp':
         samples[2][1][0].header = _sample(1)[0].header
     elif bad_sample == 'frozen':
-        samples[2][1][0].header = samples[1][1][0].header
+        # The adapter lives, but PX4 measures nothing for 1.25 s: the seconds before and after do not add up.
+        samples += [(at, _sample(10.75, active=True, airborne=True, height=1.0)) for at in (11.75, 11.9)]
+        for _, (msg, _) in samples[2:]:
+            msg.header = samples[1][1][0].header
+        samples.append((12, _sample(12, active=True, airborne=True, height=1.0)))
     elif bad_sample == 'owner':
         samples[2][1][0].mission_id = 'another-run'
     with pytest.raises(RuntimeError, match=r'non-monotonic|no continuous|inconsistent|stale'):
         verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
+
+
+def test_a_state_between_two_positions_does_not_interrupt_a_flight(verify_execution):
+    """The adapter also publishes when something else changes, with the stamp of the position it has."""
+    samples = _flight()
+    samples[2][1][0].header = samples[1][1][0].header
+    assert verify_execution(samples) == 0
 
 
 @pytest.mark.parametrize(
