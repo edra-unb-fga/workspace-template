@@ -29,6 +29,7 @@ TAKEOFF_HEIGHT_M = 1.0
 VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
+HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
 
@@ -125,8 +126,8 @@ def check_control(data, check, failures):
         # Cross-topic callback order says nothing about sends on the same tick.
         deadline = land.get('seen', math.inf) + LAND_RECEIPT_GRACE
         late = sum(
-            (c['t'] > sent and not c.get('on_arrival'))
-            or (c['t'] == sent and c['kind'] == 'command' and c.get('code') == 21)
+            c['t'] > sent + (HEARTBEAT if c.get('on_arrival') else 0)
+            or (c['t'] >= sent and c['kind'] == 'command' and c.get('code') == 21)
             or c.get('seen', 0) > deadline
             for c in data['commands']
         )

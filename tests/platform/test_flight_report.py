@@ -144,7 +144,16 @@ def test_outputs_without_a_stamp_of_their_own():
     data['commands'][-1].update(seen=13, on_arrival=True)
     data['commands'].append({'t': 13.004, 'seen': 13.004, 'on_arrival': True, 'kind': 'heartbeat'})
     assert judge(data)[1] == []
-    data['commands'].append({'t': 13.6, 'seen': 13.6, 'on_arrival': True, 'kind': 'heartbeat'})
+    data['commands'][-1].update(t=13.06, seen=13.06)  # a heartbeat later, it is one too many
+    assert judge(data)[1] == ['commands_after_land']
+
+
+def test_land_twice_without_a_stamp():
+    data = trial()
+    land = data['commands'][-1]
+    assert land['code'] == 21
+    land.update(seen=13, on_arrival=True)
+    data['commands'].append({**land, 't': 13.004, 'seen': 13.004})
     assert judge(data)[1] == ['commands_after_land']
 
 
