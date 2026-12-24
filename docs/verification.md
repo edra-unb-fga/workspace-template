@@ -85,22 +85,18 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
   heartbeats from the first heartbeat through Land or takeover. Gaps before
   takeoff do not count.
 
-### Known results with the current adapter
+### Results, 2026-12-24
 
-All four software-rendered x500 trials failed. The 12 m leg reached 7.212 m/s
-and 43.098° of tilt, with 90.621° heading error. The adapter sent seven more
-commands after Land. Earlier 1× and 0.5× recordings both fail on replay.
+All four trials passed, each in a fresh simulator at full speed with software rendering and without wind.
 
-| Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) | Outputs after Land |
+| Trial | Highest speed (m/s) | Largest tilt | Off the line (m) | Distance to stop (m) | Speed gained after the cancel (m/s) | Touchdown down / sideways (m/s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Level | 3.088 | +0.134 | 45.115 | 8.137 | 4.802 | 10 |
-| Climbing | 3.127 | +3.465 | 37.357 | 6.610 | 0.304 | 20 |
-| Descending | 3.131 | −1.318 | 50.874 | 8.499 | 2.812 | 10 |
+| Leg | 2.17 | 8.7° | 0.15 | – | – | 0.70 / 0.02 |
+| Cancel, level | 3.39 | 13.2° | 0.25 | 3.40 | 0 | 0.71 / 0.03 |
+| Cancel, climbing | 3.40 | 12.9° | 0.40 | 3.65 | 0 | 0.69 / 0.01 |
+| Cancel, descending | 3.41 | 14.3° | 0.22 | 3.39 | 0 | 0.70 / 0.04 |
 
-All cancels triggered landing and continued acceleration. A small displacement
-after slowing can reflect a vehicle already on the ground. An earlier descent
-trial with a 7 m height change ended upside down (179.949° final tilt).
-The 5 m descent ended upright. These observations are for isolated simulation.
+The leg ended 0.07 m from its target with a heading error of 0.3°. No output followed Land.
 
 ## What a headless run verifies
 
