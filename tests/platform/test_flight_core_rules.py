@@ -1076,6 +1076,21 @@ def test_bad_gotos(changes):
     assert (r.code(goal), r.phase) == (Code.INVALID_REQUEST, Phase.HOVERING)
 
 
+NUMBERS = [f.name for f in fields(ft.Numbers) if f.name != 'supervisor']
+
+
+@pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf, -1.0])
+@pytest.mark.parametrize('name', NUMBERS)
+def test_a_vehicle_with_a_number_that_is_none_does_not_start(name, value):
+    with pytest.raises(ValueError, match=f'{name} is {value}: it must be a finite number'):
+        Rig(ft.Numbers(**{name: value}))
+
+
+def test_a_vehicle_that_cannot_work_out_its_stop_does_not_start():
+    with pytest.raises(ValueError, match='brake_divisor is 0'):
+        Rig(ft.Numbers(brake_divisor=0.0))
+
+
 @pytest.mark.parametrize('supervisor', ['radio', 'ground_station', ''])
 def test_a_vehicle_with_another_supervisor_does_not_start(supervisor):
     with pytest.raises(ValueError, match='not built'):

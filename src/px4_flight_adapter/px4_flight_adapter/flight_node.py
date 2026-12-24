@@ -38,7 +38,7 @@ from px4_msgs.msg import (
     VehicleOdometry,
     VehicleStatus,
 )
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, ParameterType
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
@@ -79,6 +79,9 @@ class FlightNode(Node):
         def ros_now():
             return self.get_clock().now().nanoseconds / 1e9
 
+        # The clocks below are chosen once.
+        fixed = ParameterDescriptor(type=ParameterType.PARAMETER_BOOL, read_only=True)
+        self.set_descriptor('use_sim_time', fixed)
         simulated = self.get_parameter('use_sim_time').value
         self.time = SimulatorTime(ros_now) if simulated else ComputerTime(ros_now)
         self.goals = {}  # id of the core's goal: (that goal, its ROS handle, the future of its result)
@@ -138,8 +141,10 @@ class FlightNode(Node):
 
     def _numbers(self):
         """The vehicle's own numbers, as parameters with the names of flight_types.Numbers. Fixed at the start."""
-        fixed = ParameterDescriptor(read_only=True)
-        values = {f.name: self.declare_parameter(f.name, f.default, fixed).value for f in fields(ft.Numbers)}
+        values = {
+            f.name: self.declare_parameter(f.name, f.default, ParameterDescriptor(read_only=True)).value
+            for f in fields(ft.Numbers)
+        }
         for name in CAN_BE_OFF:
             values[name] = values[name] or None  # a ROS parameter cannot be empty: 0 turns the limit off
         return ft.Numbers(**values)

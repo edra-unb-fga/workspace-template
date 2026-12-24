@@ -1,6 +1,7 @@
 """Poses of the flight node: which ones it sends, in what order it hears PX4, and where a delayed image was taken."""
 
 import math
+import re
 import sys
 import time
 
@@ -170,14 +171,28 @@ def test_px4s_messages_reach_the_core_in_the_order_they_arrived(inside):
 def test_a_vehicle_brings_its_own_numbers(inside):
     numbers = inside.node.core.numbers
     assert (numbers.max_radius, numbers.hover_limit, numbers.max_height) == (12.0, None, 20.0)
-    changed = inside.node.set_parameters([Parameter('max_radius', value=99.0)])
-    assert not changed[0].successful  # not while it runs
+    # Not while it runs. The clocks were chosen at the start, too.
+    for name, value in (('max_radius', 99.0), ('use_sim_time', True)):
+        changed = inside.node.set_parameters([Parameter(name, value=value)])
+        assert not changed[0].successful and 'read-only' in changed[0].reason
+    assert not inside.node.get_clock().ros_time_is_active
 
 
-def test_a_supervisor_that_is_not_built_is_refused():
+@pytest.mark.parametrize(
+    'wrong, sentence',
+    [
+        ('supervisor:=radio', 'not built yet'),
+        ('mission_dead_after:=.nan', 'mission_dead_after is nan: it must be a finite number'),
+        ('mission_dead_after:=-5.0', 'mission_dead_after is -5.0: it must be a finite number and not negative'),
+        ('hover_limit:=.inf', 'hover_limit is inf'),
+        ('position_max_age:=.nan', 'position_max_age is nan'),
+        ('max_height:=-.inf', 'max_height is -inf'),
+    ],
+)
+def test_a_wrong_number_is_refused_at_the_start(wrong, sentence):
     try:
-        with pytest.raises(ValueError, match='not built yet'):
-            Inside('supervisor:=radio')
+        with pytest.raises(ValueError, match=re.escape(sentence)):
+            Inside(wrong)
     finally:
         rclpy.shutdown()
 
