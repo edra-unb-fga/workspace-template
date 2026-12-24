@@ -38,8 +38,11 @@ a status or detect every DDS loss.
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
 east at a nominal 2 m/s. The current action cannot express speed or heading,
 so these are test expectations. Heading error uses PX4's estimate relative
-to east during the final settle second. Cancellation triggers at 3 m/s
-horizontal speed. Its time is the later of the simulation clock and the
+to east during the final settle second. The distance to the target counts for
+that whole second. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
+horizontal speed. The report says whether the drone flew at steady speed then
+or was still speeding up. The limit for the rise in speed only counts at
+steady speed, the 5 m to stop always. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
 requiring 1.25 m/s vertically on the line. The report checks the direction
@@ -51,8 +54,9 @@ Landing in response to cancellation fails.
 These checks supplement the contract. They are grouped in `tools/flight_report.py`.
 
 - At takeoff allow 0.4 m of sideways drift. A height error over 1 m at
-  handoff flags a gross error. Measure the 0.4 m route corridor from the
-  actual position at GoTo to the requested target.
+  handoff flags a gross error. Measure the distance from the line, 0.4 m for a
+  level leg and 0.5 m for a sloped one, from the actual position at GoTo to
+  the requested target.
 - During braking allow 6° from the heading estimate at cancel. This is
   independent of the contract's 6° tolerance for a requested heading.
 - From the first speed below 0.3 m/s until the trial requests Land, stay
