@@ -279,7 +279,7 @@ def startup(tmp_path):
     fake, root = tmp_path / 'fake', tmp_path / 'root'
     for name in ('docker', 'tools/bin', 'vehicles'):
         shutil.copytree(ROOT / name, root / name)
-    for name in ('px4_settings.py', 'yamlio.py'):
+    for name in ('px4_settings.py', 'yamlio.py', 'platform_meta.py'):  # the last one with a development build
         shutil.copy2(ROOT / 'tools' / name, root / 'tools')
     for folder in ('px4/bin', 'px4/rootfs'):
         (fake / folder).mkdir(parents=True)
