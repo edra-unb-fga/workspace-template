@@ -56,6 +56,8 @@ elif 'colcon' in args:
             (checkout / f'build-{service}/{name}').mkdir(parents=True, exist_ok=True)
             (checkout / f'build-{service}/{name}/colcon_build.rc').write_text('0\n')
     sys.exit(int(os.environ.get('STUB_COLCON_RC', '0')))
+elif 'ps' in args and '--services' in args:
+    print('core', 'sim', sep='\n')  # what the launcher started keeps running
 elif any(arg.endswith('/tools/scenario.py') for arg in args):
     script = next(arg for arg in args if arg.endswith('/tools/scenario.py'))
     root = checkout if script.startswith('/workspace/') else images / 'core/opt/reference'
