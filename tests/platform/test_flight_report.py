@@ -132,6 +132,8 @@ def test_the_report_says_which_cancel_it_saw(steady, capsys):
             data['estimate'][i]['speed'] = 3 - 0.2 * (70 - i)
     assert judge(data)[1] == (['rise_m_s'] if steady else [])
     assert report(data) == (1 if steady else 0)
+    data['estimate'][75]['speed'] = 3.7
+    assert ('speeding_up_rise_m_s' in judge(data)[1]) == (not steady)
     said = capsys.readouterr().out
     assert ('at steady speed' in said, 'still speeding up' in said) == (steady, not steady)
     data['truth'][80]['p'] = [11.1, 0, 3]

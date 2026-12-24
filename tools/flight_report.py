@@ -16,7 +16,7 @@ SETTLE = 1.0
 REQUESTED_HEADING = 6
 CANCEL_SPEED = 3.0
 STOP_DISTANCE = 5
-SPEED_RISE = 0.2  # Only for a cancel at steady speed.
+SPEED_RISE = 0.2  # For a cancel at steady speed.
 LEVEL_LEG_M = 0.4
 SLOPED_LEG_M = 0.5  # A leg that climbs or descends on its way.
 BRAKING_LIMIT = 10
@@ -37,6 +37,7 @@ TRUTH_GAP = 0.1
 # Still speeding up: in the last 0.4 s before the cancel, PX4's estimated speed grew by more than 0.3 m/s². The two
 # halves of that time are compared by their medians, 0.2 s apart, so one odd sample proves nothing.
 SPEEDING_UP = 0.06
+SPEEDING_UP_RISE = 0.6  # PX4 needs a moment to stop that. Twice what was measured at 3 m/s
 LOOK_BACK = 0.4
 SAMPLES = 5
 
@@ -294,7 +295,7 @@ def judge(data):
             failures.append('cancel at speed')
         rise = max(r['speed'] for r in window(estimate, cut, brake_end)) - speed
         if was_speeding_up(estimate, cut):
-            metrics['speeding_up_rise_m_s'] = rise  # PX4 needs a moment to stop that. No limit
+            check('speeding_up_rise_m_s', rise, SPEEDING_UP_RISE)
         else:
             check('rise_m_s', rise, SPEED_RISE)
         if (
@@ -341,7 +342,7 @@ def report(data):
     if 'rise_m_s' in metrics:
         print('cancelled at steady speed')
     if 'speeding_up_rise_m_s' in metrics:
-        print(f'cancelled while still speeding up: only {STOP_DISTANCE} m to stop count, and not the rise in speed')
+        print(f'cancelled while still speeding up: the speed may rise by {SPEEDING_UP_RISE} m/s')
     print('FAIL' if failures else 'PASS', *failures)
     return int(bool(failures))
 
