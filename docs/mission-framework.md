@@ -43,9 +43,9 @@ The contract says what the drone does. This is what the mission program adds:
   such as `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
   A failure does not count when a node above it succeeds, such as a `Fallback` that found another
   way. One that ends the mission takes the place of an earlier one.
-- **Stopping the program** with SIGINT or SIGTERM ends the mission too. The program waits up to
-  500 ms for the answer to `EndMission` and not for the landing. If it dies without that, the
-  adapter misses its sign of life.
+- **Stopping the program** with SIGINT or SIGTERM ends the mission too. The program asks the adapter
+  to end it, again if there is no answer, for up to 500 ms, and does not wait for the landing. If it
+  dies without an answer, the adapter misses its sign of life.
 
 The states in `/mission/state` are `failed` after a deadline or an error, and `cancelled` only when
 a client cancelled. `recovery_unconfirmed` means that nobody has confirmed "landed and disarmed".

@@ -86,6 +86,12 @@ public:
   // Stays below tools/scenario.py's MISSION_GOAL_ACCEPT_TIMEOUT_S (10s) so
   // onGoalReceived never outlives client acceptance or starves serialized cancel.
   static constexpr double kMaxReadyWaitS = 5.0;
+  // Without a state for this long, on the wall clock, the adapter counts as gone and the mission
+  // ends. The contract asks for 5 states a second.
+  static constexpr std::chrono::seconds kAdapterSilence{3};
+  // A program that is asked to stop still tells the adapter, for this long. One try gets kLastTry.
+  static constexpr std::chrono::milliseconds kLastWord{500};
+  static constexpr std::chrono::milliseconds kLastTry{200};
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
   : TreeExecutionServer(node), mission_time_(node->get_clock())
@@ -152,6 +158,9 @@ public:
   {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (!shutting_down_) {
+        stopped_at_ = std::chrono::steady_clock::now();
+      }
       shutting_down_ = true;
       if (ready_timer_) {
         ready_timer_->cancel();
@@ -262,12 +271,8 @@ protected:
   {
     // The sign of life. It comes from here, and never from a timer, so that a tree that hangs in a
     // tick goes silent and the adapter lands the drone.
-    MissionProgress progress;
-    progress.header.stamp = node()->now();
-    progress.mission_id = id_;
-    progress.completed_ticks = ++completed_ticks_;
-    progress.cancelled_through = flight_->cancelled_through;
-    progress_->publish(progress);
+    ++completed_ticks_;
+    publishProgress();
 
     stop_reason_ =
       mission_time_.seconds() <= deadline_s_ ? whyMissionIsOver() : std::string("mission timeout");
@@ -293,6 +298,9 @@ protected:
       }
     }
     if (!ending_) {
+      // The tree gave up its last goal after its last tick. The tick is an old one, so this is no
+      // sign of life.
+      publishProgress();
       endMission(false, cancelled ? "mission cancelled" : whyItFailed());
     }
     const bool succeeded = status == BT::NodeStatus::SUCCESS && !cancelled;
@@ -341,6 +349,23 @@ private:
   }
 
   bool stopping() const { return shutting_down_.load() || !rclcpp::ok(); }
+
+  /// The program was asked to stop, and there is no time for another try.
+  bool isTooLate() const
+  {
+    return !rclcpp::ok() || (shutting_down_.load() && std::chrono::steady_clock::now() - stopped_at_ >
+                                                        kLastWord - kLastTry);
+  }
+
+  void publishProgress()
+  {
+    MissionProgress progress;
+    progress.header.stamp = node()->now();
+    progress.mission_id = id_;
+    progress.completed_ticks = completed_ticks_;
+    progress.cancelled_through = flight_->cancelled_through;
+    progress_->publish(progress);
+  }
 
   /// Why the mission cannot go on although the tree still runs, or an empty string.
   std::string whyMissionIsOver()
@@ -403,7 +428,7 @@ private:
     // Asking again is safe, so go on until there is an answer.
     EndMission::Response::SharedPtr reply;
     while (!(reply = askToEnd(request))) {
-      if (stopping() || std::chrono::steady_clock::now() >= deadline) {
+      if (isTooLate() || std::chrono::steady_clock::now() >= deadline) {
         return false;
       }
     }
@@ -452,9 +477,9 @@ private:
     auto pending = end_->async_send_request(request);
     const auto sent_at = std::chrono::steady_clock::now();
     while (pending.wait_for(50ms) != std::future_status::ready) {
-      // A program that is asked to stop still waits a moment: this is its last word to the adapter.
-      const auto limit = stopping() ? 0.5 : finish_rpc_timeout_s_;
-      if (std::chrono::steady_clock::now() - sent_at >= std::chrono::duration<double>(limit)) {
+      const auto limit = stopping() ? std::chrono::duration<double>(kLastTry)
+                                    : std::chrono::duration<double>(finish_rpc_timeout_s_);
+      if (std::chrono::steady_clock::now() - sent_at >= limit) {
         end_->remove_pending_request(pending);
         return nullptr;
       }
@@ -482,7 +507,7 @@ private:
   bool isFreshLocked(std::chrono::steady_clock::time_point now) const
   {
     return state_at_ != std::chrono::steady_clock::time_point{} &&
-           now - state_at_ <= std::chrono::seconds(3);
+           now - state_at_ <= kAdapterSilence;
   }
 
   /// Enough to ask for a mission. If the drone is still not ready, the adapter's answer to
@@ -516,6 +541,7 @@ private:
 
   std::atomic<bool> busy_{false};
   std::atomic<bool> shutting_down_{false};
+  std::chrono::steady_clock::time_point stopped_at_;  ///< written before shutting_down_ is set
   std::atomic<uint64_t> state_updates_{0};
   std::string id_, mission_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};

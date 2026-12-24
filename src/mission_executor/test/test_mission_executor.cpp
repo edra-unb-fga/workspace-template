@@ -778,6 +778,9 @@ TEST(MissionExecutorLifecycleTest, CancelInEveryPhaseOfAFlightEndsTheMission)
       ASSERT_EQ(ends.size(), 1u);
       EXPECT_FALSE(ends[0].completed);
       EXPECT_EQ(ends[0].reason, "mission cancelled");
+      // The tree gave up this goal after its last tick.
+      EXPECT_TRUE(eventually(
+        [&] { return h.adapter->progress().back().second.cancelled_through == phase + 1; }, 1s));
       if (accepted) {
         EXPECT_TRUE(eventually([&] {
           return phase == 0   ? takeoff.cancelRequested(0)
@@ -824,6 +827,30 @@ TEST(MissionExecutorLifecycleTest, LiveShutdownEndsTheMissionAndStopsAdmissions)
   EXPECT_FALSE(ends[0].completed);
   EXPECT_EQ(ends[0].reason, "the mission program was stopped");
   EXPECT_EQ(h.sendGoal(), nullptr);
+}
+
+TEST(MissionExecutorLifecycleTest, LastWordOfAStoppedProgramIsSaidAgain)
+{
+  // The first question gets lost: asked by the stop itself, or long open when the stop comes.
+  for (const bool open : {false, true}) {
+    SCOPED_TRACE(open ? "already asked" : "asked by the stop");
+    ExecutorHarness h(sequence({kBegin, goTo(1), open ? "<AlwaysFailure/>" : kSleep}));
+    h.adapter->flyWhenBegun();
+    h.adapter->ignoreEnds(1);
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    if (open) {
+      go_to.finish(0, go_to.kSucceeded);
+      ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+      std::this_thread::sleep_for(700ms);
+    }
+    const auto stopped_at = std::chrono::steady_clock::now();
+    h.server->shutdown();
+    EXPECT_LT(std::chrono::steady_clock::now() - stopped_at, 700ms);
+    EXPECT_EQ(h.adapter->ends().size(), 2u);
+    EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, open ? 0u : 1u);
+  }
 }
 
 TEST(MissionExecutorLifecycleTest, MistakeInAPluginEndsTheMissionAtTheAdapter)
