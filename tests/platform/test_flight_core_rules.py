@@ -1527,6 +1527,17 @@ def test_a_heading_jump_while_turning():
     assert r.px4.heading == pytest.approx(faced, abs=0.06)
 
 
+def test_keep_means_the_heading_that_the_drone_really_has_after_a_correction():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(10.0, 0.0, 5.0, heading_mode=ft.Heading.ANGLE, heading=2.5)
+    r.run(0.2)
+    r.hold(10.0)  # long before the turn is over
+    faced = r.px4.heading
+    r.px4.jump(heading=0.3)
+    r.run(3.0)
+    assert r.px4.heading == pytest.approx(faced, abs=0.06)
+
+
 def test_a_missed_heading_jump_keeps_the_heading_the_drone_has():
     r = Rig().to(Phase.HOVERING)
     faced = r.px4.heading

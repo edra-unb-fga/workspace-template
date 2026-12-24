@@ -291,7 +291,7 @@ BROKEN = {
         rules.test_a_missed_jump_counts_also_when_the_counter_starts_again,
     ),
     'keep does not follow a heading jump': (
-        'self.heading = wrap(self.heading + new.heading_delta) if known else new.heading',
+        'self.heading = new.heading',
         'pass',
         rules.test_a_heading_jump_while_turning,
     ),

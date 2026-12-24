@@ -404,9 +404,8 @@ class FlightCore:
             # Its place in the new numbers is unknown, so take another. The time limit goes on.
             self.state.stop.point = self._stopping_point()
         if heading and self.heading is not None:
-            # INTERPRETED: a missed heading jump does not spoil the map. Keep the direction the drone faces.
-            known = heading == 1 and math.isfinite(new.heading_delta)
-            self.heading = wrap(self.heading + new.heading_delta) if known else new.heading
+            # Keep the direction the drone really faces. INTERPRETED: so a missed heading jump spoils nothing.
+            self.heading = new.heading
 
     # ---- 2. what must not be forgotten ----
     def _remember(self, item):
