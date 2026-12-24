@@ -110,3 +110,22 @@ def test_camera_mount_basis_directions_and_body_pose_transforms(
 def test_nonfinite_calibration_is_rejected(size, distortion):
     with pytest.raises(ValueError, match='calibration'):
         pose_candidates(np.zeros((4, 2)), size, np.eye(3), distortion)
+
+
+def test_pose_is_the_best_fit_to_the_corners():
+    """The reported uncertainty is that of a least-squares fit; the closed-form pose is not one."""
+    matrix = np.array([[270.0, 0, 320], [0, 270, 180], [0, 0, 1]])
+    rotation, translation = np.array([2.4, 0.3, 0.6]), np.array([0.2, -0.1, 1.2])
+    corners = cv2.projectPoints(object_corners(0.5), rotation, translation, matrix, np.zeros(5))[0].reshape(4, 2)
+    corners += np.array([[0.4, -0.3], [-0.2, 0.5], [0.3, 0.4], [-0.5, -0.1]])
+    _, found_rotation, found_translation = pose_candidates(corners, 0.5, matrix, np.zeros(5))[0]
+
+    def error(change):
+        projected = cv2.projectPoints(
+            object_corners(0.5), found_rotation + change[:3], found_translation + change[3:], matrix, np.zeros(5)
+        )[0].reshape(4, 2)
+        return np.sum((projected - corners) ** 2)
+
+    for axis in range(6):
+        for step in (-0.002, 0.002):
+            assert error(np.eye(6)[axis] * step) > error(np.zeros(6)), axis
