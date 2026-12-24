@@ -104,6 +104,14 @@ def test_a_pose_waits_until_px4_says_whether_the_map_jumped(inside):
     assert inside.stamps() == [0, 10, 20, 40, 50]
 
 
+def test_a_waiting_pose_does_not_end_the_node_when_the_stamps_become_unreadable(inside):
+    """The node has to live on to name the wrong setting."""
+    inside.position(0)
+    inside.node._on_status(VehicleStatus(timestamp=1_700_000_000_000_000))
+    inside.odometry(0)
+    assert not inside.poses and 'UXRCE_DDS_SYNCT' in inside.node.time.unreadable
+
+
 def test_transforms_have_the_exact_stamp_of_their_pose(inside):
     """ImagePose looks for both. With a wall clock, seconds as a float are only right to 0.2 us."""
     inside.node.time.to_ros = lambda flight: flight + 1_700_000_000.1234567

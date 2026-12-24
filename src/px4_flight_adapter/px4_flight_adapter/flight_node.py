@@ -302,7 +302,7 @@ class FlightNode(Node):
         """PX4 sends its pose twice as often as its position, and only the position says that the map has jumped.
         So a pose waits for the position after it. Between two positions with a jump in between, it is dropped."""
         waiting, known = self.heard.odometry, self.heard.known
-        while waiting and known and waiting[0].timestamp_sample <= known[-1].sample:
+        while not self.time.unreadable and waiting and known and waiting[0].timestamp_sample <= known[-1].sample:
             msg = waiting.popleft()
             before, after = known[0], known[-1]
             stamp = self.time.to_ros(self.time.flight(msg.timestamp_sample))

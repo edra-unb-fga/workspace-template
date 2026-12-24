@@ -64,7 +64,7 @@ The ticks always use the computer's steady clock. One that had to wait for more 
 
 ## When PX4 starts again
 
-Its map is a new one then, so the mission ends. Nothing that the old one said counts any more: position, landed, heading, battery and waiting poses are forgotten, and each has to come again before a mission can begin. The core learns it from `Status.boot`, which the node counts. The rule is the same in simulation and on a real drone. PX4 has started again
+Its map is a new one then, so the mission ends. Nothing that the old one said counts any more: position, landed, heading, battery and waiting poses are forgotten. The first three have to come again before a mission can begin. The battery does not: as after any start, a level that nobody has reported yet is no reason to refuse, and PX4 checks its battery itself before it arms. The core learns it from `Status.boot`, which the node counts. The rule is the same in simulation and on a real drone. PX4 has started again
 
 - when `latest_arming_reason` returns to "none". PX4 remembers it for as long as it runs; or
 - when the stamp of a `vehicle_status` is older than the one before it.
@@ -99,7 +99,7 @@ Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same na
 
 ## Where was the drone when this image was taken?
 
-`ImagePose` in `image_pose.py` answers that. It gives the transform from the camera to `mission` at the time of the image, or raises `NoPose` and says why: no two transforms from that time at most 0.1 s apart, a position that PX4 marked as invalid, no mission or two of them, or a jump of the map 0.1 s away or less. It reads TF and `flight/state` and compares the times when the positions were measured, so it does not matter which of the two arrives first. The camera must be fixed to the drone. Keep only places in `mission`: that frame moves with each jump, so what was worked out before a jump stays right. It answers when a state from 0.1 s after the image is there, because a jump may still be on its way. That takes up to 0.3 s. One message that comes too late is ignored. Two in a row mean that the clock was set back, and everything from before is forgotten.
+`ImagePose` in `image_pose.py` answers that. It gives the transform from the camera to `mission` at the time of the image, or raises `NoPose` and says why: no two transforms from that time at most 0.1 s apart, a position that PX4 marked as invalid, no mission or two of them, or a jump of the map 0.1 s away or less. It reads TF and `flight/state` and compares the times when the positions were measured, so it does not matter which of the two arrives first. The camera must be fixed to the drone. Keep only places in `mission`: that frame moves with each jump, so what was worked out before a jump stays right. It answers when a state from 0.1 s after the image is there, because a jump may still be on its way. That takes up to 0.3 s. One message that comes too late is ignored. After two in a row everything from before is forgotten, except where the camera sits: either the clock was set back, or a message that was faster than all before it has moved "now" forward.
 
 ## Flying it in the simulator
 

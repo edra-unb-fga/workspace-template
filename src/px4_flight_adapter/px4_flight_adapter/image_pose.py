@@ -13,9 +13,10 @@ from collections import deque
 from operator import itemgetter
 
 from flight_interfaces_next.msg import VehicleState
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
-from tf2_ros import Buffer, TransformException, TransformListener
+from tf2_ros import Buffer, TransformException
 
 # In whole nanoseconds, as the stamps are.
 GAP = 100_000_000  # between the two transforms around the image
@@ -39,10 +40,21 @@ class ImagePose:
         self.jumps = set()
         self.late = set()  # the histories whose newest message came too late
         self.buffer = Buffer(node=node)
-        self.listener = TransformListener(self.buffer, node, static_only=True)
+        self.fixed = {}  # what /tf_static said. Each comes only once, and clearing the buffer loses them
+        node.create_subscription(
+            TFMessage,
+            '/tf_static',
+            self._on_tf_static,
+            QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
         # The same message goes into the buffer and into our own list, so they cannot have different gaps.
         node.create_subscription(TFMessage, '/tf', self._on_tf, 100)
         node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
+
+    def _on_tf_static(self, msg):
+        self.fixed |= {item.child_frame_id: item for item in msg.transforms}
+        for item in self.fixed.values():
+            self.buffer.set_transform_static(item, 'tf_static')
 
     def _on_tf(self, msg):
         frames = {item.child_frame_id: item for item in msg.transforms}
@@ -60,7 +72,10 @@ class ImagePose:
             self.jumps = {at for at in (*self.jumps, _nanoseconds(msg.last_jump)) if at > oldest}
 
     def _remember(self, history, stamp, item):
-        """Returns False for a late one. Two in a row mean that the clock was set back, and what was before is void."""
+        """Returns False for a late one. After two in a row what was before is void: the stamps now count differently.
+
+        Either the clock was set back, or a message from PX4 that was faster than all before it has corrected "now".
+        """
         stamp = _nanoseconds(stamp)
         if not history or stamp >= history[-1][0]:
             self.late.discard(id(history))
@@ -70,6 +85,7 @@ class ImagePose:
         else:
             for old in (self.sent, self.states, self.jumps, self.late, self.buffer):
                 old.clear()
+            self._on_tf_static(TFMessage())
         history.append((stamp, item))
         while len(history) > 1 and history[1][0] < stamp - KEPT:
             history.popleft()

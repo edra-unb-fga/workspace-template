@@ -7,6 +7,7 @@ import rclpy
 from flight_interfaces_next.msg import VehicleState
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
+from tf2_ros import StaticTransformBroadcaster
 
 import edra_pytest
 
@@ -26,6 +27,7 @@ class Sent:
     START = 1_700_000_000_000_000_000
 
     def __init__(self, node):
+        self.node = node
         self.poses = ImagePose(node)
         self.state(0)
 
@@ -65,6 +67,31 @@ def sent():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_the_place_of_the_camera_survives_a_clock_that_was_set_back(sent):
+    """It comes once, over /tf_static, and nobody sends it again."""
+    node, buffer = sent.node, sent.poses.buffer
+    camera = transform('camera', 0.0, (0.5, 0.0, 0.0), level(0.0))
+    camera.header.frame_id = 'base_link'
+    sender = StaticTransformBroadcaster(node)
+    sender.sendTransform(camera)
+    for _ in range(50):
+        if buffer.can_transform('base_link', 'camera', Time()):
+            break
+        rclpy.spin_once(node, timeout_sec=0.1)
+
+    def x(ms):
+        return sent.poses.look_up('mission', 'camera', sent.stamp(ms)).transform.translation.x
+
+    sent.pose(5000, 1.0)
+    sent.later(5200)
+    assert x(5000) == pytest.approx(1.5)
+    for ms in (100, 110, 120):
+        sent.pose(ms, 2.0)
+        sent.state(ms)
+    sent.later(300)
+    assert x(120) == pytest.approx(2.5)
 
 
 def test_between_two_good_poses(sent):
