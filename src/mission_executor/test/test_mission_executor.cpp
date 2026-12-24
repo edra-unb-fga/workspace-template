@@ -1189,6 +1189,31 @@ TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
   EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
 }
 
+TEST(MissionExecutorLifecycleTest, MissionTimeoutFollowsTheSimulatorClock)
+{
+  auto params = baseParams("TestMission", 0.5);
+  params.emplace_back("use_sim_time", true);
+  ExecutorHarness h(
+    params,
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Sleep msec="60000"/></BehaviorTree></root>)",
+    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  SimClock clock;
+  clock.set(100.0);
+  h.publishCurrentState();
+  auto handle = h.sendGoal("TestMission");
+  ASSERT_NE(handle, nullptr);
+  auto result = h.action_client->async_get_result(handle);
+  EXPECT_EQ(result.wait_for(1s), std::future_status::timeout);
+  clock.set(100.6);
+  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_TRUE(h.waitForState("failed", 1s));
+}
+
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
 {
   using Land = flight_interfaces::action::Land;
