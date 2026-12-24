@@ -59,6 +59,26 @@ DISTANCE_BINS_M = (0, 2, 4, 6, math.inf)
 ANGLE_BINS_DEG = (0, 15, 40, 60, 90)
 
 
+def arena_target(arena, perception):
+    """The one object of the arena that carries the detector's marker."""
+    if 'objects' not in arena:
+        arena = json.loads(Path('/run/reference/evaluation/arena.json').read_text())
+    wanted = perception['dictionary'], perception['target_id']
+    found = [
+        item
+        for item in arena['objects']
+        if 'marker' in item and (item['marker']['dictionary'], item['marker']['id']) == wanted
+    ]
+    if len(found) != 1:
+        raise SystemExit(f'evaluation needs one object with marker {wanted[1]}; arena {arena["name"]} has {len(found)}')
+    half_yaw = found[0]['yaw_rad'] / 2.0
+    pose = {
+        'translation': [*found[0]['position_enu_m'], found[0]['height_m'] + (0.001 if 'pad_size_m' in found[0] else 0)],
+        'rotation_xyzw': [0.0, 0.0, math.sin(half_yaw), math.cos(half_yaw)],
+    }
+    return {'size_m': found[0]['marker']['size_m'], 'world_pose_enu': pose}
+
+
 def rotation(q):
     arr = np.asarray(q, dtype=np.float64)
     norm = float(np.linalg.norm(arr))
@@ -599,6 +619,8 @@ def main():
         }
     )
     marker = data.get('marker', {})
+    if 'arena' in data:
+        marker, expect_target = arena_target(data['arena'], data['perception']), True
     world_marker = None
     world_marker_rotation = None
     marker_size_m = None

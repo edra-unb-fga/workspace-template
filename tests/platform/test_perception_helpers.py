@@ -764,6 +764,27 @@ def test_evaluator_requires_bounded_duration(monkeypatch, value):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize('others', [[], ['target']])
+def test_evaluator_needs_exactly_one_target_in_the_arena(others):
+    from evaluate_aruco import arena_target
+
+    def place(**marker):
+        return {'position_enu_m': [3.0, -1.0], 'height_m': 0.5, 'yaw_rad': math.pi, 'marker': marker}
+
+    target = place(id=7, dictionary='DICT_4X4_50', size_m=0.4)
+    rest = [{'pad_size_m': 1.0}, place(id=8, dictionary='DICT_4X4_50'), place(id=7, dictionary='DICT_5X5_100')]
+    wanted = {'dictionary': 'DICT_4X4_50', 'target_id': 7}
+    marker = arena_target({'name': 'field', 'objects': [*rest, target]}, wanted)
+    assert marker['size_m'] == 0.4
+    assert marker['world_pose_enu']['translation'] == [3.0, -1.0, 0.5]
+    on_pad = arena_target({'name': 'field', 'objects': [target | {'pad_size_m': 1.0}]}, wanted)
+    assert on_pad['world_pose_enu']['translation'] == [3.0, -1.0, 0.501]  # Drawn 1 mm above the pad.
+    assert marker['world_pose_enu']['rotation_xyzw'] == pytest.approx([0, 0, 1, 0])
+    objects = [*rest, *(target for _ in others for _ in range(2))]
+    with pytest.raises(SystemExit, match=f'needs one object with marker 7; arena field has {2 * len(others)}'):
+        arena_target({'name': 'field', 'objects': objects}, wanted)
+
+
 @pytest.mark.parametrize('tool', ['aruco_probe', 'evaluate_aruco'])
 def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, tool):
     import importlib
@@ -819,6 +840,7 @@ def test_recall_gate_depends_on_camera_mount(monkeypatch):
         # Records without the world's pose: spawn + offset, flat.
         ({'offset_enu_m': [-10.0, 4.0, -0.499]}, 0.0),
         ({}, None),
+        ('arena', 0.0),
     ],
 )
 def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, marker, orientation_error_deg):
@@ -844,10 +866,19 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         },
         # The drone's takeoff point is nowhere near the world's marker.
         'spawn_pose_enu': [10.0, -4.0, 0.5, 0.0, 0.0, 0.0],
-        'marker': {'size_m': 0.5, **marker},
     }
+    arena = {'name': 'field'}
+    if marker == 'arena':
+        scenario['arena'] = arena
+        scenario['perception']['dictionary'] = 'DICT_4X4_50'
+        place = {'position_enu_m': [0.0, 0.0], 'height_m': 0.001, 'yaw_rad': 0.0}
+        place['marker'] = {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5}
+        arena = arena | {'objects': [place]}
+    else:
+        scenario['marker'] = {'size_m': 0.5, **marker}
     paths = Mock()
-    paths.return_value.read_text.return_value = json.dumps(scenario)
+    records = {'/run/reference/scenario.json': scenario, '/run/reference/evaluation/arena.json': arena}
+    paths.return_value.read_text.side_effect = lambda: json.dumps(records[paths.call_args.args[0]])
     monkeypatch.setattr(evaluate_aruco, 'Path', paths)
     monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1'])
     clock = iter([0.0, 0.0, 1.0, 1.4])

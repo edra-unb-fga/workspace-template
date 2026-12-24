@@ -17,6 +17,7 @@ from ament_index_python.packages import get_package_share_directory
 
 import px4_settings
 import yamlio
+from scenario import PAPER_SCALE
 
 
 def resolve_world(data, upstream):
@@ -124,6 +125,72 @@ def include_pose(include):
     return {'translation': values[:3], 'rotation_xyzw': rotation}
 
 
+def marker_paper(marker):
+    dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, marker['dictionary']))
+    paper = np.full((1000, 1000), 255, dtype=np.uint8)
+    paper[100:900, 100:900] = cv2.aruco.generateImageMarker(dictionary, int(marker['id']), 800)
+    return paper
+
+
+def add_model(world, models, name, marker, pose, *, include_name=None, pad=None):
+    """Add a generated model: a marker, a solid pad `(size, height)` whose top is the model's origin, or both."""
+    target = models / name
+    shutil.copytree(
+        Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker', target, dirs_exist_ok=True
+    )
+    tree = ET.parse(target / 'model.sdf')
+    model = tree.getroot().find('model')
+    model.set('name', name)
+    link = model.find('link')
+    visual = link.find('visual')
+    if marker is None:
+        link.remove(visual)
+    else:
+        size = marker['size_m'] * PAPER_SCALE
+        visual.find('.//plane/size').text = f'{size} {size}'
+        # Ogre texture resources can alias identical basenames across model paths.
+        texture = f'{name}.png'
+        visual.find('.//albedo_map').text = f'model://{name}/materials/textures/{texture}'
+        cv2.imwrite(str(target / 'materials/textures' / texture), marker_paper(marker))
+    if pad is not None:
+        size, height = pad
+        if marker is not None:
+            ET.SubElement(visual, 'pose').text = '0 0 0.001 0 0 0'  # Drawn just above the pad, not inside its surface.
+        body = (
+            f'<pose>0 0 {-height / 2} 0 0 0</pose><geometry><box><size>{size} {size} {height}</size></box></geometry>'
+        )
+        color = '<material><ambient>0.25 0.3 0.4 1</ambient><diffuse>0.25 0.3 0.4 1</diffuse></material>'
+        link.append(ET.fromstring(f'<collision name="pad_collision">{body}</collision>'))
+        link.append(ET.fromstring(f'<visual name="pad_visual">{body}{color}</visual>'))
+    tree.write(target / 'model.sdf')
+    include = ET.SubElement(world, 'include')
+    ET.SubElement(include, 'uri').text = f'model://{name}'
+    ET.SubElement(include, 'name').text = include_name or name
+    ET.SubElement(include, 'pose').text = ' '.join(map(str, pose))
+
+
+def add_arena(world, models, arena, vehicle):
+    taken = {'world', f'{vehicle.removeprefix("gz_")}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
+    for item in world:
+        uri = (item.findtext('uri') or '').strip()
+        taken.add(item.get('name') or (item.findtext('name') or '').strip() or uri.rpartition('/')[2])
+    for index, item in enumerate(arena['objects']):
+        if item['name'] in taken or (item['name'].startswith('__') and item['name'].endswith('__')):
+            raise ValueError(
+                f'scenarios/arenas/{arena["name"]}.yaml: objects[{index}].name: '
+                f'{item["name"]} is reserved or already in the world'
+            )
+        add_model(
+            world,
+            models,
+            f'arena_{item["name"]}',  # Never the name of a stock model, which it would replace.
+            item.get('marker'),
+            [*item['position_enu_m'], item['height_m'], 0, 0, item['yaw_rad']],
+            include_name=item['name'],
+            pad=(item['pad_size_m'], item['height_m']) if 'pad_size_m' in item else None,
+        )
+
+
 def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/Tools/simulation/gz')):
     source, resource_paths = resolve_world(data, upstream)
     validate_rviz(data['rviz_config'])
@@ -132,6 +199,11 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     world = tree.getroot().find('world')
     if world is None:
         raise ValueError(f'missing world element in {source}')
+    if 'arena' in data and _contains_reference_marker(world):
+        raise ValueError(
+            f'scenarios/arenas/{data["arena"]["name"]}.yaml: world: {name} brings its own reference_marker; '
+            'use a world without one, such as default, and list every marker under objects'
+        )
     evaluation = data.get('evaluation', {})
     if evaluation.get('ground_truth') and not evaluation.get('expect_target') and _contains_reference_marker(world):
         raise ValueError(
@@ -212,19 +284,16 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             element = ET.SubElement(physics, 'real_time_factor')
         element.text = str(data.get('max_rtf', 1.0))
     spawn = data.get('spawn_pose_enu', [0, 0, 0, 0, 0, 0])
-    if reference_include is not None or data.get('distractors'):
-        marker_model = Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker'
     if reference_include is not None:
         marker = data['marker']
         model = models / 'reference_marker'
+        marker_model = Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker'
         shutil.copytree(marker_model, model, dirs_exist_ok=True)
-        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, marker['dictionary']))
-        code = cv2.aruco.generateImageMarker(dictionary, int(marker['id']), 800)
-        paper = np.full((1000, 1000), 255, dtype=np.uint8)
-        paper[100:900, 100:900] = code
-        cv2.imwrite(str(model / 'materials/textures/marker.png'), paper)
+        cv2.imwrite(str(model / 'materials/textures/marker.png'), marker_paper(marker))
         model_tree = ET.parse(model / 'model.sdf')
-        model_tree.getroot().find('.//plane/size').text = f'{marker["size_m"] * 1.25} {marker["size_m"] * 1.25}'
+        model_tree.getroot().find(
+            './/plane/size'
+        ).text = f'{marker["size_m"] * PAPER_SCALE} {marker["size_m"] * PAPER_SCALE}'
         model_tree.write(model / 'model.sdf')
         # Only a scenario that states a position or yaw moves a marker the world already placed.
         if 'offset_enu_m' in marker or 'yaw_rad' in marker:
@@ -245,30 +314,16 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             element.text = ' '.join(map(str, [*position, 0, 0, marker.get('yaw_rad', 0.0)]))
         marker['world_pose_enu'] = include_pose(reference_include)
     for index, distractor in enumerate(data.get('distractors', [])):
-        model_name = f'reference_distractor_{index}'
-        target = models / model_name
-        shutil.copytree(marker_model, target, dirs_exist_ok=True)
-        model_tree = ET.parse(target / 'model.sdf')
-        model_tree.getroot().find('model').set('name', model_name)
-        model_tree.getroot().find('.//plane/size').text = f'{distractor["size_m"] * 1.25} {distractor["size_m"] * 1.25}'
-        # Ogre texture resources can alias identical basenames across model paths.
-        texture_name = f'{model_name}.png'
-        for uri in model_tree.getroot().iter('albedo_map'):
-            uri.text = f'model://{model_name}/materials/textures/{texture_name}'
-        model_tree.write(target / 'model.sdf')
-        dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, distractor['dictionary']))
-        paper = np.full((1000, 1000), 255, dtype=np.uint8)
-        paper[100:900, 100:900] = cv2.aruco.generateImageMarker(dictionary, distractor['id'], 800)
-        cv2.imwrite(str(target / 'materials/textures' / texture_name), paper)
-        include = ET.SubElement(world, 'include')
-        ET.SubElement(include, 'uri').text = f'model://{model_name}'
-        ET.SubElement(include, 'name').text = model_name
-        ET.SubElement(include, 'pose').text = ' '.join(
-            map(
-                str,
-                [spawn[i] + distractor['offset_enu_m'][i] for i in range(3)] + [0, 0, distractor.get('yaw_rad', 0.0)],
-            )
+        position = [spawn[i] + distractor['offset_enu_m'][i] for i in range(3)]
+        add_model(
+            world,
+            models,
+            f'reference_distractor_{index}',
+            distractor,
+            [*position, 0, 0, distractor.get('yaw_rad', 0.0)],
         )
+    if 'arena' in data:
+        add_arena(world, models, data['arena'], data['vehicle'])
     resolution = graphics.get('camera_resolution', 'stock')
     if resolution != 'stock':
         width, height = {'720p': (1280, 720), '360p': (640, 360)}[resolution]
@@ -333,6 +388,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         data = json.loads(args.scenario_json.read_text())
+        if 'arena' in data and 'objects' not in data['arena']:
+            # tools/demo keeps where things are out of the run record that the missions' container reads.
+            data['arena'] = json.loads((args.scenario_json.parent / 'evaluation/arena.json').read_text())
         if args.check:
             px4_settings.load_vehicle()  # report a mistake here, before a running session is stopped
             with tempfile.TemporaryDirectory() as output:
