@@ -269,6 +269,28 @@ def test_a_start_that_never_reached_the_simulator_does_not_show_an_old_reason(la
     assert 'from last time' not in result.stderr
 
 
+def test_missions_get_the_name_of_the_arena_and_checks_get_its_objects(launch, tmp_path):
+    arena = {'name': 'field', 'takeoff': {'position_enu_m': [1, 2]}, 'objects': [{'name': 'pad', 'yaw_rad': 0.5}]}
+    truth = tmp_path / '.runtime/evaluation/arena.json'
+    scenario = json.loads(VALID) | {'arena': arena}
+
+    # A start that is refused leaves the files of the running session alone.
+    truth.parent.mkdir()
+    truth.write_text('running session')
+    assert launch(extra_env={'SIM_PREFLIGHT_RC': '39'}).returncode == 39
+    assert truth.read_text() == 'running session'
+
+    result = launch(output=json.dumps(scenario))
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text())['arena'] == {'name': 'field'}
+    assert json.loads(truth.read_text()) == arena
+
+    # A scenario without an arena leaves no positions of an earlier one behind.
+    (tmp_path / '.runtime/scenario.json').write_text('unchanged')
+    assert launch().returncode == 0
+    assert not truth.exists()
+
+
 def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):
     result = launch(extra_env={'SIM_RECORD': 'sourced my overlay\n'})
     assert result.returncode == 0, result.stderr

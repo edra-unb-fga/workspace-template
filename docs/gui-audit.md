@@ -53,6 +53,7 @@ run `tools/demo verify`.
 | `downstream_example` | Package-local BT plugin plus its own hover tree/configuration |
 | `aruco_inspection` | Downward calibrated target observations and an ID 8 distractor |
 | `aruco_front_inspection` | Front view at nonzero spawn, target/distractor and green body-relative pose |
+| `landing_flat_pad`, `landing_raised_pad` | An [arena](scenarios.md#arenas) with two pads that carry the same marker; lands on one of them |
 | `x500_down --world default` | Pinned upstream PX4 world with the regular waypoint mission |
 | `x500_down --world aruco` | Clearly renamed derivative world with the regular waypoint mission |
 | `x500_down --world benchmark_yard --profile fast` | Yard walls, helipad and parked models; 360p/shadows off |
