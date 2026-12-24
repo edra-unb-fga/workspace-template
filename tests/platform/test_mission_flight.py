@@ -55,12 +55,7 @@ class Program:
 
     def __init__(self, world, mission, env=None):
         self.world, self.tree = world, mission['tree']
-        self.process = subprocess.Popen(
-            mission_runner(mission),
-            env=env,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        self.process = subprocess.Popen(mission_runner(mission), env=env)
         self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
 
     def start_mission(self):
@@ -80,10 +75,10 @@ class Program:
         if self.process.poll() is None:
             self.process.send_signal(how)
         try:
-            return self.process.communicate(timeout=10)[1]
+            self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            return self.process.communicate()[1]
+            self.process.wait()
 
 
 ready = VehicleState.GROUND_CAN_BE_PREPARED
@@ -122,7 +117,7 @@ def program(world, monkeypatch, tmp_path):
 
     yield start
     for item in programs:
-        print(item.stop())
+        item.stop()
 
 
 @pytest.mark.parametrize('name', MISSIONS)

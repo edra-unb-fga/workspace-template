@@ -472,7 +472,15 @@ def test_pre_begin_cancellation_requires_explicit_uuid_bound_terminal_result(ter
 
 @pytest.mark.parametrize(
     'failure',
-    ['start timed out', 'action unavailable', 'takeoff rejected', 'acceptance timed out', 'dispatch interrupted'],
+    [
+        'start timed out',
+        'action unavailable',
+        'takeoff rejected',
+        'acceptance timed out',
+        'dispatch interrupted',
+        'takeoff failed',
+        'not airborne in Offboard',
+    ],
 )
 def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, failure):
     import failsafe
@@ -483,7 +491,10 @@ def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, fai
     begin.call_async.return_value.result.return_value.accepted = True
     action.wait_for_server.return_value = failure != 'action unavailable'
     action.send_goal_async.return_value.done.return_value = failure != 'acceptance timed out'
-    action.send_goal_async.return_value.result.return_value.accepted = False
+    handle = action.send_goal_async.return_value.result.return_value
+    handle.accepted = failure in ('takeoff failed', 'not airborne in Offboard')
+    code = failsafe.FlightCode.TIMEOUT if failure == 'takeoff failed' else failsafe.FlightCode.OK
+    handle.get_result_async.return_value.result.return_value.result.code = code
     if failure == 'dispatch interrupted':
         action.send_goal_async.side_effect = RuntimeError(failure)
     monkeypatch.setattr(failsafe, 'ActionClient', Mock(return_value=action))
@@ -568,7 +579,9 @@ def test_failsafe_end_verifies_release_and_deadline(monkeypatch, evidence):
     assert all(call.args[0].mission_id == RUN for call in client.call_async.call_args_list)
 
 
-@pytest.mark.parametrize('landing', ['by PX4', 'after a long time in Offboard', 'another mode', 'never'])
+@pytest.mark.parametrize(
+    'landing', ['by PX4', 'after a long time in Offboard', 'another mode', 'never', 'but the mission is not released']
+)
 def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, capsys, landing):
     """The whole test, with a drone that flies and an adapter that is stopped."""
     import failsafe
@@ -608,7 +621,8 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
             stopped_at[0] = now[0]
         else:
             stopped_at[0] = None
-            state.last_mission_id = begin.call_async.call_args.args[0].mission_id
+            if landing != 'but the mission is not released':
+                state.last_mission_id = begin.call_async.call_args.args[0].mission_id
 
     node, begin, action = Mock(), Mock(), Mock()
     node.create_subscription.side_effect = lambda kind, topic, callback, qos: topics.update({topic: callback})
@@ -621,14 +635,15 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
     monkeypatch.setattr(failsafe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(failsafe, 'rclpy', SimpleNamespace(spin_once=spin_once, ok=lambda: True))
     assert failsafe.run_test(node) == (0 if landing == 'by PX4' else 1)
-    assert sent[0].height == 2.0 and sent[0].mission_id == state.last_mission_id
+    released = landing != 'but the mission is not released'
+    assert sent[0].height == 2.0 and (sent[0].mission_id == state.last_mission_id) == released
     # Without a sign of life the adapter itself would land, and the test would prove nothing.
     period, sign_of_life = node.create_timer.call_args.args
     sign_of_life()
     alive = node.create_publisher.return_value.publish.call_args.args[0]
     assert period <= 0.5 and alive.completed_ticks and alive.header.stamp.sec == 7
     assert alive.mission_id == sent[0].mission_id
-    assert 'adapter_released=True' in capsys.readouterr().out
+    assert f'adapter_released={released}' in capsys.readouterr().out
 
 
 def test_uuid_result_service_uses_assigned_goal_id():

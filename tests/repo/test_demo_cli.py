@@ -1053,6 +1053,13 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
     assert calls.index(f'{_compose(tmp_path)} ps -a -q sim core') < calls.index(exec_calls[0])
 
     (tmp_path / 'calls').unlink()
+    for command, program in {'land': 'land_now', 'failsafe': 'failsafe'}.items():
+        subprocess.run([tools / 'demo', command], capture_output=True, text=True, check=True)
+        assert [c for c in (tmp_path / 'calls').read_text().splitlines() if ' exec ' in c] == [
+            f'{_compose(tmp_path)} exec -T core bash /opt/reference/tools/inside.sh python3 /opt/reference/tools/{program}.py'
+        ]
+        (tmp_path / 'calls').unlink()
+
     subprocess.run([tools / 'demo', 'shell'], capture_output=True, text=True, check=True)
     subprocess.run([tools / 'demo', 'shell', 'sim'], capture_output=True, text=True, check=True)
     subprocess.run([tools / 'demo', 'logs', '--no-follow', '--no-color'], capture_output=True, text=True, check=True)
