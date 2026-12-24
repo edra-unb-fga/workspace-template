@@ -332,7 +332,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
 | Clock has stopped | 10 s on the computer's own clock | Chosen |
 
-**Time.** All limits use the flight clock, and that is PX4's own: a time stamp of PX4 counts as it is. What this clock shows now is the simulator's clock in simulation. On a real drone it is worked out from the computer's steady clock and the status message that arrived with the smallest delay. So data that is delayed later looks as old as it is. A delay that has been there since the start stays invisible, and so does up to 0.24 s that builds up slowly over a flight of 20 minutes. The [flight node](flight-node.md#time) says why. A slow simulator changes nothing. Only the last row uses real time.
+**Time.** All limits use the flight clock, and that is PX4's own: a time stamp of PX4 counts as it is. What this clock shows now is the simulator's clock in simulation. On a real drone it is worked out from the computer's steady clock and the message that arrived with the smallest delay. So data that is delayed later looks as old as it is. A delay that has been there since the start stays invisible, and so does up to 0.24 s that builds up slowly over a flight of 20 minutes. The [flight node](flight-node.md#time) says why. A slow simulator changes nothing. Only the last row uses real time, and so do the 5 s of silence after a start of the adapter, because "now" can still move forward then.
 
 ## 8. Messages
 
