@@ -132,6 +132,37 @@ def test_not_long_after_one_mission_and_long_before_the_next(sent):
     assert sent.x(500, 'map') == pytest.approx(4.0)
 
 
+def test_not_when_nobody_said_that_the_first_mission_ended(sent):
+    sent.pose(0, 4.0)
+    sent.pose(20, 4.0)
+    sent.state(20, mission='b')
+    sent.later(500, mission='b')
+    with pytest.raises(NoPose, match='more than one'):
+        sent.x(10)
+
+
+@pytest.mark.parametrize('last', [{'mission': ''}, {'known': False}])
+def test_all_states_with_the_time_of_the_second_pose_count(sent, last):
+    sent.pose(0, 4.0)
+    sent.pose(20, 4.0)
+    sent.state(20)
+    sent.state(20, **last)
+    sent.later(500)
+    with pytest.raises(NoPose):
+        sent.x(10)
+
+
+def test_no_jump_is_not_a_jump_at_the_start_of_the_clock(sent):
+    """In simulation the clock begins at 0."""
+    sent.START = 0
+    sent.poses.states.clear()
+    for ms in range(10, 200, 10):
+        sent.pose(ms, 4.0)
+    sent.state(10)
+    sent.later(500)
+    assert sent.x(55) == pytest.approx(4.0)
+
+
 def test_not_when_the_next_mission_begins_at_the_same_place(sent):
     """Nothing in the transforms changes."""
     sent.pose(0, 4.0)

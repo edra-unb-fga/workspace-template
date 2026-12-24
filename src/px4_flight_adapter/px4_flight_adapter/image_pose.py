@@ -69,7 +69,8 @@ class ImagePose:
             self.states, msg.header.stamp, (msg.mission_id, msg.position_valid)
         ):
             oldest = self.states[-1][0] - KEPT
-            self.jumps = {at for at in (*self.jumps, _nanoseconds(msg.last_jump)) if at > oldest}
+            # A time of 0 means that there was no jump.
+            self.jumps = {at for at in (*self.jumps, _nanoseconds(msg.last_jump)) if at and at > oldest}
 
     def _remember(self, history, stamp, item):
         """Returns False for a late one. After two in a row what was before is void: the stamps now count differently.
@@ -117,10 +118,11 @@ class ImagePose:
         There is a state for every change. Several can have the stamp of one position: then all of them count.
         """
         start, end = bisect_right(self.states, first, key=when), bisect_left(self.states, last, key=when)
+        end = bisect_right(self.states, self.states[end][0], key=when)
         if not start:
             raise NoPose('no pose from the time of the image')
         start = bisect_left(self.states, self.states[start - 1][0], key=when)
-        around = [item for _, item in list(self.states)[start : end + 1]]
+        around = [item for _, item in list(self.states)[start:end]]
         if not all(known for _, known in around):
             raise NoPose('PX4 did not know its position at the time of the image')
         missions = {mission for mission, _ in around}
