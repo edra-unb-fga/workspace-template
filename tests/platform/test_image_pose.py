@@ -51,6 +51,11 @@ class Sent:
                 item.header.stamp = msg.header.stamp
             self.poses._on_tf(TFMessage(transforms=sent))
 
+    def later(self, ms, **state):
+        """Time goes on, so that nothing is too early."""
+        self.pose(ms, 0.0)
+        self.state(ms, **state)
+
     def x(self, ms, frame='mission', extra=0):
         return self.poses.look_up(frame, 'base_link', self.stamp(ms, extra)).transform.translation.x
 
@@ -74,7 +79,7 @@ def test_between_two_good_poses(sent):
     assert sent.x(60) == pytest.approx(0.6, abs=1e-6)
     assert sent.x(55, 'map') == pytest.approx(5.55, abs=1e-6)
     with pytest.raises(NoPose, match='too early'):
-        sent.x(191)
+        sent.x(91)
     with pytest.raises(NoPose, match='no pose from the time'):
         sent.x(-1)
 
@@ -85,7 +90,7 @@ def test_not_from_one_mission_into_the_next(sent):
     sent.pose(20, 4.0, origin=None)
     sent.state(25, mission='b')
     sent.pose(40, 4.0, origin=4.0)
-    sent.state(500, mission='b')
+    sent.later(500, mission='b')
     for ms in (2, 10, 20, 22, 30, 39):
         with pytest.raises(NoPose, match='mission'):
             sent.x(ms)
@@ -110,7 +115,7 @@ def test_not_when_the_next_mission_begins_at_the_same_place(sent):
     sent.state(5, mission='')
     sent.state(6, mission='b')
     sent.pose(20, 4.0)
-    sent.state(500, mission='b')
+    sent.later(500, mission='b')
     with pytest.raises(NoPose, match='mission'):
         sent.x(10)
 
@@ -129,7 +134,7 @@ def test_the_gap_may_be_a_tenth_of_a_second_and_no_nanosecond_more(sent):
     sent.pose(0, 0.0)
     sent.pose(100, 1.0)
     sent.pose(201, 1.0)
-    sent.state(600)
+    sent.later(600)
     assert sent.x(50) == pytest.approx(0.5, abs=1e-6)
     with pytest.raises(NoPose, match='no pose from the time'):
         sent.x(150)
@@ -139,7 +144,7 @@ def test_not_when_px4_did_not_know_one_pose_in_between(sent):
     sent.pose(0, 0.0)
     sent.pose(10, 0.0, known=False)
     sent.pose(20, 0.0)
-    sent.state(600)
+    sent.later(600)
     for ms in (5, 10, 15):
         with pytest.raises(NoPose, match='did not know'):
             sent.x(ms)
@@ -147,7 +152,7 @@ def test_not_when_px4_did_not_know_one_pose_in_between(sent):
     sent.pose(710, 0.0, tf=False)  # these transforms got lost, so 700 and 730 are the two around 705
     sent.pose(720, 0.0, known=False)
     sent.pose(730, 0.0)
-    sent.state(1300)
+    sent.later(1300)
     with pytest.raises(NoPose, match='did not know'):
         sent.x(705)
 
@@ -162,11 +167,38 @@ def test_a_jump_a_tenth_of_a_second_away_is_near(sent, side):
     assert sent.x(300 + side * 100, extra=side) == pytest.approx(0.0)
 
 
+def test_the_answer_waits_until_a_jump_right_after_the_image_is_known(sent):
+    """A state may be younger than the newest pose. Then it does not know yet what that pose will bring."""
+    for ms in range(0, 400, 10):
+        sent.pose(ms, 0.0)
+    sent.state(399)
+    with pytest.raises(NoPose, match='too early'):
+        sent.x(300)
+    sent.state(401)
+    with pytest.raises(NoPose, match='too early'):
+        sent.x(300)
+    sent.pose(400, 5.0, origin=5.0)
+    assert sent.x(300) == pytest.approx(0.0)
+    sent.state(410, jump=400)
+    with pytest.raises(NoPose, match='jumped'):
+        sent.x(300)
+
+
+def test_not_when_the_mission_ends_right_after_the_image(sent):
+    for ms in range(0, 600, 10):
+        sent.pose(ms, 0.0)
+    sent.state(300, mission='')
+    sent.state(600, mission='')
+    assert sent.x(199) == pytest.approx(0.0)
+    with pytest.raises(NoPose, match='mission'):
+        sent.x(200)
+
+
 def test_not_across_a_moved_origin(sent):
     """The map jumped between two poses, and the state that says so did not arrive."""
     sent.pose(0, 0.0, origin=0.0)
     sent.pose(20, 3.0, origin=3.0)
-    sent.state(600)
+    sent.later(600)
     with pytest.raises(NoPose, match='jumped'):
         sent.x(10)
 
@@ -177,7 +209,7 @@ def test_goes_on_after_the_clock_ran_backwards(sent):
     for ms in range(100, 300, 10):
         sent.state(ms)
         sent.pose(ms, 2.0)
-    sent.state(400)
+    sent.later(400)
     assert sent.x(255) == pytest.approx(2.0)
     with pytest.raises(NoPose):
         sent.x(50050)

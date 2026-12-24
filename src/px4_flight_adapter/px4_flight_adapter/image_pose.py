@@ -81,7 +81,8 @@ class ImagePose:
             raise NoPose(str(error)) from error
 
     def _check(self, frame, at):
-        if self.state_at < at + NEAR_JUMP:
+        # Both: a state may be younger than the newest pose, and then it does not know yet what comes with that.
+        if min(self.state_at, self.poses[-1][0] if self.poses else 0) < at + NEAR_JUMP:
             raise NoPose('too early to tell: ask again in a moment')
         (first, _), (last, _) = _around(self.poses, at)
         if not all(known for stamp, known in self.poses if first <= stamp <= last):

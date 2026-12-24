@@ -11,7 +11,15 @@ import rclpy
 from flight_stand_in import STEP, StandIn, ft
 from flight_world import Px4, Rig
 from geometry_msgs.msg import TransformStamped
-from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleOdometry, VehicleStatus
+from px4_msgs.msg import (
+    BatteryStatus,
+    EstimatorStatusFlags,
+    FailsafeFlags,
+    VehicleLandDetected,
+    VehicleLocalPosition,
+    VehicleOdometry,
+    VehicleStatus,
+)
 from rclpy.parameter import Parameter
 from rclpy.time import Time
 from tf2_ros import StaticTransformBroadcaster
@@ -58,7 +66,7 @@ class Inside:
 
     def odometry(self, at, east=2.0):
         values = {'pose_frame': 1, 'velocity_frame': 1, 'position': [1.0, east, -3.0], 'q': [1.0, 0.0, 0.0, 0.0]}
-        self.node._on_odometry(VehicleOdometry(timestamp_sample=100_000_000 + at * 1000, **values))
+        self.node._on_odometry(VehicleOdometry(timestamp_sample=100_000_000 + round(at * 1000), **values))
 
     def stamps(self):
         """ms after 100 s."""
@@ -90,6 +98,33 @@ def test_a_pose_waits_until_px4_says_whether_the_map_jumped(inside):
     inside.odometry(50, east=7.0)
     inside.position(60, xy_reset_counter=1, y=7.0)
     assert inside.stamps() == [0, 10, 20, 40, 50]
+
+
+def test_transforms_have_the_exact_stamp_of_their_pose(inside):
+    """ImagePose looks for both. With a wall clock, seconds as a float are only right to 0.2 us."""
+    inside.node.time.to_ros = lambda flight: flight + 1_700_000_000.1234567
+    inside.position(0)
+    for n in range(1, 40):
+        inside.odometry(n * 0.337)
+    inside.position(20)
+    assert len(inside.sent) == 39
+    assert [[item.header.stamp for item in sent] for sent in inside.sent] == [
+        [pose.header.stamp] * len(sent) for pose, sent in zip(inside.poses, inside.sent, strict=True)
+    ]
+
+
+def test_a_new_px4_does_not_inherit_what_the_old_one_said(inside):
+    node = inside.node
+    node._on_status(VehicleStatus(timestamp=100_000_000, latest_arming_reason=1))
+    node._on_estimator(EstimatorStatusFlags(cs_yaw_align=True))
+    node._on_battery(BatteryStatus(connected=True))
+    inside.position(10)
+    node._on_failsafe_flags(FailsafeFlags(timestamp=100_010_000))
+    assert node.core.position.heading_aligned and node.core.battery.level == ft.BatteryLevel.OK
+    node._on_status(VehicleStatus(timestamp=100_020_000, latest_arming_reason=0))
+    inside.position(30)
+    node._on_failsafe_flags(FailsafeFlags(timestamp=100_030_000))
+    assert not node.core.position.heading_aligned and node.core.battery.level == ft.BatteryLevel.UNKNOWN
 
 
 def test_the_mission_moves_with_the_map_in_the_same_message(inside):
