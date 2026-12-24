@@ -411,8 +411,8 @@ private:
   /// The program was asked to stop, and there is no time for another try.
   bool isTooLate() const
   {
-    return !rclcpp::ok() || (shutting_down_.load() && std::chrono::steady_clock::now() - stopped_at_ >
-                                                        kLastWord - kLastTry);
+    return !rclcpp::ok() || (shutting_down_.load() &&
+                             std::chrono::steady_clock::now() - stopped_at_ > kLastWord - kLastTry);
   }
 
   void publishProgress()

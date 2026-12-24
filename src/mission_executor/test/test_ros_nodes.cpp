@@ -822,7 +822,8 @@ TEST(ExampleTest, Airborne)
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   using V = VehicleState;
-  for (const auto & [phase, ground, armed, airborne] : std::vector<std::tuple<int, int, bool, bool>>{
+  for (const auto & [phase, ground, armed, airborne] :
+       std::vector<std::tuple<int, int, bool, bool>>{
          {V::PHASE_IDLE, V::GROUND_CAN_BE_PREPARED, false, false},
          {V::PHASE_IDLE, V::GROUND_UNKNOWN, false, false},
          {V::PHASE_TAKING_OFF, V::GROUND_UNKNOWN, true, true},
@@ -834,15 +835,19 @@ TEST(ExampleTest, Airborne)
     state.phase = phase;
     state.ground = ground;
     state.armed = armed;
-    ASSERT_TRUE(eventually([&] {
-      publisher->publish(state);
-      executor.spin_some();
-      return (tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS) == airborne;
-    }, 1s)) << phase << " " << ground;
+    ASSERT_TRUE(eventually(
+      [&] {
+        publisher->publish(state);
+        executor.spin_some();
+        return (tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS) == airborne;
+      },
+      1s))
+      << phase << " " << ground;
     // Nothing left of the state before: the newest message decides, again.
     std::this_thread::sleep_for(20ms);
     executor.spin_some();
-    EXPECT_EQ(tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS, airborne) << phase << " " << ground;
+    EXPECT_EQ(tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS, airborne)
+      << phase << " " << ground;
   }
 }
 
