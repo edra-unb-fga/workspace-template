@@ -114,6 +114,16 @@ BROKEN = {
         'if False:',
         partial(rules.test_a_restart_of_px4_ends_the_mission, Phase.WAITING),
     ),
+    'a button on the radio counts as a command': (
+        'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL)',
+        'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL, Why.RC_BUTTON)',
+        partial(rules.test_only_a_command_can_make_it_ours, 'nothing', 13),
+    ),
+    'a new arming from inside PX4 goes unnoticed': (
+        'and status.armed_since == flight.armed_since)',
+        'and (status.armed_since == flight.armed_since or status.arm_reason == Why.COMMAND_INTERNAL))',
+        partial(rules.test_an_arming_by_somebody_else_that_hides_a_disarm_is_a_takeover, Phase.MOVING, 3),
+    ),
     'whoever arms in Offboard, the flight is ours': (
         'self.flight, status.arm_reason in COMMANDS',
         'self.flight, True',
@@ -249,6 +259,11 @@ BROKEN = {
         'state.aimed = True\n            self._send_goto(self._here())\n        else:\n            ground = self._here()',
         'state.aimed = self._here()\n            self._send_goto(state.aimed)\n        else:\n            ground = state.aimed',
         partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
+    ),
+    'every takeoff climbs with 2 m/s': (
+        'max_vertical_speed=state.climb_speed',
+        'max_vertical_speed=2.0',
+        partial(rules.test_a_takeoff_climbs_at_the_speed_of_its_goal, 0.0, 1.0),
     ),
     'facing a point only counts the first turn': (
         'math.pi if face else',

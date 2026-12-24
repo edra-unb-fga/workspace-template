@@ -476,7 +476,9 @@ ENDS = {
 
 
 @pytest.mark.parametrize('end', ENDS)
-@pytest.mark.parametrize('reason', [STICK, RADIO, 5, 0], ids=['stick', 'radio', 'mission start', 'unknown'])
+@pytest.mark.parametrize(
+    'reason', [STICK, RADIO, 13, 5, 0], ids=['stick', 'radio', 'radio button', 'mission start', 'unknown']
+)
 def test_only_a_command_can_make_it_ours(end, reason):
     """PX4 stays in Offboard when somebody arms with the radio."""
     r = asked()
@@ -487,7 +489,7 @@ def test_only_a_command_can_make_it_ours(end, reason):
 
 
 @pytest.mark.parametrize('phase', [Phase.TAKING_OFF, Phase.MOVING, Phase.HOLDING, Phase.HOVERING, Phase.LANDING])
-@pytest.mark.parametrize('reason', [RADIO, COMMAND])  # COMMAND: from a ground station
+@pytest.mark.parametrize('reason', [RADIO, 3, COMMAND])  # 3 and COMMAND: from inside PX4, and a ground station
 def test_an_arming_by_somebody_else_that_hides_a_disarm_is_a_takeover(phase, reason):
     r = Rig().to(phase)
     r.px4.arm(reason)  # it disarmed as well, and that status was lost
@@ -1059,6 +1061,14 @@ def test_the_time_for_facing_a_point_has_room_for_half_a_turn():
     r.goto(4.0, 0.0, 5.0, max_yaw_rate=math.radians(3), **past)
     r.run(150.0, until=lambda: r.code() is not None)
     assert r.code() == Code.OK
+
+
+@pytest.mark.parametrize('asked, given', [(0.0, 1.0), (0.4, 0.4)])
+def test_a_takeoff_climbs_at_the_speed_of_its_goal(asked, given):
+    r = Rig().to(Phase.WAITING)
+    r.takeoff(max_climb_speed=asked)
+    r.run(5.0)
+    assert r.here[2] > 0.1 and r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == given
 
 
 @pytest.mark.parametrize('then', ['hold', 'cancel', 'land'])
