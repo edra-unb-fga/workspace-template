@@ -15,6 +15,7 @@ import numpy as np
 import yaml
 from ament_index_python.packages import get_package_share_directory
 
+import px4_settings
 import yamlio
 from scenario import PAPER_SCALE
 
@@ -391,6 +392,7 @@ def main(argv=None):
             # tools/demo keeps where things are out of the run record that the missions' container reads.
             data['arena'] = json.loads((args.scenario_json.parent / 'evaluation/arena.json').read_text())
         if args.check:
+            px4_settings.load_vehicle()  # report a mistake here, before a running session is stopped
             with tempfile.TemporaryDirectory() as output:
                 prepare(data, output)
             # tools/demo copies this into the run record; scenario.py cannot read the world.
