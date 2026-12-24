@@ -285,7 +285,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 | `COM_ARM_WO_GPS` | 1 | Arming without GPS |
 | `NAV_RCL_ACT` | 3, Land, if the vehicle names a radio | Losing the named supervisor lands. Offboard must not be excepted in `COM_RCL_EXCEPT` |
 | `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
-| `UXRCE_DDS_SYNCT` | 0 | PX4 stamps its messages with its own clock, the time since it started. PX4's default, 1, mixes in the wall clock of our computer. With it, the node never becomes ready and names this setting |
+| `UXRCE_DDS_SYNCT` | 0 | PX4 stamps its messages with its own clock, the time since it started. All limits count in that clock, see "Time" in section 7. PX4's default, 1, mixes in the wall clock of our computer. With it, the node never becomes ready and names this setting |
 
 Issue #88 applies and checks them.
 
@@ -333,7 +333,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
 | Clock has stopped | 10 s on the computer's own clock | Chosen |
 
-**Time.** All limits use the flight clock: the simulator's clock in simulation, the computer's steady clock on a real drone. A slow simulator changes nothing. Only the last row uses real time.
+**Time.** All limits use the flight clock, and that is PX4's own: a time stamp of PX4 counts as it is. What this clock shows now is the simulator's clock in simulation. On a real drone it is worked out from the computer's steady clock and the status message that arrived with the smallest delay. So data that is delayed later looks as old as it is. A delay that has been there since the start stays invisible, and so does up to 0.24 s that builds up slowly over a flight of 20 minutes. The [flight node](flight-node.md#time) says why. A slow simulator changes nothing. Only the last row uses real time.
 
 ## 8. Messages
 
