@@ -2,9 +2,13 @@
 
 It translates, keeps the time and passes on. Every flight decision is in flight_core. What it owes the core:
 
-- one thread. A callback runs to its end before the next one begins, and each message from PX4 is one ``step``, in
-  the order it arrived. That order is why this uses EventsExecutor: the usual executor collects what has arrived and
-  then takes one message per topic, in the order the topics were created;
+- one thread. A callback runs to its end before the next one begins, and each message from PX4 is one ``step``;
+- PX4's messages in the order they arrived. That is why this uses EventsExecutor: the usual executor collects what
+  has arrived and then takes one message per topic, in the order the topics were created. The order holds among
+  topics only. A goal, a cancel or a request can be handled before or after a message that arrived with it. Nothing
+  relies on that: the core decides on what it knows by then, and goals and signs of life carry their own time;
+- every order. A queue with a fixed length drops the oldest request without a word, and that may be the one that
+  ends the mission. See ORDERS;
 - a ``Tick`` 20 times a second, on the computer's steady clock, so that it also comes when the simulation stands still;
 - silence when anything here fails. PX4 lands a drone about 1 s after the heartbeat stops, so an exception ends the
   process at once. A heartbeat from a node that no longer thinks would be worse.
@@ -43,7 +47,7 @@ from rclpy.action import ActionServer, CancelResponse
 from rclpy.clock import Clock, ClockType
 from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.task import Future
 from tf2_ros import TransformBroadcaster
@@ -56,6 +60,12 @@ TICK = 0.05  # s
 STATE_EVERY = 0.15  # s, also when nothing changed. The contract asks for 5 a second at least
 CAN_BE_OFF = ('mission_dead_after', 'hover_limit')
 STOP = (signal.SIGINT, signal.SIGTERM)
+
+# For everything that can end a mission, land or cancel. Only the computer's memory bounds this queue. It grows only
+# while this node takes longer than the orders need to arrive. PX4's messages wait in the same line then. On a real
+# drone they are too old when their turn comes, so the core falls silent and PX4 lands. A sender has a queue of its
+# own for the answers. With ROS's usual 10, it loses the answers to more open requests than that, not the requests.
+ORDERS = QoSProfile(history=HistoryPolicy.KEEP_ALL)
 
 ACTIONS = {'takeoff': Takeoff, 'go_to': GoTo, 'hold': Hold, 'land': Land}
 ACTION_OF = {ft.Takeoff: Takeoff, ft.GoTo: GoTo, ft.Hold: Hold, ft.Land: Land}  # by the core's goal
@@ -117,10 +127,15 @@ class FlightNode(Node):
             (BatteryStatus, topics.BATTERY_STATUS_TOPIC, self._on_battery),
         ):
             self.create_subscription(kind, topic, self._or_silence(callback), from_px4)
-        self.create_subscription(MissionProgress, 'flight/mission_progress', self._or_silence(self._on_progress), 10)
-        self.create_service(BeginMission, 'flight/begin_mission', self._or_silence(self._begin_mission))
-        self.create_service(EndMission, 'flight/end_mission', self._or_silence(self._end_mission))
-        self.create_service(LandNow, 'flight/land_now', self._or_silence(self._land_now))
+        self.create_subscription(
+            MissionProgress, 'flight/mission_progress', self._or_silence(self._on_progress), ORDERS
+        )
+        for kind, name, callback in (
+            (BeginMission, 'begin_mission', self._begin_mission),
+            (EndMission, 'end_mission', self._end_mission),
+            (LandNow, 'land_now', self._land_now),
+        ):
+            self.create_service(kind, f'flight/{name}', self._or_silence(callback), qos_profile=ORDERS)
         self.actions = [
             ActionServer(
                 self,
@@ -129,6 +144,9 @@ class FlightNode(Node):
                 execute_callback=self._end_goal,  # never called by ROS: _on_goal hands over its own
                 handle_accepted_callback=self._or_silence(self._on_goal),
                 cancel_callback=self._or_silence(self._on_cancel),
+                goal_service_qos_profile=ORDERS,
+                cancel_service_qos_profile=ORDERS,
+                result_service_qos_profile=ORDERS,
             )
             for name, action in ACTIONS.items()
         ]

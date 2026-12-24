@@ -8,12 +8,19 @@ import sys
 import time
 
 import pytest
-from flight_interfaces_next.action import GoTo, Takeoff
-from flight_interfaces_next.msg import VehicleState
-from flight_interfaces_next.srv import BeginMission
+from action_msgs.srv import CancelGoal
+from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces_next.msg import MissionProgress, VehicleState
+from flight_interfaces_next.srv import BeginMission, EndMission
 from flight_stand_in import StandIn, spoil
-from flight_world import LAND, LANDING
+from flight_world import LAND, LANDING, ft
 from px4_msgs.msg import OffboardControlMode
+from rclpy.action import ActionClient
+from rclpy.qos import HistoryPolicy, QoSProfile
+from unique_identifier_msgs.msg import UUID
+
+USUAL = QoSProfile(depth=10)
+PATIENT = QoSProfile(history=HistoryPolicy.KEEP_ALL)  # a sender that loses nothing on its own side
 
 
 @pytest.fixture
@@ -40,6 +47,159 @@ def test_a_stopped_simulator_keeps_the_state_alive_but_not_the_flight(world):
     beats = len(world.sent(OffboardControlMode))
     world.run(3.0)
     assert len(world.sent(OffboardControlMode)) == beats
+
+
+# ---- when a lot arrives at once ----
+BLOCK = 0.3  # s
+BLOCKED = f"""
+step = flight_node.FlightCore.step
+def slow(self, clock, *inputs):
+    if any(getattr(item, 'completed_ticks', 0) == 900 for item in inputs):
+        flight_node.time.sleep({BLOCK})
+    return step(self, clock, *inputs)
+flight_node.FlightCore.step = slow
+"""
+
+
+@pytest.fixture
+def busy(world):
+    """A drone that holds, at the speed of real life. ``busy()`` keeps the node at work, so that all waits in line."""
+    world.start(before=BLOCKED)
+    world.begin()
+    world.take_off()
+    world.hold = world.goal(Hold, until_replaced=True)
+    world.run(0.5)
+    world.speed = 1.0
+    world.due = time.monotonic()
+
+    def block():
+        world.progress.publish(MissionProgress(mission_id='other', completed_ticks=900))
+        time.sleep(0.05)
+
+    return block
+
+
+def end_it(world, first):
+    return world.services[EndMission].call_async(EndMission.Request(mission_id='m1' if first else 'other'))
+
+
+def cancel_it(world, first):
+    request = CancelGoal.Request()
+    request.goal_info.goal_id = world.hold.handle.goal_id if first else UUID(uuid=[7] * 16)
+    return world.cancel.call_async(request)
+
+
+def land_it(world, first):
+    # The numbers of the others were used before.
+    return world.actions[Land].send_goal_async(Land.Goal(mission_id='m1', sequence=3 if first else 1))
+
+
+@pytest.mark.parametrize(
+    'order, code',
+    [(end_it, 'MISSION_ENDED'), (cancel_it, 'CANCELLED'), (land_it, 'REPLACED')],
+    ids=('end', 'cancel', 'land'),
+)
+@pytest.mark.parametrize('others, sender', [(12, USUAL), (300, PATIENT)], ids=['12', '300'])
+def test_no_order_gets_lost_in_a_crowd(world, busy, order, code, others, sender):
+    """The one that counts comes first, and a queue that is full drops the oldest."""
+    world.cancel = world.node.create_client(CancelGoal, 'flight/hold/_action/cancel_goal', qos_profile=sender)
+    world.services[EndMission] = world.node.create_client(EndMission, 'flight/end_mission', qos_profile=sender)
+    world.actions[Land] = ActionClient(world.node, Land, 'flight/land', goal_service_qos_profile=sender)
+    world.run(1.0)
+    busy()
+    calls = [order(world, first=n == 0) for n in range(others + 1)]
+    world.hold.ends(code, seconds=5.0)
+    answers = 10 if sender is USUAL else others + 1  # the usual sender drops the older ones itself
+    world.run(5.0, until=lambda: sum(call.done() for call in calls) >= answers)
+
+
+def test_a_cancel_by_number_does_not_get_lost_in_a_crowd(world, busy):
+    publisher = world.node.create_publisher(MissionProgress, 'flight/mission_progress', PATIENT)
+    world.run(1.0)
+    busy()
+    world.alive = False
+    publisher.publish(MissionProgress(mission_id='m1', cancelled_through=2))
+    for _ in range(50):
+        publisher.publish(MissionProgress(mission_id='other'))
+    world.hold.ends('CANCELLED', seconds=3.0)
+
+
+def test_cancelling_a_refused_goal_does_not_touch_the_one_with_the_same_number(world, busy):
+    cancel = world.node.create_client(CancelGoal, 'flight/hold/_action/cancel_goal')
+    world.run(1.0)
+    busy()
+    twin = UUID(uuid=list(range(16)))
+    sent = world.actions[Hold].send_goal_async(world.hold.goal, goal_uuid=twin)
+    time.sleep(0.01)
+    request = CancelGoal.Request()
+    request.goal_info.goal_id = twin
+    asked = cancel.call_async(request)
+    refused = world.answer(world.answer(sent).get_result_async())
+    assert refused.result.code == ft.Code.OUT_OF_ORDER
+    assert not world.answer(asked).goals_canceling
+    world.run(1.0)
+    assert not world.hold.result.done() and world.phase('HOLDING')()
+    assert world.hold.cancel().goals_canceling
+    world.hold.ends('CANCELLED')
+
+
+def test_the_final_pose_and_its_time_belong_together(world, busy):
+    """A cancel by number between two positions. The answer waits its turn, behind the second position."""
+    leg = world.go_to(10.0, 0.0, 3.0)
+    world.run(0.3)
+    world.alive = False
+    busy()
+    sent = {}
+    for n in range(2):
+        if n:
+            world.progress.publish(MissionProgress(mission_id='m1', cancelled_through=3))
+            time.sleep(0.01)
+        msg = world.as_px4(world.px4.position())
+        msg.timestamp_sample += 10_000 + 20_000 * n
+        msg.y += 0.1 * n
+        sent[msg.timestamp_sample] = msg.y - 3.0  # the mission began at 3 m east
+        world.send(msg)
+        time.sleep(0.01)
+    pose = leg.ends('CANCELLED').result.final_pose
+    stamp = pose.header.stamp.sec * 1_000_000 + round(pose.header.stamp.nanosec / 1000)
+    assert pose.pose.position.x == pytest.approx(sent[stamp], abs=0.001)
+
+
+# ---- a real drone: no /clock, and PX4's own time ----
+@pytest.fixture
+def real():
+    stand_in = StandIn(domain=179, speed=1.0, simulated=False)
+    try:
+        yield stand_in
+    finally:
+        stand_in.close()
+
+
+def test_a_flight_on_the_clocks_of_a_real_drone(real):
+    real.start()
+    real.begin()
+    real.take_off(2.0)
+    real.goal(Hold, duration=0.5).ends('OK')
+    real.go_to(1.0, 0.0, 0.0, frame='body_level', stamp=time.time()).ends('OK')
+    at = time.time()
+    real.goal(Land).ends('OK')
+    stamps = [msg.header.stamp.sec for _, _, msg in real.seen.odometry[-10:]]
+    assert all(at - 1 <= stamp <= time.time() for stamp in stamps)
+    real.px4.restart()
+    real.stamps_from = 2.0 - real.px4.time
+    real.run(5.0, until=lambda: real.state.last_mission_code == ft.Code.MAP_LOST)
+
+
+def test_a_wrong_setting_on_a_real_drone_is_named(real):
+    real.stamps_from = time.time()
+    real.start()
+    real.run(7.0)
+    assert 'UXRCE_DDS_SYNCT' in real.state.not_ready_reason
+    assert real.state.ground == VehicleState.GROUND_UNKNOWN and not real.sent()
+    reply = real.call(BeginMission, mission_id='m1')
+    assert not reply.accepted
+    real.stamps_from = -5.0  # right, and PX4 has started again
+    real.begin('m2')
 
 
 # ---- when the node itself fails ----
