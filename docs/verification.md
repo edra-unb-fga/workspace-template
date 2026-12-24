@@ -208,8 +208,17 @@ resolution (`0` of `1912`; `865` rejected as `steep_incidence`). Not verified: h
 runners, GPU rendering, or hardware at these gates. The three front runs were judged with
 the old `0.60` limit; their recall of `1.0` is what set the new one.
 
+### Walkthrough on two containers (2026-12-24, Issue #104)
+
+Local images `reference-core` `sha256:41b12366e4a2…` and `reference-sim` `sha256:89d3888e9a16…`, which hold the code of `0ec68e9`; software rendering, all flights landed and disarmed.
+
+- Without a screen, `x500_down` at stock resolution: every README command except the build. `verify` matched 375 images at 30 images per simulated second.
+- Recording that flight with the [walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run) command wrote all eight topics.
+- GUI on a virtual X display, `x500_down --profile fast`: both windows opened, the RViz camera panel showed the marker during flight, and `gui x500_front --restart` changed the camera.
+
 ### Not verified
 
 - Raspberry Pi, a real camera, a real flight controller, and any real flight.
+- The GUI of the two-container system on a real desktop: Intel rendering, the 3D view of Gazebo, and using the windows with a mouse.
 - AMD and NVIDIA graphics ([#18](https://github.com/edra-unb-fga/workspace-template/issues/18)).
 - Downloading a published image ([#11](https://github.com/edra-unb-fga/workspace-template/issues/11)).
