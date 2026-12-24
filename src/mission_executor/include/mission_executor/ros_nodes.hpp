@@ -417,6 +417,10 @@ private:
     const rclcpp::Logger & logger)
   {
     using Response = typename Client::CancelResponse;
+    if (!client) {
+      RCLCPP_WARN(logger, "Could not cancel a goal: its client no longer exists");
+      return;
+    }
     try {
       client->async_cancel_goal(handle, [logger](typename Response::SharedPtr reply) {
         if (reply->return_code == Response::ERROR_REJECTED) {
@@ -585,8 +589,9 @@ private:
     {
       std::lock_guard<std::mutex> lock(inbox_->mutex);
       const auto age = missionTime(*clock_) - inbox_->received;
-      if (age < 0 || static_cast<double>(age) * 1e-9 > *max_age) {
-        // For good: it must not become fresh again when the clock goes back.
+      if (age < 0 || !(static_cast<double>(age) * 1e-9 <= *max_age)) {
+        // For good: it must not become fresh again when the clock goes back. Written so that
+        // not-a-number means too old.
         inbox_->newest = nullptr;
       }
       message = inbox_->newest;

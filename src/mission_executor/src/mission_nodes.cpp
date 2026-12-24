@@ -53,7 +53,8 @@ private:
   mission_executor::detail::TopicInput<Detection3DArray> topic_;
 };
 
-// Like the built-in Sleep, but in mission time.
+// Like the built-in Sleep, but in mission time. Here and in TimeLimit, the comparison is written
+// so that not-a-number means that the time is over.
 class Wait : public BT::StatefulActionNode
 {
 public:
@@ -71,7 +72,7 @@ public:
   }
   BT::NodeStatus onRunning() override
   {
-    return timer_.seconds() >= seconds_ ? BT::NodeStatus::SUCCESS : BT::NodeStatus::RUNNING;
+    return timer_.seconds() < seconds_ ? BT::NodeStatus::RUNNING : BT::NodeStatus::SUCCESS;
   }
   void onHalted() override {}
 
@@ -100,7 +101,7 @@ public:
       seconds_ = getInput<double>("seconds").value();
       timer_.restart();
     }
-    if (timer_.seconds() >= seconds_) {
+    if (!(timer_.seconds() < seconds_)) {
       RCLCPP_WARN(logger_, "%s failed: %g s are over", name().c_str(), seconds_);
       haltChild();
       return BT::NodeStatus::FAILURE;

@@ -254,10 +254,11 @@ protected:
     publish("running", "tree created");
   }
 
+  // Limits are compared so that not-a-number means that the time is over, here and above.
   std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override
   {
     using namespace std::chrono_literals;
-    if (mission_time_.seconds() > deadline_s_) {
+    if (!(mission_time_.seconds() <= deadline_s_)) {
       forced_abort_ = true;
       forced_abort_reason_ = "mission timeout";
       return BT::NodeStatus::FAILURE;

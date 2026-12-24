@@ -168,11 +168,13 @@ public:
     goals_.at(i).status = status;
     sendResultLocked(goals_.at(i));
   }
-  void sendFeedback(size_t i)
+  void sendFeedback(
+    size_t i, const typename ActionT::Feedback & feedback = typename ActionT::Feedback())
   {
     std::lock_guard<std::mutex> lock(mutex_);
     FeedbackMessage message;
     message.goal_id.uuid = goals_.at(i).id;
+    message.feedback = feedback;
     feedback_->publish(message);
   }
 

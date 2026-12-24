@@ -53,6 +53,30 @@ public:
   BT::NodeStatus onResponse(const Response &) override { return BT::NodeStatus::SKIPPED; }
 };
 
+// Keeps the feedback it gets, and goes on after a failure.
+class ForgivingAction : public mission_executor::ActionNode<GoTo>
+{
+public:
+  using ActionNode::ActionNode;
+  static inline std::vector<float> distances;  // only used by the thread that ticks
+  bool setGoal(Goal &) override { return true; }
+  void onFeedback(const Feedback & feedback) override { distances.push_back(feedback.distance_m); }
+  BT::NodeStatus onFailure(mission_executor::Failure) override { return BT::NodeStatus::SUCCESS; }
+};
+// Counts the requests that are still waiting for a response when it sends a new one.
+class CountingService : public mission_executor::ServiceNode<BeginExecution>
+{
+public:
+  using ServiceNode::ServiceNode;
+  static inline std::vector<size_t> waiting;
+  bool setRequest(Request &) override
+  {
+    waiting.push_back(link_->client->prune_pending_requests());
+    return true;
+  }
+  BT::NodeStatus onResponse(const Response &) override { return BT::NodeStatus::SUCCESS; }
+};
+
 // A tree with the shipped plugins on a ROS node that is spun by other threads, as in the
 // mission executor.
 class Mission
@@ -70,6 +94,8 @@ public:
     params.server_timeout = params.wait_for_server_timeout = server_timeout;
     RegisterRosNode(factory_, FLIGHT_PLUGIN, params);
     RegisterRosNode(factory_, MISSION_PLUGIN, params);
+    factory_.registerNodeType<ForgivingAction>("ForgivingAction", params);
+    factory_.registerNodeType<CountingService>("CountingService", params);
     factory_.registerNodeType<UndecidedAction>("UndecidedAction", params);
     factory_.registerNodeType<UndecidedService>("UndecidedService", params);
     factory_.registerBehaviorTreeFromText(
@@ -93,16 +119,21 @@ public:
   void restart() { tree_ = factory_.createTree("Test", board_); }
   void endMission() { tree_ = {}; }
   void stop(bool stop) { board_->set("stop", stop); }
-  void halt() { tree_.haltTree(); }
 
+  void halt()
+  {
+    const auto start = std::chrono::steady_clock::now();
+    tree_.haltTree();
+    last_tick_ = since(start);
+  }
   BT::NodeStatus tick()
   {
     const auto start = std::chrono::steady_clock::now();
     const auto status = tree_.tickExactlyOnce();
-    last_tick_ = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::steady_clock::now() - start);
+    last_tick_ = since(start);
     return status;
   }
+  // How long the last tick() or halt() took.
   std::chrono::milliseconds lastTick() const { return last_tick_; }
 
   // Ticks until the tree is done. RUNNING means that it was not done in time.
@@ -120,6 +151,12 @@ public:
   }
 
 private:
+  static std::chrono::milliseconds since(std::chrono::steady_clock::time_point start)
+  {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start);
+  }
+
   rclcpp::Node::SharedPtr node_;
   rclcpp::executors::MultiThreadedExecutor executor_{rclcpp::ExecutorOptions(), 2};
   std::thread thread_;
@@ -276,36 +313,50 @@ TEST(HaltTest, GoalAcceptedAfterTheMissionEndedIsCancelled)
   EXPECT_TRUE(eventually([&] { return server.cancelRequested(0); }));
 }
 
-TEST(HaltTest, SecondRosNodeWithTheSameNameKeepsThePendingCancel)
+TEST(HaltTest, RosNodesWithTheSameNameAreIndependent)
 {
   StandInServer<GoTo> server("/mock/go_to", false, true);
-  Mission first(goTo(1), 5s, false, "twin");
+  auto first = std::make_unique<Mission>(goTo(1), 5s, false, "twin");
   ASSERT_TRUE(eventually([&] {
-    first.tick();
+    first->tick();
     return server.goals() == 1;
   }));
-  first.endMission();
+  first->endMission();
   Mission second(goTo(2), 5s, false, "twin");
+  // The second node does not drop the pending cancel of the first.
   server.answer(0, true);
   EXPECT_TRUE(eventually([&] { return server.cancelRequested(0); }));
+  // Nor does it depend on the first, which is not spun any more.
+  first.reset();
+  ASSERT_TRUE(eventually([&] {
+    second.tick();
+    return server.goals() == 2;
+  }));
+  server.answer(1, true);
+  server.finish(1, server.kSucceeded, succeeded<GoTo>());
+  EXPECT_EQ(second.run(), BT::NodeStatus::SUCCESS);
 }
 
 TEST(HaltTest, RosWasShutDown)
 {
   // In a process of its own, because ROS cannot be used again afterwards.
   testing::FLAGS_gtest_death_test_style = "threadsafe";
-  const auto halt_after_shutdown = [] {
+  const auto stop_after_shutdown = [] {
     StandInServer<GoTo> server("/mock/go_to", true, true);
-    Mission mission(goTo(1));
-    const bool started = eventually([&] {
-      mission.tick();
-      return server.goals() == 1 && server.resultRequested(0);
-    });
+    Mission halted(goTo(1)), ticked(goTo(2));
+    EXPECT_TRUE(eventually([&] {
+      halted.tick();
+      ticked.tick();
+      return server.goals() == 2 && server.resultRequested(0) && server.resultRequested(1);
+    }));
     rclcpp::shutdown();
-    mission.halt();
-    return started && mission.lastTick() <= kLongestTick;
+    halted.halt();
+    EXPECT_LE(halted.lastTick(), kLongestTick);
+    EXPECT_EQ(ticked.tick(), BT::NodeStatus::FAILURE);
+    EXPECT_LE(ticked.lastTick(), kLongestTick);
+    return testing::Test::HasFailure() ? 1 : 0;
   };
-  EXPECT_EXIT(std::exit(halt_after_shutdown() ? 0 : 1), testing::ExitedWithCode(0), "");
+  EXPECT_EXIT(std::exit(stop_after_shutdown()), testing::ExitedWithCode(0), "");
 }
 
 // ---- Late replies ----
@@ -416,6 +467,59 @@ TEST(LateReplyTest, OldResponseNeverReachesTheNextRequest)
   mission.expect(BT::NodeStatus::RUNNING, 250ms);
   response.accepted = true;
   service->send_response(*requests[1], response);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+}
+
+TEST(LateReplyTest, StoppedRequestIsNotKept)
+{
+  auto node = std::make_shared<rclcpp::Node>("silent_service");
+  auto service = node->create_service<BeginExecution>(
+    "/mock/begin", [](BeginExecution::Request::SharedPtr, BeginExecution::Response::SharedPtr) {});
+  Mission mission(R"(<CountingService service_name="/mock/begin"/>)");
+  CountingService::waiting.clear();
+  for (size_t i = 1; i <= 3; ++i) {
+    ASSERT_TRUE(eventually([&] {
+      mission.tick();
+      return CountingService::waiting.size() == i;
+    }));
+    mission.halt();
+  }
+  EXPECT_EQ(CountingService::waiting, std::vector<size_t>({0, 0, 0}));
+}
+
+// ---- Hooks ----
+
+TEST(HookTest, OnFeedbackGetsEachMessageOnce)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(R"(<ForgivingAction action_name="/mock/go_to"/>)");
+  ForgivingAction::distances.clear();
+  ASSERT_TRUE(eventually([&] {
+    mission.tick();
+    return server.goals() == 1 && server.resultRequested(0);
+  }));
+  GoTo::Feedback feedback;
+  for (const float distance : {3.0f, 2.0f}) {
+    feedback.distance_m = distance;
+    server.sendFeedback(0, feedback);
+    EXPECT_TRUE(eventually([&] {
+      mission.tick();
+      return !ForgivingAction::distances.empty() && ForgivingAction::distances.back() == distance;
+    }));
+  }
+  mission.expect(BT::NodeStatus::RUNNING, 100ms);
+  EXPECT_EQ(ForgivingAction::distances, std::vector<float>({3.0f, 2.0f}));
+}
+
+TEST(HookTest, OnFailureCanGoOnAnyway)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(R"(<ForgivingAction action_name="/mock/go_to"/>)");
+  ASSERT_TRUE(eventually([&] {
+    mission.tick();
+    return server.goals() == 1;
+  }));
+  server.finish(0, server.kAborted);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -711,6 +815,23 @@ TEST(ConditionTest, DetectedStaysTrueUntilTheMissionEnds)
 TEST(ConditionTest, TopicMustBeKnownWhenTheTreeIsCreated)
 {
   EXPECT_THROW(Mission(R"(<TargetDetected topic_name="{unset}"/>)"), BT::RuntimeError);
+}
+
+TEST(ConditionTest, NotANumberMeansTooOld)
+{
+  Detector detector;
+  Mission mission(R"(<TargetVisible topic_name="/mock/detections" max_age_s="nan"/>)");
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1);
+  mission.expect(BT::NodeStatus::FAILURE, 300ms);
+}
+
+TEST(TimerTest, NotANumberMeansTheTimeIsOver)
+{
+  Mission wait(R"(<Wait seconds="nan"/>)");
+  EXPECT_EQ(wait.tick(), BT::NodeStatus::SUCCESS);
+  Mission limit(R"(<TimeLimit seconds="nan"><Wait seconds="60"/></TimeLimit>)");
+  EXPECT_EQ(limit.tick(), BT::NodeStatus::FAILURE);
 }
 
 // ---- Mission time follows the simulator's clock ----

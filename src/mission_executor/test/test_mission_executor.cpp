@@ -1259,6 +1259,26 @@ TEST(MissionExecutorLifecycleTest, MissionTimeoutKeepsItsTimeWhenTheClockGoesBac
   EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
 }
 
+TEST(MissionExecutorLifecycleTest, MissionTimeoutThatIsNotANumberIsOver)
+{
+  std::string reason;
+  ExecutorHarness h(
+    baseParams("TestMission", std::numeric_limits<double>::quiet_NaN()),
+    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Wait seconds="60"/></BehaviorTree></root>)",
+    [&reason](int, const auto & req, auto & res, FlightState &, std::mutex &) {
+      reason = req->reason;
+      res->accepted = true;
+      res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  auto handle = h.sendGoal("TestMission");
+  ASSERT_NE(handle, nullptr);
+  auto result = h.action_client->async_get_result(handle);
+  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  EXPECT_EQ(reason, "mission timeout");
+}
+
 TEST(MissionExecutorLifecycleTest, MissionTimeoutStartsNoFurtherMotion)
 {
   using Takeoff = flight_interfaces::action::Takeoff;
