@@ -673,12 +673,6 @@ def _resolve(
             f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
             f'touch down and disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
         )
-    if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
-        warnings.warn(
-            f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
-            UserWarning,
-            stacklevel=2,
-        )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})
     if not isinstance(scenario_graphics, dict):

@@ -71,9 +71,7 @@ def _base_scenario(kind='mono', name=None):
             'parameters': {
                 'takeoff_m': 2.0,
                 'waypoint_enu_m': [2.0, 0.0, 2.0],
-                'tolerance_m': 0.35,
                 'hold_s': 2.0,
-                'timeout_s': 90.0,
             },
         },
     }
@@ -171,12 +169,6 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     bad_unknown['mission']['parameters']['route_waypoint_enu_m'] = [0.0, 2.0, 2.0]
     _write_scenario(tmp_path, bad_unknown)
     with pytest.raises(ValueError, match='unknown mission parameters'):
-        scenario.load_scenario(base['name'], root=tmp_path)
-
-    bad_timeout = copy.deepcopy(base)
-    bad_timeout['mission']['parameters']['timeout_s'] = 601.0
-    _write_scenario(tmp_path, bad_timeout)
-    with pytest.raises(ValueError, match='600'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
     bad_yolo = copy.deepcopy(base)
@@ -802,6 +794,17 @@ def _declared_recovery(monkeypatch, **parameters):
 def _recovery(tmp_path, value, **fields):
     mission = {'name': 'hover', 'parameters': {'recovery_timeout_s': value}}
     return _variant(tmp_path, mission=mission, **fields)
+
+
+def test_timeout_of_a_mission_that_declares_one(tmp_path, monkeypatch):
+    _declared_recovery(monkeypatch, timeout_s=90.0)
+    for value, message in ((90.0, None), (601.0, '600')):
+        mission = {'name': 'hover', 'parameters': {'timeout_s': value}}
+        if message is None:
+            assert _variant(tmp_path, mission=mission)['mission']['parameters']['timeout_s'] == value
+            continue
+        with pytest.raises(ValueError, match=message):
+            _variant(tmp_path, mission=mission)
 
 
 @pytest.mark.parametrize(

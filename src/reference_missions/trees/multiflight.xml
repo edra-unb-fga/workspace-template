@@ -2,12 +2,12 @@
   <BehaviorTree ID="MultiFlight">
     <Sequence>
       <BeginMission service_name="flight/begin_mission"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}" timeout="{timeout_s}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="{x}" y="{y}" z="{z}" tolerance="{tolerance_m}" timeout="{timeout_s}"/>
+      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
+      <GoTo action_name="flight/go_to" frame="mission" x="{x}" y="{y}" z="{z}"/>
       <Hold action_name="flight/hold" duration="{hold_s}"/>
       <Land action_name="flight/land"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}" timeout="{timeout_s}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{z}" tolerance="{tolerance_m}" timeout="{timeout_s}"/>
+      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
+      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{z}"/>
       <Hold action_name="flight/hold" duration="{hold_s}"/>
       <Land action_name="flight/land"/>
     </Sequence>

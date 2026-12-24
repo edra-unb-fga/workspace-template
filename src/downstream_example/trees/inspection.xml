@@ -3,9 +3,9 @@
     <Sequence>
       <BeginMission service_name="flight/begin_mission"/>
       <ReportExecution label="{inspection_label}"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}" timeout="{timeout_s}"/>
+      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
       <Airborne topic_name="flight/state" max_age_s="2"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{takeoff_m}" tolerance="{tolerance_m}" timeout="{timeout_s}"/>
+      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{takeoff_m}"/>
       <Hold action_name="flight/hold" duration="{hold_s}"/>
       <Land action_name="flight/land"/>
     </Sequence>

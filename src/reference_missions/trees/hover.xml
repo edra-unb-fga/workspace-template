@@ -3,8 +3,8 @@
     <!-- Faces north, where the scenarios place what the front camera looks at. -->
     <Sequence>
       <BeginMission service_name="flight/begin_mission"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}" timeout="{timeout_s}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{takeoff_m}" heading_mode="angle" heading="1.5708" tolerance="{tolerance_m}" timeout="{timeout_s}"/>
+      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
+      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{takeoff_m}" heading_mode="angle" heading="1.5708"/>
       <Hold action_name="flight/hold" duration="{hold_s}"/>
       <Land action_name="flight/land"/>
     </Sequence>

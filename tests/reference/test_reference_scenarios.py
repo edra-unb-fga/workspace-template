@@ -48,12 +48,10 @@ def test_named_mission_scenarios(name, expected_tree):
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
 
 
-def test_benchmark_scenario_world_and_timeout_contract():
+def test_benchmark_scenario_world_and_hover():
     bench = scenario.load_scenario('benchmark')
     assert bench['world'] == 'benchmark_yard'
-    assert bench['mission']['parameters']['timeout_s'] == 500.0
-    with pytest.warns(UserWarning, match='max_rtf'):
-        scenario.load_scenario('benchmark', max_rtf=0.25)
+    assert bench['mission']['parameters']['hold_s'] == 200.0
 
 
 def test_downstream_resources_register_package_local_plugin():
@@ -72,7 +70,7 @@ def test_mission_switch_replaces_scenario_mission_parameters():
     bench_switched = scenario.load_scenario('benchmark', mission='waypoint')
     assert bench_switched['mission']['tree'] == 'Waypoint'
     assert bench_switched['mission']['parameters']['hold_s'] == 2.0
-    assert bench_switched['mission']['parameters']['timeout_s'] == 90.0
+    assert bench_switched['mission']['parameters']['mission_timeout_s'] == 300.0
 
 
 def test_downstream_example_forwards_custom_inspection_label_to_executor():
@@ -92,7 +90,7 @@ def test_downstream_example_forwards_custom_inspection_label_to_executor():
 
     waypoint = scenario.load_scenario('x500_down')
     wp_params = demo_launch._executor_parameters(waypoint['mission'])
-    assert {'x', 'y', 'z', 'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s'}.issubset(wp_params['mission_double_keys'])
+    assert {'x', 'y', 'z', 'takeoff_m', 'hold_s'}.issubset(wp_params['mission_double_keys'])
     assert 'route_x' not in wp_params['mission_double_keys']
     params_path = Path(demo_launch._write_executor_params_file(wp_params))
     try:
