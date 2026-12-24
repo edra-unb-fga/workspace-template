@@ -2,7 +2,9 @@
 
 Flight time is in seconds. All limits of the flight core count in it. ROS time is what other programs stamp their
 messages with. In simulation both are the simulator's clock. On a real drone ROS time is the computer's wall clock,
-which can be set to another time at any moment, so flight time is the steady clock there.
+which can be set to another time at any moment, so flight time is the steady clock there. It is the raw one: Linux
+lets the usual one run faster or slower while it corrects the wall clock, by up to 8 % with chrony. Then all of PX4's
+data would seem to get older and older.
 
 PX4 must send its own clock as it is, the time since it started: ``UXRCE_DDS_SYNCT=0``. Otherwise it mixes its guess
 of our wall clock into every stamp, and nobody can take that out again for sure.
@@ -78,7 +80,7 @@ class ComputerTime(SimulatorTime):
     CREEP = 2e-4  # s per s. How much faster than PX4's clock ours may run
 
     def __init__(self, ros_now):
-        super().__init__(time.monotonic)
+        super().__init__(lambda: time.clock_gettime(time.CLOCK_MONOTONIC_RAW))
         self._ros_now = ros_now
         self._started = self._learned_at = None
 

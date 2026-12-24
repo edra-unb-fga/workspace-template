@@ -249,12 +249,18 @@ class Drone:
         self.steady, self.wall, self.px4 = 1000.0, 1.7e9, 50.0
         self.faster = 0.0  # PX4's clock runs faster by this part
         self.arm_reason = 0
-        monkeypatch.setattr(flight_time, 'time', SimpleNamespace(monotonic=lambda: self.steady))
+        self.slew = self.slewed = 0.0  # what a program that sets the clock adds to it, s per s and s
+        clocks = {1: lambda: self.steady + self.slewed, 4: lambda: self.steady}
+        fake = SimpleNamespace(
+            monotonic=clocks[1], clock_gettime=lambda which: clocks[which](), CLOCK_MONOTONIC=1, CLOCK_MONOTONIC_RAW=4
+        )
+        monkeypatch.setattr(flight_time, 'time', fake)
         self.time = flight_time.ComputerTime(lambda: self.wall)
 
     def wait(self, seconds):
         self.steady += seconds
-        self.wall += seconds
+        self.slewed += seconds * self.slew
+        self.wall += seconds * (1 + self.slew)
         self.px4 += seconds * (1 + self.faster)
 
     def stamp(self):
@@ -315,6 +321,20 @@ def test_two_clocks_that_run_apart_for_an_hour(drone, faster):
         drone.fly(10, late=lambda n: 0.003 * (n % 11))
         worst = max(worst, abs(drone.error()))
     assert worst < 0.002 and drone.time.boots == 0
+
+
+@pytest.mark.parametrize('slew', [0.083, -0.083, 5e-4])
+def test_a_wall_clock_that_is_corrected_slowly_changes_nothing(drone, slew):
+    """chrony lets the clock run up to 8 % faster or slower. Linux does the same to its monotonic clock."""
+    drone.fly(60)
+    drone.slew = slew
+    drone.fly(600)
+    drone.slew = 0.0
+    for _ in range(20):
+        drone.status()
+        assert drone.time.now() - drone.time.flight(drone.stamp()) == pytest.approx(0.0, abs=1e-3)
+        drone.wait(0.5)
+    assert drone.time.to_ros(drone.time.now()) == pytest.approx(drone.wall, abs=1e-6)
 
 
 def test_a_late_message_shifts_nothing_and_is_no_restart(drone):
@@ -419,6 +439,13 @@ def test_restarts_in_simulation():
     assert see(3.0, 0) == 1  # one message out of order would look the same
     assert see(3.5, 0) == 2  # the whole simulator started again
     assert see(4.0, 0) == 2
+
+
+def test_an_old_status_right_after_a_restart_is_no_second_one():
+    clock = flight_time.SimulatorTime(lambda: 0.0)
+    for stamp, boots in ((100, 0), (50, 0), (40, 1), (30, 1), (60, 1), (55, 1), (70, 1)):
+        clock.see_status(SimpleNamespace(timestamp=stamp, latest_arming_reason=1))
+        assert clock.boots == boots, stamp
 
 
 def test_stamps_are_translated_to_ros_messages():
