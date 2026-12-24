@@ -1,43 +1,24 @@
-# Roadmap and implementation status
+# Roadmap
 
-The [GitHub project](https://github.com/orgs/edra-unb-fga/projects/4) tracks milestone progress.
-Wave 1.5 ([#59](https://github.com/edra-unb-fga/workspace-template/issues/59) and
-[#60](https://github.com/edra-unb-fga/workspace-template/issues/60)) has merged.
-Wave 1.6 ([#61](https://github.com/edra-unb-fga/workspace-template/issues/61),
-[#63](https://github.com/edra-unb-fga/workspace-template/issues/63), and
-[#64](https://github.com/edra-unb-fga/workspace-template/issues/64)) has merged.
-The next milestone is the Option A platform release candidate `v0.2.0-rc1`.
+The goal is a foundation that other workspaces can build missions on: predictable flight, reusable tree parts, clear perception and vehicle interfaces, and working examples of each. [Issue #1](https://github.com/edra-unb-fga/workspace-template/issues/1) holds the plan and its order. This page only says where things stand. The [decision ledger](decisions/README.md) holds what was decided, what is open and what waits.
 
-## Reference foundations (current work)
+## Works today
 
-- Neutral package names, pinned Docker baseline, automatic Intel/AMD graphics selection and explicit mission execution.
-- Split multi-arch `core` (`amd64` + `arm64`) and x86-64 `sim` N2 container architecture ([PR #56](https://github.com/edra-unb-fga/workspace-template/pull/56) / [issue #24](https://github.com/edra-unb-fga/workspace-template/issues/24), benchmarked in [performance](performance.md#interleaved-monolith-bf4d445-vs-split-n2-ec63762-headless-benchmark)) with fork-safe CI runner override variables (`CI_DESKTOP_RUNNER`, `CI_ARM64_RUNNER`).
-- Official BehaviorTree.ROS2 executor/plugins, selectable waypoint/route/hover missions, execution contexts, confirmed safe cancellation/recovery and land/rearm regression.
-- Source-mounted incremental colcon workflow and downstream mission/plugin example.
-- Canonical camera optical frames/calibration and ArUco optical/body observations with evaluation-only truth comparison (2-class synthetic reference-pad detection via LiteRT/NCNN tracked in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
-- Forkable template architecture and upstream compatibility conventions tracked under [Epic #1](https://github.com/edra-unb-fga/workspace-template/issues/1).
-- Deterministic benchmark yard, repeatable measurements and measured graphics profiles.
-- Compose-first walkthrough, Docker-only alternative, focused architecture/development/perception/diagnostic guides, issue/project workflow.
+- Simulated flights in two containers, with takeoff, go-to and land as ROS actions, and missions as behaviour trees.
+- Four PX4 vehicles, four worlds, and scenario files that combine them.
+- Calibrated camera images, and ArUco markers reported as poses. No mission uses them to fly yet.
+- Checks that fly the drone and judge the flight, the landing and the camera, also on hosted runners.
+- `core` builds and passes its tests on ARM64. No Raspberry Pi, camera or flight controller has been connected.
 
-Current evidence and remaining gates belong in [verification](verification.md). Native ARM64 qualification means the ROS companion builds; it does not establish Pi camera or real-flight operation.
+## Next: January foundation
 
-## Later experiments
+| Step | Issues |
+| --- | --- |
+| Switch to the [agreed flight behaviour](flight-behaviour.md) | [#88](https://github.com/edra-unb-fga/workspace-template/issues/88), [#91](https://github.com/edra-unb-fga/workspace-template/issues/91), [#92](https://github.com/edra-unb-fga/workspace-template/issues/92) |
+| Fail well | [#93](https://github.com/edra-unb-fga/workspace-template/issues/93), [#94](https://github.com/edra-unb-fga/workspace-template/issues/94) |
+| Vehicles, arenas, flight without GPS | [#95](https://github.com/edra-unb-fga/workspace-template/issues/95), [#96](https://github.com/edra-unb-fga/workspace-template/issues/96), [#97](https://github.com/edra-unb-fga/workspace-template/issues/97) |
+| Reuse between packages and workspaces | [#98](https://github.com/edra-unb-fga/workspace-template/issues/98), [#99](https://github.com/edra-unb-fga/workspace-template/issues/99) |
+| Honest detections and remembered targets | [#100](https://github.com/edra-unb-fga/workspace-template/issues/100), [#101](https://github.com/edra-unb-fga/workspace-template/issues/101) |
+| Missions that land on markers | [#102](https://github.com/edra-unb-fga/workspace-template/issues/102), [#32](https://github.com/edra-unb-fga/workspace-template/issues/32), [#103](https://github.com/edra-unb-fga/workspace-template/issues/103) |
 
-| Experiment | Boundary and prerequisite |
-|---|---|
-| Forkable template extension seams & ergonomics | Define clean mission/perception extension seams, guardrails, and upstream-compatibility conventions ([issue #47](https://github.com/edra-unb-fga/workspace-template/issues/47)) |
-| 2-class synthetic reference-pad world & LiteRT/NCNN detector | Add `ref_pad_target` and `ref_pad_base` fixtures, an optional vision layer and a manifest contract ([issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)) |
-| Tested release image consumption | Publish and verify fresh GHCR digest pull workflow alongside source builds ([issue #11](https://github.com/edra-unb-fga/workspace-template/issues/11)) |
-| Native PX4/ROS 2 Zenoh transport evaluation | Compare `rmw_zenoh_cpp` against the FastDDS baseline for single-drone sim and companion deployments ([issue #54](https://github.com/edra-unb-fga/workspace-template/issues/54)) |
-| World-frame ArUco search and landing | Qualify time-aligned body/world fusion and bounded missing/stale-target behavior before sending observation-derived position goals |
-| Ground-picture detection/landing geometry | Follow CPU detection qualification; require explicit scale/pose interpretation and ambiguity tests |
-| PX4 precision landing comparison | Compare a supported [precision-landing pathway](https://docs.px4.io/main/en/advanced_features/precland) with ROS-generated position goals using a qualified fixture |
-| Alternative PX4 adapter | Evaluate C++ examples and the [PX4 ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) behind the existing task boundary |
-| Optical-flow positioning | Independently qualify PX4's stock flow model and estimator configuration; no companion-camera flow pipeline is implied |
-| FOSS graphical BT viewer | Verify exact BT.CPP/Lyrical compatibility and adapt logs/topics without making flight depend on the GUI |
-| Pi camera/flight controller | Choose concrete hardware/link, calibration and container devices; perform camera then flight validation separately ([issue #25](https://github.com/edra-unb-fga/workspace-template/issues/25)) |
-| Optional inference backends | Compare CPU/GPU/runtime variants against the same freshness contract after measured CPU baseline |
-| Separate SDK or world-assets repository | Demonstrate independent consumers/releases before introducing submodule and compatibility overhead |
-| Agent skills | Add focused guidance only when recurring repository tasks justify it; AGENTS.md remains the entrypoint |
-
-The current work publishes observations but does not fly from vision, bundle a tree GUI, distribute execution over multiple computers or create an external assets submodule. Those boundaries keep experiments independently testable.
+After the first mission ([#32](https://github.com/edra-unb-fga/workspace-template/issues/32)) comes the `v0.2.0` release with published images.
