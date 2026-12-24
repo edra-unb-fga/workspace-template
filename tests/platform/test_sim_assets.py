@@ -472,7 +472,16 @@ def test_a_camera_in_an_unusual_place_gets_the_asked_image_size(two_eyes, tmp_pa
         '<joint name="a" type="fixed"><parent>camera_link</parent><child>spare_link</child></joint>'
         '<joint name="b" type="fixed"><parent>camera_link</parent><child>bare_link</child></joint></model></sdf>'
     )
-    model.write_text(TWO_EYES.replace('model://mono_cam<', 'model://sensors/my_cam<'))
+    # SDFormat finds a file:// part itself, and ignores spaces and line breaks around a name.
+    mast = tmp_path / 'mast'
+    mast.mkdir()
+    (mast / 'model.config').write_text('<model><name>mast</name><sdf version="1.9">model.sdf</sdf></model>')
+    (mast / 'model.sdf').write_text('<sdf version="1.9"><model name="mast"><link name="mast_link"/></model></sdf>')
+    model.write_text(
+        TWO_EYES.replace('model://mono_cam<', 'model://sensors/my_cam<')
+        .replace('<name>nose</name>', '<name>\n  nose\n</name>')
+        .replace('</model>', f'<include><uri>file://{mast}</uri></include></model>')
+    )
     small = {'graphics': {'camera_resolution': '360p'}}
 
     def widths(folder):

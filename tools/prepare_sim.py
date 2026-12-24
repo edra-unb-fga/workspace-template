@@ -267,9 +267,12 @@ def resize_cameras(file, folder, target, names, size, search):
         tree.write(target / file.relative_to(folder))
     for include, names in includes:
         uri = Path(include.findtext('uri').strip().removeprefix('model://'))
-        part = Path(find_model(str(uri), search))
+        found = find_model(str(uri), search)
+        if not found:  # file://, which SDFormat finds itself. It keeps its size, and the caller notices.
+            continue
+        part = Path(found)
         file = model_file(part)
-        name = include.findtext('name') or ET.parse(file).find('model').get('name')
+        name = (include.findtext('name') or '').strip() or ET.parse(file).find('model').get('name')
         wanted = names if include.get('merge') in ('true', '1') else inside(names, name)
         if part.is_file():
             part, uri = part.parent, uri.parent
