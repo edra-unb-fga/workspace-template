@@ -13,6 +13,7 @@ It translates, keeps the time and passes on. Every flight decision is in flight_
 import functools
 import math
 import os
+import signal
 import time
 import traceback
 from collections import deque
@@ -40,10 +41,10 @@ from px4_msgs.msg import (
 from rcl_interfaces.msg import ParameterDescriptor, ParameterType
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
 from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from rclpy.task import Future
 from tf2_ros import TransformBroadcaster
 
@@ -54,6 +55,7 @@ from .flight_time import ComputerTime, SimulatorTime
 TICK = 0.05  # s
 STATE_EVERY = 0.15  # s, also when nothing changed. The contract asks for 5 a second at least
 CAN_BE_OFF = ('mission_dead_after', 'hover_limit')
+STOP = (signal.SIGINT, signal.SIGTERM)
 
 ACTIONS = {'takeoff': Takeoff, 'go_to': GoTo, 'hold': Hold, 'land': Land}
 ACTION_OF = {ft.Takeoff: Takeoff, ft.GoTo: GoTo, ft.Hold: Hold, ft.Land: Land}  # by the core's goal
@@ -319,13 +321,23 @@ class FlightNode(Node):
 
 
 def main():
-    rclpy.init()
-    node, executor = FlightNode(), EventsExecutor()
+    """Fly until somebody stops it. SIGINT and SIGTERM only set a flag, and the callback that is running ends first.
+
+    ROS's and Python's own handlers strike in the middle of it. Python's raises KeyboardInterrupt wherever the program
+    is. While rclpy turns a message into a Python object, that becomes "Unable to convert call argument '0'". ROS's
+    takes the topics away, and the next message we send raises.
+    """
+    stops = []
+    for number in STOP:
+        signal.signal(number, lambda *_: stops.append(True))
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node, executor, stopped = FlightNode(), EventsExecutor(), Future()
+    # Python runs a signal handler only between two steps of Python code, so something has to happen now and then.
+    node.create_timer(TICK, lambda: stops and stopped.set_result(None), clock=Clock(clock_type=ClockType.STEADY_TIME))
     executor.add_node(node)
-    try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    executor.spin_until_future_complete(stopped)
+    # Python drops our handler while it ends, and a second signal would kill it then.
+    for number in STOP:
+        signal.signal(number, signal.SIG_IGN)
+    node.destroy_node()
+    rclpy.shutdown()
