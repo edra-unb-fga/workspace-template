@@ -58,7 +58,7 @@ sim}";;
   *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
   *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
   *" ps "*) echo "${STUB_DOCKER_PS:-}";;
-  *"{{.State.StartedAt}}"*) echo 2026-01-02T03:04:05Z;;
+  *"{{.State.StartedAt}}"*) if [[ -e sim_started ]]; then echo 2026-01-02T03:04:05Z; else echo 2025-01-01T00:00:00Z; fi;;
   *" inspect "*)
     if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then
       exit "$STUB_INSPECT_RC"
@@ -74,7 +74,7 @@ sim}";;
     echo -n "${SIM_RECORD:-}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
-  *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid; exit "${UP_RC:-0}";;
+  *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid; ${UP_STARTS_SIM:-touch sim_started}; exit "${UP_RC:-0}";;
   *" logs --since "*) echo "$SIM_LOG";;
 esac
 """)
@@ -253,11 +253,20 @@ def test_marker_pose_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_
 )
 def test_failed_startup_shows_the_reason_from_this_start_only(launch, tmp_path, log, shown):
     assert launch().returncode == 0
+    (tmp_path / 'sim_started').unlink()
     env = os.environ | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'UP_RC': '1', 'SIM_LOG': log}
     result = subprocess.run([tmp_path / 'tools/demo', 'up', '--restart'], text=True, capture_output=True, env=env)
     assert result.returncode == 2
     assert result.stderr.endswith(shown) and 'noise' not in result.stderr
     assert '\nlogs --since 2026-01-02T03:04:05Z running\n' in (tmp_path / 'calls').read_text()
+
+
+def test_a_start_that_never_reached_the_simulator_does_not_show_an_old_reason(launch, tmp_path):
+    env = os.environ | {'PREFLIGHT': VALID, 'PREFLIGHT_RC': '0', 'STUB_PS': '', 'STUB_PS_ALL': 'stopped'}
+    env |= {'UP_RC': '1', 'UP_STARTS_SIM': 'true', 'SIM_LOG': 'edra-startup-error: from last time'}
+    result = subprocess.run([tmp_path / 'tools/demo', 'up'], text=True, capture_output=True, env=env)
+    assert result.returncode == 2 and result.stderr.endswith('Startup failed. Inspect tools/demo logs.\n')
+    assert 'from last time' not in result.stderr
 
 
 def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):

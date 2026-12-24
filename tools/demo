@@ -395,11 +395,21 @@ _require_running_stack() {
   done
 }
 
-# Print why the simulator refused to start. The container may hold logs of earlier starts.
-_startup_reason() {
+# The simulator's container and when it last started. Empty without a container.
+_sim_start() {
   local cid started
-  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 1
-  started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 1
+  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 0
+  started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 0
+  echo "$cid $started"
+}
+
+# Print why the simulator refused to start. The container may hold logs of earlier starts.
+# $1 is _sim_start from before. The same again means that it did not get to start this time.
+_startup_reason() {
+  local now cid started
+  now=$(_sim_start)
+  [[ -n "$now" && "$now" != "$1" ]] || return 1
+  read -r cid started <<< "$now"
   docker logs --since "$started" "$cid" 2>&1 | sed -n 's/^edra-startup-error: //p' | grep . >&2
 }
 
@@ -686,8 +696,9 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
+    sim_start_before=$(_sim_start)
     if ! "${compose[@]}" up -d --no-build sim core; then
-      _startup_reason || echo 'Startup failed. Inspect tools/demo logs.' >&2
+      _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
     fi
     # Detached Compose returns before core has even loaded its entrypoint.
