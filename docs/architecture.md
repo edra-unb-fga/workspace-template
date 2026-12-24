@@ -36,12 +36,12 @@ Mission state and node transitions appear on `/mission/state` and `/mission/tran
 The pinned upstream wrapper has a small tracked lifecycle patch for exceptions and
 repeated action execution; see [dependencies](dependencies.md).
 
-Each run reserves an execution ID through `/flight/begin_execution`. Its origin is fixed
-at mission start, so all GoTo coordinates refer to the same local ENU origin even after
-landing and rearming. Takeoff climbs above the current ground position. The adapter alone
-owns Offboard and execution recovery. Success requires fresh landed/disarmed confirmation;
-cancellation, timeout and estimator/clock resets request bounded landing recovery.
-See [flight control](control-boundary.md) for this boundary.
+The mission program and the flight adapter talk as the [flight behaviour](flight-behaviour.md)
+says. Each mission has its own ID and begins with `BeginMission`, which fixes the start point, so
+the frame `mission` stays the same after landing and taking off again. The adapter alone commands
+PX4. Success requires that the drone is confirmed landed and disarmed. See
+[flight context](mission-framework.md#flight-context) for the mission side, and
+[flight control](control-boundary.md) for today's adapter.
 
 The Python adapter can be replaced by a tested C++ implementation behind the same actions.
 PX4's [ROS 2 control interface](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface)
@@ -54,7 +54,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | Package | Service (`edra_service`) | Owner | Purpose | Notes |
 | --- | --- | --- | --- | --- |
 | `flight_interfaces` | `core` | `platform` | Cancellable Takeoff/GoTo/Land actions, execution services, and `FlightState` | C++ interface package |
-| `flight_interfaces_next` | `core` | `platform` | Messages of the [agreed flight behaviour](flight-behaviour.md), used by [`flight_node`](flight-node.md) only | Not in use yet. Replaces `flight_interfaces` |
+| `flight_interfaces_next` | `core` | `platform` | Messages of the [agreed flight behaviour](flight-behaviour.md), used by the mission side and [`flight_node`](flight-node.md) | Replaces `flight_interfaces` |
 | `px4_flight_adapter` | `core` | `platform` | Sole PX4 Offboard owner, ENU/NED conversion, heartbeat, and recovery | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe` | Single source for camera topics |

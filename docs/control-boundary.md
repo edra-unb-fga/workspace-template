@@ -1,6 +1,6 @@
 # Flight control boundary
 
-This is how the platform flies today. The [agreed flight behaviour](flight-behaviour.md) replaces it once the new flight code is switched on (issue #92).
+This is what today's flight adapter does. The [agreed flight behaviour](flight-behaviour.md) replaces it once the launch file starts the new flight code (issue #92). The mission program already follows the new one: see [flight context](mission-framework.md#flight-context). The two do not understand each other, so no mission flies until that switch.
 
 The mission chooses *where* to go and *when* to start or finish. The adapter translates local ENU waypoints to PX4's NED frame, handles arming and Offboard entry, streams `OffboardControlMode` and `TrajectorySetpoint`, and enforces action timeouts. PX4's position controller, attitude controller, actuator allocation, estimator, and configured failsafes remain responsible for stabilization. The starter does not publish body rates, thrust, actuator, or motor commands.
 
@@ -46,7 +46,7 @@ disarming, the adapter requests PX4 Hold (AUTO/LOITER). This avoids leaving the 
 vehicle in Offboard without heartbeat, or in Position mode requiring RC input, either
 of which prevents this no-RC simulator from becoming ready for another execution.
 
-Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the executor) for fresh landed/
+Cancellation and timeout request Land and wait up to the configured recovery timeout (default 60 wall seconds in the adapter; 65 seconds in the mission program) for fresh landed/
 disarmed telemetry. A scenario whose recovery timeout is too short to land is refused
 before startup (see the [scenario contract](scenarios.md)). If confirmation is missing, the adapter reports a fault and rejects
 new actions; inspect `/flight/state` and reset the simulation with `--restart`. Estimator
@@ -57,7 +57,7 @@ telemetry stops; it reports recovery as unconfirmed instead of claiming success.
 The adapter rechecks execution clock and estimator counters at the hold decision,
 action delivery and finish. When an invalidated execution is physically safe to
 release, a request to finish successfully receives `accepted=false`, `safe=true`
-and `STATUS_RELEASED`. The executor fails that mission.
+and `STATUS_RELEASED`.
 
 The executor prefixes the ExecuteTree result message with the runtime execution
 ID. Each `tools/demo mission` or `tools/demo verify` invocation creates a private file in `.runtime`
@@ -70,15 +70,14 @@ queries that UUID's terminal result. This also applies to a request timeout.
 The cancellation RPC has a five-second budget. After cancellation the client
 allows the scenario's recovery timeout (65 wall seconds by default) for the
 terminal result and landing evidence. It requires fresh safe state naming the
-same released execution. An explicit cancellation before the BeginExecution
-node starts has no reservation to release. Missing identity or release evidence
+same released mission. A mission that was cancelled before the BeginMission
+node started has nothing to end. Missing identity or release evidence
 produces an unresolved warning. The isolated failsafe test resumes its adapter
 before targeted cancellation and bounded finish cleanup.
 
-Explicit executor shutdown closes admission immediately. With a live ROS
-context, a spinning executor and a reachable adapter it allows a short finish
-RPC (up to 500 ms during shutdown). This cannot guarantee release during graph
-teardown, signal-driven context shutdown or process death.
+On SIGINT or SIGTERM the mission program admits nothing more, sends `EndMission`
+for a running mission and waits up to 500 ms for the answer. It does not wait for
+the landing. If the program dies without that, the adapter misses its sign of life.
 
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
