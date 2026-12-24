@@ -288,6 +288,8 @@ class FlightCore:
 
         At most one of them comes from PX4: two at once would hide what the first one said.
         """
+        if not (math.isfinite(clock.now) and math.isfinite(clock.real)):
+            raise ValueError(f'a clock must be finite: {clock}')  # every limit would pass
         if sum(isinstance(item, FROM_PX4) for item in inputs) > 1:
             raise ValueError('give each message from PX4 a step of its own')
         self.out, self.jump, self.refusal, self.missed_flight = [], None, None, False
@@ -573,8 +575,7 @@ class FlightCore:
         if s.pilot_took_over:
             return self._who('a pilot took over during a failsafe')
         # INTERPRETED: while still braking to land, Land mode is not expected yet, so it counts as a takeover.
-        lands_for_us = s.nav == Nav.LAND or (s.nav == Nav.DESCEND and self._position_lost())
-        if lands_for_us and isinstance(state, Landing) and state.asked_at is not None:
+        if s.nav == Nav.LAND and isinstance(state, Landing) and state.asked_at is not None:
             return None
         in_our_mode = s.nav == Nav.OFFBOARD and s.mode_since == self.flight.mode_since
         if in_our_mode and not s.failsafe:
@@ -840,7 +841,10 @@ class FlightCore:
         target, turn = self._place(goal.target)
         self._check_space(target)
         x, y, z = sub(target, here)
+        tolerance = goal.tolerance or n.tolerance
         vertical_limit = limits.max_climb_speed if z >= 0 else limits.max_descent_speed
+        if abs(z) <= tolerance:  # level: a hair of noise must not decide which limit counts
+            vertical_limit = min(limits.max_climb_speed, limits.max_descent_speed)
         speeds = (
             pick_speed('sideways', goal.max_horizontal_speed, n.default_horizontal_speed, limits.max_horizontal_speed),
             pick_speed('vertical', goal.max_vertical_speed, n.default_vertical_speed, vertical_limit),
@@ -859,7 +863,7 @@ class FlightCore:
             case _:
                 raise Refused(Code.INVALID_REQUEST, f'unknown heading mode {goal.heading_mode}')
         settle = goal.settle_time or n.settle_time
-        state = Moving(goal, target, angle, face, speeds, goal.tolerance or n.tolerance, settle)
+        state = Moving(goal, target, angle, face, speeds, tolerance, settle)
         # Facing a point can take half a turn, when the drone flies past it.
         turning = math.pi if face else abs(wrap(self._heading_to_command(state) - self.position.heading))
         needs = math.hypot(x, y) / speeds[0] + abs(z) / speeds[1] + turning / speeds[2]
@@ -1227,9 +1231,10 @@ class FlightCore:
         elif self._is_ours():
             control = Control.ADAPTER if s.nav == Nav.OFFBOARD else Control.PX4  # PX4 lands it for us
         else:
-            seen = (self._who('')[0], getattr(state, 'code', None))  # what PX4 shows now, and who took over
-            pilot, px4 = Code.PILOT_TOOK_OVER in seen, Code.PX4_FAILSAFE in seen
-            control = Control.PILOT if pilot else Control.PX4 if px4 else Control.UNKNOWN
+            code, _ = self._who('')  # what PX4 shows now
+            if code == Code.TAKEN_OVER:
+                code = getattr(state, 'code', None)  # it does not say, so whoever took over
+            control = {Code.PILOT_TOOK_OVER: Control.PILOT, Code.PX4_FAILSAFE: Control.PX4}.get(code, Control.UNKNOWN)
         return VehicleState(
             mission_id=mission.id if mission else '',
             last_mission_id=self.last_mission[0],

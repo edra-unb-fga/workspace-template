@@ -1055,6 +1055,26 @@ def test_default_speeds_and_the_limits_themselves():
     assert r.code() is None
 
 
+@pytest.mark.parametrize('off', [-0.39, -0.0004, 0.0, 0.0004, 0.39])
+def test_noise_does_not_decide_about_a_level_goal(off):
+    """It may climb with 2 m/s and descend with 1.5."""
+    r = Rig().to(Phase.HOVERING)
+    here = r.core._here()[2]
+    r.goto(10.0, 0.0, here + off, max_vertical_speed=1.8)
+    assert r.code() == Code.OUTSIDE_LIMITS
+    r.goto(10.0, 0.0, here + off, max_vertical_speed=1.5)
+    assert r.code() is None
+
+
+def test_beyond_the_tolerance_the_direction_decides():
+    r = Rig().to(Phase.HOVERING)
+    here = r.core._here()[2]
+    r.goto(10.0, 0.0, here + 0.15, max_vertical_speed=1.8, tolerance=0.1)
+    assert r.code() is None
+    r.goto(10.0, 0.0, here - 0.15, max_vertical_speed=1.8, tolerance=0.1)
+    assert r.code() == Code.OUTSIDE_LIMITS
+
+
 def test_the_time_for_facing_a_point_has_room_for_half_a_turn():
     r = Rig().to(Phase.HOVERING)
     past = {'heading_mode': ft.Heading.FACE_POINT, 'face_point': ft.Point('mission', 2.0, 0.0, 5.0)}
@@ -1513,6 +1533,16 @@ def test_two_messages_of_px4_in_one_step_are_refused():
     assert repr(r.core.vehicle_state()) == before and r.phase == Phase.MOVING
 
 
+@pytest.mark.parametrize('field', ['now', 'real'])
+@pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf])
+def test_a_clock_that_is_not_a_finite_number_is_refused(field, value):
+    r = Rig().to(Phase.MOVING)
+    before = repr(r.core.vehicle_state())
+    with pytest.raises(ValueError, match='finite'):
+        r.core.step(replace(ft.Clock(r.now, r.real), **{field: value}), ft.Tick())
+    assert repr(r.core.vehicle_state()) == before
+
+
 def test_a_waiting_mission_survives_a_clock_that_starts_again():
     r = Rig().to(Phase.WAITING)
     r.px4.time -= 50.0
@@ -1825,6 +1855,14 @@ def test_control_agrees_with_the_result_after_a_takeover_in_offboard():
     r.px4.arm(RADIO)
     r.give(r.status())
     assert (r.code(), r.core.vehicle_state().control) == (Code.PILOT_TOOK_OVER, ft.Control.PILOT)
+
+
+def test_what_px4_shows_now_says_more_than_who_took_over():
+    r = Rig().to(Phase.HANDED_OVER)
+    assert r.core.vehicle_state().control == ft.Control.PILOT
+    r.px4.battery = ft.BatteryLevel.CRITICAL
+    r.give(r.status(nav=LAND, selected_mode=POSITION_MODE, failsafe=True))
+    assert r.core.vehicle_state().control == ft.Control.PX4
 
 
 def test_px4_is_in_control_while_it_lands_for_us():

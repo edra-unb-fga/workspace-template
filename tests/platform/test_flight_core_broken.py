@@ -285,6 +285,11 @@ BROKEN = {
         'None',
         rules.test_control_agrees_with_the_result_after_a_takeover_in_offboard,
     ),
+    'who took over hides what PX4 shows now': (
+        'if code == Code.TAKEN_OVER:',
+        "if getattr(state, 'code', None):",
+        rules.test_what_px4_shows_now_says_more_than_who_took_over,
+    ),
     'the ground is not checked again before arming': (
         'self._check_space(target)  # again',
         'pass  # again',
