@@ -72,3 +72,23 @@ teardown, signal-driven context shutdown or process death.
 The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.
+
+## The flight core, not in use yet
+
+[`flight_core.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_core.py) holds
+the flight decisions of the coming adapter as one plain Python state machine, with its
+messages and numbers in [`flight_types.py`](../src/px4_flight_adapter/px4_flight_adapter/flight_types.py).
+It has no ROS, threads or clock of its own, and nothing uses it: today's flights still
+follow the sections above. Issue #86 describes the flight behaviour that it implements,
+and issue #91 connects it to ROS.
+
+Its tests need neither ROS nor a simulator and take about a minute:
+
+```bash
+python3 -m pytest tests/platform/test_flight_core_*.py        # needs only pytest and PyYAML
+python3 tests/platform/flight_random.py --flights 5000        # many more random flights
+python3 tests/platform/flight_random.py --flights 1 --first 7 # one of them again, by its seed
+```
+
+A safety failure in a random flight is a fault in the core or in the simulated PX4.
+Find out which one, then keep that seed as a fixed test.
