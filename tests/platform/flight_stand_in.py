@@ -356,7 +356,10 @@ class StandIn:
             msg = MissionProgress(mission_id=self.mission_id, completed_ticks=self.ticks)
             msg.header.stamp = self.ros_time()
             self.progress.publish(msg)
-        self.due = max(self.due + STEP / self.speed, time.monotonic() - 0.05)
+        # On a busy computer the world runs slower. Without time to read, what the node sends would pile up here.
+        # Not on a real drone, whose clock runs on.
+        least = STEP / self.speed / 2 if self.simulated else -0.05
+        self.due = max(self.due + STEP / self.speed, time.monotonic() + least)
         while (left := self.due - time.monotonic()) > 0:
             self.executor.spin_once(timeout_sec=left)
         self.executor.spin_once(timeout_sec=0)

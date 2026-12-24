@@ -257,17 +257,20 @@ def test_a_killed_node_and_the_next_one(world):
     world.take_off()
     world.flight_node.stop(signal.SIGKILL)
     at = world.px4.time
+    down = []  # when it landed: PX4 may do that before this test looks
+    world.on_step = lambda: world.px4.armed or down.append(world.px4.time)
     world.run(2.0)
     assert world.px4.nav == LAND and world.px4.failsafe
     assert not world.sent(since=at + 0.1)
+    fast, world.speed = world.speed, 0.5  # a new process takes its time, and PX4 lands meanwhile
     world.start()
+    world.speed = fast
     # It comes back while PX4 is landing, and does not touch that.
     assert world.px4.armed and world.state.phase == VehicleState.PHASE_HANDED_OVER
     assert not world.call(BeginMission, mission_id='m2').accepted
     world.run(60.0, until=lambda: not world.px4.armed)
-    down = world.px4.time
     world.begin('m3')
-    assert world.px4.time - down > 5.0
+    assert world.px4.time - down[0] > 5.0
     assert not world.sent(since=at + 0.1)
     world.take_off()
 
