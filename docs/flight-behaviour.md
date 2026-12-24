@@ -1,0 +1,369 @@
+# Flight behaviour
+
+> **Agreed, not built yet.** This is the contract for the new flight code (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says.
+
+What the drone does in the air, in every situation, and the messages that ask for it. The numbers come from [measurements in simulation](flight-behaviour-measurements.md).
+
+Three programs matter here:
+
+- the **mission program** runs the behaviour tree and decides where to go;
+- the **flight adapter** turns goals into PX4 commands. It is the only program that commands PX4;
+- **PX4** stabilises the drone and has its own failsafes. They always win.
+
+## 1. Rules that hold everywhere
+
+1. **One commander.** Only the current mission may move the drone, and only through the adapter.
+2. **Takeover means silence.** When a pilot or a PX4 failsafe takes control, the adapter stops sending anything: no movement, mode or land command, and no Offboard heartbeat. The mission ends. The adapter stays silent until the drone is landed and disarmed and a new mission starts, even if PX4 returns to Offboard by itself.
+3. **Stop means brake, then hold.** Cancelling a goal, or a goal that fails, never lands the drone by itself.
+4. **Every landing we start brakes first**, then uses PX4's Land mode.
+5. **A refused goal does not touch the current motion.** It continues, and the refusal carries a code and a sentence.
+6. **Nothing hovers for ever by accident.** Waiting without a goal has a limit (section 6). A mission that wants to hover without a limit says so, with `Hold`.
+7. **After a mission ends, it can never take off again.** A new flight needs a new mission. The adapter remembers an order to end before it looks at anything else, so nothing that happens at the same time can swallow it.
+8. **Landed and disarmed** is decided from fresh PX4 data alone. It never needs a position.
+
+## 2. On the ground
+
+| State | Meaning | Needs |
+|---|---|---|
+| Safe | Landed and disarmed | Fresh PX4 data. No position |
+| Can be prepared | A mission may start and may ask for takeoff | Safe, a valid position, a heading that PX4 has aligned (`cs_yaw_align`), and no arm command still open. PX4's "heading good for control" is not required: with a compass it only comes above about 1.5 m |
+| Ready to arm | PX4 accepts arming | PX4's own checks pass with Offboard selected. Reached only while preparing |
+
+`VehicleState` says in words why the drone cannot be prepared, or, while preparing, why PX4 will not arm.
+
+**Preparing** happens inside `Takeoff`, so the normal mission command works after any landing and after a restart of the adapter, whatever mode PX4 was left in:
+
+1. Send only the Offboard heartbeat, for at least 1.2 s.
+2. Select Offboard while disarmed, and wait until PX4 reports it.
+3. Wait for PX4's checks to pass. If steps 2 and 3 take more than 10 s, the goal fails with PX4's state in the message.
+4. Send a goal at the present position, arm while it keeps being sent, and climb once PX4 reports armed.
+
+This order needs no global position. PX4's Hold mode does need one, so the adapter never relies on Hold.
+
+**An open arm command.** An arm command that got no answer within 5 s, and was not followed by an armed status, may still take effect. The goal fails, the mission ends, and the adapter stops all output. While PX4 reports disarmed, it sends a normal (never forced) disarm each second. That command carries its own sender number, so its answer cannot be confused with the answer to "arm". PX4 drops messages on this link that arrive out of order, so an accepted disarm, followed by fresh "landed" and "disarmed" reports, proves that the arm command is no longer on its way. This holds because one program sends both over one connection. If that connection is interrupted in between, the disarm is sent and answered again. Time alone never closes it. If PX4 reports armed instead, the phase becomes *handed over*.
+
+**If somebody else armed while our arm command was open**, the adapter sends no disarm by itself, not even after they have landed, because that could stop a pilot who is arming again. The next mission that asks to start is refused with "clearing an old arm command, try again", and only that request causes one disarm. Once it is settled as above, the next request can start.
+
+**After the adapter starts**, the phase is *handed over*: silent, until PX4 has reported landed and disarmed for 5 s without a break. It sends no disarm of its own, because that could stop a pilot who has just armed.
+
+**On the ground, PX4's selected mode does not matter.** PX4 changes it by itself after a landing: it even reports Offboard again, with the failsafe cleared. Only arming that the adapter did not ask for counts as a takeover there. PX4 says why it armed: a radio switch or stick is never ours, also while Offboard is selected and our own arm command is open. To stop a waiting mission from taking off again, use "land now", or a switch that keeps PX4 from arming.
+
+## 3. Goals
+
+| Goal | What happens | Succeeds when |
+|---|---|---|
+| `Takeoff` | Prepares, arms, climbs straight up from where it stands. Does not turn while touching the ground, then keeps its heading | PX4 reports it is off the ground, and it has arrived above its starting place and stays so for the settle time |
+| `GoTo` | Flies a straight, smooth line to a point, within the limits | It has arrived and stays so for the settle time |
+| `Hold` | Brakes, then stays where it stopped, for a stated time or until something else ends it | The time is over. It counts from when the drone is slow, or from the braking limit. Without a time it never succeeds by itself |
+| `Land` | Brakes, then PX4 lands it straight down | Landed and disarmed |
+
+- **Arrived** means inside the tolerance, slow, and at the requested heading if one was given.
+- **Slow** means total speed below 0.3 m/s.
+- **Braking** means flying to a stopping point, worked out once when braking begins:
+  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.4 s), for the x500;
+  - height: the present height. The drone may pass it a little and come back. Aiming further down could mean aiming below the ground;
+  - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
+  - facing as before.
+- **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
+- **A new goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
+- **Measured from level flight at 3 m/s:** 3.4 m, 17° of tilt, about 0.1 m of movement back. Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking while climbing or descending is not measured yet.
+- **Braking ends** the first moment the drone is slow, or after 10 s. Then it holds where it is, or the adapter asks PX4 to land if it was braking to land. Strong wind can delay that request but never prevent it.
+- **`Takeoff` needs a height of at least 1 m**, above the ground at this takeoff.
+- **`Hold` needs either a duration or `until_replaced`.** With neither or both it is refused, so a forgotten field never becomes an endless hover.
+- **`Hold` with `until_replaced`** never succeeds by itself. It ends when another goal replaces it, when it is cancelled, or by an event in section 4 that ends a `Hold`: takeover, critical battery, lost data, a large or missed position jump, "land now", mission end, or a dead mission program. It has no timeout, and the hovering limit does not run during a `Hold`. It is refused on a vehicle where the limit for a dead mission program is turned off, because then nothing would end it after a crash.
+- **A `Hold` sent while the drone is hovering, holding or braking keeps the point it already has**, and a braking limit that is already running. Only its duration starts afresh, once the braking has ended. Repeating it does not make the drone creep. A `Hold` that replaces a `GoTo` starts braking normally.
+- **`Land` cannot be interrupted by the mission** and has no timeout: giving up on a landing makes no sense. After 60 s it logs an error and continues. A tree that may need to abort descends with `GoTo` first.
+- **After an ordinary `Land`** the mission is still active and may take off again.
+- **When a goal ends and no other follows**, the drone hovers.
+- **A goal without a timeout** gets twice the time its distance, climb and turn need at the chosen speeds, plus the settle time and 10 s. For `Takeoff` this starts when PX4 reports armed. Preparing has its own 10 s.
+
+### Replacing and cancelling
+
+- A new `GoTo`, `Hold` or `Land` **replaces** the current motion. The old goal ends with `REPLACED`. The drone does not stop in between.
+- `Takeoff` is replaced only by `Land`.
+- **Cancelling** uses the normal ROS action cancel. It belongs to one goal, so a late cancel cannot stop the goal that replaced it. It is answered **at once**, when braking begins, so the tree never waits. The next goal may arrive during the braking.
+- **Every goal carries the mission ID and a sequence number**, starting at 1 and always growing, shared by all four goal types. The adapter remembers the highest number it has seen in the current mission, also from refused goals, and refuses anything not higher. A goal with another mission's ID does not count. A late goal therefore cannot win.
+- **A cancelled goal cannot start later.** The mission program's sign of life carries `cancelled_through`: every goal up to that number is cancelled, including one still on its way. It is repeated with every tick, so a lost message or a lost reply does no harm. A goal with a higher number is not affected. The shared node base fills it in, not each node.
+- **Refusing** is done by accepting the ROS goal and ending it at once with a code and a sentence, because a plain ROS rejection cannot carry a reason.
+
+### Frames
+
+A goal without a frame is refused. A frame is turned into a position once, when the goal is accepted.
+
+| Frame | Origin | Axes |
+|---|---|---|
+| `mission` | Where the drone stood when the mission began | x east, y north, z up |
+| `takeoff` | The same point | x along the drone's heading at that moment, y left, z up |
+| `body_level` | The drone, when the goal is accepted | x forward, y left, z up. Never tilts with the drone |
+
+`mission` and `takeoff` stay the same for the whole mission, also after a second takeoff. For `body_level` the goal must have a time stamp less than 0.5 s old. A missing stamp, or one in the future, is refused. A position taken from an older image is first converted to `mission`, using the drone's pose at the time of the image.
+
+### Heading
+
+| Mode | Behaviour |
+|---|---|
+| Keep (default) | Holds the last commanded heading. If there is none, the current one |
+| Angle | Turns to an angle in the goal's frame, anticlockwise from its x axis |
+| Face a point | Turns towards a fixed point, given with its own frame. Updated along the way. Within 0.5 m sideways of the point it keeps its heading, so flying over a marker does not spin the drone |
+| Face the path | Looks along the line of flight. For legs shorter than 0.5 m sideways, keeps the heading |
+
+### Limits
+
+Four layers: PX4, vehicle, mission, goal. Each may only be stricter than the one before.
+
+- A target outside the allowed space, or a speed above the limit, is **refused** and the message names the limit. The same holds for a mission that asks for more than the vehicle allows. Nothing is quietly reduced.
+- The allowed space is a cylinder around the start point with a lowest and highest height, so a straight line between two allowed points stays inside. `Takeoff` is checked against the highest height too.
+- If a `GoTo` changes height by no more than its arrival tolerance, its vertical speed must respect both the climb and the descent limit.
+- A goal without a speed gets the default speed, or the mission's limit if that is lower.
+- The limit is what we command. A small overshoot is allowed and measured. The adapter never asks for more speed while braking; section 7 gives the tolerance for the measured speed.
+- These limits check goals. They exist beside PX4's own limits and do not replace them. **They are not a fence.** Nothing stops the drone if wind pushes it out, unless PX4's own geofence is switched on, and by default it is not.
+
+### Acceleration, tilt and turning
+
+A goal can only carry speeds, because PX4's goal message has no field for anything else. How hard the drone may accelerate, tilt and turn is therefore set **in PX4 itself**. The vehicle file states it in plain units, and one place in our code translates it to PX4's settings:
+
+| Vehicle file | PX4 setting | PX4's default |
+|---|---|---|
+| Sideways speed for goals | `MPC_XY_CRUISE` | 5 m/s |
+| Climb and descent speed for goals | `MPC_Z_V_AUTO_UP`, `MPC_Z_V_AUTO_DN` | 3 and 1.5 m/s |
+| Sideways acceleration | `MPC_ACC_HOR` | 3 m/s² |
+| Upward and downward acceleration | `MPC_ACC_UP_MAX`, `MPC_ACC_DOWN_MAX` | 4 and 3 m/s² |
+| Smoothness (jerk) | `MPC_JERK_AUTO` | 4 m/s³ |
+| Largest tilt | `MPC_TILTMAX_AIR` | 45° |
+| Turn speed and turn acceleration | `MPC_YAWRAUTO_MAX`, `MPC_YAWRAUTO_ACC` | 60°/s and 20°/s² |
+
+- **The vehicle owns these values, not the mission.** A mission may only ask for lower speeds. PX4 then lowers the acceleration in proportion: at 2 m/s out of 5 it accelerates with 1.2 instead of 3 m/s². Only while slowing down from above the requested speed does it keep the full 3 m/s².
+- **They are written while disarmed, before a mission, and read back.** Reading back happens after PX4 has settled, because PX4 may change some of them itself, for example through `SYS_VEHICLE_RESP`, `MPC_XY_VEL_ALL` or `MPC_Z_VEL_ALL`. A value that differs stops the start with a clear message. They are never changed in flight or by a mission: PX4 keeps them after power-off, some also apply to a pilot, and a program that dies halfway would leave a different drone behind.
+- **In simulation** the startup writes them. **On a real drone** writing is a separate, deliberate command that shows the differences first. Starting a mission only checks them.
+- **ROS cannot write or read PX4's settings.** The link we use does not offer it. On a real drone this needs a MAVLink connection beside it.
+- **Braking belongs to these values.** The formula in section 3 was measured with PX4's defaults. A vehicle with other values repeats that measurement, and keeps its own braking numbers in its file.
+- **Rotation rates and controller gains** stay with PX4's airframe. They are tuning, not limits for a mission.
+
+## 4. What happens when
+
+**Phases.** *Idle*: no mission, on the ground. *Waiting*: mission active, on the ground. *Preparing*: `Takeoff` accepted, arm not sent. *Taking off*: arm sent, until the height is reached. *Moving*: a `GoTo`. *Holding*: a `Hold`. *Hovering*: in the air with no goal, braking or standing. *Landing*: braking to land, then PX4 Land. *Handed over*: the adapter is silent and the drone is not known to be landed and disarmed.
+
+**When several things happen at once:**
+
+- **The numbers of a position jump are corrected first, always.** This is bookkeeping only: it sends nothing and does not compete with the rest.
+- **Orders to end the mission and cancelled goal numbers are remembered next**, whichever event wins.
+- Then the highest of these wins: 1. takeover, then critical battery; 2. PX4 data lost; 3. landed and disarmed; 4. position lost; 5. land now or mission end; 6. large position jump; 7. mission program dead; 8. hovering too long; 9. the current goal succeeds, is cancelled, or takes too long, in that order; 10. a new goal.
+- **Only events that change something take part.** A cell that says *normal*, *note*, *not ready* or *never* does not hold up the others. A waiting drone is always landed and disarmed and can still take off, and a flat battery does not stop *handed over* from ending.
+
+| Event | Idle | Waiting | Preparing | Taking off | Moving | Holding | Hovering | Landing | Handed over |
+|---|---|---|---|---|---|---|---|---|---|
+| Takeover by a pilot or PX4 | SILENT | SILENT | SILENT | SILENT | SILENT | SILENT | SILENT | SILENT | note |
+| Battery critical | not ready | not ready | fail, ground | SILENT | SILENT | SILENT | SILENT | SILENT | note |
+| PX4 data lost, or the simulator clock stopped | not ready | not ready | fail, ground | SILENT | SILENT | SILENT | SILENT | SILENT | note |
+| Landed and disarmed | normal | normal | normal | fail, ground* | END, ground | END, ground | END, ground | done | release |
+| Position, height or speed lost | not ready | not ready | fail, ground | SILENT | SILENT | SILENT | SILENT | SILENT | note |
+| Land now | note | end | end | LAND | LAND | LAND | LAND | final | refuse |
+| Mission end (finished or cancelled) | note*** | end | end | LAND | LAND | LAND | LAND | final | note*** |
+| Position jump that was missed | end | end | end | LAND | LAND | LAND | LAND | final | note |
+| Large position jump | shift | shift | shift | shift, fail, hover** | shift, fail, hover | shift, fail, hover | shift | shift | shift |
+| Small position jump, or any heading jump | shift | shift | shift | shift | shift | shift | shift | shift | shift |
+| Mission program dead | never | end | end | LIMIT | LIMIT | LIMIT | LIMIT | final | never |
+| Hovering too long | never | never | never | never | never | never | LIMIT | never | never |
+| Goal cancelled | note | note | cancel, ground | cancel, hover** | cancel, hover | cancel, hover | note | refuse | note |
+| Goal takes too long | never | never | fail, ground | fail, hover** | fail, hover | never | never | log | never |
+| New `GoTo` or `Hold` | refuse | refuse | refuse | refuse | replace | replace | start | refuse | refuse |
+| New `Takeoff` | refuse | start | refuse | refuse | refuse | refuse | refuse | refuse | refuse |
+| New `Land` | refuse | done | replace, done | replace | replace | replace | start | refuse | refuse |
+| Battery low | note | note | note | note | note | note | note | note | note |
+| PX4 refuses the command | never | never | fail, ground | fail, ground | never | never | never | note | never |
+| PX4 does not answer the command | never | never | fail, ground | open arm | never | never | never | note | never |
+| PX4 is not landing 3 s after it was asked | never | never | never | never | never | never | never | SILENT | never |
+| New mission asks to start | start | refuse | refuse | refuse | refuse | refuse | refuse | refuse | refuse |
+
+| Word | Meaning |
+|---|---|
+| normal | The expected state. Nothing to do |
+| note | Recorded and answered with the facts. Nothing changes |
+| not ready | Reported as the reason the drone cannot be prepared. A `Takeoff` is refused. A waiting mission goes on |
+| never | Cannot happen in this phase |
+| refuse | Answered with a code and a reason. Nothing changes |
+| start / replace | The new goal begins. With replace, the old one ends with `REPLACED` |
+| done | The goal succeeds |
+| cancel, ground / hover | The goal ends as cancelled. The drone stays on the ground, or brakes and hovers |
+| replace, done | The `Takeoff` ends with `REPLACED` and the `Land` succeeds, because the drone never left the ground |
+| fail, ground / hover | The goal fails with its own code. The mission goes on, so the tree can decide |
+| shift | Everything stored moves by the amount of the jump. See below |
+| end | The mission ends. The drone stays on the ground, disarmed |
+| END, ground | The goal fails, output stops and the mission ends |
+| LAND | The goal fails or is cancelled. Brake, land, end the mission |
+| final | The landing goes on. The mission ends when it is down |
+| SILENT | The goal fails, the mission ends and the adapter sends nothing more. The phase becomes *handed over*. PX4 or the pilot flies |
+| LIMIT | Brake, then the rule in section 6 |
+| log | Log an error and go on landing |
+| open arm | See "An open arm command" in section 2 |
+| release | The mission's ID is released and a new mission may start |
+
+\* Counts only after PX4 has reported armed since this takeoff's arm command. Before that, "disarmed" is old news.
+\*\* If the drone has not left the ground yet, it lands and disarms instead of hovering.
+\*\*\* For the mission that has just ended, the answer is "accepted". For any other ID it is refused.
+
+### Landing without fighting a pilot
+
+The adapter asks PX4 to land **once**, and only if a status less than 1 s old shows that it is still in control. Without such a status it does not ask. Either way it stops sending everything at that moment, heartbeat included, and only watches. The silence is also needed for the landing itself: while goals kept arriving, PX4 did not report the drone as landed and kept it armed, for the whole 30 s in three trials.
+
+If the request was lost, PX4 lands about 1 s later by its Offboard-loss failsafe. Both ways end in PX4's Land mode, and both count as the landing the mission asked for. So the adapter never needs to repeat the command, and a repeated command can never take the drone back from a pilot.
+
+### Position jumps
+
+PX4 sometimes corrects its own estimate in one step and reports by how much. The drone did not move; the numbers did.
+
+- The origins of `mission` and `takeoff`, the current target, the stopping point and the point to face move by that amount. **They never turn**, not even when the heading is corrected. TF carries the change, so positions stored in `mission` stay correct.
+- After a heading correction, *keep* holds the direction the drone is really facing. *Angle*, *face a point* and *face the path* aim again with the better heading.
+- **If a report was missed**, the counter has grown by more than one and the exact amount is unknown. The map can no longer be trusted, so the drone brakes, lands and ends the mission. This should be very rare, because PX4 sends 50 positions a second.
+- **PX4 smooths goals internally and does not correct that part itself**, so shifting the goal alone still pulls the drone along by about a third of the jump. The adapter therefore makes PX4 start again from the new numbers:
+  1. With the position message that reports the jump, and with each of the next two, it sends `TrajectorySetpoint`: position and velocity from that same message, the present heading, and "not used" (NaN) for the rest. It sends no goal in between. The heartbeat goes on.
+  2. With the fourth message it sends whatever target is valid **then**: the shifted goal, a stopping point, or the place to hover. Never a target saved from before.
+- **Only a drone that is flying and under our control gets this.** Before each message the adapter checks again that it is still in control, that the mission has not gone silent, and that position and velocity are valid. There is no timer, so nothing is left waiting to be sent after a pilot takes over, and nothing restarts a cancelled motion. PX4 can follow such a message in other modes too, so this matters.
+- **While preparing, or touching the ground in a takeoff**, only the stored numbers move, and the table above still decides whether the takeoff goes on. Sending the measured velocity there could make PX4 start the takeoff by itself.
+- **While PX4 is landing the drone, or after silence**, only the stored numbers move.
+- **A second jump during this** starts it again from step 1. A braking limit that is already running is not extended.
+- **If position messages stop in the middle of this**, the normal limits for lost data still count, on their own clock: silence after 0.5 s, and PX4 lands about 1 s later. Until then the drone goes on with its last command.
+- **What is left, measured while hovering in simulation:** the drone moved at most 0.02 m along the jump, for 0.8 m sideways and for 0.4 m in height. A jump of 0.8 m together with a 10° heading correction turned it by about 1°, or up to 2° when the first message was left out. In the middle of a leg that also moved it about 0.25 m sideways. Reacting 0.1 s late cost up to 0.1 m.
+
+### Position from our own localization
+
+PX4 keeps the **only** estimate of where the drone is. A localization program, on the companion computer or on its own hardware, has two ways to help, and neither needs a change here:
+
+| What it knows | Where it goes | What the drone does |
+|---|---|---|
+| How the drone moves or where it is, many times a second: visual odometry, an extra flow or distance sensor | Into PX4 as a measurement, with its time and an honest uncertainty | PX4 combines it with its other sensors. The adapter does not notice where the position comes from |
+| Where a known place is, now and then: a marker or a map | A frame of its own in TF, beside `mission`. Goals are converted before they are sent | Nothing jumps. The next goal is simply better |
+
+- **Normal corrections are gradual** and are not position jumps.
+- **Without GPS, PX4 jumps to a vision position** when that source starts, when it reports that it started again, and often after PX4 has rejected it for more than about 1 s. An optical flow sensor running at the same time does not prevent this. So such a source should start on the ground. With GPS in use, PX4 normally adjusts an offset instead and does not jump. Height and heading have their own rules. The adapter does not need to know any of this: it follows PX4's jump reports.
+- **What does not fit:** a second program that sends `map` → `base_link`, a position sent to the adapter instead of PX4, or PX4's own estimate sent back to PX4 as if it were a measurement.
+- **Which sources PX4 trusts**, and for what, is a PX4 setting in the vehicle file: `EKF2_OF_CTRL` for a flow sensor, `EKF2_EV_CTRL` for vision, and the sources for height and heading.
+- **Whoever adds a source** provides the measurement time, frames, mounting offset, delay, uncertainty, quality and restart counter, and does not send the same sensor to PX4 twice as if it were two. They test losing, regaining and restarting each source, alone and together.
+- **The jump sizes in section 7 are vehicle values**, so a vehicle whose localization corrects itself in larger steps can allow them.
+- **Tried:** the jump measurements flew without GPS, on a position that our own script passed to PX4 over ROS, with corrections added on purpose. The position came from the simulator and was the only source, so this proves the path, not a localization method and not several sources together.
+
+### How each event is recognised
+
+| Event | Evidence |
+|---|---|
+| Takeover | While armed: PX4 leaves the mode the adapter asked for, reports a failsafe, or disarms for another reason than a landing or an unused arming. While disarmed: PX4 becomes armed and the adapter did not ask. One exception while the adapter is landing: PX4's Land mode is expected. PX4 or pilot is reported when PX4's data tells them apart, otherwise "unknown" |
+| PX4 data lost | No new position, status or landed report within the times in section 7, or a clock that stops or runs backwards |
+| Position, height or speed lost | PX4 marks any of them invalid in the position message, or the heading is not a number |
+| Position jump | PX4's reset counters change |
+| Battery | PX4's combined warning level, which covers all batteries. An unhealthy or empty battery counts as critical. Reported as `PX4_FAILSAFE` |
+| Mission program dead | Its progress counter has not grown. It grows only after the tree completes a tick, so a frozen tree cannot look alive |
+
+### What we cannot promise
+
+- **Without a position PX4 cannot land at a point.** It descends, and drifts with the wind and its last speed.
+- **When the adapter goes silent**, PX4 takes about 1 s to react. In the meantime the drone goes on with its last command. At 2 m/s without GPS it went about 3 m further, came back, and landed about 2 m from where the silence began (three trials).
+- **If a pilot takes over in the same moment** as the adapter asks for Land, the land command can win. PX4 reports its state at most five times a second, so this window is usually a few tenths of a second. The report it relies on is at most 1 s old, and the command needs a moment to arrive. The pilot's next command wins, because the adapter never repeats its own.
+- **After a pilot takes over, landing is up to the pilot.**
+- **A mission that is ended just as the drone arms** may still let it rise briefly before it lands: about 0.4 m in tests of the logic alone. If the clock stops just after a climb command, about 1 m.
+- **A ground station that arms in Offboard mode at the same moment as the adapter** looks like the adapter. PX4 does not say who sent a command.
+- **A pilot who arms at the very moment a new mission clears an old arm command** can be switched off once, on the ground.
+- **If somebody arms and disarms while no report reaches us,** we can miss it when PX4 gives the same reasons as the time before.
+- **The heading is only as good as PX4's estimate.** In simulation that was already about 6° away from the true heading.
+- **Everything measured so far is simulation without wind.** Real position corrections from GPS or a camera, jumps while braking, climbing, turning or touching the ground, and braking while climbing or descending are not tested yet. Issues #87 and #89 must do that before the switch-over.
+- **PX4 does not send its settings to ROS.** In simulation they are checked once at the start. On a real drone they are checked before the flight.
+
+## 5. PX4 settings this depends on
+
+| Setting | Value | Why |
+|---|---|---|
+| `COM_OBL_RC_ACT` | 4, Land | The adapter's silence must end in a landing |
+| `COM_OF_LOSS_T` | 1 s | How soon that happens |
+| `COM_LOW_BAT_ACT` | 2, Land | At critical level PX4 lands. PX4's simulator default is 3, which returns home and needs a global position |
+| `COM_FAIL_ACT_T` | 0 s, when nobody supervises | PX4's default waits 5 s in Hold before it lands, even if it was already landing. Measured with Hold available: 12 s until disarmed instead of 7 s |
+| `COM_DISARM_LAND` | 2 s | Disarms after a landing |
+| `COM_DISARM_PRFLT` | 10 s | Disarms if the drone is armed but never leaves the ground |
+| `COM_ARM_WO_GPS` | 1 | Arming without GPS |
+| `NAV_RCL_ACT` | 3, Land, if the vehicle names a radio | Losing the named supervisor lands. Offboard must not be excepted in `COM_RCL_EXCEPT` |
+| `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
+
+Issue #88 applies and checks them.
+
+## 6. Waiting limits
+
+Two limits, both adjustable per vehicle, and both can be turned off. Turning off the first also turns off `Hold` without a time limit. The second counts only when there is **no goal**. A `Hold` is a goal, so a mission can hover on purpose for as long as it wants:
+
+| Limit | Default | Warning |
+|---|---|---|
+| The mission program is dead or frozen, in any phase of a mission | 5 s | – |
+| The drone hovers with no goal, while the mission program is alive | 30 s, from when the last goal ended | At 20 s |
+
+Reaching a limit is always recorded as a mission error and fails automated tests, also when the mission recovers.
+
+**What the drone does then** depends on who could take over. Each vehicle names its supervisor: `nobody`, `radio` or `ground_station`.
+
+- **`nobody`** (always in simulation): brake, land, end the mission.
+- **A named supervisor that is connected**, with that link's loss, critical battery and Offboard loss all set to Land: keep hovering and raise an alarm. It ends when somebody takes over, asks for "land now", or the mission sends a new goal. If the link is lost or the battery gets low, the drone lands.
+- **A named supervisor that is not connected**, or settings that are not confirmed: land.
+
+**January builds only `nobody`.** A vehicle that names another supervisor is refused at startup with a clear message, so nobody relies on something that is not there.
+
+## 7. Numbers
+
+Starting values. "Measure" means issue #87 or #89 must confirm or replace it before the switch-over.
+
+| Quantity | Value | Basis |
+|---|---|---|
+| Default speed | 2 m/s sideways, 1 m/s up and down, 45°/s turning | Chosen. 2 m/s peaked at 2.1 m/s in trials |
+| Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down, 60°/s turning | Measure. The turning speed is PX4's default |
+| Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
+| Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
+| Arrival | Within 0.4 m and slow, for 1 s | Trials |
+| Requested heading | Within 6° of PX4's own estimate | Measure |
+| Cancel at 3 m/s | Stops within 5 m and stays in the air. PX4's estimated speed never rises more than 0.2 m/s above what it was | Measured: 3.4 m. From just under 5 m/s: 7.2 m |
+| Braking limit | 10 s | Measure |
+| Position too old | 0.5 s | Chosen: 1 m of flight at default speed. PX4 sends 50 a second |
+| Status too old | 2.5 s in general, 1 s to ask for Land | PX4 sends at least two a second |
+| Landed report too old | 3.5 s | PX4 sends at least one a second |
+| Small position jump, per vehicle | Up to 1 m sideways and 0.3 m in height | Measure |
+| Touchdown | At most 1 m/s down, 0.3 m/s sideways | Measure |
+| PX4 answers the arm command | 5 s | Today's adapter |
+| PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
+| Clock has stopped | 10 s on the computer's own clock | Chosen |
+
+**Time.** All limits use the flight clock: the simulator's clock in simulation, the computer's steady clock on a real drone. A slow simulator changes nothing. Only the last row uses real time.
+
+## 8. Messages
+
+The [definitions](flight-behaviour-messages.md) replace today's `flight_interfaces` package at the switch-over. Names are relative, so a vehicle prefix can be added later.
+
+| Name | Type | Purpose |
+|---|---|---|
+| `flight/takeoff`, `flight/go_to`, `flight/hold`, `flight/land` | actions | The goals in section 3 |
+| `flight/begin_mission` | service | Starts a mission with a new ID and optional stricter limits. Fixes the start point. An ID that this adapter has seen since it started is refused |
+| `flight/end_mission` | service | Ends it, finished or cancelled. Answers at once. In the air it lands. Safe to repeat |
+| `flight/land_now` | service | Needs no ID. Anyone may call it. It always applies to the mission running now |
+| `flight/mission_progress` | topic | The mission program's sign of life, and which goals are cancelled |
+| `flight/state` | topic | Who is in control, the phase, what is valid, and why not |
+| `flight/odometry` | topic | Pose in `map`, speed in `base_link`, both with PX4's own error estimate and the time PX4 measured them |
+| TF | | `map` → `base_link`, `body_level`, `mission`, `takeoff`, all sent together with each odometry message |
+
+`map` is PX4's own local frame and can jump. Because TF sends the origins with every position, a lookup at the time of an image is right before and after a jump. Only in the one step where the jump happens is it not. `VehicleState.estimate_epoch` grows by one with each jump, and `last_jump` says when. Detections from within 0.1 s of a jump should be dropped, and a program can notice that stored positions became less certain.
+
+**Codes** say what happened, not what the drone does about it. The phase says that.
+
+The mission program keeps publishing `MissionState` and `BTTransition` as today.
+
+### Changes from today
+
+| Today | New |
+|---|---|
+| Cancel or failure lands | Brakes and hovers |
+| Losing Offboard sends Land | Silence |
+| Land is repeated each second | Asked once, then the adapter only watches |
+| Always faces north | Keeps its heading |
+| PX4's acceleration, tilt and turn limits are whatever PX4 ships with | Stated in the vehicle file, written to PX4 and checked |
+| No speed limit or frame | Both, with a default speed and a required frame |
+| `success` and text | Code and text |
+| `BeginExecution`, `FinishExecution` | `BeginMission`, `EndMission` |
+| `ready`, `safe`, `active`, `recovering`, `fault` flags | One phase, one ground state, one reason |
+| 5 s to send the next goal | 30 s, with a warning |
+| An arm command without an answer blocks the drone until a restart | It is settled by an answered disarm |
+
+## 9. Left for later
+
+`Track` (following a moving target), hovering under a supervisor, and named anchors. Room is kept: a new action, two more supervisor values, an alarm field, and more frame names. None changes the definitions here.
