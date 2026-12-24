@@ -323,7 +323,9 @@ class FlightNode(Node):
 
     def _on_cancel(self, handle):
         if not any(known is handle for _, known, _ in self.goals.values()):
-            return CancelResponse.REJECT  # it has its answer already. Another goal may have the same number
+            # It has its answer already, and gets it. The core must not hear of it: another goal may have the same
+            # number. And no REJECT: when somebody cancels all goals, rclpy then skips the one after this.
+            return CancelResponse.ACCEPT
         reply = self.step(ft.Cancel(handle.request.mission_id, handle.request.sequence))
         return CancelResponse.ACCEPT if reply.accepted else CancelResponse.REJECT
 

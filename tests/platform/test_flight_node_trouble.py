@@ -124,6 +124,38 @@ def test_a_cancel_by_number_does_not_get_lost_in_a_crowd(world, busy):
     world.hold.ends('CANCELLED', seconds=3.0)
 
 
+def test_an_old_request_for_a_result_does_not_get_lost_in_a_crowd(world, busy):
+    kind = Hold.Impl.GetResultService
+    client = world.node.create_client(kind, 'flight/hold/_action/get_result', qos_profile=PATIENT)
+    world.run(1.0)
+    busy()
+    first = client.call_async(kind.Request(goal_id=world.hold.handle.goal_id))
+    for n in range(50):
+        client.call_async(kind.Request(goal_id=UUID(uuid=[n] * 16)))
+    world.run(1.0)
+    assert not first.done()
+    world.hold.cancel()
+    assert world.answer(first).result.code == ft.Code.CANCELLED
+
+
+def test_cancel_all_reaches_the_goal_behind_one_that_has_just_ended(world, busy):
+    """The first one has its answer, but ROS has not ended it yet. ROS asks us about both."""
+    cancel = world.node.create_client(CancelGoal, 'flight/go_to/_action/cancel_goal')
+    world.go_to(10.0, 0.0, 3.0)
+    world.run(1.0)
+    busy()
+    goal = GoTo.Goal(mission_id='m1', sequence=world.sequence + 1)
+    goal.target.header.frame_id = 'mission'
+    goal.target.point.x, goal.target.point.z = 9.0, 3.0
+    sent = world.actions[GoTo].send_goal_async(goal)
+    time.sleep(0.01)
+    asked = cancel.call_async(CancelGoal.Request())  # no ID and no time: all of them
+    second = world.answer(sent)
+    assert second.goal_id in [info.goal_id for info in world.answer(asked).goals_canceling]
+    assert world.answer(second.get_result_async()).result.code == ft.Code.CANCELLED
+    world.run(10.0, until=world.phase('HOVERING'))
+
+
 def test_cancelling_a_refused_goal_does_not_touch_the_one_with_the_same_number(world, busy):
     cancel = world.node.create_client(CancelGoal, 'flight/hold/_action/cancel_goal')
     world.run(1.0)
@@ -136,7 +168,7 @@ def test_cancelling_a_refused_goal_does_not_touch_the_one_with_the_same_number(w
     asked = cancel.call_async(request)
     refused = world.answer(world.answer(sent).get_result_async())
     assert refused.result.code == ft.Code.OUT_OF_ORDER
-    assert not world.answer(asked).goals_canceling
+    world.answer(asked)
     world.run(1.0)
     assert not world.hold.result.done() and world.phase('HOLDING')()
     assert world.hold.cancel().goals_canceling
