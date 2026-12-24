@@ -257,7 +257,6 @@ class Px4:
             height_resets=self.resets[1],
             height_delta=self.deltas[1],
             heading_resets=self.resets[2],
-            heading_delta=self.deltas[2],
         )
 
     def status(self):

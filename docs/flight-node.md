@@ -43,7 +43,7 @@ All of them are in PX4 v1.18's own topic list. `UXRCE_DDS_SYNCT` must be 0, see 
 | Where "now" comes from | The simulator's clock, because PX4 runs on it. Recorded: PX4's stamps are within 8 ms of `/clock` | Estimated, see below |
 | Stamps of our messages | The simulator's clock | The computer's wall clock |
 
-**"Now" on a real drone** is the computer's steady clock (`CLOCK_MONOTONIC_RAW`), set by the status message that had the smallest delay so far. When a faster one arrives, "now" moves forward and all data looks a little older. It never moves back. Between two such messages it runs 0.1 ms in a second slower than the computer's clock, because that clock may be the faster one of the two. Before the first status there is nothing to compare with: the node is not ready, and silent.
+**"Now" on a real drone** is the computer's steady clock (`CLOCK_MONOTONIC_RAW`), set by the message of PX4, of any kind, that had the smallest delay so far. When a faster one arrives, "now" moves forward and all data looks a little older. It never moves back. Between two such messages it runs 0.1 ms in a second slower than the computer's clock, because that clock may be the faster one of the two. Before the first status there is nothing to compare with: the node is not ready, and silent.
 
 Those 0.1 ms are for two crystals that are each wrong by 50 millionths, in opposite directions. A [common limit for a crystal](https://grouper.ieee.org/groups/802/1/files/public/docs2021/60802-McCormick-Osc-Stability-0321-v02.pdf) is 20 millionths, and [warming up](https://ntp.org/ntpfaq/NTP-s-sw-clocks-quality) adds about one for each degree. The computer that this was written on is off by 15. If the two clocks are further apart than the allowance and the computer's is the faster one, data slowly looks too old: at twice the allowance by 0.12 s in 20 minutes, and after more than an hour the node falls silent. That is the safe side.
 
@@ -55,7 +55,7 @@ What we send to PX4 has the timestamp 0. PX4 then puts in the moment of arrival.
 
 **What nobody can see here:**
 
-- A delay that every message has had since the start. All data is then older by that much than it seems. At 2 m/s, 0.2 s of it are 0.4 m, the whole tolerance of an arrival or of a level leg. At 5 m/s 0.08 s are enough. One status without the delay corrects it.
+- A delay that every message has had since the start. All data is then older by that much than it seems. At 2 m/s, 0.2 s of it are 0.4 m, the whole tolerance of an arrival or of a level leg. At 5 m/s 0.08 s are enough. One message without the delay corrects it.
 - A delay that grows by less than 0.1 ms in a second. In a flight of 20 minutes that hides at most 0.12 s, or 0.24 s if the computer's crystal is slow and PX4's fast, both by 50 millionths.
 
 A delay that grows faster, as on a serial line that is full, counts as the age of the data. At 0.5 s the position is too old, and the flight ends in silence.
@@ -68,6 +68,8 @@ Its map is a new one then, so the mission ends. Nothing that the old one said co
 
 - when `latest_arming_reason` returns to "none". PX4 remembers it for as long as it runs; or
 - when the stamp of a `vehicle_status` is older than the one before it.
+
+**What the old PX4 sent can still come after that status**, because topics have no order among each other. Such messages are dropped, also for the poses and the alignment. In simulation, where the clock goes on, they are older than the status. On a real drone the new clock begins at 0, so they lie far ahead: more than 1 s ahead of "now" only a status is believed.
 
 **One such status is enough.** A late message cannot look like it. PX4 sends all its topics through one numbered stream ([`dds_topics.h.em`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/uxrce_dds_client/dds_topics.h.em), `uxr_prepare_output_stream` with `best_effort_stream_id`), and the agent drops whatever has a lower number than the last one ([`InputStream.hpp`](https://github.com/eProsima/Micro-XRCE-DDS-Agent/blob/v2.4.3/include/uxr/agent/client/session/stream/InputStream.hpp), `BestEffortInputStream`). From the agent to this node, DDS keeps the order of one sender. What could look like a restart and is none: two flight controllers that send on the same topics, or a PX4 whose stamps change from a wall clock to its own. In both cases ending the mission is right.
 

@@ -182,6 +182,17 @@ def test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds():
     assert r.phase == Phase.IDLE and not r.sent()
 
 
+def test_the_five_quiet_seconds_are_real_ones():
+    """The first status can come late. When a faster message shows that, flight time moves forward at once."""
+    r = Rig()
+    r.run(1.0)
+    r.px4.time += 1.9
+    r.run(3.7)
+    assert r.phase == Phase.HANDED_OVER
+    r.run(0.8)
+    assert r.phase == Phase.IDLE
+
+
 @pytest.mark.parametrize('reason', [RADIO, COMMAND])  # COMMAND: a ground station. Nothing of ours is open
 def test_a_flight_during_the_quiet_time_starts_it_again_also_when_no_status_showed_it(reason):
     r = Rig()
@@ -2171,6 +2182,14 @@ def test_nothing_the_old_px4_said_counts_for_the_new_one():
     assert not refused.accepted and 'no new landed report' in refused.message
     r.hear(r.landed(True))
     assert r.ask(ft.BeginMission('m3')).accepted
+
+
+@pytest.mark.parametrize('older', [0.0, 0.1])
+def test_the_status_that_shows_a_restart_counts_whatever_its_stamp(older):
+    r = Rig().to(Phase.HOVERING)
+    last = r.status()
+    r.hear(last, replace(last, stamp=last.stamp - older, armed=False, arm_reason=0, boot=1))
+    assert r.core.status.boot == 1 and r.core.position is None and r.phase == Phase.HANDED_OVER
 
 
 def test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command():

@@ -313,7 +313,6 @@ class StandIn:
                     z_reset_counter=item.height_resets,
                     delta_z=-item.height_delta,
                     heading_reset_counter=item.heading_resets,
-                    delta_heading=-item.heading_delta,
                 )
 
     def odometry(self):

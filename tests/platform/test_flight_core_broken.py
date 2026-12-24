@@ -50,7 +50,7 @@ BROKEN = {
         rules.test_wind_can_delay_a_landing_but_not_prevent_it,
     ),
     'after a start it does not wait': (
-        'return safe and self.now - state.down_since >= state.quiet_for',
+        'return safe and min(self.now - state.down_since[0], self.real - state.down_since[1]) >= state.quiet_for',
         'return safe',
         rules.test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds,
     ),
@@ -215,11 +215,6 @@ BROKEN = {
         'self.landed = self.position = self.battery = self.resets = None\n',
         'self.position = self.battery = self.resets = None\n',
         rules.test_nothing_the_old_px4_said_counts_for_the_new_one,
-    ),
-    'a disarm of the old PX4 settles the arm command': (
-        'isinstance(self.flight, Asked):\n                self._forget_disarm()',
-        'isinstance(self.flight, Asked):\n                pass',
-        rules.test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command,
     ),
     'both movements of a sloped leg fly at their limit': (
         '*self._fitted_speeds(state), state.speeds[2]',
@@ -563,7 +558,9 @@ def broken_core(right, wrong):
 @pytest.mark.parametrize('name', BROKEN)
 def test_a_broken_core_is_caught(name, monkeypatch):
     right, wrong, notice = BROKEN[name]
-    notice()  # the test passes with the real core
+    # It must pass with an unchanged core that was made in the same way. Otherwise it may notice only that.
+    monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, right))
+    notice()
     monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
     with pytest.raises((AssertionError, StopIteration, pytest.fail.Exception)):
         notice()

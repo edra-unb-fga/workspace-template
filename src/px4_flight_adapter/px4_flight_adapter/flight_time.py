@@ -15,6 +15,7 @@ of our wall clock into every stamp, and nobody can take that out again for sure.
 import time
 
 WALL_CLOCK = 1e9  # s. PX4's own clock gets there after 31 years, and a wall clock was there in 2001
+AHEAD = 1.0  # s. Whatever is further ahead of now is from an old PX4. Only a status is believed all the same
 WRONG_SETTING = 'PX4 stamps its messages with a wall clock: set UXRCE_DDS_SYNCT to 0 and restart PX4'
 
 
@@ -37,6 +38,7 @@ class SimulatorTime:
         self.unreadable = ''  # why nobody can read PX4's stamps
         self._constant = 0.0  # flight time minus PX4's clock. None: nothing heard yet
         self._newest = self._arm_reason = 0
+        self._started = 0  # the stamp of the status that showed the last start of PX4
 
     def now(self):
         return self.ros_now()
@@ -44,6 +46,19 @@ class SimulatorTime:
     def flight(self, stamp):
         """PX4's stamp (us) in flight time, or None as long as nobody can tell."""
         return None if self.unreadable or self._constant is None else stamp / 1e6 + self._constant
+
+    def heard(self, stamp):
+        """The flight time of a message that has just come, by its stamp (us). None: nobody can tell, or it is from
+        before PX4 started again.
+
+        PX4's topics have no order among each other here, so such a message can come after the status that showed the
+        start. Where the clock goes on, its stamp is older than that status. Where it begins again, it lies far ahead.
+        """
+        flight = self.flight(stamp)
+        if flight is None or stamp < self._started or flight > self.now() + AHEAD:
+            return None
+        self._learn(stamp / 1e6)
+        return flight
 
     def to_ros(self, flight):
         return flight + (self.ros_now() - self.now())
@@ -57,15 +72,18 @@ class SimulatorTime:
         self.boots += again
         self._newest, self._arm_reason = msg.timestamp, msg.latest_arming_reason
         self.unreadable = WRONG_SETTING if msg.timestamp / 1e6 > WALL_CLOCK else ''
+        if again:
+            self._started = msg.timestamp
         if not self.unreadable:
             self._learn(msg.timestamp / 1e6, again)
 
-    def _learn(self, stamp, again):
+    def _learn(self, stamp, again=False):
         """PX4's clock showed this (s) just before now. again: it is the first one since PX4 started again."""
 
 
 class ComputerTime(SimulatorTime):
-    """On a real drone. "Now" comes from this computer's steady clock and the message that had the smallest delay.
+    """On a real drone. "Now" comes from this computer's steady clock and the message, of any kind, that had the
+    smallest delay.
 
     A stamp that lies ahead of "now" shows that "now" was too early: it moves forward, never back. In between it runs
     a little slower than this computer's clock, by ALLOWANCE, because that clock may be faster than PX4's. If it
@@ -91,7 +109,7 @@ class ComputerTime(SimulatorTime):
     def now(self):
         return self._flight + (self._steady() - self._read) * (1 - self.ALLOWANCE)
 
-    def _learn(self, stamp, again):
+    def _learn(self, stamp, again=False):
         now = self.now()
         if again or self._constant is None:
             self._constant = now - stamp  # flight time goes on, whatever PX4's new clock says

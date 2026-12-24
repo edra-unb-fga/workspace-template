@@ -251,7 +251,6 @@ class Position:
     height_resets: int = 0
     height_delta: float = 0.0
     heading_resets: int = 0
-    heading_delta: float = 0.0
     ros_stamp: float = 0.0
 
 

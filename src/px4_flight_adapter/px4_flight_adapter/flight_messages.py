@@ -77,7 +77,6 @@ def position(msg, stamp, heading_aligned, ros_stamp=0.0):
         height_resets=msg.z_reset_counter,
         height_delta=-msg.delta_z,
         heading_resets=msg.heading_reset_counter,
-        heading_delta=-msg.delta_heading,
         ros_stamp=ros_stamp,
     )
 

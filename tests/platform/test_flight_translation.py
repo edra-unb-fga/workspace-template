@@ -100,7 +100,7 @@ def test_position():
     item = translate.position(a_position(xy_reset_counter=1, z_reset_counter=2, heading_reset_counter=3), 9.0, True)
     assert item.position == (2.0, 1.0, 3.0) and item.velocity == pytest.approx((0.2, 0.1, 0.3))
     assert item.heading == pytest.approx(math.pi / 2)
-    assert (item.sideways_delta, item.height_delta, item.heading_delta) == ((5.0, 4.0), 6.0, -0.5)
+    assert (item.sideways_delta, item.height_delta) == ((5.0, 4.0), 6.0)
     assert (item.sideways_resets, item.height_resets, item.heading_resets) == (1, 2, 3)
     assert item.valid and item.heading_aligned and item.stamp == 9.0
 
@@ -459,7 +459,42 @@ def test_stamps_of_a_wall_clock_name_the_setting(drone, clock):
     assert not drone.time.unreadable and drone.time.flight(drone.stamp()) is not None
 
 
+def test_every_message_shows_what_px4s_clock_says(drone):
+    """The status comes twice a second. The first one can be late, and it can be slower than the others for good."""
+    drone.status(late=0.3)
+    for _ in range(50):
+        assert drone.time.heard(drone.stamp()) is not None and drone.age() == pytest.approx(0.0, abs=1e-4)
+        drone.wait(0.02)
+    for _ in range(100):
+        drone.status(late=0.15)
+        drone.time.heard(drone.stamp())
+        drone.wait(0.5)
+        assert drone.age(0.6) == pytest.approx(0.6, abs=1e-4)
+
+
 # ---- when PX4 starts again ----
+@pytest.mark.parametrize('clock', ['computer', 'simulator'])
+def test_a_late_message_of_the_old_px4_is_not_heard(drone, clock):
+    if clock == 'simulator':
+        drone.time = flight_time.SimulatorTime(lambda: drone.px4)
+    drone.fly(100.0)
+    old = drone.stamp()
+    if clock == 'simulator':
+        drone.wait(4.0)  # its clock goes on, and only the reason is gone
+        drone.arm_reason = 4
+        drone.status()
+        drone.arm_reason = 0
+        drone.wait(0.1)
+    else:
+        drone.restart()
+    drone.status()
+    assert drone.time.boots == 1
+    now = drone.time.now()
+    assert drone.time.heard(old) is None and drone.time.now() == now
+    drone.wait(0.02)
+    assert drone.time.heard(drone.stamp()) == pytest.approx(now + 0.02, abs=1e-4)
+
+
 @pytest.mark.parametrize('clock', [flight_time.SimulatorTime, flight_time.ComputerTime])
 def test_what_shows_a_restart(clock):
     clock = clock(lambda: 0.0)

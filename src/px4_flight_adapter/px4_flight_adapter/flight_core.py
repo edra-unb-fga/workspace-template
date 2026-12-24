@@ -183,7 +183,7 @@ class HandedOver:
     phase = Phase.HANDED_OVER
     quiet_for: float  # how long PX4 must have reported landed and disarmed
     code: int = Code.OK  # why
-    down_since: float | None = None
+    down_since: tuple | None = None  # in flight time and in real time
 
 
 @dataclass
@@ -361,7 +361,7 @@ class FlightCore:
             return False
         new_position = False
         match item:
-            case Status() if self._is_new(self.status, item):
+            case Status() if self._is_new(self.status, item) or item.boot != self.status.boot:
                 self._see_what_was_missed(item)
                 self.status = item
                 self._see_owner(item)
@@ -400,8 +400,6 @@ class FlightCore:
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
             before = (0, 0)
             self.landed = self.position = self.battery = self.resets = None
-            if isinstance(self.flight, Asked):
-                self._forget_disarm()
         # An arming reason of 0 only says that PX4 has not armed since it started.
         changed = (new.arm_reason, new.disarm_reason) != before and new.arm_reason != 0
         flight = self.flight
@@ -673,8 +671,8 @@ class FlightCore:
             if not safe:
                 state.down_since = None
             elif state.down_since is None or self.stepped_in:
-                state.down_since = self.now
-            return safe and self.now - state.down_since >= state.quiet_for
+                state.down_since = self.now, self.real  # both, because "now" can move forward at once
+            return safe and min(self.now - state.down_since[0], self.real - state.down_since[1]) >= state.quiet_for
         if isinstance(state, TakingOff):
             return safe and isinstance(self.flight, Over)  # before that, "disarmed" is old news
         if isinstance(state, Landing):

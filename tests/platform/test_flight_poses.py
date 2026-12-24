@@ -405,6 +405,42 @@ def test_nothing_of_the_old_px4_makes_a_mission_possible(inside):
     assert node.heard == flight_node.Heard()
 
 
+def test_late_words_of_the_old_px4_make_no_mission_possible(inside):
+    """Topics have no order among each other, so they can come after the status that shows the restart."""
+    node = inside.node
+    node.time = flight_node.ComputerTime(lambda: WALL)
+
+    def say(seconds):
+        us = round(seconds * 1e6)
+        node._on_position(StandIn.as_px4(None, replace(Px4().position(), stamp=seconds)))
+        node._on_landed(VehicleLandDetected(timestamp=us, landed=True))
+        node._on_estimator(EstimatorStatusFlags(timestamp=us, cs_yaw_align=True))
+        node._on_battery(BatteryStatus(timestamp=us, connected=True))
+        node._on_odometry(VehicleOdometry(timestamp_sample=us, pose_frame=1, velocity_frame=1))
+
+    node._on_status(VehicleStatus(timestamp=100_000_000, arming_state=1))
+    say(100.01)
+    node.core.state = Rig().to(ft.Phase.IDLE).core.state
+    assert node.core.position and node.core.landed
+    node._on_status(VehicleStatus(timestamp=2_000_000, arming_state=1))
+    say(100.02)
+    assert node.heard == flight_node.Heard() and not (node.core.position or node.core.landed)
+    assert not node.step(ft.BeginMission('too early')).accepted
+    say(2.01)
+    inside.poses.clear()
+    say(2.02)
+    assert inside.poses and node.step(ft.BeginMission('now')).accepted
+
+
+def test_a_pose_keeps_the_time_of_an_earlier_position(inside):
+    """It comes after the next position, and in between the wall clock was set."""
+    inside.position(0)
+    inside.node.time.to_ros = lambda flight: flight + 3600.0
+    inside.position(20)
+    inside.odometry(0)
+    assert inside.stamps() == [0]
+
+
 def test_a_pose_the_state_and_the_end_of_a_goal_name_one_moment_alike(inside):
     """Once a measurement is out with a ROS time, a step of the wall clock does not give it another one."""
     drone, node, states = RealDrone(inside.node), inside.node, []

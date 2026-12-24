@@ -266,10 +266,12 @@ class FlightNode(Node):
         self._hear(msg.timestamp, lambda stamp: translate.ack(msg, stamp))
 
     def _on_estimator(self, msg):
-        self.heard.heading_aligned = msg.cs_yaw_align
+        if self.time.heard(msg.timestamp) is not None:
+            self.heard.heading_aligned = msg.cs_yaw_align
 
     def _on_battery(self, msg):
-        self.heard.battery = msg
+        if self.time.heard(msg.timestamp) is not None:
+            self.heard.battery = msg
 
     def _on_failsafe_flags(self, msg):
         self._hear(msg.timestamp, lambda stamp: translate.battery(msg, stamp, self.heard.battery))
@@ -286,13 +288,14 @@ class FlightNode(Node):
             self._publish_poses()
 
     def _on_odometry(self, msg):
-        self.heard.odometry.append(msg)
-        self._publish_poses()
+        if self.time.heard(msg.timestamp_sample) is not None:
+            self.heard.odometry.append(msg)
+            self._publish_poses()
 
     def _hear(self, stamp, translated):
-        """One message, one step. Returns what the core heard: nothing if nobody can tell yet when PX4 measured it, or
-        if it is not for us."""
-        flight = self.time.flight(stamp)
+        """One message, one step. Returns what the core heard: nothing if nobody can tell when PX4 measured it, if it
+        is from before PX4 started again, or if it is not for us."""
+        flight = self.time.heard(stamp)
         item = None if flight is None else translated(flight)
         if item is not None:
             self.step(item)
