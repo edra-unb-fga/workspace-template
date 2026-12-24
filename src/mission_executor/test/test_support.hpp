@@ -329,6 +329,10 @@ public:
   {
     set([&] { talks_ = true; });
   }
+  void fallSilent()
+  {
+    set([&] { talks_ = false; });
+  }
   void change(const std::function<void(VehicleState &)> & edit)
   {
     set([&] { edit(state_); });

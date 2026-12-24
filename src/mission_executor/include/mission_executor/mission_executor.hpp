@@ -407,13 +407,16 @@ private:
         return false;
       }
     }
+    const auto states_before = stateUpdateCount();
     if (completed && !reply->on_ground) {
       publish("recovering", "confirming landed and disarmed");
     }
     std::unique_lock<std::mutex> lock(mutex_);
-    const auto down = [this, &reply] {
-      // A state from before the mission says nothing about its end.
-      const bool newer = seen_in_state_ || state_.last_mission_id == id_ || !reply->accepted;
+    const auto down = [this, &reply, states_before] {
+      // A state from before the mission says nothing about its end. An adapter that does not know
+      // the mission will never name it, so there a state after its answer has to do.
+      const bool newer = seen_in_state_ || state_.last_mission_id == id_ ||
+                         (!reply->accepted && stateUpdateCount() > states_before);
       return newer && isFreshLocked(std::chrono::steady_clock::now()) && state_.mission_id != id_ &&
              state_.ground != VehicleState::GROUND_UNKNOWN;
     };

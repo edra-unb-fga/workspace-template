@@ -664,6 +664,22 @@ TEST(MissionExecutorLifecycleTest, BeginWithoutAnAnswerIsEndedToo)
     << result->result->return_message;
 }
 
+TEST(MissionExecutorLifecycleTest, StateFromBeforeTheQuestionConfirmsNoLanding)
+{
+  // The adapter began the mission, but neither its answer nor a state came through. Then it started
+  // again and knows nothing. The last state that came says "on the ground".
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"recovery_timeout_s", 0.8}});
+  h.adapter->beginWithoutAnswer();
+  h.adapter->fallSilent();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.adapter->change([](VehicleState & s) { s.mission_id.clear(); });
+  auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  ASSERT_EQ(h.adapter->ends().size(), 1u);
+  EXPECT_TRUE(h.endedAs("recovery_unconfirmed")) << h.lastDetail();
+}
+
 TEST(MissionExecutorLifecycleTest, BeginThatWasAskedAgainIsEndedToo)
 {
   // The first answer was lost. The adapter runs the mission, so it refuses the second request.
