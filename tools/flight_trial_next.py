@@ -26,6 +26,8 @@ from flight_report import BRAKING_LIMIT, CANCEL_SPEED, STOP_DISTANCE, trial_rout
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
+# After its first overshoot the drone flies 0.15 m/s below the limit for half a second. That is steady, and 3 m/s.
+CANCEL_LIMIT = CANCEL_SPEED + 0.2
 
 
 class Trial:
@@ -88,8 +90,8 @@ class Trial:
 
         def steady():
             before, last = (self.data['estimate'][n]['speed'] for n in (-10, -1))  # 0.2 s
-            # It first goes 0.15 m/s too fast. From that peak, a rise in speed would look smaller than it is.
-            return CANCEL_SPEED <= last <= CANCEL_SPEED + 0.1 and abs(last - before) < 0.03
+            # Not at the peak of the overshoot: from there, a rise in speed would look smaller than it is.
+            return CANCEL_SPEED <= last < CANCEL_LIMIT and abs(last - before) < 0.03
 
         self.wait(steady, 20)
         at = max(self.now(), self.data['estimate'][-1]['t'])
@@ -150,7 +152,7 @@ def fly_reported(trial, _program):
     data.update(height=height, target=target, heading_deg=0.0, takeoff=now())
     trial.complete(trial.send(Takeoff, height=height))
     data['goto'] = now()
-    speed = {} if case == 'leg' else {'max_horizontal_speed': CANCEL_SPEED + 0.05}
+    speed = {} if case == 'leg' else {'max_horizontal_speed': CANCEL_LIMIT}
     # 5 m of height over 12 m, at that speed.
     if case in ('climb', 'descend'):
         speed['max_vertical_speed'] = 1.4
@@ -180,7 +182,7 @@ def tour(trial, _program):
     trial.complete(trial.send(Hold, duration=5.0))
     drift = math.dist(first, trial.truth()['p'])
     data['second'] = now()
-    sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=CANCEL_SPEED + 0.05)
+    sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=CANCEL_LIMIT)
     data['cancel'] = trial.cancel_at_speed(sent)
     at = min(trial.data['truth'], key=lambda row: abs(row['t'] - data['cancel']))
     trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
