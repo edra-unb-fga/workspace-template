@@ -307,7 +307,7 @@ size_t MissionLoader::readFile(const fs::path & path, const std::string & label)
     return known->second;
   }
   const size_t index = files_.size();
-  files_.push_back({path, label, std::make_unique<tinyxml2::XMLDocument>(), {}});
+  files_.push_back({path, label, std::make_unique<tinyxml2::XMLDocument>(), {}, {}});
   auto & xml = *files_[index].xml;
   if (xml.LoadFile(path.c_str()) != tinyxml2::XML_SUCCESS || !xml.RootElement()) {
     problems_.push_back(

@@ -982,6 +982,18 @@ def test_mission_is_checked_before_the_simulator_starts(tmp_path, monkeypatch, e
         )
 
 
+def test_mission_check_that_hangs_does_not_block_startup(tmp_path, monkeypatch):
+    mission = _variant(tmp_path, mission=_install_mission(tmp_path, monkeypatch)['mission'])['mission']
+
+    def hang(command, timeout=None, **_):
+        assert timeout, 'would wait for ever'
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(scenario.subprocess, 'run', hang)
+    with pytest.raises(scenario.ScenarioError, match=r'own_missions/config/own\.yaml: the check .* did not end'):
+        scenario.validate_mission(mission)
+
+
 @pytest.mark.parametrize(
     'content,message',
     [
