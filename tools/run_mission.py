@@ -297,7 +297,7 @@ def cancel_dispatched(node, goal_uuid, send_future, cancel_by_uuid_fn):
             rclpy.spin_once(node, timeout_sec=0.05)
 
 
-def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_goal_by_uuid):
+def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_goal_by_uuid, max_rtf=1.0):
     goal_uuid = UUID(uuid=list(uuid.uuid4().bytes))
     send_future = None
     token = state.get('launcher_token')
@@ -306,7 +306,7 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
         send_future = client.send_goal_async(goal, goal_uuid=goal_uuid)
         handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S, token)
         if handle.accepted:
-            return wait(node, handle.get_result_async(), mission_result_timeout_s(params), token)
+            return wait(node, handle.get_result_async(), mission_result_timeout_s(params, max_rtf), token)
     except (TimeoutError, KeyboardInterrupt, RuntimeError):
         seconds = recovery_timeout_s(params)
         with contextlib.suppress(OSError):  # Losing the output must not skip the cancellation.
@@ -410,7 +410,7 @@ def main():
             if state_stamp(state['msg']) <= previous_stamp:
                 raise RuntimeError('missing fresh grounded /flight/state after server discovery')
             state['evidence'] = FlightEvidence(state, params)
-        result = execute_mission(node, client, goal, params, state)
+        result = execute_mission(node, client, goal, params, state, max_rtf=data.get('max_rtf', 1.0))
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         if result.status != GoalStatus.STATUS_SUCCEEDED:
             return 1

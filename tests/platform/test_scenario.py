@@ -303,8 +303,8 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
 
 def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
     default_params = {'mission_timeout_s': 120.0}
-    default_result_timeout = scenario.mission_result_timeout_s(default_params)
-    default_verify_timeout = scenario.verify_mission_timeout_s(default_params)
+    default_result_timeout = scenario.mission_result_timeout_s(default_params, 1.0)
+    default_verify_timeout = scenario.verify_mission_timeout_s(default_params, 1.0)
     assert default_result_timeout == 120.0 + 65.0 + scenario.MISSION_RESULT_BUFFER_S
     assert default_verify_timeout > (
         scenario.MISSION_READY_TIMEOUT_S
@@ -315,8 +315,8 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
     )
 
     custom_params = {'mission_timeout_s': 120.0, 'recovery_timeout_s': 180.0}
-    custom_result_timeout = scenario.mission_result_timeout_s(custom_params)
-    custom_verify_timeout = scenario.verify_mission_timeout_s(custom_params)
+    custom_result_timeout = scenario.mission_result_timeout_s(custom_params, 1.0)
+    custom_verify_timeout = scenario.verify_mission_timeout_s(custom_params, 1.0)
     assert custom_result_timeout == 120.0 + 180.0 + scenario.MISSION_RESULT_BUFFER_S
     assert custom_verify_timeout > (
         scenario.MISSION_READY_TIMEOUT_S
@@ -325,6 +325,10 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.MISSION_CANCEL_TIMEOUT_S
         + scenario.recovery_timeout_s(custom_params)
     )
+
+    # A capped simulator needs more wall time for the mission itself, but not for the rest.
+    for budget in (scenario.mission_result_timeout_s, scenario.verify_mission_timeout_s):
+        assert budget(custom_params, 0.25) - budget(custom_params, 1.0) == 120.0 / 0.25 - 120.0
 
 
 def test_package_resources_resolve_without_sim_packages(tmp_path):
@@ -806,7 +810,7 @@ def test_timeout_of_a_mission_that_declares_one(tmp_path, monkeypatch):
     'parameters,max_rtf,minimum',
     [
         ({}, 1.0, 12),  # 5 + (1 start + 2 m / 0.7 + 1 touchdown + 2 disarm) = 11.86
-        ({}, 0.25, 33),
+        ({}, 0.25, 48),  # all of it takes four times as long
         ({'takeoff_m': 12.0}, 1.0, 25),  # 5 + (1 + 10 / 0.7 + 2 / 1.5 + 1 + 2) = 24.62
         ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 17),
         ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 15),

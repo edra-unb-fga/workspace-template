@@ -287,7 +287,10 @@ def test_accepted_goal_result_timeout_reconciles_cancel_and_fresh_state(monkeypa
     rclpy.init(domain_id=178)
     node = rclpy.create_node('test_run_mission_result_timeout')
     try:
-        monkeypatch.setattr(run_mission, 'mission_result_timeout_s', lambda _params: 0.03)
+        speeds = []
+        monkeypatch.setattr(
+            run_mission, 'mission_result_timeout_s', lambda _params, max_rtf: speeds.append(max_rtf) or 0.03
+        )
 
         def make_client(cancel_code):
             handle = Mock()
@@ -342,9 +345,11 @@ def test_accepted_goal_result_timeout_reconciles_cancel_and_fresh_state(monkeypa
                     SimpleNamespace(),
                     {'mission_timeout_s': 60.0, 'recovery_timeout_s': 0.4},
                     state,
+                    max_rtf=0.25,
                 )
         finally:
             node.destroy_timer(timer)
+        assert speeds == [1.0, 1.0, 0.25]
         handle_ok.cancel_goal_async.assert_called_once()
         assert 'unresolved mission execution' not in capsys.readouterr().err
     finally:
@@ -764,7 +769,7 @@ def verify_execution(monkeypatch):
             elif release is not False:
                 publish(release or _sample(now[0]))
 
-        def dispatch(_node, _client, _goal, _params, state):
+        def dispatch(_node, _client, _goal, _params, state, max_rtf):
             nonlocal dispatched
             dispatched = True
             assert delivered and state['msg'] is delivered[-1]
@@ -985,7 +990,7 @@ def test_standard_mission_retains_success_output_without_verification(verify_exe
 def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch, ground_only):
     import verify
 
-    data = {'camera': {'kind': 'none'}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
+    data = {'camera': {'kind': 'none'}, 'mission': {'parameters': {'mission_timeout_s': 60}}, 'max_rtf': 0.5}
     if ground_only:
         data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
     run = Mock(
@@ -998,6 +1003,7 @@ def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch
     monkeypatch.setattr(verify.subprocess, 'run', run)
     verify.verify_core(data, verify.time.monotonic() + 2)
     assert ('--verify-flight' in run.call_args.args[0]) is not ground_only
+    assert run.call_args.kwargs['timeout'] == verify.verify_mission_timeout_s({'mission_timeout_s': 120}, 1.0)
 
 
 @pytest.mark.parametrize('slow_exit', [False, True])
@@ -1111,7 +1117,7 @@ def test_removed_token_cancels_the_running_mission(monkeypatch, terminal, tmp_pa
 def test_main_watches_the_launcher_token(monkeypatch, tmp_path, ready):
     token = tmp_path / 'mission-token'
     token.touch()
-    (tmp_path / 'scenario.json').write_text('{"mission": {"tree": "Tree", "parameters": {}}}')
+    (tmp_path / 'scenario.json').write_text('{"max_rtf": 0.5, "mission": {"tree": "Tree", "parameters": {}}}')
     monkeypatch.setattr(run_mission, 'Path', lambda path: tmp_path / Path(path).relative_to('/run/reference'))
     monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py', '--launcher-token', token.name])
     monkeypatch.setattr(run_mission, 'rclpy', Mock(**{'ok.return_value': True}))
@@ -1131,6 +1137,7 @@ def test_main_watches_the_launcher_token(monkeypatch, tmp_path, ready):
         run_mission.main()
     if ready:
         assert execute.call_args.args[4]['launcher_token'] == token
+        assert execute.call_args.kwargs == {'max_rtf': 0.5}
     else:
         execute.assert_not_called()
 

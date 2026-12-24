@@ -106,7 +106,7 @@ def verify_core(data, deadline, token=None):
             probe = subprocess.Popen(args)
         mission = subprocess.run(
             command,
-            timeout=verify_mission_timeout_s(data['mission']['parameters']),
+            timeout=verify_mission_timeout_s(data['mission']['parameters'], data.get('max_rtf', 1.0)),
             check=False,
         )
         if interrupted(token):

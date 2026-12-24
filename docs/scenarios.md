@@ -15,11 +15,10 @@ container, and the file must define `generate_launch_description`, which is not 
 before startup.
 
 `recovery_timeout_s`, declared by the mission or left at its default of 65 s, must leave
-time to land, in wall time. 5 seconds of it are for braking. PX4 needs
-about 1 s to start down, the descent from the mission's highest configured altitude (counted
+time to land, in wall time. PX4 needs up to 5 s to brake, about 1 s to start down, the descent from the mission's highest configured altitude (counted
 at 0.7 m/s up to 10 m and 1.5 m/s above), 1 s to detect touchdown and 2 s to disarm, all in
 simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s at `max_rtf`
-1 and 33 s at 0.25. This is a floor, not a recommendation: a slow host needs more.
+1 and 48 s at 0.25. This is a floor, not a recommendation: a slow host needs more.
 
 `tools/demo up` and `tools/demo gui` also accept a runtime-only `--max-rtf` value from 0.25 to 1.0. The selected cap is recorded in `.runtime/scenario.json` and applied through Gazebo's physics service after startup; it does not alter the versioned YAML mission or asset contract. GPU selection is also a runtime choice; see [graphics setup](graphics.md) and [performance](performance.md).
 

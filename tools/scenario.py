@@ -76,7 +76,7 @@ MISSION_RESULT_BUFFER_S = 25.0
 MISSION_CANCEL_TIMEOUT_S = 5.0
 VERIFY_SUBPROCESS_BUFFER_S = 10.0
 DEFAULT_RECOVERY_TIMEOUT_S = 65.0
-# Part of recovery_timeout_s that the landing cannot count on: the drone brakes before it lands.
+# Part of recovery_timeout_s that the landing cannot count on: the drone brakes before it lands. Simulated time.
 RECOVERY_BRAKING_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
 PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2 (5 m)
@@ -96,15 +96,16 @@ def recovery_timeout_s(params):
     return float(params.get('recovery_timeout_s', DEFAULT_RECOVERY_TIMEOUT_S))
 
 
-def mission_result_timeout_s(params):
-    return float(params['mission_timeout_s']) + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
+def mission_result_timeout_s(params, max_rtf):
+    # The mission's own limit counts simulated seconds. The rest is wall time, as here.
+    return float(params['mission_timeout_s']) / max_rtf + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
 
 
-def verify_mission_timeout_s(params):
+def verify_mission_timeout_s(params, max_rtf):
     return (
         MISSION_READY_TIMEOUT_S
         + MISSION_DISCOVERY_TIMEOUT_S
-        + mission_result_timeout_s(params)
+        + mission_result_timeout_s(params, max_rtf)
         + MISSION_CANCEL_TIMEOUT_S
         + recovery_timeout_s(params)
         + VERIFY_SUBPROCESS_BUFFER_S
@@ -895,8 +896,8 @@ def _resolve(
     data['max_rtf'] = cap
     height = mission_height_m(params) + takeoff_height
     recovery = recovery_timeout_s(params)
-    # The mission program counts wall seconds; a capped simulator needs more of them to land.
-    minimum = RECOVERY_BRAKING_S + px4_landing_s(height) / cap
+    # The mission program counts wall seconds; a capped simulator needs more of them to brake and land.
+    minimum = (RECOVERY_BRAKING_S + px4_landing_s(height)) / cap
     if recovery < minimum:
         where = (
             'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
@@ -904,8 +905,8 @@ def _resolve(
         value = f'{recovery:g} s' if 'recovery_timeout_s' in params else f'the default {recovery:g} s'
         raise ScenarioError(
             f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
-            f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
-            f'touch down and disarm, and it brakes before that for up to {RECOVERY_BRAKING_S:g} s)'
+            f'use at least {math.ceil(minimum)} s (in simulated time, PX4 brakes for up to {RECOVERY_BRAKING_S:g} s '
+            f'and then takes {px4_landing_s(height):.1f} s to descend, touch down and disarm)'
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})
