@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import warnings
 from pathlib import Path
@@ -226,7 +227,7 @@ def validate_launch(launch):
         if os.environ.get('ROS_DISTRO'):
             raise ScenarioError(f'launch.file: cannot check it, this ROS installation is incomplete: {exc}') from exc
         # Only outside the containers; tools/demo always resolves inside core.
-        print('ROS is not installed here, so the launch file was not checked', file=sys.stderr)
+        print('ROS is not installed here, so the launch file was not checked, nor were the trees', file=sys.stderr)
         return
 
     try:
@@ -244,6 +245,31 @@ def validate_launch(launch):
     # generate_launch_description() is not called: it may read the run record, which is not written yet.
     if not callable(getattr(module, 'generate_launch_description', None)):
         raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')
+
+
+def validate_mission(mission):
+    """Let the mission runner itself load and check the mission, as it will before it accepts a flight."""
+    try:
+        from ament_index_python.packages import get_package_prefix, get_package_share_directory
+        from launch.launch_description_sources.python_launch_file_utilities import load_python_launch_file_as_module
+    except ImportError:
+        return  # validate_launch() has said so.
+    runner = Path(get_package_prefix('mission_executor')) / 'lib/mission_executor/mission_runner'
+    launch_file = Path(get_package_share_directory('reference_missions')) / 'launch/demo.launch.py'
+    launch = load_python_launch_file_as_module(str(launch_file))
+    parameters = launch._write_executor_params_file(launch._executor_parameters(mission))
+    try:
+        command = [runner, '--check', '--ros-args', '--log-level', 'error', '--params-file', parameters]
+        result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise ScenarioError(
+            f'{mission["package"]}/config/{mission["name"]}.yaml: the check of the mission did not end within 60 s'
+        ) from exc
+    finally:
+        os.unlink(parameters)
+    if result.returncode:
+        reason = result.stderr.strip() or f'mission_runner --check ended with {result.returncode}'
+        raise ScenarioError(f'{mission["package"]}/config/{mission["name"]}.yaml: the mission cannot fly\n{reason}')
 
 
 def aruco_identity(config, marker):
@@ -352,8 +378,14 @@ def mission_resource(package, name):
     if not path.is_file():
         raise ScenarioError(f'mission resource unavailable: {package}/config/{name}.yaml')
     definition = read_yaml(path, 'mission resource')
+    label = f'{package}/config/{name}.yaml'
     if isinstance(definition, dict):
-        known_fields(definition, ('tree', 'package', 'parameters', 'plugins'), f'{package}/config/{name}.yaml: ')
+        if 'plugins' in definition:
+            raise ScenarioError(
+                f"{label}: plugins: remove it; the nodes of the mission's own package are always loaded, "
+                'and other packages go into `packages`'
+            )
+        known_fields(definition, ('tree', 'package', 'parameters', 'packages'), f'{label}: ')
     if (
         not isinstance(definition, dict)
         or not isinstance(definition.get('tree'), str)
@@ -361,12 +393,11 @@ def mission_resource(package, name):
     ):
         raise ScenarioError('invalid mission resource')
     identifier(definition['tree'], 'tree ID')
-    plugins = definition.setdefault('plugins', [])
-    if not isinstance(plugins, list):
-        raise ScenarioError('mission plugins must be package-local directories')
-    for plugin in plugins:
-        if not isinstance(plugin, str) or plugin.split('/') != [package, 'plugins']:
-            raise ScenarioError('mission plugins must be package-local directories')
+    packages = definition.setdefault('packages', [])
+    if not isinstance(packages, list):
+        raise ScenarioError(f'{label}: packages: must be a list of package names')
+    for item in packages:
+        package_name(item, f'{label}: packages')
     return definition
 
 
@@ -413,6 +444,7 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
         if preflight:
             validate_perception_executables(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
+            validate_mission(resolved['mission'])
     except ScenarioError as exc:
         raise ScenarioError(f'{label}: {exc}') from exc
     return resolved
@@ -575,7 +607,7 @@ def _resolve(
         'package': package,
         'tree': definition['tree'],
         'parameters': params,
-        'plugins': definition['plugins'],
+        'packages': definition['packages'],
     }
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     if not isinstance(data['launch'], dict):

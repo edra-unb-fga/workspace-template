@@ -74,8 +74,9 @@ outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fau
 BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
 with Lyrical `ros-lyrical-behaviortree-cpp` (`4.10.*` or `4.11.*`, enforced at build time by `docker/check-bt-version.sh` on both desktop and ARM64 images). A small tracked patch runs the completion hook on exceptions,
 joins `TreeExecutionServer`'s worker thread on destruction, and
-corrects action-handle initialization/assignment. The execution server and plugin loader remain
-in use. Nodes derive from [our own base classes](#write-a-node), not from the upstream
+corrects action-handle initialization/assignment. The execution server remains in use; the executor
+[loads plugins and trees itself](#use-trees-and-nodes-of-other-packages), because the upstream loader
+skips a file that fails. Nodes derive from [our own base classes](#write-a-node), not from the upstream
 `RosActionNode` and `RosServiceNode`: those wait inside a tick, up to twice the server timeout when
 they are stopped, and a result that arrives after that wait calls into the deleted node.
 `mission_executor/plugins` holds the flight nodes, and the target conditions and timers
@@ -122,10 +123,11 @@ tools/demo verify
 tools/demo down
 ```
 
-The mission resource's `plugins` lists `downstream_example/plugins`; the package's CMake
-installs the library there. The executor adds those plugins alongside the flight plugins
-and loads XML from the selected mission package's `trees` directory. Plugin libraries
-are trusted code, so retain package-local paths and review them as application code.
+The package's CMake installs its plugin library to `share/downstream_example/plugins` and its
+trees to `share/downstream_example/trees`. The executor always loads both directories of the
+mission's own package, and the nodes of `mission_executor`. Plugin libraries are trusted code, so
+review them as application code. To use another package as well, see
+[below](#use-trees-and-nodes-of-other-packages).
 Scenarios select `mission.package` and `mission.name`; `--mission` selects another
 configuration within that same package. A new composition of existing nodes needs only
 new YAML/XML resources. Use a new package for a coherent reusable mission/plugin or a
@@ -142,6 +144,82 @@ The example plugin has a synchronous node that logs the execution ID and a condi
 `Airborne`. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
 completion in a tick. Use the base classes below for everything that takes time. Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
 their independently configured ENU z coordinate; they do not inherit another waypoint's height.
+
+## Use trees and nodes of other packages
+
+A mission names the packages it uses in one place, its `config/<name>.yaml`:
+
+```yaml
+tree: Patrol
+packages: [shared_search]
+parameters:
+  takeoff_m: 2.0
+  mission_timeout_s: 300.0
+```
+
+All trees and nodes of `shared_search` can then be used like the mission's own, without a copy
+and without a change to that package:
+
+```xml
+<BehaviorTree ID="Patrol">
+  <Sequence>
+    <SubTree ID="Search" height="{takeoff_m}" found="{place}"/>
+    <IsPlace place="{place}" expected="102"/>
+  </Sequence>
+</BehaviorTree>
+```
+
+A package is shared by installing trees to `share/<package>/trees/*.xml`, plugin libraries to
+`share/<package>/plugins/*.so`, or both. Add it to the `exec_depend` of the package that uses it.
+This works the same way in another workspace that is built on top of the platform.
+
+- `packages` lists every package that the mission needs, also those that only a shared tree needs.
+- The tree in `tree:` must be in the mission's own package. It can be a single call of a shared one.
+- Files in a directory below `trees` are read only through `<include path="..."/>` or
+  `<include ros_pkg="..." path="..."/>`, and only from a declared package.
+- A shared tree that commands a flight reads `execution_id`. Call it with `_autoremap="true"`, which
+  passes every value of the caller that has the same name
+  ([EDRA006](linting.md#edra006--bt-xml-contract) forbids passing `execution_id` by hand).
+
+### What is checked before takeoff
+
+`mission_runner --check` loads the mission as for a flight and stops there. `tools/demo up`
+and `tools/demo gui` run it before they start the simulator, with the parameters of the standard
+launch file, and the runner repeats it when it starts. A launch file of your own must give the
+runner `mission_packages`: the mission's own package first, then those in `packages`. A mission is refused, with the file and mostly the line, if:
+
+- a package is not installed, or has neither trees nor nodes;
+- a tree or node is in no declared package; the message names the installed package that has it;
+- two trees, or two nodes, of the declared packages have the same name. It does not matter whether
+  the mission uses them. Otherwise the last one read would replace the other;
+- a subtree is called without a value that it reads, or anything else reads a value that is neither
+  a parameter of the mission nor written by a node or script. A port that a node both reads and
+  writes needs a value too;
+- a subtree called with `_autoremap` has a default for a value that the caller also has:
+  BehaviorTree.CPP would use the default. Pass that value, or one of your own, explicitly;
+- a plugin library does not load, or a file has another mistake that BehaviorTree.CPP finds.
+
+```text
+own_missions/config/patrol.yaml: the mission cannot fly
+own_missions/trees/patrol.xml:4: tree Search is in no package of this mission; shared_search has it: add that package to `packages`
+```
+
+The check does not know the order in which nodes run: a value that is written too late still
+fails in flight. It also does not know which ports of a node are optional, so a port that a tree
+leaves out, such as `x` of `GoTo`, fails only when the node runs. To the check, a node writes only
+its output ports, so declare them. If a subtree needs a value that it does not read through a
+port, declare it, and callers without `_autoremap` must give it:
+
+```xml
+<TreeNodesModel>
+  <SubTree ID="Search"><input_port name="height"/></SubTree>
+</TreeNodesModel>
+```
+
+The check creates every node of the tree once more, without ticking it. Constructors must
+therefore not command anything. The runner flies the trees that it checked: a file that is edited
+later counts from the next start. Files that were renamed or deleted in the source stay installed
+until the install directory is cleaned, and can then be reported as a second tree with one name.
 
 ## Write a node
 
