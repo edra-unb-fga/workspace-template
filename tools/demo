@@ -395,6 +395,14 @@ _require_running_stack() {
   done
 }
 
+# Print why the simulator refused to start. The container may hold logs of earlier starts.
+_startup_reason() {
+  local cid started
+  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 1
+  started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 1
+  docker logs --since "$started" "$cid" 2>&1 | sed -n 's/^edra-startup-error: //p' | grep . >&2
+}
+
 # Runs a client that flies the drone, and replaces this shell. A terminal signal
 # removes this client's own token, which also reaches a client that is still
 # starting. The launcher stays until the client has finished. The token is an
@@ -679,7 +687,7 @@ temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
     if ! "${compose[@]}" up -d --no-build sim core; then
-      echo 'Startup failed. Inspect tools/demo logs.' >&2
+      _startup_reason || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
     fi
     # Detached Compose returns before core has even loaded its entrypoint.
@@ -1580,8 +1588,8 @@ Usage (from repository root):
   tools/demo flight-report [leg|cancel|climb|descend]
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
-In a source checkout, --dev runs its source, scenarios, profiles and tools over the built images (after
-dev-build), and test and up --dev stop when an image or development build is older than the checkout.
+In a source checkout, --dev runs its source, scenarios, profiles, vehicles and tools over the built images
+(after dev-build), and test and up --dev stop when an image or development build is older than the checkout.
 Plain up and gui only warn about it.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
+# An earlier start in this container must not count as this one being ready.
+rm -f /tmp/reference-sim-ready
 # shellcheck disable=SC1091
 source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"
 set -u
@@ -14,7 +16,7 @@ if [[ -f /opt/reference/platform-meta.json ]]; then
     fi
   fi
 fi
-rm -rf /tmp/reference-sim-ready /tmp/reference-bridge.yaml /tmp/reference-px4 /tmp/reference-assets
+rm -rf /tmp/reference-bridge.yaml /tmp/reference-px4 /tmp/reference-assets
 _gz_bin_dir="${root}/tools/bin"
 export PATH="${_gz_bin_dir}:${PATH}"
 export GZ_CONFIG_PATH="${GZ_CONFIG_PATH:-}:/usr/share/gz"
@@ -40,12 +42,11 @@ PY
 export PX4_SIM_MODEL="${settings[0]}"
 export PX4_GZ_WORLD="${settings[1]}"
 export PX4_SYS_AUTOSTART=4001
-export PX4_PARAM_COM_OF_LOSS_T=1
-export PX4_PARAM_COM_OBL_RC_ACT=4
-export PX4_PARAM_UXRCE_DDS_SYNCT=0
+# PX4's startup script writes PX4_PARAM_* before it starts any flight code.
+px4_settings=$(python3 "$root/tools/px4_settings.py" env)
+while read -r setting; do export "${setting?}"; done <<< "$px4_settings"
+# PX4's startup script also takes its ROS domain from here.
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
-# PX4 v1.18 rcS also reads ROS_DOMAIN_ID after applying PX4_PARAM_*.
-export PX4_PARAM_UXRCE_DDS_DOM_ID="$ROS_DOMAIN_ID"
 case "$PX4_SIM_MODEL" in
   gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
   gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
@@ -115,26 +116,35 @@ gz sim "${gz_args[@]}" "$world_file" & pids+=("$!")
 if [[ "${REFERENCE_HEADLESS:-1}" == 0 ]]; then
   gz sim -g --gui-config /tmp/reference-assets/gui.config & pids+=("$!")
 fi
-MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
 # A fresh writable PX4 state also works for the unprivileged development UID.
 mkdir -p /tmp/reference-px4
 cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
 cd /tmp/reference-px4
-"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4 -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & pids+=("$!")
-connected=0
-for _ in {1..90}; do
-  for pid in "${pids[@]}"; do
-    if ! kill -0 "$pid" 2>/dev/null; then echo "startup component $pid stopped" >&2; exit 1; fi
+px4_bin=/opt/px4/build/px4_sitl_default/bin
+"$_gz_bin_dir/gz-env" "$px4_bin/px4" -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & px4_pid=$!; pids+=("$px4_pid")
+wait_for() { # <check> <message when it never passes>
+  local pid
+  for _ in {1..180}; do
+    for pid in "${pids[@]}"; do
+      if ! kill -0 "$pid" 2>/dev/null; then echo "startup component $pid stopped" >&2; exit 1; fi
+    done
+    if "$1"; then return; fi
+    sleep 0.5
   done
-  if "$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status 2>/dev/null | grep -q 'Running, connected'; then
-    connected=1
-    break
-  fi
-  sleep 1
-done
-if (( ! connected )); then echo 'PX4 XRCE client did not connect' >&2; exit 1; fi
-# rcS sources the airframe before applying PX4_PARAM_* overrides; set NAV_DLL_ACT explicitly after startup so the value does not depend on that order or on airframe changes across PX4 upgrades.
-"$_gz_bin_dir/gz-env" /opt/px4/build/px4_sitl_default/bin/px4-param set NAV_DLL_ACT 0
+  echo "$2" >&2
+  exit 1
+}
+px4_started() { # The startup script is PX4's only child process. It starts the position controller.
+  ! pgrep -P "$px4_pid" >/dev/null && "$_gz_bin_dir/gz-env" "$px4_bin/px4-mc_pos_control" status >/dev/null 2>&1
+}
+px4_connected() {
+  "$_gz_bin_dir/gz-env" "$px4_bin/px4-uxrce_dds_client" status 2>/dev/null | grep -q 'Running, connected'
+}
+wait_for px4_started 'PX4 did not finish its startup script'
+"$_gz_bin_dir/gz-env" python3 "$root/tools/px4_settings.py" check
+# ROS reaches PX4 only from here on, so nothing can fly on settings that were not checked.
+MicroXRCEAgent udp4 -p 8888 & pids+=("$!")
+wait_for px4_connected 'PX4 XRCE client did not connect'
 if [[ "${settings[5]}" != 1.0 ]]; then
   physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \
     --reqtype gz.msgs.Physics --reptype gz.msgs.Boolean --timeout 5000 \
