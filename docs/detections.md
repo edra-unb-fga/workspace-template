@@ -70,21 +70,24 @@ tuned on other recordings and other rendered images than these:
 
 | | Simulator: position | orientation | Rendered: position | orientation |
 |---|---|---|---|---|
-| **All** (1245 and 3857 detections) | 99.8 % | 97.5 % | 100 % | 99.5 % |
-| Closer than 2 m | 96.3 % | 97.6 % | 100 % | 99.6 % |
-| 2 to 4 m | 100 % | 100 % | 100 % | 99.6 % |
-| 4 to 6 m | 100 % | 99.7 % | 100 % | 99.4 % |
-| Farther than 6 m | 100 % | 95.0 % | 100 % | 99.6 % |
-| Seen at 0 to 15° from the front | 100 % | 100 % | 100 % | 100 % |
-| 15 to 40° | 99.4 % | 99.6 % | 100 % | 99.8 % |
-| 40 to 60° | 100 % | 99.4 % | 100 % | 99.6 % |
-| 60 to 90° | 100 % | 92.1 % | 100 % | 98.3 % |
+| **All** (1731 and 3848 detections) | 99.7 % | 97.9 % | 100 % | 99.7 % |
+| Closer than 2 m | 97.4 % | 98.7 % | 100 % | 99.8 % |
+| 2 to 4 m | 99.1 % | 100 % | 100 % | 99.7 % |
+| 4 to 6 m | 99.8 % | 97.3 % | 100 % | 99.8 % |
+| Farther than 6 m | 100 % | 98.4 % | 100 % | 99.6 % |
+| Seen at 0 to 15° from the front | 100 % | 99.7 % | 100 % | 100 % |
+| 15 to 40° | 99.6 % | 99.6 % | 100 % | 99.9 % |
+| 40 to 60° | 98.5 % | 100 % | 100 % | 99.9 % |
+| 60 to 65° | 100 % | 96.6 % | 100 % | 100 % |
+| 65 to 70° | 100 % | 94.4 % | 100 % | 99.1 % |
+| Over 70° (51 and 317 detections) | 100 % | **82.4 %** | 100 % | 97.5 % |
 
 Simulator: 0.5 m markers, two flights, down camera at 640x360 and front camera at stock
-resolution, software rendering. Rendered: 0.2 to 0.6 m markers, focal length 300 to 650 px, with
-blur and noise.
+resolution, software rendering, truth from the simulator at the time of each image. Rendered:
+0.2 to 0.6 m markers, focal length 300 to 650 px, with blur and noise.
 
-**Slightly too confident:** the orientation of markers seen at more than 60°.
+**Too confident:** the orientation in the simulator when the marker is seen at more than 70° from
+the front. There, half of the errors are above 2°. Do not rely on it.
 
 **Too careful:** the position nearly everywhere, most of all in rendered images. In the simulator
 every side of a marker appears about 0.4 pixels inside the true one, at any distance. That makes a
