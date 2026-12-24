@@ -409,8 +409,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'tools/demo down' in core_runs[x500_idx:mf_idx]
 
     missions_runs = _runs(jobs['desktop-missions'])
-    assert 'downstream_example' in missions_runs
-    assert 'mission_route' in missions_runs
+    assert 'for scenario in downstream_example mission_route flight_report; do' in missions_runs
     assert 'tools/demo verify' in missions_runs
     assert 'artifacts/$scenario-container.log' in missions_runs
 

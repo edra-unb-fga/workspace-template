@@ -15,8 +15,17 @@ python3 tools/flight_report.py artifacts/flight-leg.json
 
 Add `--max-rtf 0.5` to `up` to repeat at half speed. Each trial overwrites
 its own JSON file. Replay needs only Python. A failed check, missing stream,
-interrupted recording or incomplete flight returns nonzero. This is separate
-from `verify` and CI.
+interrupted recording or incomplete flight returns nonzero.
+
+On `flight_report`, `tools/demo verify` flies three trials one after another in place of
+a mission, and fails with the first one that fails. CI does that too. Ctrl-C stops the
+trials and asks for a landing, but does not wait for it.
+
+| Trial | What it shows |
+| --- | --- |
+| `tour` | The 12 m leg with the heading kept, a turn by 90° on the spot, a hold, a cancel at 3 m/s on the way back, and the next goal after it. The drone keeps the new heading |
+| `leg` | The 12 m leg with the heading set, against all limits of the report |
+| `cancel` | A cancel at 3 m/s that stops and holds for the rest of 10 s, against all limits of the report |
 
 The recorder waits for a nonzero simulation clock and advancing pose, PX4
 local position, status, land detection and a drone that can be prepared. Only the
@@ -198,7 +207,7 @@ Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in
 
 ## What runs on hosted runners
 
-A pull request that is ready for review, and every push to `main`, builds both images and runs the unit tests, the default flight, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection` and `aruco_absent`, all with software rendering. `core` is also built and tested on native ARM64. A pull request that changes only documentation skips all of this. The four vehicles and the Offboard-loss test run in a separate workflow, started by hand, and before a release. See the [workflow](../.github/WORKFLOW.md).
+A pull request that is ready for review, and every push to `main`, builds both images and runs the unit tests, the default flight, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent` and the [flight report](#flight-behaviour-report), all with software rendering. `core` is also built and tested on native ARM64. A pull request that changes only documentation skips all of this. The four vehicles and the Offboard-loss test run in a separate workflow, started by hand, and before a release. See the [workflow](../.github/WORKFLOW.md).
 
 ## Recorded results
 

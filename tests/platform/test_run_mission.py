@@ -1168,3 +1168,41 @@ def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, di
     if dispatched:
         assert run.call_args.args[0][-3:] == ['--launcher-token', 'mission-token', '--verify-flight']
         probe.wait.assert_called_once_with(timeout=5)
+
+
+@pytest.mark.parametrize('broken', [None, 'leg'])
+def test_verify_flies_every_flight_trial_and_stops_at_the_first_that_fails(monkeypatch, broken):
+    import verify
+
+    started = []
+
+    def start(command):
+        started.append(command[-1])
+        assert Path(command[-2]).name == 'record_flight.py' and Path(command[-2]).exists()
+        return Mock(**{'poll.return_value': int(command[-1] == broken), 'returncode': int(command[-1] == broken)})
+
+    listed = [SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n/clock\n')] * 2
+    monkeypatch.setattr(verify.subprocess, 'run', Mock(side_effect=listed))
+    monkeypatch.setattr(verify.subprocess, 'Popen', start)
+    data = {'name': 'flight_report', 'camera': {'kind': 'none'}}
+    if broken is None:
+        verify.verify_core(data, verify.time.monotonic() + 2)
+        assert started == ['tour', 'leg', 'cancel']
+        return
+    with pytest.raises(SystemExit, match='flight trial leg failed'):
+        verify.verify_core(data, verify.time.monotonic() + 2)
+    assert started == ['tour', 'leg']
+
+
+def test_an_interrupted_flight_trial_ends_with_land_now(monkeypatch):
+    import verify
+
+    trial, run = Mock(**{'poll.return_value': None}), Mock()
+    monkeypatch.setattr(verify, 'interrupted', Mock(return_value=True))
+    monkeypatch.setattr(verify.subprocess, 'Popen', Mock(return_value=trial))
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    with pytest.raises(SystemExit) as stopped:
+        verify.fly_trials('mission-token')
+    assert stopped.value.code == 130
+    trial.terminate.assert_called_once()
+    assert Path(run.call_args.args[0][-1]).name == 'land_now.py'

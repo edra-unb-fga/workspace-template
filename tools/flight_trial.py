@@ -2,7 +2,8 @@
 
 The report judges its own trials, see ROUTES there. The others are judged here:
 
-- tour: a leg of 12 m at 2 m/s, a turn, a hold, a second leg that is cancelled at 3 m/s, and a landing;
+- tour: a leg of 12 m at 2 m/s that keeps the heading, a turn, a hold, a second leg that is cancelled at 3 m/s, a third
+  one from there back to the start, and a landing;
 - replace: in the middle of a leg that climbs, another goal: on the same way, but down;
 - takeover: somebody else selects PX4's Hold mode in the air, and later its Land mode;
 - killed: the node is killed in the air. Start the demo again afterwards.
@@ -21,7 +22,18 @@ from flight_interfaces.srv import BeginMission, EndMission
 from rclpy.action import ActionClient
 
 from failsafe import adapter_pid
-from flight_report import BRAKING_LIMIT, CANCEL_SPEED, CANCEL_VERTICAL, CANCELLED, STOP_DISTANCE, speed_now, trial_route
+from flight_report import (
+    BRAKING_LIMIT,
+    CANCEL_SPEED,
+    CANCEL_VERTICAL,
+    CANCELLED,
+    HOLD_M,
+    REQUESTED_HEADING,
+    STOP_DISTANCE,
+    TEST_LEG_PEAK,
+    speed_now,
+    trial_route,
+)
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
@@ -163,8 +175,8 @@ def tour(trial):
     data['takeoff'] = now()
     trial.complete(trial.send(Takeoff, height=3.0))
     data['goto'] = now()
-    trial.complete(trial.go_to(12.0, 0.0, 3.0, max_horizontal_speed=2.0))
     before = data['estimate'][-1]['heading']
+    trial.complete(trial.go_to(12.0, 0.0, 3.0, max_horizontal_speed=2.0))
     data['turn'] = now()
     turned = before + 90.0
     trial.complete(trial.go_to(12.0, 0.0, 3.0, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=math.radians(turned)))
@@ -179,14 +191,28 @@ def tour(trial):
     at = min(trial.data['truth'], key=lambda row: abs(row['t'] - data['cancel']))
     trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
     stop = math.dist(at['p'][:2], trial.truth()['p'][:2])
+    data['third'] = now()
+    trial.complete(trial.go_to(0.0, 0.0, 3.0))
     data['land'] = now()
     trial.complete(trial.send(Land))
+    # The drone faces along the first leg, but across the others.
+    kept = max(
+        abs(math.remainder(row['heading'] - (before if row['t'] <= data['turn'] else turned), 360))
+        for row in data['estimate']
+        if data['goto'] <= row['t'] <= data['turn'] or data['hold'] <= row['t'] <= data['land']
+    )
     peak = max(
         math.hypot(*row['v'][:2]) for row in data['truth'] if row['v'] and data['goto'] <= row['t'] <= data['turn']
     )
-    numbers = {'leg_peak_m_s': peak, 'turn_error_deg': off, 'hold_drift_m': drift, 'stop_m': stop}
+    numbers = {
+        'leg_peak_m_s': peak,
+        'kept_heading_deg': kept,
+        'turn_error_deg': off,
+        'hold_drift_m': drift,
+        'stop_m': stop,
+    }
     print(' '.join(f'{name}={value:.3f}' for name, value in numbers.items()))
-    if abs(off) > 6 or drift > 0.4 or stop > STOP_DISTANCE or peak > 2.4:
+    if max(kept, abs(off)) > REQUESTED_HEADING or drift > HOLD_M or stop > STOP_DISTANCE or peak > TEST_LEG_PEAK:
         raise RuntimeError('outside the limits')
 
 

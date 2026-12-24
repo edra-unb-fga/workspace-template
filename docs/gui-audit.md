@@ -28,7 +28,7 @@ The RViz image panel shows the real camera stream. The 3D panel is drawn relativ
 | `x500_down --world aruco` | PX4's marker world |
 | `x500_down --world benchmark_yard --profile fast` | Walls, a helipad covered by parked mowers, small images, no shadows |
 | `benchmark` | The yard with a hover of **200 simulated seconds**. Meant for `tools/demo benchmark`, which stops it early |
-| `flight_report` | No camera. Meant for `tools/demo flight-report` ([flight report](verification.md#flight-behaviour-report)) |
+| `flight_report` | No camera. Meant for `tools/demo flight-report` and `verify` ([flight report](verification.md#flight-behaviour-report)) |
 
 At `--max-rtf 0.25` the `benchmark` hover alone takes 800 s.
 
