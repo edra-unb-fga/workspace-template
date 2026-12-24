@@ -1069,6 +1069,36 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
     assert bad.returncode == 2
 
 
+def test_camera_checks_every_camera_and_fails_if_one_does(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    docker = tools / 'docker'
+    # Reads its input like the real one, which would swallow the list of cameras.
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\ncat > /dev/null\n[[ "$*" != *"--camera $BAD"* ]]\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    (tmp_path / '.runtime').mkdir()
+    record = tmp_path / '.runtime/scenario.json'
+
+    def run(cameras, bad='none'):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        record.write_text(json.dumps({'vehicle': {'cameras': cameras}}))
+        command = [tools / 'demo', 'camera', '--seconds', '3']
+        env = os.environ | {'BAD': bad}
+        result = subprocess.run(command, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+        calls = (tmp_path / 'calls').read_text().splitlines()
+        return result, [call.partition('camera_probe ')[2] for call in calls if 'camera_probe' in call]
+
+    cameras = {'camera': {}, 'front': {'depth_topic': '/front/depth/image_raw'}}
+    result, probes = run(cameras)
+    assert result.returncode == 0 and probes == ['--camera camera --seconds 3', '--camera front --depth --seconds 3']
+    result, probes = run(cameras, bad='camera')
+    assert result.returncode == 1 and len(probes) == 2
+    result, probes = run({})
+    assert result.returncode == 0 and probes == [] and 'selected vehicle has no camera' in result.stdout
+
+
 @pytest.mark.parametrize(
     'inspect_env',
     [
