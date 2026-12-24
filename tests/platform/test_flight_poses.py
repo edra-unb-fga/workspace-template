@@ -306,6 +306,6 @@ def test_a_delayed_image_shows_the_right_place(world):
 
     world.px4.valid = False
     lost = world.px4.time
-    world.run(0.4)
+    world.run(0.8)  # the next state is up to 0.3 s away
     with pytest.raises(NoPose, match='did not know'):
         camera.resolve(*camera.since(lost + 0.2)[0])

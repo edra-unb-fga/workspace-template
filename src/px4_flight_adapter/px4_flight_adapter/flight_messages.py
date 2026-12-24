@@ -273,6 +273,8 @@ def transforms(pose, mission):
         origin, heading = mission
         out.append(transform('mission', stamp, origin, level(0.0)))
         out.append(transform('takeoff', stamp, origin, level(heading)))
+    for msg in out:
+        msg.header.stamp = pose.header.stamp  # to the last nanosecond: readers compare the two
     return out
 
 
