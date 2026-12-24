@@ -150,6 +150,9 @@ protected:
 
   void registerNodesIntoFactory(BT::BehaviorTreeFactory & factory) override
   {
+    if (tree_xml_.empty()) {
+      return MissionExecutor::registerNodesIntoFactory(factory);
+    }
     factory.registerBuilder<InspectBoardNode>(
       "InspectBoard", [cap = capture_](const std::string & name, const BT::NodeConfig & cfg) {
         return std::make_unique<InspectBoardNode>(name, cfg, cap);
@@ -199,6 +202,7 @@ struct ExecutorHarness
   std::vector<MissionState> observed_states;
 
   // body: what is inside the tree "TestMission". With adapter_talks=false it sends no state yet.
+  // Without a body, the mission comes from the packages in the parameters.
   explicit ExecutorHarness(
     const std::string & body, const std::vector<rclcpp::Parameter> & more = {},
     bool adapter_talks = true, const std::string & tree_id = "TestMission")
@@ -215,9 +219,13 @@ struct ExecutorHarness
       "mission_executor", rclcpp::NodeOptions().parameter_overrides(params));
     server = std::make_shared<TestableMissionExecutor>(
       executor_node,
-      "<root BTCPP_format=\"4\"><BehaviorTree ID=\"" + tree_id + "\">" + body +
-        "</BehaviorTree></root>",
+      body.empty() ? ""
+                   : "<root BTCPP_format=\"4\"><BehaviorTree ID=\"" + tree_id + "\">" + body +
+                       "</BehaviorTree></root>",
       capture);
+    if (body.empty()) {
+      server->loadMission();
+    }
 
     harness_node = std::make_shared<rclcpp::Node>("test_harness");
     mission_sub = harness_node->create_subscription<MissionState>(
@@ -1194,6 +1202,88 @@ TEST(MissionExecutorLifecycleTest, MissionTimeoutStartsNoFurtherMotion)
   ASSERT_TRUE(result);
   EXPECT_EQ(result->code, ResultCode::ABORTED);
   EXPECT_FALSE(takeoff.waitForGoals(1, 500ms));
+}
+
+// The mission Patrol, loaded from the package "team".
+const std::vector<rclcpp::Parameter> kPatrol = {
+  {"mission", "Patrol"}, {"mission_packages", std::vector<std::string>{"team"}}};
+
+TEST(MissionPackagesTest, MissionRunsASubtreeAndANodeOfAnotherPackage)
+{
+  Workspace workspace;
+  workspace.plugin("places", PLACE_PLUGIN);
+  workspace.tree("places", "search.xml", R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Search"><FindPlace height="{height}" place="{found}"/></BehaviorTree>
+    </root>)");
+  workspace.tree("team", "patrol.xml", R"(
+    <root BTCPP_format="4">
+      <BehaviorTree ID="Patrol">
+        <Sequence>
+          <SubTree ID="Search" height="{search_m}" found="{place}"/>
+          <IsPlace place="{place}" expected="103"/>
+        </Sequence>
+      </BehaviorTree>
+    </root>)");
+  ExecutorHarness harness(
+    "", {{"mission", "Patrol"},
+         {"mission_packages", std::vector<std::string>{"team", "places"}},
+         {"mission_double_keys", std::vector<std::string>{"search_m"}},
+         {"mission_double_values", std::vector<double>{3.0}}});
+  // The changed parameter makes the server drop and register its trees again.
+  for (const int timeout_ms : {1000, 2000}) {
+    harness.executor_node->set_parameter({"ros_plugins_timeout", timeout_ms});
+    const auto result = harness.finish(harness.sendGoal("Patrol"));
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  }
+}
+
+TEST(MissionPackagesTest, FileThatChangesAfterTheCheckIsNotRead)
+{
+  const auto patrol = [](const std::string & node) {
+    return R"(<root BTCPP_format="4"><BehaviorTree ID="Patrol"><)" + node +
+           "/></BehaviorTree></root>";
+  };
+  Workspace workspace;
+  workspace.tree("team", "patrol.xml", patrol("AlwaysSuccess"));
+  ExecutorHarness harness("", kPatrol);
+  workspace.tree("team", "patrol.xml", patrol("AlwaysFailure"));
+  // The changed parameter makes the server drop and register its trees again.
+  harness.executor_node->set_parameter({"ros_plugins_timeout", 1000});
+  const auto result = harness.finish(harness.sendGoal("Patrol"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+}
+
+TEST(MissionPackagesTest, UncheckedDirectoriesAreRefused)
+{
+  for (const std::string name : {"plugins", "behavior_trees"}) {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({{name, std::vector<std::string>{"team/trees"}}});
+    MissionExecutor server(std::make_shared<rclcpp::Node>("mission_executor", options));
+    try {
+      server.loadMission();
+      ADD_FAILURE() << name << " was accepted";
+    } catch (const mission_executor::MissionError & error) {
+      EXPECT_EQ(
+        std::string(error.what()),
+        "parameter " + name + " is not used: list packages in mission_packages");
+    }
+  }
+}
+
+TEST(MissionPackagesTest, UncheckedDirectoriesAreRefusedLater)
+{
+  Workspace workspace;
+  workspace.tree(
+    "team", "patrol.xml",
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Patrol"><AlwaysSuccess/></BehaviorTree></root>)");
+  ExecutorHarness harness("", kPatrol);
+  for (const std::string name : {"plugins", "behavior_trees"}) {
+    const std::vector<std::string> directories{"team/trees"};
+    EXPECT_FALSE(harness.executor_node->set_parameter({name, directories}).successful);
+  }
 }
 
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)

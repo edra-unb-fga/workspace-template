@@ -138,8 +138,8 @@ A goal can only carry speeds, because PX4's goal message has no field for anythi
 
 - **The vehicle owns these values, not the mission.** A mission may only ask for lower speeds. PX4 then lowers the acceleration in proportion: at 2 m/s out of 5 it accelerates with 1.2 instead of 3 m/s². Only while slowing down from above the requested speed does it keep the full 3 m/s².
 - **They are written while disarmed, before a mission, and read back.** Reading back happens after PX4 has settled, because PX4 may change some of them itself, for example through `SYS_VEHICLE_RESP`, `MPC_XY_VEL_ALL` or `MPC_Z_VEL_ALL`. A value that differs stops the start with a clear message. They are never changed in flight or by a mission: PX4 keeps them after power-off, some also apply to a pilot, and a program that dies halfway would leave a different drone behind.
-- **In simulation** the startup writes them. **On a real drone** writing is a separate, deliberate command that shows the differences first. Starting a mission only checks them.
-- **ROS cannot write or read PX4's settings.** The link we use does not offer it. On a real drone this needs a MAVLink connection beside it.
+- **In simulation** the startup [writes and checks them](px4-settings.md). **On a real drone** writing is a separate, deliberate command that shows the differences first. Starting a mission only checks them.
+- **ROS cannot read a PX4 setting or give it a value.** The link we use does not offer it. On a real drone this needs a MAVLink connection beside it. **But a ROS program can send vehicle commands that make PX4 change its settings itself.** `VEHICLE_CMD_PREFLIGHT_STORAGE` resets all of them to PX4's defaults while the drone is disarmed, and `VEHICLE_CMD_DO_AUTOTUNE_ENABLE` replaces controller gains. Our programs never send either, and no other program may.
 - **Braking belongs to these values.** The formula in section 3 was measured with PX4's defaults. A vehicle with other values repeats that measurement, and keeps its own braking numbers in its file.
 - **Rotation rates and controller gains** stay with PX4's airframe. They are tuning, not limits for a mission.
 
@@ -286,7 +286,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 | `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
 | `UXRCE_DDS_SYNCT` | 0 | PX4 stamps its messages with its own clock, the time since it started. All limits count in that clock, see "Time" in section 7. PX4's default, 1, mixes in the wall clock of our computer. With it, the node never becomes ready and names this setting |
 
-Issue #88 applies and checks them.
+In simulation, startup [applies and checks them](px4-settings.md).
 
 ## 6. Waiting limits
 

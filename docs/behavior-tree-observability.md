@@ -11,10 +11,10 @@ Start a scenario, then open `tools/demo shell`. In that container shell:
 ```bash
 ros2 topic echo /mission/transitions    # live node UID/name and previous/current status
 # Ctrl-C, then inspect the latest lifecycle state:
-ros2 topic echo --once /mission/state --qos-durability transient_local
+ros2 topic echo --once /mission/state --qos-durability transient_local --qos-reliability reliable
 ros2 topic echo --once /flight/state
 # Record before sending tools/demo mission from another host terminal:
-timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state \
+timeout --signal=INT 120 ros2 bag record -o /artifacts/mission-state --topics \
   /clock /mission/state /mission/transitions /flight/state
 ```
 
@@ -24,7 +24,7 @@ The transition publisher remains advertised between executions. Delivery is vola
 
 Groot2's GUI is not bundled. The upstream execution server creates a Groot2 publisher during execution, but this container does not expose its monitoring ports to the host. [Groot2's free tier](https://www.behaviortree.dev/groot/) currently limits monitoring/replay to 20 nodes and is not FOSS. A future optional GUI integration must explicitly configure its ports and dependencies; flight never depends on a viewer.
 
-The older [Groot](https://github.com/BehaviorTree/Groot) targets BT.CPP 3.8 and is unsuitable for this 4.10 baseline. [Bosch Research's Apache-2.0 bt_tools](https://github.com/boschresearch/bt_tools) offers `bt_live`, but expects an fbl tree log and `/behavior_tree_log`. Our typed transition topic has a different contract. Compatibility and a translation/logging adapter must be evaluated before offering it as a runnable FOSS viewer. That graphical work is deferred; the ROS text/rosbag inspection above is available now.
+The older [Groot](https://github.com/BehaviorTree/Groot) targets BT.CPP 3.8 and is unsuitable for the 4.x version used here. [Bosch Research's Apache-2.0 bt_tools](https://github.com/boschresearch/bt_tools) offers `bt_live`, but expects an fbl tree log and `/behavior_tree_log`. Our typed transition topic has a different contract. Compatibility and a translation/logging adapter must be evaluated before offering it as a runnable FOSS viewer. That graphical work is deferred; the ROS text/rosbag inspection above is available now.
 
 ## Other diagnostics, when needed
 

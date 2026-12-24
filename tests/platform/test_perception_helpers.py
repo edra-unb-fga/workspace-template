@@ -5,6 +5,7 @@ import sys
 import threading
 from dataclasses import FrozenInstanceError
 
+import numpy as np
 import pytest
 from builtin_interfaces.msg import Time
 from diagnostic_msgs.msg import DiagnosticStatus
@@ -423,8 +424,9 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         return Time(sec=ns // 10**9, nanosec=ns % 10**9)
 
     def _det(ns, target='7'):
-        det = Detection3D(id=target)
+        det = Detection3D()
         hyp = ObjectHypothesisWithPose()
+        hyp.hypothesis.class_id = f'DICT_4X4_50:{target}'
         pose = Pose()
         pose.position.z = -2.239
         pose.orientation.w = 1.0
@@ -775,6 +777,27 @@ def test_evaluator_requires_bounded_duration(monkeypatch, value):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize('others', [[], ['target']])
+def test_evaluator_needs_exactly_one_target_in_the_arena(others):
+    from evaluate_aruco import arena_target
+
+    def place(**marker):
+        return {'position_enu_m': [3.0, -1.0], 'height_m': 0.5, 'yaw_rad': math.pi, 'marker': marker}
+
+    target = place(id=7, dictionary='DICT_4X4_50', size_m=0.4)
+    rest = [{'pad_size_m': 1.0}, place(id=8, dictionary='DICT_4X4_50'), place(id=7, dictionary='DICT_5X5_100')]
+    wanted = {'dictionary': 'DICT_4X4_50', 'target_id': 7}
+    marker = arena_target({'name': 'field', 'objects': [*rest, target]}, wanted)
+    assert marker['size_m'] == 0.4
+    assert marker['world_pose_enu']['translation'] == [3.0, -1.0, 0.5]
+    on_pad = arena_target({'name': 'field', 'objects': [target | {'pad_size_m': 1.0}]}, wanted)
+    assert on_pad['world_pose_enu']['translation'] == [3.0, -1.0, 0.501]  # Drawn 1 mm above the pad.
+    assert marker['world_pose_enu']['rotation_xyzw'] == pytest.approx([0, 0, 1, 0])
+    objects = [*rest, *(target for _ in others for _ in range(2))]
+    with pytest.raises(SystemExit, match=f'needs one object with marker 7; arena field has {2 * len(others)}'):
+        arena_target({'name': 'field', 'objects': objects}, wanted)
+
+
 @pytest.mark.parametrize('tool', ['aruco_probe', 'evaluate_aruco'])
 def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, tool):
     import importlib
@@ -830,6 +853,7 @@ def test_recall_gate_depends_on_camera_mount(monkeypatch):
         # Records without the world's pose: spawn + offset, flat.
         ({'offset_enu_m': [-10.0, 4.0, -0.499]}, 0.0),
         ({}, None),
+        ('arena', 0.0),
     ],
 )
 def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, marker, orientation_error_deg):
@@ -855,10 +879,19 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         },
         # The drone's takeoff point is nowhere near the world's marker.
         'spawn_pose_enu': [10.0, -4.0, 0.5, 0.0, 0.0, 0.0],
-        'marker': {'size_m': 0.5, **marker},
     }
+    arena = {'name': 'field'}
+    if marker == 'arena':
+        scenario['arena'] = arena
+        scenario['perception']['dictionary'] = 'DICT_4X4_50'
+        place = {'position_enu_m': [0.0, 0.0], 'height_m': 0.001, 'yaw_rad': 0.0}
+        place['marker'] = {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5}
+        arena = arena | {'objects': [place]}
+    else:
+        scenario['marker'] = {'size_m': 0.5, **marker}
     paths = Mock()
-    paths.return_value.read_text.return_value = json.dumps(scenario)
+    records = {'/run/reference/scenario.json': scenario, '/run/reference/evaluation/arena.json': arena}
+    paths.return_value.read_text.side_effect = lambda: json.dumps(records[paths.call_args.args[0]])
     monkeypatch.setattr(evaluate_aruco, 'Path', paths)
     monkeypatch.setattr(sys, 'argv', ['evaluate_aruco.py', '--seconds', '1'])
     clock = iter([0.0, 0.0, 1.0, 1.4])
@@ -887,7 +920,9 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         hypothesis = ObjectHypothesisWithPose()
         hypothesis.pose.pose.position.z = -2.239
         hypothesis.pose.pose.orientation.w = 1.0
-        detection = Detection3D(id='7', results=[hypothesis])
+        hypothesis.hypothesis.class_id = 'DICT_4X4_50:7'
+        hypothesis.pose.covariance = np.diag([0.01] * 3 + [0.1] * 3).flatten().tolist()
+        detection = Detection3D(results=[hypothesis])
         callbacks['/perception/aruco/body'](
             Detection3DArray(header=Header(stamp=header.stamp, frame_id='base_link'), detections=[detection])
         )
@@ -901,3 +936,67 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
     report = json.loads(paths.return_value.write_text.call_args.args[0])
     assert report['position_error_m']['p95'] == pytest.approx(0.0, abs=1e-6)
     assert report['orientation_error_deg']['p95'] == pytest.approx(orientation_error_deg, abs=1e-5)
+    # 120 degrees off is far outside the reported 18 degrees per axis.
+    uncertainty = report['reported_uncertainty']
+    assert uncertainty['all'] == {
+        'count': 1,
+        'position_unknown': 0,
+        'position_within_95': 1.0,
+        'orientation_unknown': 0,
+        'orientation_within_95': float(orientation_error_deg == 0.0),
+    }
+    assert uncertainty['distance 2-4 m'] == uncertainty['all']
+    if orientation_error_deg == 0.0:  # Seen from straight above.
+        assert uncertainty['angle 0-15 deg'] == uncertainty['all']
+
+
+def test_truth_is_compared_in_the_body_of_a_turned_vehicle():
+    from evaluate_aruco import compare_with_truth, in_body
+
+    # The vehicle faces north (+Y) and leans; the marker is 3 m ahead of it, 4 m below, face up.
+    north = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    lean = np.array([[0.8, 0.0, 0.6], [0.0, 1.0, 0.0], [-0.6, 0.0, 0.8]])
+    vehicle = north @ lean
+    where, facing = in_body(np.array([5.0, 9.0, 0.0]), np.eye(3), np.array([5.0, 6.0, 4.0]), vehicle)
+    assert np.allclose(vehicle @ where, [0.0, 3.0, -4.0]) and np.allclose(vehicle @ facing, np.eye(3))
+    # Long and thin along body x, where the covariance of the observation says so.
+    covariance = np.diag([0.25, 0.0001, 0.0001, 0.25, 0.0001, 0.0001])
+    along, across = np.array([0.5, 0.0, 0.0]), np.array([0.0, 0.5, 0.0])
+    turned = np.array([[1.0, 0.0, 0.0], [0.0, 0.8, -0.6], [0.0, 0.6, 0.8]])  # 37 degrees about body x.
+    no_offset = np.zeros(3)
+    distance, angle, position, orientation = compare_with_truth(
+        (where, facing), where + along, turned @ facing, covariance, no_offset
+    )
+    assert distance == pytest.approx(5.0) and angle == pytest.approx(math.degrees(math.atan2(3, 4)))
+    assert position is True and orientation is True
+    sideways = turned[[1, 2, 0]][:, [1, 2, 0]]
+    assert compare_with_truth((where, facing), where + across, sideways @ facing, covariance, no_offset)[2:] == (
+        False,
+        False,
+    )
+    # The camera is 1 m below the vehicle's centre, so nearer to the marker and at a wider angle.
+    below = vehicle.T @ np.array([0.0, 0.0, -1.0])
+    distance, angle, *_ = compare_with_truth((where, facing), where, facing, covariance, below)
+    assert distance == pytest.approx(math.sqrt(18)) and angle == pytest.approx(45.0)
+
+
+def test_reported_uncertainty_is_compared_with_the_true_error():
+    from evaluate_aruco import reported_uncertainty, within_reported
+
+    region = np.diag([0.01, 0.01, 0.04])  # 0.1 m sideways, 0.2 m in depth.
+    assert within_reported(np.array([0.0, 0.0, 0.5]), region) is True
+    assert within_reported(np.array([0.5, 0.0, 0.0]), region) is False
+    # Missing (all zero) or unknown (infinite) uncertainty is not a miss, and not a hit either.
+    assert within_reported(np.zeros(3), np.zeros((3, 3))) is None
+    assert within_reported(np.zeros(3), np.diag([math.inf] * 3)) is None
+    summary = reported_uncertainty([(1.0, 5.0, True, True), (3.0, 5.0, True, False), (3.0, 50.0, False, None)])
+    assert summary['all'] == {
+        'count': 3,
+        'position_unknown': 0,
+        'position_within_95': 0.6667,
+        'orientation_unknown': 1,
+        'orientation_within_95': 0.5,
+    }
+    assert summary['distance 2-4 m']['position_within_95'] == 0.5
+    assert summary['angle 0-15 deg']['orientation_within_95'] == 0.5
+    assert 'distance 4-6 m' not in summary

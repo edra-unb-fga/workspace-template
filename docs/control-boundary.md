@@ -37,7 +37,7 @@ before startup (see the [scenario contract](scenarios.md)).
 
 ## PX4's settings in simulation
 
-The headless single-machine simulation sets `NAV_DLL_ACT=0` so that the absence of a ground-control-station link does not block arming. It separately sets `COM_OF_LOSS_T=1` and `COM_OBL_RC_ACT=4` (Land) for Offboard heartbeat loss. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
+In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. None of them is about arming without a radio: PX4 asks for one only in modes that are flown with sticks, and Offboard is not one of them. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 `tools/demo failsafe` tests that guard: it takes off, freezes the flight node, and PX4 must land and disarm without it. Then it wakes the node, which must release the mission.
 

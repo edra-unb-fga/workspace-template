@@ -42,7 +42,7 @@ docker run -d --name reference-sim --init --ipc=private --network reference-sim-
   --device /dev/dri:/dev/dri \
   -e REFERENCE_HEADLESS=0 -e DISPLAY="$DISPLAY" \
   -e XAUTHORITY=/run/reference/xauth -e QT_X11_NO_MITSHM=1 \
-  -e ROS_DOMAIN_ID=0 -e PX4_PARAM_UXRCE_DDS_DOM_ID=0 \
+  -e ROS_DOMAIN_ID=0 \
   -e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 \
   -v "$PWD/.runtime:/run/reference:ro" -v "$PWD/artifacts:/artifacts" \
   -v /tmp/.X11-unix:/tmp/.X11-unix:ro \

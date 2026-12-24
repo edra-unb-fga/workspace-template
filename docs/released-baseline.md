@@ -1,9 +1,9 @@
 # Consume the existing released baseline
 
-The published `v0.1.3` image is the earlier reference, before the current neutral package
-names, official BT executor and OpenCV 5 perception work. Use it with its matching source
-snapshot. The current implementation branch requires a local source build until a release
-for that branch is qualified and published.
+The published `v0.1.3` image is the earlier reference: one container with ROS 2 Jazzy,
+PX4 v1.17 and Gazebo Harmonic, before the current package names, mission executor and marker detection. Use it with its matching source
+snapshot. The current code has to be [built locally](building.md) until a release
+of it is published ([#11](https://github.com/edra-unb-fga/workspace-template/issues/11)).
 
 Private GHCR access needs package permission and registry authentication. Follow GitHub's
 [Container registry authentication guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-with-a-personal-access-token-classic)
@@ -27,5 +27,4 @@ tools/demo down
 Stop other reference simulators first. That snapshot uses the old `edra` Compose service,
 package names and `/opt/edra` paths, so current-branch commands/resources must not be mixed
 with it. Its original walkthrough applies. The [release record](https://github.com/edra-unb-fga/workspace-template/releases/tag/v0.1.3)
-contains its existing verification evidence; a fresh registry-consumption check will be
-recorded separately from the current implementation's tests.
+contains its verification evidence. Nobody has recorded a fresh download and run of it since.

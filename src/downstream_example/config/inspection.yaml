@@ -1,5 +1,4 @@
 tree: ExampleInspection
-plugins: [downstream_example/plugins]
 parameters:
   takeoff_m: 2.0
   hold_s: 2.0

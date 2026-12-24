@@ -54,10 +54,15 @@ def test_benchmark_scenario_world_and_hover():
     assert bench['mission']['parameters']['hold_s'] == 200.0
 
 
-def test_downstream_resources_register_package_local_plugin():
+def test_downstream_mission_needs_only_its_own_package():
     data = scenario.load_scenario('downstream_example')
     assert data['mission']['tree'] == 'ExampleInspection'
-    assert data['mission']['plugins'] == ['downstream_example/plugins']
+    assert data['mission']['packages'] == []
+
+
+@pytest.mark.parametrize('name', sorted(path.stem for path in (ROOT / 'scenarios').glob('*.yaml')))
+def test_shipped_mission_can_fly(name):
+    scenario.validate_mission(scenario.load_scenario(name)['mission'])
 
 
 def test_mission_switch_replaces_scenario_mission_parameters():

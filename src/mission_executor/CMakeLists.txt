@@ -10,6 +10,9 @@ find_package(flight_interfaces REQUIRED)
 find_package(behaviortree_ros2 REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(vision_msgs REQUIRED)
+find_package(ament_index_cpp REQUIRED)
+# The library that BehaviorTree.CPP already loads, not a second, static copy.
+find_package(tinyxml2 REQUIRED COMPONENTS shared)
 
 # Header-only: base classes for nodes, for this package's plugins and for other packages.
 add_library(ros_nodes INTERFACE)
@@ -24,10 +27,15 @@ target_link_libraries(ros_nodes INTERFACE
   ${flight_interfaces_TARGETS}
 )
 
+add_library(mission_loader STATIC src/mission_loader.cpp)
+target_compile_options(mission_loader PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
+target_link_libraries(mission_loader PUBLIC ros_nodes tinyxml2::tinyxml2 PRIVATE ament_index_cpp::ament_index_cpp)
+
 add_executable(mission_runner src/mission_runner.cpp)
 target_compile_options(mission_runner PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
 target_include_directories(mission_runner PRIVATE include)
 target_link_libraries(mission_runner
+  mission_loader
   Boost::headers
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
@@ -49,12 +57,21 @@ target_link_libraries(mission_nodes ros_nodes ${vision_msgs_TARGETS})
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(rosgraph_msgs REQUIRED)
-  ament_add_gtest(test_mission_executor test/test_mission_executor.cpp test/test_ros_nodes.cpp)
+  ament_add_gtest(test_mission_executor
+    test/test_mission_executor.cpp test/test_mission_loader.cpp test/test_ros_nodes.cpp)
   target_compile_options(test_mission_executor PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
   target_include_directories(test_mission_executor PRIVATE include)
   add_dependencies(test_mission_executor flight_nodes mission_nodes)
   target_compile_definitions(test_mission_executor PRIVATE
     FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>" MISSION_PLUGIN="$<TARGET_FILE:mission_nodes>")
+  add_library(place_nodes SHARED test/place_nodes.cpp)
+  target_compile_definitions(place_nodes PRIVATE BT_PLUGIN_EXPORT)
+  target_link_libraries(place_nodes ros_nodes)
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/no_nodes.cpp "void nothing() {}\n")
+  add_library(no_nodes SHARED ${CMAKE_CURRENT_BINARY_DIR}/no_nodes.cpp)
+  add_dependencies(test_mission_executor place_nodes no_nodes)
+  target_compile_definitions(test_mission_executor PRIVATE
+    PLACE_PLUGIN="$<TARGET_FILE:place_nodes>" NO_PLUGIN="$<TARGET_FILE:no_nodes>")
   # Two identical copies of the example plugin, as two teams would have after copying it.
   foreach(copy a b)
     configure_file(../downstream_example/src/report_execution.cpp example_copy_${copy}.cpp COPYONLY)
@@ -66,6 +83,7 @@ if(BUILD_TESTING)
       EXAMPLE_COPY_${copy}="$<TARGET_FILE:example_copy_${copy}>")
   endforeach()
   target_link_libraries(test_mission_executor
+    mission_loader
     Boost::headers
     rclcpp::rclcpp
     rclcpp_action::rclcpp_action

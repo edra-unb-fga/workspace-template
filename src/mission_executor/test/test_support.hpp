@@ -3,6 +3,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -33,6 +36,55 @@ inline bool eventually(
   }
   return true;
 }
+
+// A folder of installed packages, laid out as colcon installs them. While it exists, it comes
+// before the packages of the system.
+class Workspace
+{
+public:
+  Workspace() : path_before_(std::getenv("AMENT_PREFIX_PATH"))
+  {
+    auto name = (std::filesystem::temp_directory_path() / "missions_XXXXXX").string();
+    root_ = mkdtemp(name.data());
+    setenv("AMENT_PREFIX_PATH", (root_.string() + ":" + path_before_).c_str(), 1);
+    plugin("mission_executor", FLIGHT_PLUGIN);
+    plugin("mission_executor", MISSION_PLUGIN);
+  }
+  ~Workspace()
+  {
+    setenv("AMENT_PREFIX_PATH", path_before_.c_str(), 1);
+    std::filesystem::remove_all(root_);
+  }
+
+  void package(const std::string & name)
+  {
+    file(root_ / "share/ament_index/resource_index/packages" / name, "");
+  }
+  void tree(const std::string & package_name, const std::string & path, const std::string & text)
+  {
+    package(package_name);
+    file(root_ / "share" / package_name / "trees" / path, text);
+  }
+  void plugin(
+    const std::string & package_name, const std::string & library, const std::string & name = "")
+  {
+    package(package_name);
+    const auto directory = root_ / "share" / package_name / "plugins";
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path file = name.empty() ? library : name;
+    std::filesystem::create_symlink(library, directory / file.filename());
+  }
+
+private:
+  static void file(const std::filesystem::path & path, const std::string & text)
+  {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path) << text;
+  }
+
+  const std::string path_before_;
+  std::filesystem::path root_;
+};
 
 // Plays the simulator's clock.
 class SimClock

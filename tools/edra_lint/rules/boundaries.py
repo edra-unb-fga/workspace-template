@@ -83,9 +83,12 @@ def px4(files, report):
 
 
 def truth(files, report):
-    """Keep /evaluation and its descendants out of src, including launch remaps, XML and YAML. Only external evaluation tools may consume ground truth."""
+    """Keep /evaluation and its descendants, /run/reference/evaluation and scenarios/arenas out of src, including launch remaps, XML and YAML. Only external evaluation tools may consume ground truth."""
     for source in files.values():
         if source.name.startswith('src/'):
             for value, pos in source.strings():
-                if re.search(r'(?:^|:=|\s)/evaluation(?:/|$|:=|\s)', value):
+                if re.search(
+                    r'(?:^|:=|\s|/run/reference)/evaluation(?:/|$|:=|\s)|\bevaluation/arena\.json|scenarios/arenas\b',
+                    value,
+                ):
                     report(source, pos, 'Ground truth is reserved for external evaluation')

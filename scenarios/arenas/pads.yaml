@@ -1,0 +1,21 @@
+# Positions are metres in the arena's own frame: x east, y north, 0 on the ground.
+schema: 1
+name: pads
+world: default
+takeoff:
+  position_enu_m: [0.0, 0.0]
+objects:
+  - name: pad_flat
+    position_enu_m: [3.0, 0.0]
+    yaw_rad: 0.5
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}
+  - name: pad_raised
+    position_enu_m: [0.0, 3.0]
+    height_m: 0.5
+    yaw_rad: -0.8
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}
+  - name: marker_on_ground
+    position_enu_m: [-2.0, 1.0]
+    marker: {id: 8, size_m: 0.3}
