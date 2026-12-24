@@ -4,7 +4,10 @@ import signal
 import time
 
 import pytest
+from flight_interfaces_next.action import Takeoff
+from flight_interfaces_next.msg import MissionProgress
 from flight_stand_in import NodeProcess, StandIn
+from px4_msgs.msg import VehicleCommand
 
 NODES = 8
 
@@ -40,3 +43,56 @@ def test_a_stop_under_traffic_ends_without_an_error(world, how, group):
             node.process.kill()
     assert [code for code, _ in ends] == [0] * NODES, '\n'.join(log for _, log in ends)
     assert not any(word in log for _, log in ends for word in ('Error', 'Exception', 'FATAL'))
+
+
+# The signal comes while the core works out the step that arms.
+STOPPED_WHILE_ARMING = """
+import os, signal
+step = flight_node.FlightCore.step
+def stopped(self, clock, *inputs):
+    out = step(self, clock, *inputs)
+    if any(isinstance(item, flight_node.ft.Arm) for item in out):
+        print('stopped while arming', file=flight_node.traceback.sys.stderr)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return out
+flight_node.FlightCore.step = stopped
+"""
+
+
+def test_a_stop_reaches_the_step_that_is_running(world):
+    world.start(before=STOPPED_WHILE_ARMING)
+    world.begin()
+    world.goal(Takeoff, height=3.0)
+    world.run(30.0, until=lambda: world.flight_node.process.poll() is not None)
+    code, log = world.flight_node.stop()
+    world.flight_node = None
+    assert code == 0 and 'stopped while arming' in log
+    commands = {msg.command for _, msg in world.sent(VehicleCommand)}
+    assert commands == {VehicleCommand.VEHICLE_CMD_DO_SET_MODE}
+
+
+# It is busy for half a second, and then says what each step gets.
+BUSY = """
+free = False
+step = flight_node.FlightCore.step
+def busy(self, clock, *inputs):
+    global free
+    if free:
+        print('step', *(type(item).__name__ for item in inputs), file=flight_node.traceback.sys.stderr)
+    if any(getattr(item, 'completed_ticks', 0) == 900 for item in inputs):
+        flight_node.time.sleep(0.5)
+        free = True
+    return step(self, clock, *inputs)
+flight_node.FlightCore.step = busy
+"""
+
+
+def test_the_timer_tells_a_late_tick_from_one_in_time(world):
+    world.start(before=BUSY)
+    world.progress.publish(MissionProgress(mission_id='nobody', completed_ticks=900))
+    world.run(6.0)
+    code, log = world.flight_node.stop()
+    world.flight_node = None
+    steps = [line.split()[1:] for line in log.splitlines() if line.startswith('step')]
+    ticks = [step for step in steps if step in ([], ['Tick'])]
+    assert code == 0 and ticks[0] == [] and ticks.count([]) < 3 and ticks.count(['Tick']) > 10
