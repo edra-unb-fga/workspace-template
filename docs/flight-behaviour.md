@@ -64,13 +64,13 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 - **Arrived** means inside the tolerance, slow, and at the requested heading if one was given.
 - **Slow** means total speed below 0.3 m/s.
 - **Braking** means flying to a stopping point, worked out once when braking begins:
-  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.4 s), for the x500;
+  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.6 s), for the x500;
   - height: the present height. The drone may pass it a little and come back. Aiming further down could mean aiming below the ground;
   - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
   - facing as before.
 - **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
 - **A new goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
-- **Measured from level flight at 3 m/s:** 3.4 m, 17° of tilt, about 0.4 m of movement back that it makes good within 4 s. Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking while climbing or descending is not measured yet.
+- **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking while climbing or descending is not measured yet.
 - **Braking ends** the first moment the drone is slow, or after 10 s. Then it holds where it is, or the adapter asks PX4 to land if it was braking to land. Strong wind can delay that request but never prevent it.
 - **`Takeoff` needs a height of at least 1 m**, above the ground at this takeoff.
 - **`Hold` needs either a duration or `until_replaced`.** With neither or both it is refused, so a forgotten field never becomes an endless hover.
@@ -321,7 +321,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Distance from the line, level leg | At most 0.4 m | Trials: 0.20 m at 2 m/s, 0.23 m at 3 m/s |
 | Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials at the default speeds: 0.31 m up and 0.17 m down with 5 m of height over 12 m, 0.23 m with 5 m over 40 m, 0.13 m with 8 m over 4 m. At 3.2 m/s 0.37 m. **Not always met when a goal replaces another one in flight:** the drone does not stop, so it begins with a curve. 0.70 m when it was still climbing and had to descend |
 | Requested heading | Within 6° of PX4's own estimate | Measure |
-| Cancel at 3 m/s | Stops within 5 m and stays in the air. At steady speed, PX4's estimated speed never rises more than 0.2 m/s above what it was. While still speeding up it first rises a little more, about 0.3 m/s at 3 m/s and more at higher speeds | Measured: 3.4 m. From just under 5 m/s: 7.2 m |
+| Cancel at 3 m/s | Stops within 5 m and stays in the air. At steady speed, PX4's estimated speed never rises more than 0.2 m/s above what it was. While still speeding up it first rises a little more, about 0.3 m/s at 3 m/s and more at higher speeds | Measured: 3.5 m. From just under 5 m/s: 6.9 m |
 | Braking limit | 10 s | Measure |
 | Position too old | 0.5 s | Chosen: 1 m of flight at default speed. PX4 sends 50 a second |
 | Status too old | 2.5 s in general, 1 s to ask for Land | PX4 sends at least two a second |

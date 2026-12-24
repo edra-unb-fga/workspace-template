@@ -62,6 +62,28 @@ Distances are from where the stop was asked, along the velocity.
 - Zero velocity changed height by up to 0.09 m (3 m/s) and 0.20 m (5 m/s); the others by about 0.05 m.
 - Horizontal speed by PX4's estimator never rose more than 0.02 m/s after the request. Gazebo truth shows a false +0.3–0.45 m/s for zero velocity, because the model origin is about 0.24 m below the centre of mass.
 
+### How far ahead the stopping point lies
+
+The trials above ran while PX4's position was 0.11 s ahead of the true one, because PX4 allowed for a GPS delay of 0.11 s that the simulated GPS does not have (`SENS_GPS0_DELAY`). At 3 m/s that alone put the point 0.33 m further away. With that parameter at 0, the same formula asks the drone to stop shorter than it can. Flown again by the flight node, one cancel in level flight for each line, in metres from the true place at the cancel:
+
+| `p + v * (speed / 6 + ...)` | m/s | Stopping point | Farthest | Back to | Moved after the first moment below 0.3 m/s | Tilt (°) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.4 s | 2.15 | 1.63 | 2.04 | 1.77 | 0.21 | 16 |
+| | 3.08 | 2.81 | 3.27 | 2.92 | 0.36 | 18 |
+| | 3.09 | 2.83 | 3.37 | 2.98 | 0.38 | 18 |
+| | 4.85 | 5.86 | 6.86 | 6.16 | 0.65 | 18 |
+| 0.5 s | 2.12 | 1.81 | 2.03 | 1.84 | 0.19 | 15 |
+| | 3.11 | 3.16 | 3.47 | 3.21 | 0.24 | 18 |
+| | 3.09 | 3.14 | 3.45 | 3.20 | 0.22 | 18 |
+| | 4.86 | 6.37 | 6.66 | 6.38 | 0.26 | 18 |
+| **0.6 s** | 2.14 | 2.04 | 1.98 | 1.83 | 0.14 | 14 |
+| | 3.09 | 3.45 | 3.49 | 3.26 | 0.18 | 17 |
+| | 3.10 | 3.47 | 3.50 | 3.30 | 0.15 | 17 |
+| | 4.85 | 6.83 | 6.88 | 6.67 | 0.17 | 18 |
+| 0.7 s | 3.10 | 3.78 | 3.54 | 3.35 | 0.13 | 16 |
+
+The node uses 0.6 s. The drone stops where it would stop anyway, 0.1 m further at 3 m/s than with 0.4 s, and swings back least.
+
 ## Limits
 
 - Simulation only. No wind, sensor noise beyond the simulator's, or real visual odometry.

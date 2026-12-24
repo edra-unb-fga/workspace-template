@@ -49,7 +49,7 @@ class Numbers:
 
     # Braking: stop at p + v * (speed / divisor + lead).
     brake_divisor: float = 6.0
-    brake_lead: float = 0.4
+    brake_lead: float = 0.6
     brake_limit: float = 10.0
 
     # How old PX4's data may be.

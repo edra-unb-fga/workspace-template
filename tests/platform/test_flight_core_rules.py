@@ -1603,7 +1603,7 @@ def test_the_stopping_point():
     r.run(0.05)
     goal = r.sent(ft.GotoSetpoint)[-1]
     speed = math.hypot(vx, r.px4.velocity[1])
-    assert near(r.aimed_at(), (x + vx * (speed / 6 + 0.4), y, z), 0.05)
+    assert near(r.aimed_at(), (x + vx * (speed / 6 + 0.6), y, z), 0.05)
     assert (goal.max_horizontal_speed, goal.max_vertical_speed) == (None, None)
     first = r.aimed_at()
     r.run(0.3)
@@ -2058,7 +2058,7 @@ def test_a_jump_while_climbing(size, code):
     r.run(30.0, until=lambda: r.code() is not None)
     assert r.code() == code
     r.run(5.0)
-    assert math.hypot(*r.here[:2]) < 0.2
+    assert math.hypot(*r.here[:2]) < 0.25  # it had begun to move sideways, and brakes from that
     assert code != Code.OK or abs(r.here[2] - 15.0) < 0.1
 
 
