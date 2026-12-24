@@ -119,13 +119,16 @@ The recall gate follows the camera mount: one value when the optical axis is wit
 body `+X` (front), another for every other mount (down). `--min-visible-recall` overrides both.
 Both are 0.95, each from at least three software-rendered runs with at least 400 eligible frames:
 
-| Camera, fixtures, resolution | Recall with corner refinement | Without |
-|---|---|---|
-| Down, `aruco_inspection` and `aruco_poses`, 360p | 0.998 to 1.0 (six runs) | 0.894 and 0.909 |
-| Front, `aruco_front_inspection`, stock | 1.0 (three runs) | 1.0 (one run) |
+| Camera, fixtures, resolution | Recall |
+|---|---|
+| Down, `aruco_inspection` and `aruco_poses`, 360p | 0.998 to 1.0 (eight runs) |
+| Front, `aruco_front_inspection`, stock | 1.0 (four runs) |
 
-So the down gate fails without refinement, and the front gate does not: at stock resolution
-the front recall does not depend on it.
+Recall says whether the marker was seen, also when its orientation is uncertain. It does not show
+how exact the corners are: on the same images without corner refinement it stays 1.0, while the
+95th percentile of the position error rises from 0.03 to 0.04 m, 0.08 to 0.13 m and 0.08 to 0.10 m
+(`aruco_inspection`, `aruco_poses`, front). That still passes every limit. The unit tests check
+the refinement.
 
 The 0.95 gate tolerates about one missed frame in twenty. It does not cover other hosts,
 real lenses, motion blur or lighting. To repeat a measurement, require the frame count on
