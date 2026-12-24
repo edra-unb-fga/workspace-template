@@ -91,7 +91,7 @@ All on one desktop (Intel i7-13700T with UHD Graphics 770, hardware rendering). 
 | Yard, RViz off | 441–446% |
 | Yard, `fast` profile (360p, shadows off) | 345–359% |
 
-Simulation ran at 0.99 to 1.00 of real speed in every condition, so on such a machine `fast` buys headroom, not speed. The [raw reports](benchmarks/2026-10-01-intel.json) are kept.
+Simulation ran at 0.99 to 1.00 of real speed in every condition, so on such a machine `fast` buys headroom, not speed. The [raw reports](benchmarks/2026-10-01-intel.json) are kept, with patches of the code they measured ([series](benchmarks/benchmark-series-source.patch), [fast profile](benchmarks/fast-profile-source.patch)).
 
 **One container against `sim` and `core`, 2026-12-18.** Two trials of 30 s each, without GUI. The raw reports were not kept:
 
@@ -102,7 +102,7 @@ Simulation ran at 0.99 to 1.00 of real speed in every condition, so on such a ma
 | 360p, one container | 20.6–22.5 | 29–30 ms | 261–262% | 14 s |
 | 360p, two containers | 29.8–29.9 | 31–32 ms | 265–273% | 18–22 s |
 
-Gazebo's camera makes 30 images per second. With two containers nearly all of them arrive at stock resolution too, so lower the resolution to save processor time, not to receive more images. Several things changed together with the split, so these trials do not say which one helped.
+Gazebo's camera makes 30 images per second. With two containers nearly all of them arrive at stock resolution too, so with hardware rendering, lower the resolution to save processor time, not to receive more images. Several things changed together with the split, so these trials do not say which one helped.
 
 **Without hardware rendering**, the GUI ran at about 0.14 of real speed on the same machine (2026-09-29).
 
@@ -110,7 +110,7 @@ The [older version of this page](https://github.com/edra-unb-fga/workspace-templ
 
 ## Where camera images get lost
 
-`tools/demo camera-trace` counts what one subscriber receives: decoded images or, with `--raw`, undecoded bytes. If both counts are low, images are lost before they reach the program. Start a hover first:
+`tools/demo camera-trace` counts what one subscriber receives: decoded images or, with `--raw`, undecoded bytes. If both counts are low, images are lost before they reach the program ([traces of 2026-10-01](benchmarks/2026-10-01-camera-boundary.json), one container). Start a hover first:
 
 ```bash
 tools/demo gui benchmark --world marker --camera-resolution stock

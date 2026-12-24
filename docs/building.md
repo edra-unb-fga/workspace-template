@@ -85,4 +85,4 @@ installation behavior and left stale copied Python code during qualification.
 
 ## Existing release image
 
-The [released-baseline guide](released-baseline.md) pins the existing v0.1.3 GHCR digest and its matching source checkout. It is an older baseline; use the local build above for this implementation branch. A new release image is recorded only after its own verification.
+The [released-baseline guide](released-baseline.md) pins the existing v0.1.3 GHCR digest and its matching source checkout. It is an older baseline; use the local build above for the current code. A new release image is recorded only after its own verification.

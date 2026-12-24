@@ -57,4 +57,4 @@ tools/demo down
 | [Dependencies](docs/dependencies.md) | Pinned versions. [Older released image](docs/released-baseline.md) |
 | [Roadmap](docs/roadmap.md), [decisions](docs/decisions/README.md) | What comes next, what was decided and why |
 
-To contribute, read [AGENTS.md](AGENTS.md) and the [workflow](.github/WORKFLOW.md). This repository is a GitHub template.
+To contribute, read [AGENTS.md](AGENTS.md) and the [workflow](.github/WORKFLOW.md). This repository is a GitHub template: until images are published, start your own project from a copy of it.

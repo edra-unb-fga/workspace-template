@@ -7,7 +7,7 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 - Simulated flights in two containers, with takeoff, go-to and land as ROS actions, and missions as behaviour trees.
 - Four PX4 vehicles, four worlds, and scenario files that combine them.
 - Calibrated camera images, and ArUco markers reported as poses. No mission uses them to fly yet.
-- Checks that fly the drone and judge the flight, the landing and the camera, also on hosted runners.
+- Checks that the drone flew, landed and delivered camera images, also on hosted runners.
 - `core` builds and passes its tests on ARM64. No Raspberry Pi, camera or flight controller has been connected.
 
 ## Next: January foundation

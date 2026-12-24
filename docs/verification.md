@@ -160,6 +160,16 @@ timestamp within `50_000_000` ns (inclusive); any failure emits bounded
 per-stream diagnostics (`rgb_association_diag` / `depth_association_diag`). The
 four-vehicle matrix retains stock resolution.
 
+### Loss of the flight adapter
+
+`tools/demo failsafe` pauses the adapter in flight on purpose and checks that PX4 lands the drone by itself. Give it a fresh session, and start no mission beside it:
+
+```bash
+tools/demo up x500
+tools/demo failsafe
+tools/demo down
+```
+
 ### Teardown and test isolation
 
 `tools/demo down` shares the checkout lock with startup and verifies ownership.
@@ -221,4 +231,4 @@ Local images `reference-core` `sha256:41b12366e4a2…` and `reference-sim` `sha2
 - Raspberry Pi, a real camera, a real flight controller, and any real flight.
 - The GUI of the two-container system on a real desktop: Intel rendering, the 3D view of Gazebo, and using the windows with a mouse.
 - AMD and NVIDIA graphics ([#18](https://github.com/edra-unb-fga/workspace-template/issues/18)).
-- Downloading a published image ([#11](https://github.com/edra-unb-fga/workspace-template/issues/11)).
+- Publishing or downloading images of the two-container system ([#11](https://github.com/edra-unb-fga/workspace-template/issues/11)).
