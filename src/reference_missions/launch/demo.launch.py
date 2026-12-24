@@ -116,11 +116,6 @@ def _launch_nodes(context):
     mission = scenario['mission']
     executor_params_file = _write_executor_params_file(_executor_parameters(mission, use_sim_time))
     atexit.register(_cleanup_file, executor_params_file)
-    adapter_params = {'use_sim_time': use_sim_time}
-    if 'recovery_timeout_s' in mission['parameters']:
-        # Give PX4 adapter a 5 s head start so its recovery fault latches cleanly
-        # before MissionExecutor hits its own recovery_timeout_s watchdog.
-        adapter_params['recovery_timeout_s'] = max(1.0, float(mission['parameters']['recovery_timeout_s']) - 5.0)
     mission_runner = Node(
         package='mission_executor',
         executable='mission_runner',
@@ -128,7 +123,12 @@ def _launch_nodes(context):
         parameters=[executor_params_file],
     )
     critical_nodes = [
-        Node(package='px4_flight_adapter', executable='flight_adapter', output='screen', parameters=[adapter_params]),
+        Node(
+            package='px4_flight_adapter',
+            executable='flight_node',
+            output='screen',
+            parameters=[{'use_sim_time': use_sim_time}],
+        ),
         mission_runner,
     ]
     camera = scenario['camera']

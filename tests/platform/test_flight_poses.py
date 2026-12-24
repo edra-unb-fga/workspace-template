@@ -9,7 +9,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import rclpy
-from flight_interfaces_next.action import GoTo, Hold
+from flight_interfaces.action import GoTo, Hold
 from flight_stand_in import STEP, StandIn, ft
 from flight_world import Px4, Rig
 from geometry_msgs.msg import TransformStamped

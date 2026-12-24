@@ -22,9 +22,9 @@
 #include <behaviortree_ros2/tree_execution_server.hpp>
 #include <flight_interfaces/msg/bt_transition.hpp>
 #include <flight_interfaces/msg/mission_state.hpp>
-#include <flight_interfaces_next/msg/mission_progress.hpp>
-#include <flight_interfaces_next/msg/vehicle_state.hpp>
-#include <flight_interfaces_next/srv/end_mission.hpp>
+#include <flight_interfaces/msg/mission_progress.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
+#include <flight_interfaces/srv/end_mission.hpp>
 
 #include "mission_executor/flight_node.hpp"
 #include "mission_executor/mission_timer.hpp"
@@ -54,7 +54,7 @@ public:
     }
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp = node_->now();
-    msg.execution_id = id_;
+    msg.mission_id = id_;
     msg.tree = tree_;
     msg.node_uid = node.UID();
     msg.node_name = node.name();
@@ -78,9 +78,9 @@ private:
 class MissionExecutor : public BT::TreeExecutionServer
 {
 public:
-  using VehicleState = flight_interfaces_next::msg::VehicleState;
-  using MissionProgress = flight_interfaces_next::msg::MissionProgress;
-  using EndMission = flight_interfaces_next::srv::EndMission;
+  using VehicleState = flight_interfaces::msg::VehicleState;
+  using MissionProgress = flight_interfaces::msg::MissionProgress;
+  using EndMission = flight_interfaces::srv::EndMission;
   using FlightMission = mission_executor::FlightMission;
   using FlightCode = mission_executor::FlightCode;
   // Stays below tools/scenario.py's MISSION_GOAL_ACCEPT_TIMEOUT_S (10s) so
@@ -540,7 +540,7 @@ private:
   {
     flight_interfaces::msg::MissionState msg;
     msg.header.stamp = node()->now();
-    msg.execution_id = id_;
+    msg.mission_id = id_;
     msg.mission = mission_;
     msg.state = state;
     msg.detail = detail;

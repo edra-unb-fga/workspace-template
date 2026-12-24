@@ -9,10 +9,22 @@ TELEMETRY = {
     'tools/failsafe.py': {'VehicleStatus', 'VehicleLocalPosition', 'VehicleLandDetected'},
     'tools/benchmark_sample.py': {'VehicleCommand', 'VehicleCommandAck'},
 }
+# The failsafe test is its own mission program, and the flight node lands without this.
+SIGN_OF_LIFE = {'tools/failsafe.py': 'flight_interfaces.msg.MissionProgress'}
+
+
+def _publishes(source, node, message):
+    """node.create_publisher(message, ...)"""
+    return (
+        message is not None
+        and isinstance(node, ast.Call)
+        and source.symbol(node.func).endswith('.create_publisher')
+        and source.symbol(argument(node, 0, 'msg_type')) == message
+    )
 
 
 def px4(files, report):
-    """Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only."""
+    """Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only, and publish nothing but the failsafe test's MissionProgress."""
     for source in files.values():
         if not source.name.startswith(('src/', 'tools/')) or source.name.startswith('src/px4_flight_adapter/'):
             continue
@@ -20,6 +32,13 @@ def px4(files, report):
         command_subscriptions = set()
         if source.suffix == '.py':
             subscriptions = set()
+            life = {
+                target.id
+                for node in source.nodes
+                if isinstance(node, ast.Assign) and _publishes(source, node.value, SIGN_OF_LIFE.get(source.name))
+                for target in node.targets
+                if isinstance(target, ast.Name)
+            }
             for call in source.nodes:
                 if isinstance(call, ast.Call):
                     method = source.symbol(call.func).split('.')[-1]
@@ -29,7 +48,10 @@ def px4(files, report):
                         if 'VehicleCommand' in allowed and message == 'px4_msgs.msg.VehicleCommand':
                             command_subscriptions.add(argument(call, 1, 'topic'))
                     elif allowed and method in {'create_publisher', 'publish'}:
-                        report(source, call, 'Telemetry probes must remain read-only')
+                        sign = SIGN_OF_LIFE.get(source.name)
+                        by = call.func.value if isinstance(call.func, ast.Attribute) else None
+                        if not (_publishes(source, call, sign) or (isinstance(by, ast.Name) and by.id in life)):
+                            report(source, call, 'Telemetry probes must remain read-only')
             for node in source.nodes:
                 if not isinstance(node, ast.Import | ast.ImportFrom):
                     continue

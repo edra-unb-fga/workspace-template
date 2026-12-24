@@ -1,6 +1,6 @@
 """Every flight decision, as one state machine. PX4 data, requests and time go in, commands and answers come out.
 
-No ROS, no threads, no clock of its own. NOT IN USE YET: adapter.py still flies the drone.
+No ROS, no threads, no clock of its own.
 
 One call of ``step`` does four things, always in this order:
 

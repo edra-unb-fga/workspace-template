@@ -546,3 +546,38 @@ def test_only_the_routes_of_the_trials():
     data['target'] = [23, 0, 3]
     with pytest.raises(ValueError, match='route'):
         judge(data)
+
+
+def test_report_command_subscriptions(monkeypatch):
+    from unittest.mock import Mock
+
+    import flight_trial
+    import record_flight
+    from px4_flight_adapter import topics
+
+    node = Mock()
+    node.get_clock.return_value.now.return_value.nanoseconds = 1
+    monkeypatch.setattr(flight_trial, 'fly', Mock())
+    record_flight.record(node, {})
+    subscribed = {call.args[1] for call in node.create_subscription.call_args_list}
+    assert {
+        topics.GOTO_SETPOINT_TOPIC,
+        topics.TRAJECTORY_SETPOINT_TOPIC,
+        topics.OFFBOARD_CONTROL_MODE_TOPIC,
+        topics.VEHICLE_COMMAND_TOPIC,
+    } <= subscribed
+
+
+@pytest.mark.parametrize('clock, sample', [(7, 7.004), (7.004, 7)])
+def test_cancel_stamp_includes_trigger(clock, sample):
+    from unittest.mock import Mock
+
+    import flight_trial
+
+    trial = object.__new__(flight_trial.Trial)
+    trial.data = {'estimate': [{'t': sample, 'speed': flight_trial.CANCEL_SPEED}] * 10}
+    trial.now = lambda: clock
+    trial.wait = lambda done, seconds: done() or pytest.fail('no cancel')
+    handle, result = Mock(), Mock()
+    result.result.return_value.result.code = flight_trial.FlightCode.CANCELLED
+    assert trial.cancel_at_speed((handle, result)) == 7.004

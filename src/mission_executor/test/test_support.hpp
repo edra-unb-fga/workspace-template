@@ -11,11 +11,11 @@
 #include <utility>
 #include <vector>
 
-#include <flight_interfaces_next/msg/flight_code.hpp>
-#include <flight_interfaces_next/msg/mission_progress.hpp>
-#include <flight_interfaces_next/msg/vehicle_state.hpp>
-#include <flight_interfaces_next/srv/begin_mission.hpp>
-#include <flight_interfaces_next/srv/end_mission.hpp>
+#include <flight_interfaces/msg/flight_code.hpp>
+#include <flight_interfaces/msg/mission_progress.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
+#include <flight_interfaces/srv/end_mission.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 
@@ -229,7 +229,7 @@ private:
   std::thread thread_;
 };
 
-using flight_interfaces_next::msg::VehicleState;
+using flight_interfaces::msg::VehicleState;
 
 /// The result of a flight goal.
 template <class ActionT>
@@ -247,10 +247,10 @@ typename ActionT::Result ending(uint16_t code, const std::string & message = "")
 class StandInAdapter
 {
 public:
-  using Code = flight_interfaces_next::msg::FlightCode;
-  using BeginMission = flight_interfaces_next::srv::BeginMission;
-  using EndMission = flight_interfaces_next::srv::EndMission;
-  using Progress = flight_interfaces_next::msg::MissionProgress;
+  using Code = flight_interfaces::msg::FlightCode;
+  using BeginMission = flight_interfaces::srv::BeginMission;
+  using EndMission = flight_interfaces::srv::EndMission;
+  using Progress = flight_interfaces::msg::MissionProgress;
   using Header = std::shared_ptr<rmw_request_id_t>;
 
   explicit StandInAdapter(bool talks) : talks_(talks)

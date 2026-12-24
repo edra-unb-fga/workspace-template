@@ -7,33 +7,12 @@ from urllib.parse import unquote, urlsplit
 import packages
 from edra_lint.files import CPP, YAML, Source, blank
 
-ASSIGN = re.compile(r'\bexecution_id\s*(?::=|[-+*/%]?=(?!=))')
-PORT = re.compile(r'\b(?:OutputPort|BidirectionalPort)\s*(?:<[^;()]*>)?\s*\(\s*"execution_id"')
-
-
-def _writes_execution_id(tag, attrs):
-    if tag in {'SetBlackboard', 'UnsetBlackboard'} and any(
-        attrs.get(key, '').strip('{} ') == 'execution_id' for key in ('output_key', 'key')
-    ):
-        return True
-    if 'execution_id' in attrs and attrs['execution_id'] != '{execution_id}':
-        return True
-    if tag == 'SubTree' and ('execution_id' in attrs or '{execution_id}' in attrs.values()):
-        return True
-    return any(ASSIGN.search(value) for value in attrs.values())
-
 
 def trees(files, report):
-    """Use format 4 BehaviorTree XML with unique IDs per package. Mission configs select local tree IDs. Treat execution_id as read-only in XML, scripts, subtree mappings and C++ ports."""
+    """Use format 4 BehaviorTree XML with unique IDs per package. Mission configs select local tree IDs."""
     ids = defaultdict(set)
     for source in files.values():
-        if not source.name.startswith('src/'):
-            continue
-        if source.suffix in CPP:
-            for match in PORT.finditer(source.cpp_no_comments):
-                if source.cpp_code[match.start()].isalpha():
-                    report(source, source.location(match.start()), 'execution_id may only be an input port')
-        if source.path.parent.name != 'trees' or source.suffix != '.xml':
+        if not source.name.startswith('src/') or source.path.parent.name != 'trees' or source.suffix != '.xml':
             continue
         package = source.path.parent.parent
         if error := source.xml.error:
@@ -42,9 +21,6 @@ def trees(files, report):
         root, attrs, pos = source.xml.elements[0]
         if root != 'root' or attrs.get('BTCPP_format') != '4':
             report(source, pos, 'Expected <root BTCPP_format="4">')
-        for tag, text, pos in source.xml.content:
-            if tag == 'Script' and ASSIGN.search(text):
-                report(source, pos, 'Scripts cannot assign execution_id')
         for tag, attrs, pos in source.xml.elements:
             if tag == 'BehaviorTree':
                 name = attrs.get('ID')
@@ -54,13 +30,6 @@ def trees(files, report):
                     report(source, pos, f'Duplicate BehaviorTree ID {name!r} in {package}')
                 else:
                     ids[package].add(name)
-            if _writes_execution_id(tag, attrs):
-                report(
-                    source,
-                    pos,
-                    'execution_id is owned by the executor',
-                    'Read it as {execution_id} without remapping it',
-                )
     for source in files.values():
         if (
             source.name.startswith('src/')

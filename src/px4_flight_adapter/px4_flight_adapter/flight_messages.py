@@ -6,8 +6,8 @@ What is not known stays NaN or "not valid". It never becomes a zero.
 import math
 
 import numpy as np
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import FlightLimits, VehicleState
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import FlightLimits, VehicleState
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import (

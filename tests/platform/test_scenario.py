@@ -177,10 +177,10 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     with pytest.raises(ValueError, match='unknown perception kind'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_exec_id = copy.deepcopy(base)
-    bad_exec_id['mission']['parameters']['execution_id'] = 'forged'
-    _write_scenario(tmp_path, bad_exec_id)
-    with pytest.raises(ValueError, match=r'unknown mission parameters|execution_id'):
+    unknown = copy.deepcopy(base)
+    unknown['mission']['parameters']['mission_id'] = 'forged'
+    _write_scenario(tmp_path, unknown)
+    with pytest.raises(ValueError, match='unknown mission parameters'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
 
@@ -394,7 +394,7 @@ def test_perception_preflight_resolves_installed_executables():
 @pytest.mark.parametrize(
     'package,executable',
     [
-        ('px4_flight_adapter', 'flight_adapter'),
+        ('px4_flight_adapter', 'flight_node'),
         ('mission_executor', 'mission_runner'),
         ('camera_tools', 'camera_frames'),
     ],
@@ -525,17 +525,12 @@ def test_top_level_world_package_rejected(tmp_path):
 
 @pytest.mark.parametrize('kind', ['mono', 'none'])
 def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
-    import json
-    from unittest.mock import Mock
-
-    from launch import LaunchContext
-
     launch_spec = importlib.util.spec_from_file_location(
         'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
     )
     app = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(app)
-    critical = {'flight_adapter', 'mission_runner'}
+    critical = {'flight_node', 'mission_runner'}
     observers = []
     if kind == 'mono':
         critical.add('camera_frames')
@@ -830,26 +825,6 @@ def test_short_recovery_timeout_in_the_mission_file_names_that_file(tmp_path, mo
     _declared_recovery(monkeypatch, recovery_timeout_s=5.0)
     with pytest.raises(scenario.ScenarioError, match=r'reference_missions/config/hover\.yaml: parameters\.recovery'):
         _variant(tmp_path, mission={'name': 'hover'})
-
-
-def test_recovery_head_start_matches_the_launch_file(tmp_path, monkeypatch):
-    spec_ = importlib.util.spec_from_file_location('demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py')
-    app = importlib.util.module_from_spec(spec_)
-    spec_.loader.exec_module(app)
-    data = _variant(tmp_path, kind='none')
-    data['mission']['parameters']['recovery_timeout_s'] = 40.0
-    scenario_file = tmp_path / 'scenario.json'
-    scenario_file.write_text(json.dumps(data))
-    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
-    node = Mock()
-    monkeypatch.setattr(app, 'Node', node)
-    monkeypatch.setattr(app, 'OnProcessExit', Mock())
-    monkeypatch.setattr(app, 'RegisterEventHandler', Mock())
-    context = LaunchContext()
-    context.launch_configurations['use_sim_time'] = 'false'
-    app._launch_nodes(context)
-    (adapter,) = [c.kwargs for c in node.call_args_list if c.kwargs['executable'] == 'flight_adapter']
-    assert adapter['parameters'][0]['recovery_timeout_s'] == 40.0 - scenario.RECOVERY_HEAD_START_S
 
 
 def test_marker_placement_and_presence_requests(tmp_path):

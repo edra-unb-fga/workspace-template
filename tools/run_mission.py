@@ -16,8 +16,7 @@ import rclpy
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import MissionState
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import MissionState, VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -112,22 +111,22 @@ def waiting_is_useless(msg):
     return on_the_ground(msg) and msg.px4_connected and msg.position_valid and msg.heading_valid
 
 
-def released_by(msg, execution_id):
+def released_by(msg, mission_id):
     """That mission was the last one, and the drone is down."""
-    return bool(on_the_ground(msg) and execution_id and msg.last_mission_id == execution_id)
+    return bool(on_the_ground(msg) and mission_id and msg.last_mission_id == mission_id)
 
 
 def execution_result(reply):
     # When the tree threw an error, the server puts that in front, and we put it into the detail as well.
     text = re.sub(r'(?s)^Behavior Tree exception:.*; (?=run-[0-9a-f-]{36} )', '', reply.result.return_message)
-    execution_id, _, detail = text.partition(' ')
+    mission_id, _, detail = text.partition(' ')
     try:
-        run_id = uuid.UUID(execution_id.removeprefix('run-'))
+        run_id = uuid.UUID(mission_id.removeprefix('run-'))
     except ValueError:
         return None, None
-    if execution_id != f'run-{run_id}' or not detail:
+    if mission_id != f'run-{run_id}' or not detail:
         return None, None
-    return execution_id, detail
+    return mission_id, detail
 
 
 def state_stamp(msg):
@@ -246,26 +245,26 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
         GoalStatus.STATUS_SUCCEEDED,
     ):
         return False
-    execution_id, detail = execution_result(reply)
-    if not execution_id:
+    mission_id, detail = execution_result(reply)
+    if not mission_id:
         return False
     if detail == 'the mission had not begun':
         if reply.status != GoalStatus.STATUS_CANCELED:
             return False
-        print(f'{execution_id}: {detail}', file=sys.stderr, flush=True)
+        print(f'{mission_id}: {detail}', file=sys.stderr, flush=True)
         return True
     while rclpy.ok():
         if (
             state.get('seq', 0) > seq
             and time.monotonic() - state.get('at', 0.0) < 3.0
-            and released_by(state.get('msg'), execution_id)
+            and released_by(state.get('msg'), mission_id)
         ):
             outcome = {
                 GoalStatus.STATUS_CANCELED: 'cancelled',
                 GoalStatus.STATUS_ABORTED: 'aborted',
                 GoalStatus.STATUS_SUCCEEDED: 'completed',
             }[reply.status]
-            print(f'{execution_id}: {outcome}, landed and disarmed confirmed', file=sys.stderr, flush=True)
+            print(f'{mission_id}: {outcome}, landed and disarmed confirmed', file=sys.stderr, flush=True)
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:

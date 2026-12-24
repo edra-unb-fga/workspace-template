@@ -15,7 +15,7 @@ container, and the file must define `generate_launch_description`, which is not 
 before startup.
 
 `recovery_timeout_s`, declared by the mission or left at its default of 65 s, must leave
-time to land. The flight adapter gets 5 seconds less than the value, in wall time. PX4 needs
+time to land, in wall time. 5 seconds of it are for braking. PX4 needs
 about 1 s to start down, the descent from the mission's highest configured altitude (counted
 at 0.7 m/s up to 10 m and 1.5 m/s above), 1 s to detect touchdown and 2 s to disarm, all in
 simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s at `max_rtf`
@@ -80,8 +80,7 @@ the harness cancels it into confirmed landing after its sample.
 `downstream_example` selects a separate mission/plugin package and forwards its custom
 `inspection_label: downstream-scenario` blackboard parameter to `ReportExecution`.
 All mission parameters live in each mission's `config/<name>.yaml`; scenario overrides are
-validated against that mission's declared keys (`execution_id` is runtime-owned and
-cannot be overridden). Selecting a different mission via `--mission <name>` replaces the
+validated against that mission's declared keys. Selecting a different mission via `--mission <name>` replaces the
 scenario's parameters with the requested mission's own configuration, whereas selecting
 the scenario's own mission preserves its overrides. Perception configuration never implicitly
 enables observation-driven flight.

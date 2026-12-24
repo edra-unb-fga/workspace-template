@@ -22,11 +22,11 @@
 #include <boost/uuid/string_generator.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>
 #include <btcpp_ros2_interfaces/srv/get_trees.hpp>
+#include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/action/takeoff.hpp>
 #include <flight_interfaces/msg/mission_state.hpp>
-#include <flight_interfaces_next/action/go_to.hpp>
-#include <flight_interfaces_next/action/hold.hpp>
-#include <flight_interfaces_next/action/land.hpp>
-#include <flight_interfaces_next/action/takeoff.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/wait_for_message.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -39,11 +39,11 @@
 using namespace std::chrono_literals;
 using ExecuteTree = btcpp_ros2_interfaces::action::ExecuteTree;
 using MissionState = flight_interfaces::msg::MissionState;
-using flight_interfaces_next::action::GoTo;
-using flight_interfaces_next::action::Hold;
-using flight_interfaces_next::action::Land;
-using flight_interfaces_next::action::Takeoff;
-using Code = flight_interfaces_next::msg::FlightCode;
+using flight_interfaces::action::GoTo;
+using flight_interfaces::action::Hold;
+using flight_interfaces::action::Land;
+using flight_interfaces::action::Takeoff;
+using Code = flight_interfaces::msg::FlightCode;
 using rclcpp_action::ResultCode;
 
 struct CapturedBoard
@@ -82,7 +82,7 @@ public:
     }
     capture_->has_id = false;
     for (const auto & key : config().blackboard->getKeyNames()) {
-      capture_->has_id |= key == "execution_id" || key == "mission_id";
+      capture_->has_id |= key == "mission_id";
     }
     capture_->custom_gain = *gain;
     capture_->custom_label = *label;
@@ -382,7 +382,7 @@ TEST(
   ASSERT_TRUE(rclcpp::wait_for_message(retained, observer, "/mission/state", 5s, qos));
   EXPECT_EQ(retained.state, "ready");
   EXPECT_EQ(retained.mission, "TestMission");
-  EXPECT_TRUE(retained.execution_id.empty());
+  EXPECT_TRUE(retained.mission_id.empty());
 
   for (int run = 0; run < 2; ++run) {
     ASSERT_TRUE(h.waitForStateUpdates(2, 3s));

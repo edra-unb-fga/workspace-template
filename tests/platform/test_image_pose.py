@@ -4,7 +4,7 @@ import sys
 
 import pytest
 import rclpy
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import VehicleState
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 from tf2_ros import StaticTransformBroadcaster

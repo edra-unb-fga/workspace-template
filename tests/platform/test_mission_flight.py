@@ -10,8 +10,8 @@ import pytest
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces_next.msg import VehicleState
-from flight_interfaces_next.srv import LandNow
+from flight_interfaces.msg import VehicleState
+from flight_interfaces.srv import LandNow
 from flight_stand_in import StandIn, ft
 from rclpy.action import ActionClient
 

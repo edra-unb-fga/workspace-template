@@ -10,7 +10,7 @@ import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.task import Future
 
@@ -28,20 +28,6 @@ def _safe_msg(owner=RUN):
     """The drone is down, and this mission was the last one."""
     return VehicleState(
         phase=VehicleState.PHASE_IDLE, ground=VehicleState.GROUND_CAN_BE_PREPARED, last_mission_id=owner
-    )
-
-
-def _released(owner=RUN):
-    """The same in the words of today's adapter, for the failsafe test, which still flies that one."""
-    return SimpleNamespace(
-        active=False,
-        recovering=False,
-        safe=True,
-        landed=True,
-        armed=False,
-        fault=False,
-        execution_id='',
-        last_released_execution_id=owner,
     )
 
 
@@ -486,14 +472,14 @@ def test_pre_begin_cancellation_requires_explicit_uuid_bound_terminal_result(ter
 
 @pytest.mark.parametrize(
     'failure',
-    ['reservation timed out', 'action unavailable', 'takeoff rejected', 'acceptance timed out', 'dispatch interrupted'],
+    ['start timed out', 'action unavailable', 'takeoff rejected', 'acceptance timed out', 'dispatch interrupted'],
 )
 def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, failure):
     import failsafe
 
     node, begin, action = Mock(), Mock(), Mock()
     node.create_client.return_value = begin
-    begin.call_async.return_value.done.return_value = failure != 'reservation timed out'
+    begin.call_async.return_value.done.return_value = failure != 'start timed out'
     begin.call_async.return_value.result.return_value.accepted = True
     action.wait_for_server.return_value = failure != 'action unavailable'
     action.send_goal_async.return_value.done.return_value = failure != 'acceptance timed out'
@@ -503,13 +489,13 @@ def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, fai
     monkeypatch.setattr(failsafe, 'ActionClient', Mock(return_value=action))
     monkeypatch.setattr(failsafe, 'spin_until', lambda node, done, seconds: seconds == 60 or done())
     cancel = Mock(side_effect=RuntimeError('cancel transport unavailable'))
-    finish = Mock(side_effect=RuntimeError('finish transport unavailable'))
+    end = Mock(side_effect=RuntimeError('end transport unavailable'))
     monkeypatch.setattr(failsafe, 'cancel_goal_by_uuid', cancel)
-    monkeypatch.setattr(failsafe, 'finish_reservation', finish)
+    monkeypatch.setattr(failsafe, 'end_mission', end)
     with pytest.raises((SystemExit, RuntimeError), match=failure):
         failsafe.run_test(node)
-    owner = begin.call_async.call_args.args[0].execution_id
-    assert owner and finish.call_args.args[1] == owner
+    owner = begin.call_async.call_args.args[0].mission_id
+    assert owner and end.call_args.args[1] == owner
     if failure in ('acceptance timed out', 'dispatch interrupted'):
         action.send_goal_async.assert_called_once()
         goal_uuid = action.send_goal_async.call_args.kwargs['goal_uuid']
@@ -519,7 +505,7 @@ def test_failsafe_cleanup_covers_begin_and_uncertain_acceptance(monkeypatch, fai
         cancel.assert_not_called()
 
 
-def test_failsafe_begin_rejected_skips_finish_cleanup(monkeypatch, capsys):
+def test_failsafe_begin_rejected_skips_the_cleanup(monkeypatch, capsys):
     import failsafe
 
     node, begin = Mock(), Mock()
@@ -530,13 +516,13 @@ def test_failsafe_begin_rejected_skips_finish_cleanup(monkeypatch, capsys):
     monkeypatch.setattr(failsafe, 'spin_until', lambda node, done, seconds: seconds == 60 or done())
     cleanup = Mock()
     monkeypatch.setattr(failsafe, 'cleanup', cleanup)
-    with pytest.raises(SystemExit, match='flight execution reservation rejected: busy'):
+    with pytest.raises(SystemExit, match='flight mission rejected: busy'):
         failsafe.run_test(node)
     cleanup.assert_not_called()
     assert 'unconfirmed release' not in capsys.readouterr().err
 
 
-def test_failsafe_resumes_before_cancellation_and_finish(monkeypatch):
+def test_failsafe_resumes_before_cancellation_and_end(monkeypatch):
     import failsafe
 
     events = []
@@ -544,46 +530,105 @@ def test_failsafe_resumes_before_cancellation_and_finish(monkeypatch):
     monkeypatch.setattr(
         failsafe, 'cancel_goal_by_uuid', lambda node, goal, timeout, action: events.append((goal, action))
     )
-    monkeypatch.setattr(
-        failsafe, 'finish_reservation', lambda node, owner, state, success, deadline: events.append(owner)
-    )
+    monkeypatch.setattr(failsafe, 'end_mission', lambda node, owner, state, success, deadline: events.append(owner))
     failsafe.cleanup(Mock(), 54321, 'test-uuid', RUN, {}, False)
     assert events == [(54321, failsafe.signal.SIGCONT), ('test-uuid', '/flight/takeoff'), RUN]
 
 
-@pytest.mark.parametrize('evidence', ['typed', 'matching', 'wrong-owner', 'stale', 'contradictory'])
-def test_failsafe_finish_verifies_release_and_deadline(monkeypatch, evidence):
-    from flight_interfaces.srv import FinishExecution
-
+@pytest.mark.parametrize('evidence', ['matching', 'answer-only', 'wrong-owner', 'stale', 'in-the-air'])
+def test_failsafe_end_verifies_release_and_deadline(monkeypatch, evidence):
     import failsafe
 
     node = Mock()
     client = node.create_client.return_value
-    reply = FinishExecution.Response(
-        accepted=True,
-        safe=True,
-        status=(
-            FinishExecution.Response.STATUS_RELEASED
-            if evidence == 'typed'
-            else FinishExecution.Response.STATUS_RECOVERING
-        ),
-    )
-    client.call_async.return_value.result.return_value = reply
+    # The answer alone proves nothing. It says so also when the mission ended long ago.
+    client.call_async.return_value.result.return_value = failsafe.EndMission.Response(accepted=True, on_ground=True)
     now = [10.0]
-    state = {'msg': _released(), 'at': 9.9}
+    state = {'msg': _safe_msg(), 'at': 9.9 if evidence == 'stale' else 0.0}
+    messages = {
+        'matching': _safe_msg(),
+        'wrong-owner': _safe_msg('other'),
+        'in-the-air': _safe_msg(),
+    }
+    if evidence == 'in-the-air':
+        messages[evidence].ground = VehicleState.GROUND_UNKNOWN
 
     def spin(node, done, seconds):
         now[0] += min(0.25, seconds)
-        if evidence in ('matching', 'wrong-owner'):
-            state.update(msg=_released(RUN if evidence == 'matching' else 'other'), at=now[0])
+        if evidence in messages:
+            state.update(msg=messages[evidence], at=now[0])
         return done()
 
     monkeypatch.setattr(failsafe.rclpy, 'ok', lambda: True)
     monkeypatch.setattr(failsafe.time, 'monotonic', lambda: now[0])
     monkeypatch.setattr(failsafe, 'spin_until', spin)
-    assert failsafe.finish_reservation(node, RUN, state, False, 11.0) == (evidence in ('typed', 'matching'))
+    assert failsafe.end_mission(node, RUN, state, False, 11.0) == (evidence == 'matching')
     assert 10.0 < now[0] <= 11.0
-    assert all(call.args[0].execution_id == RUN for call in client.call_async.call_args_list)
+    assert client.call_async.call_args_list
+    assert all(call.args[0].mission_id == RUN for call in client.call_async.call_args_list)
+
+
+@pytest.mark.parametrize('landing', ['by PX4', 'after a long time in Offboard', 'another mode', 'never'])
+def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, capsys, landing):
+    """The whole test, with a drone that flies and an adapter that is stopped."""
+    import failsafe
+
+    status, topics, sent = failsafe.VehicleStatus, {}, []
+    now = [0.0]
+    px4 = {'nav_state': status.NAVIGATION_STATE_AUTO_LOITER, 'arming_state': status.ARMING_STATE_DISARMED}
+    state = _safe_msg('')
+    stopped_at = [None]
+
+    def spin_once(_node, timeout_sec):
+        now[0] += timeout_sec
+        flying = px4['arming_state'] == status.ARMING_STATE_ARMED
+        if stopped_at[0] is None:
+            topics['/flight/state'](state)
+        else:
+            frozen = now[0] - stopped_at[0]
+            if frozen > (31 if landing == 'after a long time in Offboard' else 1):
+                other = status.NAVIGATION_STATE_AUTO_RTL
+                px4['nav_state'] = other if landing == 'another mode' else status.NAVIGATION_STATE_AUTO_LAND
+            if frozen > 40 and landing != 'never':
+                px4['arming_state'] = status.ARMING_STATE_DISARMED
+        topics[failsafe.VEHICLE_STATUS_TOPIC](status(pre_flight_checks_pass=True, **px4))
+        topics[failsafe.VEHICLE_LOCAL_POSITION_TOPIC](failsafe.VehicleLocalPosition(xy_valid=True, z_valid=True))
+        topics[failsafe.VEHICLE_LAND_DETECTED_TOPIC](failsafe.VehicleLandDetected(landed=not flying))
+
+    def takeoff(goal, goal_uuid):
+        sent.append(goal)
+        px4.update(nav_state=status.NAVIGATION_STATE_OFFBOARD, arming_state=status.ARMING_STATE_ARMED)
+        handle = Mock(accepted=True)
+        handle.get_result_async.return_value.result.return_value.result.code = failsafe.FlightCode.OK
+        return Mock(result=Mock(return_value=handle))
+
+    def signal(pid, number):
+        assert pid == 54321
+        if number == failsafe.signal.SIGSTOP:
+            stopped_at[0] = now[0]
+        else:
+            stopped_at[0] = None
+            state.last_mission_id = begin.call_async.call_args.args[0].mission_id
+
+    node, begin, action = Mock(), Mock(), Mock()
+    node.create_subscription.side_effect = lambda kind, topic, callback, qos: topics.update({topic: callback})
+    node.get_clock.return_value.now.return_value.to_msg.return_value = rclpy.time.Time(seconds=7).to_msg()
+    node.create_client.return_value = begin
+    action.send_goal_async.side_effect = takeoff
+    monkeypatch.setattr(failsafe, 'ActionClient', Mock(return_value=action))
+    monkeypatch.setattr(failsafe, 'adapter_pid', lambda: 54321)
+    monkeypatch.setattr(failsafe.os, 'kill', signal)
+    monkeypatch.setattr(failsafe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(failsafe, 'rclpy', SimpleNamespace(spin_once=spin_once, ok=lambda: True))
+    assert failsafe.run_test(node) == (0 if landing == 'by PX4' else 1)
+    assert sent[0].height == 2.0 and sent[0].mission_id == state.last_mission_id
+    # Without a sign of life the adapter itself would land, and the test would prove nothing.
+    period, sign_of_life = node.create_timer.call_args.args
+    sign_of_life()
+    alive = node.create_publisher.return_value.publish.call_args.args[0]
+    assert period <= 0.5 and alive.completed_ticks and alive.header.stamp.sec == 7
+    assert alive.mission_id == sent[0].mission_id
+    assert 'adapter_released=True' in capsys.readouterr().out
 
 
 def test_uuid_result_service_uses_assigned_goal_id():
@@ -860,7 +905,7 @@ def test_result_after_an_error_in_the_tree_names_its_mission(error):
 
 
 @pytest.mark.parametrize('result_id', [RUN[4:], 'run-not-a-uuid', 'run-32eeac55-e18f-4b2d-b7c1-9b3933093763'])
-def test_execution_id_must_be_canonical_and_match_active_owner(verify_execution, result_id):
+def test_mission_id_must_be_canonical_and_match_active_owner(verify_execution, result_id):
     with pytest.raises(RuntimeError, match='no matching active'):
         verify_execution(_flight(), result_id=result_id)
 
@@ -930,7 +975,7 @@ def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch
         data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
     run = Mock(
         side_effect=[
-            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n'),
             SimpleNamespace(stdout='/clock\n'),
             SimpleNamespace(returncode=0),
         ]
@@ -953,7 +998,7 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
     timeout = subprocess.TimeoutExpired('mission', 60)
     run = Mock(
         side_effect=[
-            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n'),
             SimpleNamespace(stdout='/clock\n/rgb\n/info\n'),
             timeout,
         ]
@@ -1085,7 +1130,7 @@ def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, di
     }
     run = Mock(
         side_effect=[
-            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/land\n'),
+            SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n'),
             SimpleNamespace(stdout='/clock\n/rgb\n/info\n'),
             SimpleNamespace(returncode=130),
         ]

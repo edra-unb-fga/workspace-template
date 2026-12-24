@@ -7,9 +7,9 @@ import subprocess
 import sys
 
 import pytest
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import VehicleState
-from flight_interfaces_next.srv import BeginMission, EndMission, LandNow
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import VehicleState
+from flight_interfaces.srv import BeginMission, EndMission, LandNow
 from flight_stand_in import StandIn, ft
 from px4_msgs.msg import (
     GotoSetpoint,
@@ -151,7 +151,7 @@ def test_a_goal_that_was_cancelled_by_number_ends_as_cancelled(world):
 
 CLIENT = """
 import rclpy
-from flight_interfaces_next.action import GoTo
+from flight_interfaces.action import GoTo
 from rclpy.action import ActionClient
 rclpy.init()
 node = rclpy.create_node('second_client')

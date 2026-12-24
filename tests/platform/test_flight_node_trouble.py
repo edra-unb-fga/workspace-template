@@ -9,9 +9,9 @@ import time
 
 import pytest
 from action_msgs.srv import CancelGoal
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import MissionProgress, VehicleState
-from flight_interfaces_next.srv import BeginMission, EndMission
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import MissionProgress, VehicleState
+from flight_interfaces.srv import BeginMission, EndMission
 from flight_stand_in import StandIn, spoil
 from flight_world import LAND, LANDING, ft
 from px4_msgs.msg import OffboardControlMode
@@ -349,7 +349,7 @@ def test_the_heartbeat_survives_a_slow_subscriber_and_a_flood(world):
     world.start()
     slow = """
 import rclpy, time
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import VehicleState
 from nav_msgs.msg import Odometry
 rclpy.init()
 node = rclpy.create_node('slow')

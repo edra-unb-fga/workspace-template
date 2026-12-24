@@ -1,4 +1,4 @@
-"""The ROS node around the flight core. NOT IN USE YET: adapter.py still flies the drone.
+"""The ROS node around the flight core.
 
 It translates, keeps the time and passes on. Every flight decision is in flight_core. What it owes the core:
 
@@ -25,9 +25,9 @@ from collections import deque
 from dataclasses import dataclass, field, fields
 
 import rclpy
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import MissionProgress, VehicleState
-from flight_interfaces_next.srv import BeginMission, EndMission, LandNow
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import MissionProgress, VehicleState
+from flight_interfaces.srv import BeginMission, EndMission, LandNow
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import (
     BatteryStatus,

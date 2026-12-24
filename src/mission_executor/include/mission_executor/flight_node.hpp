@@ -14,14 +14,14 @@
 #include <utility>
 
 #include <behaviortree_cpp/behavior_tree.h>
-#include <flight_interfaces_next/msg/flight_code.hpp>
+#include <flight_interfaces/msg/flight_code.hpp>
 
 #include "mission_executor/ros_nodes.hpp"
 
 namespace mission_executor
 {
 
-using FlightCode = flight_interfaces_next::msg::FlightCode;
+using FlightCode = flight_interfaces::msg::FlightCode;
 constexpr int kNoCode = -1;  ///< the adapter gave no answer
 
 /// One mission, as the mission program and its nodes know it. The program makes a new one for

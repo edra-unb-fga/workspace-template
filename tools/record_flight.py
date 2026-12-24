@@ -1,13 +1,14 @@
 """Record an isolated x500 trial on the simulator clock and judge it."""
 
 import argparse
-import importlib
 import json
 import math
 import time
 from pathlib import Path
 
-from flight_report import CANCELLED, CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
+from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
+
+OWN_CASES = ('tour', 'replace', 'takeover', 'killed')  # see flight_trial.py
 
 
 def wait_until(now, spin, predicate, seconds):
@@ -27,14 +28,13 @@ def wait_until(now, spin, predicate, seconds):
             raise RuntimeError('trial timeout')
 
 
-def record(node, data, trial='flight_trial'):
+def record(node, data):
     import rclpy
     from geometry_msgs.msg import PoseStamped
     from rclpy.qos import qos_profile_sensor_data
 
+    from flight_trial import fly
     from px4_flight_adapter import topics
-
-    fly = importlib.import_module(trial).fly
 
     def now():
         return node.get_clock().now().nanoseconds / 1e9
@@ -125,13 +125,8 @@ def main():
     from rclpy.parameter import Parameter
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--next', action='store_true', help='fly flight_node, which is not in use yet')
-    parser.add_argument('case', nargs='?', default='leg')
-    args = parser.parse_args()
-    case, trial = args.case, 'flight_trial_next' if args.next else 'flight_trial'
-    own_cases = ('tour', 'replace', 'takeover', 'killed') if args.next else ()
-    if case not in ((*ROUTES, *own_cases) if args.next else ('leg', *CANCELLED)):
-        parser.error(f'unknown case {case}')
+    parser.add_argument('case', nargs='?', default='leg', choices=(*ROUTES, *OWN_CASES))
+    case = parser.parse_args().case
     path = Path(f'/artifacts/flight-{case}.json')
     if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
@@ -140,13 +135,13 @@ def main():
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
-        record(node, data, trial)
+        record(node, data)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
-    return 0 if case in own_cases else report(data)  # its own cases have judged themselves
+    return 0 if case in OWN_CASES else report(data)  # its own cases have judged themselves
 
 
 if __name__ == '__main__':

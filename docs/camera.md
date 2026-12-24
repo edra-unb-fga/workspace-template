@@ -90,7 +90,8 @@ eligible iff all five conditions hold:
 3. All 4 projected corners fall inside `[0, width] x [0, height]` with an explicit margin of
    `max(12 px, 4% of min(width, height))`.
 4. Minimum projected marker edge length is `>= 24 px` (resolvable at 360p).
-5. `/flight/state` verifies the vehicle is airborne (`armed and not landed`) at `t_img`.
+5. The vehicle is airborne at `t_img`: `/flight/state` says that it is armed and not known to be
+   on the ground, and ground truth is at least 5 cm above where it last stood.
 
 Target observations and pose error samples are deduplicated by observation header timestamp
 (zero duplicate credit) and matched 1-to-1 against eligible timestamps within `<= 1 ms` to

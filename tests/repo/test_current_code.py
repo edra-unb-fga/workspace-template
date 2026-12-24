@@ -20,7 +20,7 @@ import edra_pytest
 pytestmark = pytest.mark.repo
 ROOT = edra_pytest.repo_root()
 
-ADAPTER = 'src/px4_flight_adapter/px4_flight_adapter/adapter.py'
+ADAPTER = 'src/px4_flight_adapter/px4_flight_adapter/flight_node.py'
 FLIGHT_NODES = 'src/mission_executor/src/flight_nodes.cpp'
 SCENARIO = 'scenarios/x500_down.yaml'
 

@@ -129,7 +129,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
         context.launch_configurations['use_sim_time'] = override
     for action in app.generate_launch_description().entities:
         action.execute(context)
-    assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
+    assert params == dict.fromkeys(['flight_node', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
 
 
 @pytest.mark.parametrize(

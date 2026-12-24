@@ -2,11 +2,11 @@
 #include <map>
 
 #include <behaviortree_ros2/plugins.hpp>
-#include <flight_interfaces_next/action/go_to.hpp>
-#include <flight_interfaces_next/action/hold.hpp>
-#include <flight_interfaces_next/action/land.hpp>
-#include <flight_interfaces_next/action/takeoff.hpp>
-#include <flight_interfaces_next/srv/begin_mission.hpp>
+#include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/action/takeoff.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
 
 #include "mission_executor/flight_node.hpp"
 
@@ -28,7 +28,7 @@ BT::PortsList numbers(BT::PortsList ports, std::initializer_list<const char *> o
 }
 
 class BeginMissionNode : public mission_executor::CodeNode<
-                           mission_executor::ServiceNode<flight_interfaces_next::srv::BeginMission>>
+                           mission_executor::ServiceNode<flight_interfaces::srv::BeginMission>>
 {
   using Begin = mission_executor::FlightMission::Begin;
 
@@ -78,7 +78,7 @@ public:
   }
 };
 
-class TakeoffNode : public FlightNode<flight_interfaces_next::action::Takeoff>
+class TakeoffNode : public FlightNode<flight_interfaces::action::Takeoff>
 {
 public:
   using FlightNode::FlightNode;
@@ -95,7 +95,7 @@ public:
   }
 };
 
-class GoToNode : public FlightNode<flight_interfaces_next::action::GoTo>
+class GoToNode : public FlightNode<flight_interfaces::action::GoTo>
 {
 public:
   using FlightNode::FlightNode;
@@ -169,7 +169,7 @@ private:
   }
 };
 
-class HoldNode : public FlightNode<flight_interfaces_next::action::Hold>
+class HoldNode : public FlightNode<flight_interfaces::action::Hold>
 {
 public:
   using FlightNode::FlightNode;
@@ -187,7 +187,7 @@ public:
   }
 };
 
-class LandNode : public FlightNode<flight_interfaces_next::action::Land>
+class LandNode : public FlightNode<flight_interfaces::action::Land>
 {
 public:
   using FlightNode::FlightNode;

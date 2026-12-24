@@ -1,6 +1,6 @@
 #include <behaviortree_cpp/action_node.h>
 #include <behaviortree_ros2/plugins.hpp>
-#include <flight_interfaces_next/msg/vehicle_state.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
 #include <mission_executor/ros_nodes.hpp>
 
 // Keep plugin classes in an anonymous namespace: plugins share one symbol table, so another
@@ -34,11 +34,11 @@ private:
 };
 
 // True while the drone is off the ground and this mission flies it, as far as fresh states say.
-class Airborne : public mission_executor::ConditionNode<flight_interfaces_next::msg::VehicleState>
+class Airborne : public mission_executor::ConditionNode<flight_interfaces::msg::VehicleState>
 {
 public:
   using ConditionNode::ConditionNode;
-  bool check(const flight_interfaces_next::msg::VehicleState & state) override
+  bool check(const flight_interfaces::msg::VehicleState & state) override
   {
     // The adapter knows only when the drone is down for certain. Armed on the ground counts as flying.
     return state.armed && state.ground == state.GROUND_UNKNOWN &&

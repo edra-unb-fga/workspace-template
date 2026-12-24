@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
-from flight_interfaces.msg import FlightState
+from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -47,6 +47,7 @@ TRUTH_MAX_GAP_NS = 50_000_000
 FRAME_MATCH_TOLERANCE_NS = 1_000_000
 FLIGHT_STATE_MAX_GAP_NS = 1_000_000_000
 FLIGHT_STATE_EDGE_GAP_NS = 500_000_000
+OFF_GROUND_M = 0.05
 DRAIN_DIAGNOSTICS_S = 0.35
 BODY_OFFSET_Z_M = 0.24
 
@@ -579,6 +580,7 @@ def main():
     seen_pose_stamps = set()
     eligible_stamps = []
     ineligible_reasons = {}
+    ground_z = None  # of the simulated drone when it last stood on the ground, disarmed
     positions = []
     angles = []
     unmatched = 0
@@ -655,7 +657,11 @@ def main():
         t_state = stamp(msg.header)
         if t_state <= 0:
             return
-        flight_states.append((t_state, bool(msg.armed), bool(msg.landed)))
+        nonlocal ground_z
+        down = msg.ground != msg.GROUND_UNKNOWN
+        if down and truth:
+            ground_z = truth[-1][1][2]
+        flight_states.append((t_state, bool(msg.armed), down))
 
     def truth_pose(msg):
         if msg.header.frame_id != data['world'] or stamp(msg.header) <= 0:
@@ -767,6 +773,9 @@ def main():
                 'd': info_match[5],
             }
             airborne = is_airborne_at(flight_states, t_img)
+            # An armed drone says nothing about the ground, so before the liftoff and after the touchdown look at truth.
+            if ground_z is not None and actual[0][2] - ground_z < OFF_GROUND_M:
+                airborne = False
             eligible, reason = evaluate_marker_visibility(
                 actual[0],
                 actual[1],
@@ -791,7 +800,7 @@ def main():
         if not rclpy.ok():
             return 1
         node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
-        node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
+        node.create_subscription(VehicleState, '/flight/state', flight_state_cb, 10)
         node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
         node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
         node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)

@@ -13,11 +13,11 @@
 #include <vector>
 
 #include <behaviortree_ros2/plugins.hpp>
-#include <flight_interfaces_next/action/go_to.hpp>
-#include <flight_interfaces_next/action/hold.hpp>
-#include <flight_interfaces_next/action/land.hpp>
-#include <flight_interfaces_next/action/takeoff.hpp>
-#include <flight_interfaces_next/srv/begin_mission.hpp>
+#include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/action/takeoff.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rcutils/logging.h>
 #include <vision_msgs/msg/detection3_d_array.hpp>
@@ -27,11 +27,11 @@
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
-using flight_interfaces_next::action::GoTo;
-using flight_interfaces_next::action::Hold;
-using flight_interfaces_next::action::Land;
-using flight_interfaces_next::action::Takeoff;
-using flight_interfaces_next::srv::BeginMission;
+using flight_interfaces::action::GoTo;
+using flight_interfaces::action::Hold;
+using flight_interfaces::action::Land;
+using flight_interfaces::action::Takeoff;
+using flight_interfaces::srv::BeginMission;
 using mission_executor::FlightMission;
 using Code = mission_executor::FlightCode;
 using vision_msgs::msg::Detection3DArray;

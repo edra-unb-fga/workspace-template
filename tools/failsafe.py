@@ -10,11 +10,12 @@ from pathlib import Path
 
 import rclpy
 from flight_interfaces.action import Takeoff
-from flight_interfaces.msg import FlightState
-from flight_interfaces.srv import BeginExecution, FinishExecution
+from flight_interfaces.msg import FlightCode, MissionProgress, VehicleState
+from flight_interfaces.srv import BeginMission, EndMission
 from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatus
 from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
@@ -24,24 +25,9 @@ from px4_flight_adapter.topics import (
     VEHICLE_LOCAL_POSITION_TOPIC,
     VEHICLE_STATUS_TOPIC,
 )
-from run_mission import cancel_goal_by_uuid
+from run_mission import cancel_goal_by_uuid, released_by
 
 CLEANUP_TIMEOUT_S = 20.0
-
-
-def released_by(msg, execution_id):
-    return bool(
-        msg is not None
-        and execution_id
-        and not msg.active
-        and not msg.recovering
-        and msg.safe
-        and msg.landed
-        and not msg.armed
-        and not msg.fault
-        and not msg.execution_id
-        and msg.last_released_execution_id == execution_id
-    )
 
 
 def adapter_pid():
@@ -49,7 +35,7 @@ def adapter_pid():
         if item.isdigit() and int(item) != os.getpid():
             try:
                 cmd = Path(f'/proc/{item}/cmdline').read_bytes().replace(b'\0', b' ')
-                if b'/px4_flight_adapter/flight_adapter' in cmd:
+                if b'/px4_flight_adapter/flight_node' in cmd:
                     return int(item)
             except (OSError, PermissionError):
                 pass
@@ -65,42 +51,34 @@ def spin_until(node, predicate, timeout):
     return False
 
 
-def finish_reservation(node, execution_id, adapter_state, success, deadline):
+def end_mission(node, mission_id, adapter_state, success, deadline):
+    """Asks until the adapter says that this mission is released: landed, disarmed and safe. The answer to EndMission
+    says only that it has heard us."""
     started = time.monotonic()
 
     def released():
         return (
             started <= adapter_state['at']
             and time.monotonic() - adapter_state['at'] < 1.0
-            and released_by(adapter_state['msg'], execution_id)
+            and released_by(adapter_state['msg'], mission_id)
         )
 
     def remaining():
         return max(0.0, deadline - time.monotonic())
 
-    finish = node.create_client(FinishExecution, '/flight/finish_execution')
-    request = FinishExecution.Request(execution_id=execution_id, success=success, reason='heartbeat interruption test')
-    # A lost Begin reply can race a first rejected finish. Retry only this ID.
+    end = node.create_client(EndMission, '/flight/end_mission')
+    request = EndMission.Request(mission_id=mission_id, completed=success, reason='heartbeat interruption test')
+    # A lost answer to BeginMission can arrive after the first try. Repeat only this ID.
     while remaining() > 0 and rclpy.ok():
-        if not finish.wait_for_service(timeout_sec=min(1.0, remaining())):
-            if spin_until(node, released, min(0.2, remaining())):
-                return True
-            continue
-        future = finish.call_async(request)
-        if spin_until(node, lambda fut=future: fut.done() or released(), min(3.0, remaining())):
-            if released():
-                return True
-            reply = future.result()
-            if reply.accepted and reply.safe and reply.status == FinishExecution.Response.STATUS_RELEASED:
-                return True
-            if reply.accepted and reply.status == FinishExecution.Response.STATUS_UNCONFIRMED:
-                return False
+        if end.wait_for_service(timeout_sec=min(1.0, remaining())):
+            future = end.call_async(request)
+            spin_until(node, lambda fut=future: fut.done() or released(), min(3.0, remaining()))
         if spin_until(node, released, min(1.0, remaining())):
             return True
     return False
 
 
-def cleanup(node, pid, goal_uuid, execution_id, adapter_state, success):
+def cleanup(node, pid, goal_uuid, mission_id, adapter_state, success):
     deadline = time.monotonic() + CLEANUP_TIMEOUT_S
     if pid is not None:
         os.kill(pid, signal.SIGCONT)
@@ -109,14 +87,14 @@ def cleanup(node, pid, goal_uuid, execution_id, adapter_state, success):
             cancel_goal_by_uuid(node, goal_uuid, 3.0, action='/flight/takeoff')
         except (Exception, KeyboardInterrupt) as exc:
             print(f'takeoff cancellation failed: {exc}', file=sys.stderr)
-    return finish_reservation(node, execution_id, adapter_state, success, deadline)
+    return end_mission(node, mission_id, adapter_state, success, deadline)
 
 
 def run_test(node):
     state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
     adapter_state = {'msg': None, 'at': 0.0}
     node.create_subscription(
-        FlightState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10
+        VehicleState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10
     )
     node.create_subscription(
         VehicleStatus,
@@ -146,31 +124,43 @@ def run_test(node):
 
     def adapter_ready():
         msg = adapter_state['msg']
-        return msg is not None and time.monotonic() - adapter_state['at'] < 1 and msg.ready
+        return msg is not None and (
+            time.monotonic() - adapter_state['at'] < 1
+            and msg.phase == VehicleState.PHASE_IDLE
+            and msg.ground == VehicleState.GROUND_CAN_BE_PREPARED
+        )
 
     if not spin_until(node, adapter_ready, 60):
         raise SystemExit('flight adapter did not report fresh landed/disarmed readiness')
-    execution_id = f'failsafe-{uuid.uuid4()}'
-    begin = node.create_client(BeginExecution, '/flight/begin_execution')
+    mission_id = f'failsafe-{uuid.uuid4()}'
+    begin = node.create_client(BeginMission, '/flight/begin_mission')
     if not begin.wait_for_service(timeout_sec=10):
-        raise SystemExit('flight execution service unavailable')
-    request = BeginExecution.Request()
-    request.execution_id = execution_id
+        raise SystemExit('flight mission service unavailable')
+    # This test is the mission program, so it gives the sign of life. It must be PX4 that lands, and not the adapter.
+    progress = node.create_publisher(MissionProgress, '/flight/mission_progress', 10)
+    alive = MissionProgress(mission_id=mission_id)
+
+    def sign_of_life():
+        alive.completed_ticks += 1
+        alive.header.stamp = node.get_clock().now().to_msg()
+        progress.publish(alive)
+
+    node.create_timer(0.1, sign_of_life)
     goal_uuid = pid = None
-    may_hold_reservation = False
+    may_have_begun = False
     success = safe = False
     try:
-        may_hold_reservation = True
-        reservation = begin.call_async(request)
-        if not spin_until(node, reservation.done, 10):
-            raise SystemExit('flight execution reservation timed out')
-        if not reservation.result().accepted:
-            may_hold_reservation = False
-            raise SystemExit('flight execution reservation rejected: ' + reservation.result().message)
+        may_have_begun = True
+        begun = begin.call_async(BeginMission.Request(mission_id=mission_id))
+        if not spin_until(node, begun.done, 10):
+            raise SystemExit('flight mission start timed out')
+        if not begun.result().accepted:
+            may_have_begun = False
+            raise SystemExit('flight mission rejected: ' + begun.result().message)
         client = ActionClient(node, Takeoff, '/flight/takeoff')
         if not client.wait_for_server(timeout_sec=60):
             raise SystemExit('takeoff action unavailable')
-        goal = Takeoff.Goal(execution_id=execution_id, altitude_m=2.0, timeout_s=90.0)
+        goal = Takeoff.Goal(mission_id=mission_id, sequence=1, height=2.0)
         goal_uuid = UUID(uuid=list(uuid.uuid4().bytes))
         future = client.send_goal_async(goal, goal_uuid=goal_uuid)
         if not spin_until(node, future.done, 20):
@@ -183,8 +173,9 @@ def run_test(node):
         if not spin_until(node, result.done, 100):
             raise SystemExit('takeoff timed out')
         goal_uuid = None  # terminal goal
-        if not result.result().result.success:
-            raise SystemExit('takeoff failed')
+        ending = result.result().result
+        if ending.code != FlightCode.OK:
+            raise SystemExit(f'takeoff failed: {ending.message} (code {ending.code})')
         if state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD or not state['armed'] or state['landed']:
             raise SystemExit('PX4 was not airborne in Offboard before interruption')
         pid = adapter_pid()
@@ -195,13 +186,13 @@ def run_test(node):
         landed = exited and spin_until(node, lambda: state['landed'] and state['disarmed'], 90)
         success = bool(auto_land and landed)
     finally:
-        if may_hold_reservation or pid is not None or goal_uuid is not None:
+        if may_have_begun or pid is not None or goal_uuid is not None:
             try:
-                safe = cleanup(node, pid, goal_uuid, execution_id, adapter_state, success)
+                safe = cleanup(node, pid, goal_uuid, mission_id, adapter_state, success)
             except (Exception, KeyboardInterrupt) as exc:
                 print(f'failsafe cleanup failed: {exc}', file=sys.stderr)
             if not safe:
-                print(f'unconfirmed release for {execution_id}', file=sys.stderr)
+                print(f'unconfirmed release for {mission_id}', file=sys.stderr)
     print(
         f'PX4 heartbeat loss observed nav_state={nav_on_loss}; landed={state["landed"]}, armed={state["armed"]}, adapter_released={safe}'
     )
@@ -210,7 +201,7 @@ def run_test(node):
 
 def main():
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-    node = Node('failsafe_test')
+    node = Node('failsafe_test', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
         raise SystemExit(run_test(node))
     finally:

@@ -1,5 +1,5 @@
 std_msgs/Header header
-string execution_id
+string mission_id
 string tree
 uint16 node_uid
 string node_name

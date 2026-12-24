@@ -54,7 +54,7 @@ DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
 CRITICAL_NODES = {
-    ('px4_flight_adapter', 'flight_adapter'),
+    ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
     ('camera_tools', 'camera_frames'),
 }
@@ -66,8 +66,8 @@ MISSION_RESULT_BUFFER_S = 25.0
 MISSION_CANCEL_TIMEOUT_S = 5.0
 VERIFY_SUBPROCESS_BUFFER_S = 10.0
 DEFAULT_RECOVERY_TIMEOUT_S = 65.0
-# demo.launch.py gives the flight adapter this much less than recovery_timeout_s.
-RECOVERY_HEAD_START_S = 5.0
+# Part of recovery_timeout_s that the landing cannot count on: the drone brakes before it lands.
+RECOVERY_BRAKING_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
 PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2 (5 m)
 PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, above MPC_LAND_ALT1
@@ -521,8 +521,6 @@ def _resolve(
     unsupported_flight_keys = {'waypoints_enu_m'}
     for key, value in params.items():
         identifier(key, 'mission parameter')
-        if key == 'execution_id':
-            raise ScenarioError('execution_id cannot be set by mission parameters')
         if key in unsupported_flight_keys:
             raise ScenarioError(f'unsupported mission parameter {key}')
         if key in vector_flight_keys:
@@ -661,8 +659,8 @@ def _resolve(
     data['max_rtf'] = cap
     height = mission_height_m(params)
     recovery = recovery_timeout_s(params)
-    # The adapter counts wall seconds; a capped simulator needs more of them to land.
-    minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
+    # The mission program counts wall seconds; a capped simulator needs more of them to land.
+    minimum = RECOVERY_BRAKING_S + px4_landing_s(height) / cap
     if recovery < minimum:
         where = (
             'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
@@ -671,7 +669,7 @@ def _resolve(
         raise ScenarioError(
             f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
             f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
-            f'touch down and disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
+            f'touch down and disarm, and it brakes before that for up to {RECOVERY_BRAKING_S:g} s)'
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})

@@ -45,7 +45,7 @@ def verify_sim(data, deadline):
 def verify_core(data, deadline, token=None):
     camera = data['camera']
     probe = None
-    required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
+    required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/hold', '/flight/land'}
     required_topics = {'/clock'}
     if camera['kind'] != 'none':
         required_topics.update((camera['image_topic'], camera['info_topic']))
