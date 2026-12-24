@@ -56,7 +56,6 @@ def test_compose_n2_split_and_overlay_contract():
         assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SUBNET'
         assert env['FASTDDS_BUILTIN_TRANSPORTS'] == 'UDPv4'
 
-    assert sim['environment']['PX4_PARAM_UXRCE_DDS_DOM_ID'] == '${ROS_DOMAIN_ID:-0}'
     assert '/tmp/reference-sim-ready' in ' '.join(sim['healthcheck']['test'])
     assert core['depends_on']['sim']['condition'] == 'service_healthy'
 

@@ -416,6 +416,7 @@ def test_dockerfile_tests_copy_isolation_and_sim_ast_parity():
         'tests/platform/test_benchmark.py',
         'tests/platform/test_bridge.py',
         'tests/platform/test_gz_env.py',
+        'tests/platform/test_px4_settings.py',
         'tests/platform/test_sim_assets.py',
         'tests/reference/test_reference_assets.py',
     }

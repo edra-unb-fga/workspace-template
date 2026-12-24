@@ -1,0 +1,17 @@
+# How hard the x500 may fly, and who can take over from the mission.
+# Startup writes these to PX4 and refuses to start if PX4 has something else.
+# docs/flight-behaviour.md explains them, tools/px4_settings.py turns them into PX4's settings.
+schema: 1
+name: x500
+supervisor: nobody # the only choice so far
+limits:
+  sideways_speed_m_s: 5.0
+  climb_speed_m_s: 2.0
+  descent_speed_m_s: 1.5
+  sideways_acceleration_m_s2: 3.0
+  upward_acceleration_m_s2: 4.0
+  downward_acceleration_m_s2: 3.0
+  jerk_m_s3: 4.0
+  tilt_deg: 45.0
+  turn_speed_deg_s: 60.0
+  turn_acceleration_deg_s2: 20.0
