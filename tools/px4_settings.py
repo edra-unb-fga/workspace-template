@@ -27,7 +27,6 @@ SETTLE_TIMEOUT_S = 30.0
 TOLERANCE = 1e-4
 
 NOTHING, LAND = 0, 3  # NAV_DLL_ACT and NAV_RCL_ACT
-SUPERVISORS = ('nobody', 'radio', 'ground_station')
 LIMITS = {
     'sideways_speed_m_s': ('MPC_XY_CRUISE', 'sideways speed', 'm/s'),
     'climb_speed_m_s': ('MPC_Z_V_AUTO_UP', 'climb speed', 'm/s'),
@@ -84,6 +83,8 @@ def load_vehicle(path=VEHICLE):
 def px4_settings(vehicle):
     """Translate a vehicle. The limits are its own; the failsafes are the same rules for every vehicle."""
     supervisor = vehicle['supervisor']
+    if supervisor not in ('nobody', 'radio', 'ground_station'):
+        raise SettingsError(f'no PX4 settings are agreed for {supervisor} as the one who can take over')
     settings = [
         Setting(name, float(vehicle['limits'][field]), what, unit) for field, (name, what, unit) in LIMITS.items()
     ]
@@ -145,14 +146,19 @@ def read(settings):
         try:
             if code:
                 raise ValueError
-            reported[setting.name] = float(answer)
+            value = float(answer)
+            if not math.isfinite(value):
+                raise ValueError
+            reported[setting.name] = value
         except ValueError:
             raise SettingsError(f'cannot read {setting.what} ({setting.name}) from PX4: {answer.strip()!r}') from None
     return reported
 
 
 def controller_rounds():
-    answer = px4('perf')[1]
+    code, answer = px4('perf')
+    if code:
+        raise SettingsError(f'PX4 gave no answer about its position controller: {answer.strip()!r}')
     match = re.search(r'mc_pos_control: cycle time: (\d+) events', answer)
     if not match:
         raise SettingsError("PX4's position controller is not running, so its settings cannot be checked")

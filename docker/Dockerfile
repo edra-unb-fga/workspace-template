@@ -66,7 +66,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates gnupg python3-pip python3-colcon-common-extensions \
     ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins ros-lyrical-rosbag2 ros-lyrical-sensor-msgs \
-    python3-opencv python3-numpy libasio-dev libtinyxml2-dev && rm -rf /var/lib/apt/lists/*
+    python3-opencv python3-numpy libasio-dev libtinyxml2-dev procps && rm -rf /var/lib/apt/lists/*
 
 FROM sim-base AS sim-px4
 # PX4's ubuntu.sh still defaults to Gazebo Harmonic, so skip its sim tools and install OSRF Gazebo Jetty explicitly.

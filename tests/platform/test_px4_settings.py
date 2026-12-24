@@ -1,5 +1,14 @@
 """PX4 must have the agreed settings before anything may fly."""
 
+import contextlib
+import json
+import lzma
+import os
+import shutil
+import signal
+import subprocess
+import time
+
 import pytest
 
 import edra_pytest
@@ -7,6 +16,7 @@ import px4_settings
 import yamlio
 
 pytestmark = pytest.mark.sim
+ROOT = edra_pytest.repo_root()
 
 FAILSAFES = {
     'COM_OBL_RC_ACT': 4,
@@ -79,6 +89,20 @@ def test_the_x500_translates_to_the_agreed_settings(supervisor):
     assert all(s.what and s.meaning for s in settings)
 
 
+def test_every_setting_has_the_type_that_px4_gives_it():
+    """PX4 takes a whole number only for some settings. Its own list says which."""
+    packed = (px4_settings.PX4_BIN.parent / 'etc/extras/parameters.json.xz').read_bytes()
+    listed = json.loads(lzma.decompress(packed))['parameters']
+    types = {p['name']: {'Int32': int, 'Float': float}[p['type']] for p in listed}
+    settings = {s.name: type(s.value) for who in SUPERVISED for s in [*settings_for(who), *px4_settings.SIMULATION]}
+    assert settings == {name: types.get(name) for name in settings}
+
+
+def test_a_supervisor_without_agreed_settings_is_refused():
+    with pytest.raises(px4_settings.SettingsError, match='no PX4 settings are agreed for pilot'):
+        settings_for('pilot')
+
+
 @pytest.mark.parametrize(('supervisor', 'name'), CASES)
 def test_each_wrong_or_unknown_setting_blocks_and_is_named(supervisor, name):
     settings = settings_for(supervisor)
@@ -112,6 +136,7 @@ def test_startup_writes_every_setting_it_checks(running, capsys):
     assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
         'UXRCE_DDS_SYNCT': 0
     }
+    assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
     px4_settings.main(['check'])
     assert f'all {len(written)} agreed settings' in capsys.readouterr().out
 
@@ -122,6 +147,7 @@ def test_startup_writes_every_setting_it_checks(running, capsys):
         ({'COM_LOW_BAT_ACT': 3}, 'reaction to a critical battery (COM_LOW_BAT_ACT): asked for 2 (Land), but PX4 has 3'),
         ({'NAV_DLL_ACT': None}, 'reaction to losing the ground station (NAV_DLL_ACT)'),
         ({'MPC_ACC_HOR': '?'}, "cannot read sideways acceleration (MPC_ACC_HOR) from PX4: '?'"),
+        ({'MPC_ACC_HOR': 'nan'}, "cannot read sideways acceleration (MPC_ACC_HOR) from PX4: 'nan'"),
     ],
 )
 def test_a_failed_check_stops_startup_with_labelled_lines(running, capsys, changed, message):
@@ -165,6 +191,14 @@ def test_px4_that_is_not_running_blocks(monkeypatch):
         px4_settings.read(settings_for())
 
 
+def test_px4_that_dies_while_the_controller_is_watched_is_named(running, monkeypatch):
+    fake = running()
+    gone = (255, 'ERROR [px4] PX4 server not running\n')
+    monkeypatch.setattr(px4_settings, 'px4', lambda module, *a: gone if module == 'perf' else fake(module, *a))
+    with pytest.raises(px4_settings.SettingsError, match=r'PX4 gave no answer .* PX4 server not running'):
+        px4_settings.read_settled(settings_for())
+
+
 def test_px4_that_does_not_answer_blocks(monkeypatch, tmp_path):
     monkeypatch.setattr(px4_settings, 'PX4_BIN', tmp_path)
     with pytest.raises(px4_settings.SettingsError, match='cannot ask PX4'):
@@ -172,7 +206,7 @@ def test_px4_that_does_not_answer_blocks(monkeypatch, tmp_path):
 
 
 def edit(**changes):
-    vehicle = yamlio.load_unique((edra_pytest.repo_root() / 'vehicles/x500.yaml').read_text())
+    vehicle = yamlio.load_unique((ROOT / 'vehicles/x500.yaml').read_text())
     limits = vehicle['limits'] | changes.pop('limits', {})
     return {k: v for k, v in (vehicle | {'limits': limits} | changes).items() if v is not None}
 
@@ -207,3 +241,133 @@ def test_an_unreadable_vehicle_file_is_refused(tmp_path):
             path.write_text(text)
         with pytest.raises(px4_settings.SettingsError, match=r'^vehicles/x500\.yaml: '):
             px4_settings.load_vehicle(path)
+
+
+# Stands in for every program that the startup script runs. $FAKE holds what happened.
+FAKE_PROGRAM = r"""#!/usr/bin/env bash
+note() { echo "$*" >> "$FAKE/events"; }
+case "${0##*/} $*" in
+  'px4 '*)
+    [[ ! -e "$FAKE/reference-sim-ready" ]] || note 'old ready file'
+    env | sed -n 's/^PX4_PARAM_//p' > "$FAKE/settings"
+    if [[ "$PROBLEM" == 'PX4 dies' ]]; then exit 1; fi
+    if [[ "$PROBLEM" == 'script hangs' ]]; then sleep 1000; fi
+    # Its startup script goes on after the controller has started, and has the last word.
+    bash -c 'sleep 0.4; if [[ "$PROBLEM" == "wrong value" ]]; then echo COM_LOW_BAT_ACT=3 >> "$FAKE/settings"; fi'
+    exec sleep 1000;;
+  'px4-param show -q '*) note read; sed -n "s/^$3=//p" "$FAKE/settings" | tail -1 | grep .;;
+  'px4-perf '*) echo "mc_pos_control: cycle time: ${EPOCHREALTIME/./} events, 5us elapsed";;
+  'px4-mc_pos_control status') ;;
+  'px4-uxrce_dds_client status') if grep -q agent "$FAKE/events"; then echo 'Running, connected'; fi;;
+  'pgrep '*) # does not work the first time
+    if mkdir "$FAKE/pgrep-failed" 2>/dev/null; then exit 3; fi
+    exec /usr/bin/pgrep "$@";;
+  'MicroXRCEAgent '*) if [[ "$PROBLEM" != 'no link' ]]; then note agent; fi; exec sleep 1000;;
+  'ros2 topic list '*) echo /clock;;
+  *) exec sleep 1000;; # Gazebo and the bridges
+esac
+"""
+
+
+@pytest.fixture
+def startup(tmp_path):
+    """Runs the real docker/entrypoint-sim.sh with fake programs, in a folder of its own."""
+    fake, root = tmp_path / 'fake', tmp_path / 'root'
+    for name in ('docker', 'tools/bin', 'vehicles'):
+        shutil.copytree(ROOT / name, root / name)
+    for name in ('px4_settings.py', 'yamlio.py'):
+        shutil.copy2(ROOT / 'tools' / name, root / 'tools')
+    for folder in ('px4/bin', 'px4/rootfs'):
+        (fake / folder).mkdir(parents=True)
+    programs = [root / 'tools/bin' / name for name in ('gz', 'ros2', 'pgrep', 'MicroXRCEAgent')]
+    modules = ('px4', 'px4-param', 'px4-perf', 'px4-mc_pos_control', 'px4-uxrce_dds_client')
+    for path in [*programs, *(fake / 'px4/bin' / name for name in modules)]:
+        path.write_text(FAKE_PROGRAM)
+        path.chmod(0o755)
+    (root / 'tools/prepare_sim.py').write_text(
+        'import pathlib\n'
+        f'assets = pathlib.Path("{fake}/reference-assets")\n'
+        'assets.mkdir()\n'
+        """(assets / 'resolved.json').write_text('{"resource_paths": []}')\n"""
+        'print(__file__)\n'
+    )
+    script = root / 'docker/entrypoint-sim.sh'
+    places = {
+        '/opt/px4/build/px4_sitl_default': f'{fake}/px4',
+        '/opt/reference/platform-meta.json': f'{fake}/none',
+        '/run/reference/scenario.json': f'{fake}/scenario.json',
+        '/tmp/reference-': f'{fake}/reference-',
+        'sleep 0.5': 'sleep 0.05',
+    }
+    text = script.read_text()
+    for old, new in places.items():
+        assert old in text, old
+        text = text.replace(old, new)
+    script.write_text(text)
+    settings = root / 'tools/px4_settings.py'
+    settings.write_text(settings.read_text().replace('/opt/px4/build/px4_sitl_default', f'{fake}/px4'))
+    (fake / 'scenario.json').write_text(
+        json.dumps({'vehicle': 'gz_x500', 'world': 'default', 'camera': {'kind': 'none'}, 'graphics': {'rviz': False}})
+    )
+    (fake / 'events').touch()
+    ready = fake / 'reference-sim-ready'
+    ready.touch()  # left behind by an earlier start
+
+    def run(problem='', **env):
+        env = os.environ | {'REFERENCE_PLATFORM_ROOT': str(root), 'FAKE': str(fake), 'PROBLEM': problem} | env
+        with (fake / 'output').open('w') as output:
+            process = subprocess.Popen(['bash', script], env=env, stdout=output, stderr=output, start_new_session=True)
+        try:
+            deadline = time.monotonic() + 30
+            while process.poll() is None and not (ready.exists() and 'agent' in (fake / 'events').read_text()):
+                assert time.monotonic() < deadline, (fake / 'output').read_text()
+                time.sleep(0.02)
+            run.ready = ready.exists()
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            code = process.wait()
+        run.events = (fake / 'events').read_text().splitlines()
+        run.output = (fake / 'output').read_text()
+        return code
+
+    run.script = script
+    return run
+
+
+def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
+    startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
+    assert startup.ready, startup.output
+    assert 'PX4 has all 19 agreed settings' in startup.output
+    assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
+    assert startup.events.count('read') >= 2 * 19 and 'old ready file' not in startup.events
+    # Settings from outside would reach PX4 unchecked.
+    assert (
+        'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
+    )
+    written = (startup.script.parents[2] / 'fake/settings').read_text()
+    assert 'MPC_Z_VEL_ALL' not in written and 'MPC_ACC_HOR=3.0\n' in written
+
+
+@pytest.mark.parametrize(
+    ('problem', 'reason'),
+    [
+        ('wrong value', '  reaction to a critical battery (COM_LOW_BAT_ACT): asked for 2 (Land), but PX4 has 3'),
+        ('PX4 dies', 'PX4 stopped. tools/demo logs shows its output'),
+        ('script hangs', 'PX4 did not finish its startup script'),
+        ('no link', 'PX4 did not connect to ROS (MicroXRCEAgent)'),
+    ],
+)
+def test_startup_stops_and_says_why(startup, problem, reason):
+    if problem in ('script hangs', 'no link'):  # do not wait for 90 s
+        text = startup.script.read_text()
+        assert '{1..180}' in text
+        startup.script.write_text(text.replace('{1..180}', '{1..20}'))
+    assert startup(problem) == 1, startup.output
+    assert f'{px4_settings.ERROR_LABEL}{reason}\n' in startup.output
+    assert not startup.ready and 'agent' not in startup.events and 'old ready file' not in startup.events
+
+
+def test_an_old_ready_file_is_gone_even_if_startup_stops_at_once(startup):
+    assert startup(EDRA_SERVICE='wrong') == 2, startup.output
+    assert not startup.ready
