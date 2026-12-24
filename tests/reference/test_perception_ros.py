@@ -96,6 +96,8 @@ def test_every_wanted_marker_is_reported_also_with_the_same_id():
         # 200 px at 500 px focal length and 0.5 m: 1.25 m away, so 350 px apart is 0.875 m.
         same = [('DICT_4X4_50:7', -1.0), ('DICT_4X4_50:7', -0.1)]
         assert look() == same
+        size = node.body.publish.call_args.args[0].detections[0].bbox.size
+        assert (size.x, size.y, size.z) == (0.5, 0.5, 0.0)
         assert node.state == 'observed' and node.count == 1
         assert dict(node.snapshot.extra)['visible_marker_ids'] == '7,7,8'
         node.targets = {7, 8}
@@ -118,6 +120,41 @@ def test_target_ids_replace_the_single_target():
         finally:
             node.destroy_node()
             rclpy.shutdown()
+
+
+def test_empty_list_of_targets_is_refused():
+    rclpy.init(domain_id=172, args=['--ros-args', '-p', 'target_ids:=[]'])
+    try:
+        with pytest.raises(ValueError, match='target_ids is empty'):
+            ArucoNode()
+    finally:
+        rclpy.shutdown()
+
+
+def test_marker_without_a_pose_is_named_next_to_a_good_one(monkeypatch):
+    import cv2
+
+    from aruco_perception import node as module
+
+    rclpy.init(domain_id=172)
+    node = ArucoNode()
+    try:
+        node.targets = {7, 8}
+        good = module.pose_candidates
+        monkeypatch.setattr(
+            module, 'pose_candidates', lambda c, *rest: good(c, *rest) if c.reshape(4, 2)[:, 0].min() < 300 else []
+        )
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        view = np.full((400, 800), 255, dtype=np.uint8)
+        view[100:300, 100:300] = cv2.aruco.generateImageMarker(dictionary, 7, 200)
+        view[100:300, 500:700] = cv2.aruco.generateImageMarker(dictionary, 8, 200)
+        info = CameraInfo(width=800, height=400, k=[500.0, 0.0, 400.0, 0.0, 500.0, 200.0, 0.0, 0.0, 1.0])
+        findings = node.detect(view, info)
+        assert [d.results[0].hypothesis.class_id for d in findings.detections] == ['DICT_4X4_50:7']
+        assert dict(findings.extra)['rejected_marker_ids'] == '8'
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 def test_stale_result_before_publish_is_dropped():

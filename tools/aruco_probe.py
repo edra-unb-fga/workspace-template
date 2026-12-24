@@ -24,7 +24,10 @@ def main():
     if 'target_id' not in scenario['perception']:
         raise SystemExit('scenario must select the ArUco observer')
     perception = scenario['perception']
-    target_class = f'{perception.get("dictionary", "DICT_4X4_50")}:{perception["target_id"]}'
+    dictionary = perception.get('dictionary', 'DICT_4X4_50')
+    target_class = f'{dictionary}:{perception["target_id"]}'
+    more_ids = [i for item in perception.get('nodes', []) for i in item.get('parameters', {}).get('target_ids', [])]
+    wanted = {target_class, *(f'{dictionary}:{marker_id}' for marker_id in more_ids)}
     rclpy.init()
     node = rclpy.create_node('aruco_probe')
     samples = {'optical': deque(maxlen=2000), 'body': deque(maxlen=2000)}
@@ -35,7 +38,7 @@ def main():
         if msg.header.frame_id != expected:
             errors.append(f'{kind}: unexpected frame {msg.header.frame_id}')
         for detection in msg.detections:
-            if not detection.results or detection.results[0].hypothesis.class_id != target_class:
+            if not detection.results or detection.results[0].hypothesis.class_id not in wanted:
                 errors.append('unexpected class or missing pose')
                 continue
             pose = detection.results[0].pose.pose
@@ -49,7 +52,8 @@ def main():
             if kind == 'optical' and xyz[2] <= 0:
                 errors.append('target behind camera')
             stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-            samples[kind].append({'stamp_ns': stamp, 'position_m': xyz, 'quaternion_xyzw': q})
+            if detection.results[0].hypothesis.class_id == target_class:
+                samples[kind].append({'stamp_ns': stamp, 'position_m': xyz, 'quaternion_xyzw': q})
 
     def diagnostics(msg):
         for status in msg.status:

@@ -14,8 +14,10 @@ def format_decode_counts(counts):
     return ','.join(f'{marker_id}:{count}' for marker_id, count in sorted(counts.items()))
 
 
-def diagnostic_fields(error, visible_ids, decode_counts=None):
+def diagnostic_fields(error, visible_ids, decode_counts=None, rejected_ids=()):
+    rejected = (('rejected_marker_ids', ','.join(map(str, rejected_ids))),) if rejected_ids else ()
     return (
+        *rejected,
         ('reprojection_error_px', str(error)),
         ('visible_marker_ids', ','.join(map(str, visible_ids))),
         ('decoded_marker_counts', format_decode_counts(decode_counts or {})),
@@ -30,7 +32,9 @@ class ArucoNode(DetectorNode):
         self.size = float(self.declare_parameter('marker_size_m', 0.5).value)
         self.dictionary_name = self.declare_parameter('dictionary', 'DICT_4X4_50').value
         target = int(self.declare_parameter('target_id', 7).value)
-        self.targets = set(self.declare_parameter('target_ids', [target]).value)
+        self.targets = set(self.declare_parameter('target_ids', [target]).value or ())
+        if not self.targets:
+            raise ValueError('target_ids is empty: name at least one marker, or leave it out to use target_id')
         dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary_name))
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
@@ -54,12 +58,13 @@ class ArucoNode(DetectorNode):
             decode_counts = dict(self._decode_counts)
         matrix = np.asarray(info.k, dtype=np.float64).reshape(3, 3)
         distortion = np.asarray(info.d, dtype=np.float64)
-        detections, errors = [], []
+        detections, errors, rejected_ids = [], [], []
         for square, marker_id in zip(corners, visible_ids, strict=True):
             if marker_id not in self.targets:
                 continue
             candidates = pose_candidates(square, self.size, matrix, distortion)
             if not candidates:
+                rejected_ids.append(marker_id)
                 continue
             error, rotation, translation = candidates[0]
             detections.append(
@@ -75,8 +80,10 @@ class ArucoNode(DetectorNode):
             errors.append(error)
         return Findings(
             detections,
-            nothing='pose_rejected' if self.targets.intersection(visible_ids) else 'missing',
-            extra=diagnostic_fields(max(errors, default=float('inf')), sorted(visible_ids), decode_counts),
+            nothing='pose_rejected' if rejected_ids else 'missing',
+            extra=diagnostic_fields(
+                max(errors, default=float('inf')), sorted(visible_ids), decode_counts, sorted(rejected_ids)
+            ),
         )
 
     def show(self, header, detections):

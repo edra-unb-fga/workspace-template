@@ -41,21 +41,26 @@ def _corner_errors(corners, error):
     """Pixel error of one corner, and covariance of (x1, y1, ... x4, y4). Measured, see docs/detections.md."""
     sides = np.roll(corners, -1, axis=0) - corners
     lengths = np.linalg.norm(sides, axis=1)
+    along = sides / lengths[:, None]
+    before = np.roll(along, 1, axis=0)
+    sine = np.abs(before[:, 0] * along[:, 1] - before[:, 1] * along[:, 0])[:, None]
     # Each corner by itself: less exact on small markers, and wherever the best fit is bad.
+    # A corner is where two sides meet. In a steep view it becomes flat or sharp, and slides along them.
     sigma = float(np.hypot(0.1 + 6.0 / min(lengths), np.sqrt(2.0) * error))
+    single = np.zeros((8, 8))
+    for i in range(4):
+        meeting = np.stack([before[i], along[i]]) / sine[i]
+        single[2 * i : 2 * i + 2, 2 * i : 2 * i + 2] = sigma**2 * meeting.T @ meeting
     # All corners around the centre, because on small markers they stop at whole pixels.
     arms = corners - corners.mean(axis=0)
     arms /= np.linalg.norm(arms, axis=1)[:, None]
     around = sigma * np.stack([-arms[:, 1], arms[:, 0]], axis=1)
     # All four sides inward or outward: the white margin eats into the black square.
-    along = sides / lengths[:, None]
-    before = np.roll(along, 1, axis=0)
-    sine = before[:, 0] * along[:, 1] - before[:, 1] * along[:, 0]
-    grown = 0.4 * (before - along) / np.abs(sine)[:, None]
+    grown = 0.4 * (before - along) / sine
     # The whole image: a calibration does not say if it counts from the centre or the edge of a pixel.
     shifted = 0.5 * np.tile(np.eye(2), 4)
     common = np.stack([around.reshape(8), grown.reshape(8), *shifted])
-    return sigma, sigma**2 * np.eye(8) + common.T @ common
+    return sigma, single + common.T @ common
 
 
 def pose_covariance(candidates, size, matrix, distortion):

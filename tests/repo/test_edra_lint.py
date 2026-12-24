@@ -297,8 +297,29 @@ def test_detector_built_on_the_shared_node_must_not_fly(tmp_path):
     write(tmp_path, 'src/good/node.py', base)
     write(tmp_path, 'src/bad/node.py', base + 'from flight_interfaces.action import Land\n')
     write(tmp_path, 'src/worse/node.py', base + 'client = ActionClient(node, Land, topic)\n')
+    write(tmp_path, 'src/own/node.py', base + 'class PadNode(DetectorNode):\n    pass\n')
+    write(
+        tmp_path,
+        'src/heir/node.py',
+        'from own.node import PadNode\nfrom flight_interfaces.srv import Hold\nclass BigPad(PadNode):\n    pass\n',
+    )
     findings, _ = lint(tmp_path, {'EDRA003'})
-    assert [(f.path, f.rule) for f in findings] == [('src/bad/node.py', 'EDRA003'), ('src/worse/node.py', 'EDRA003')]
+    assert {(f.path, f.rule) for f in findings} == {
+        ('src/bad/node.py', 'EDRA003'),
+        ('src/worse/node.py', 'EDRA003'),
+        ('src/heir/node.py', 'EDRA003'),
+    }
+
+
+def test_shared_detector_is_an_observer_itself(tmp_path):
+    source = (ROOT / 'src/camera_tools/camera_tools/detector.py').read_text()
+    path = 'src/camera_tools/camera_tools/detector.py'
+    write(tmp_path, path, source)
+    assert lint(tmp_path, {'EDRA003'})[0] == []
+    write(tmp_path, path, source.replace('self.image, qos_profile_sensor_data', 'self.image, 10'))
+    assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]
+    write(tmp_path, path, 'from flight_interfaces.action import Land\n' + source)
+    assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]
 
 
 def test_cpp_callbacks_and_test_exclusions(tmp_path):

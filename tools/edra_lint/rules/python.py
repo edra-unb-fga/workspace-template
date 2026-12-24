@@ -25,10 +25,30 @@ def _callback(source, call):
     return None
 
 
+def _detector_classes(files):
+    """Names of DetectorNode and of every class that is built on it, in any file."""
+    classes = [
+        (node.name, {source.symbol(base).split('.')[-1] for base in node.bases})
+        for source in files.values()
+        if source.suffix == '.py'
+        for node in source.nodes
+        if isinstance(node, ast.ClassDef)
+    ]
+    detectors, size = {'DetectorNode'}, 0
+    while len(detectors) > size:
+        size = len(detectors)
+        detectors |= {name for name, bases in classes if bases & detectors}
+    return detectors
+
+
 def observers(files, report):
     """Camera observers use shared topics, sensor QoS, LatestSlot and evaluate_freshness. camera_tools.detector.DetectorNode does all of that. Keep OpenCV work outside image callbacks and flight control outside observers."""
+    detectors = _detector_classes(files)
     for source in files.values():
-        if not source.name.startswith('src/') or source.name.startswith('src/camera_tools/') or source.suffix != '.py':
+        if not source.name.startswith('src/') or source.suffix != '.py':
+            continue
+        # The other camera tools are probes. The shared detector is an observer like any other.
+        if source.name.startswith('src/camera_tools/') and source.path.name != 'detector.py':
             continue
         subscriptions = [
             node
@@ -37,7 +57,7 @@ def observers(files, report):
             and source.symbol(node.func).split('.')[-1] == 'create_subscription'
             and source.symbol(argument(node, 0, 'msg_type')).split('.')[-1] in MESSAGES
         ]
-        if subscriptions or any(name.startswith('camera_tools.detector') for name in source.imports.values()):
+        if subscriptions or any(name.split('.')[-1] in detectors for name in source.imports.values()):
             _no_flight_control(source, report)
         if not subscriptions:
             continue

@@ -1,6 +1,7 @@
 """Every detector follows docs/detections.md, and reports errors as large as the ones it makes."""
 
 import sys
+import time
 from unittest.mock import Mock
 
 import cv2
@@ -14,7 +15,7 @@ import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
-from aruco_perception.geometry import object_corners, pose_candidates, pose_covariance
+from aruco_perception.geometry import _corner_errors, object_corners, pose_candidates, pose_covariance
 from aruco_perception.node import ArucoNode
 from aruco_perception.spot import SpotNode
 from camera_tools.detections import orientation_known
@@ -83,13 +84,16 @@ def test_empty_means_looked_and_silence_means_did_not_look(detector):
     else:
         target = spot(rng, where, np.array([0.3, 0.0, 0.0]))
 
-    def look(view, with_info=True):
+    def look(view, with_info=True, info_age_ns=0):
         detector.optical.reset_mock()
         detector.body.reset_mock()
         image = detector.bridge.cv2_to_imgmsg(view, encoding='mono8')
         image.header.frame_id = 'camera_optical_frame'
         image.header.stamp = detector.get_clock().now().to_msg()
-        info = CameraInfo(header=image.header, width=WIDTH, height=HEIGHT, k=K.flatten().tolist())
+        info = CameraInfo(width=WIDTH, height=HEIGHT, k=K.flatten().tolist())
+        info.header.frame_id = image.header.frame_id
+        taken = rclpy.time.Time.from_msg(image.header.stamp).nanoseconds
+        info.header.stamp = rclpy.time.Time(nanoseconds=taken - info_age_ns).to_msg()
         detector.process(image, [info] if with_info else [])
         assert detector.optical.publish.call_count == detector.body.publish.call_count
         if not detector.optical.publish.called:
@@ -102,16 +106,53 @@ def test_empty_means_looked_and_silence_means_did_not_look(detector):
         return result.detections
 
     assert look(target, with_info=False) is None and detector.state == 'camera_info_mismatch'
+    assert look(target, info_age_ns=60_000_000) is None and detector.state == 'camera_info_mismatch'
     assert look(np.full_like(target, 150)) == [] and detector.state == 'missing'
     detections = look(target)
     assert len(detections) == 1 and detector.state == 'observed'
     assert orientation_known(detections[0]) == isinstance(detector, ArucoNode)
     position = detections[0].results[0].pose.pose.position
     assert np.allclose([position.x, position.y, position.z], where, atol=0.05)
+
+
+def test_image_that_cannot_be_judged_stays_unanswered(detector):
     detector.detect = Mock(side_effect=ValueError('cannot judge'))
-    with pytest.raises(ValueError):
-        look(target)
+    image = detector.bridge.cv2_to_imgmsg(np.zeros((HEIGHT, WIDTH), dtype=np.uint8), encoding='mono8')
+    image.header.frame_id = 'camera_optical_frame'
+    image.header.stamp = detector.get_clock().now().to_msg()
+    detector.info(CameraInfo(header=image.header, width=WIDTH, height=HEIGHT, k=K.flatten().tolist()))
+    detector.image(image)  # Through the worker, as in a running node.
+    deadline = time.monotonic() + 5
+    while not detector.state.startswith('rejected') and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert detector.state == 'rejected: cannot judge'
     detector.optical.publish.assert_not_called()
+    detector.body.publish.assert_not_called()
+
+
+def test_spot_is_round_and_a_bad_outline_does_not_hide_it():
+    rng = np.random.default_rng(5)
+    info = CameraInfo(width=WIDTH, height=HEIGHT, k=K.flatten().tolist())
+    rclpy.init(domain_id=176)
+    node = SpotNode()
+    try:
+
+        def seen(view):
+            return len(node.detect(view, info).detections)
+
+        # The white paper of a marker is a bright square, at any size and angle.
+        for depth in (1.0, 2.0, 4.0):
+            for spin in (0.0, 0.4, 0.8):
+                assert seen(marker(facing(10, 0.5, spin), np.array([0.1, 0.0, depth]), rng)) == 0
+        disc = spot(rng, np.array([0.3, 0.1, 2.0]), np.array([0.3, 0.0, 0.0]))
+        assert seen(disc) == 1
+        cv2.line(disc, (209, 117), (246, 135), 255, 1)
+        assert seen(disc) == 1
+        # Half of a spot at the edge of the image would be taken for a smaller one.
+        assert seen(spot(rng, np.array([2.37, 0.0, 2.0]), np.zeros(3))) == 0
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 def _errors(node, views):
@@ -209,6 +250,18 @@ def test_uncertainty_follows_distance_angle_and_size():
     # From the front, tilt is much less certain than seen at an angle; the turn on the ground is not.
     front = spread(0.5, 4.5, 3)
     assert front[1][-1] > 2 * far[1][-1] and front[1][0] < np.deg2rad(5)
+
+
+def test_corner_error_follows_size_fit_and_shape():
+    def square(side):
+        return np.array([[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]])
+
+    assert _corner_errors(square(20.0), 0.0)[0] > 3 * _corner_errors(square(200.0), 0.0)[0]
+    assert _corner_errors(square(200.0), 1.0)[0] > 5 * _corner_errors(square(200.0), 0.0)[0]
+    # In a steep view two corners are nearly flat, and are found badly along the side, not across it.
+    flat = np.array([[-50.0, 0.0], [0.0, -6.0], [50.0, 0.0], [0.0, 6.0]])
+    corner = _corner_errors(flat, 0.0)[1][2:4, 2:4]
+    assert corner[0, 0] > 4 * corner[1, 1] > 0
 
 
 def test_two_plausible_orientations_keep_the_position_and_widen_the_orientation():

@@ -25,6 +25,10 @@ def make_detection(class_id, score, position, covariance, *, orientation=None, s
         raise ValueError(f'expected a {axes}x{axes} covariance')
     if not np.isfinite(covariance).all() or np.linalg.eigvalsh(covariance)[0] <= 0.0:
         raise ValueError('covariance must be finite and positive in every direction')
+    if not np.allclose(covariance, covariance.T):
+        raise ValueError('covariance must be symmetric')
+    if not np.isfinite(size).all() or min(size) < 0.0:
+        raise ValueError('a size is 0 when it is not known')
     if not np.isfinite(position).all():
         raise ValueError('a detection needs a position')
     if orientation is None:

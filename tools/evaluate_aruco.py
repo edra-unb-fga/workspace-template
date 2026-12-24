@@ -128,6 +128,26 @@ def within_reported(error, covariance):
     return bool(error @ np.linalg.solve(covariance, error) <= CHI2_95)
 
 
+def in_body(position, orientation, body_position, body_rotation):
+    """Express a world position and rotation matrix in the frame of the vehicle's body."""
+    return body_rotation.T @ (position - body_position), body_rotation.T @ orientation
+
+
+def compare_with_truth(actual, observed_position, observed_rotation, covariance, camera_offset):
+    """Return the sample for reported_uncertainty(), all in the body frame like the covariance."""
+    position, orientation = actual
+    to_camera = camera_offset - position
+    distance = float(np.linalg.norm(to_camera))
+    cosine = np.clip(orientation[:, 2] @ to_camera / distance, -1.0, 1.0)
+    turn = cv2.Rodrigues(orientation @ observed_rotation.T)[0].reshape(3)
+    return (
+        distance,
+        float(np.degrees(np.arccos(cosine))),
+        within_reported(position - observed_position, covariance[:3, :3]),
+        within_reported(turn, covariance[3:, 3:]),
+    )
+
+
 def reported_uncertainty(samples):
     """Fraction of true errors inside the reported 95 % region, overall and per distance and angle.
 
@@ -598,6 +618,7 @@ def main():
 
     camera_cfg = data.get('camera', {})
     extrinsics = camera_cfg.get('extrinsics')
+    camera_offset = np.asarray((extrinsics or {}).get('translation', [0.0] * 3), dtype=np.float64)
     min_visible_recall = args.min_visible_recall
     if min_visible_recall is None:
         min_visible_recall = default_min_visible_recall(extrinsics)
@@ -771,20 +792,9 @@ def main():
                 positions.append(float(np.linalg.norm(estimated_p - world_marker)))
                 relative = world_marker_rotation.T @ estimated_rotation
                 angles.append(float(np.degrees(np.arccos(np.clip((np.trace(relative) - 1) / 2, -1, 1)))))
-                # The reported uncertainty is in the body frame, so the errors must be too.
-                actual_p = r.T @ (world_marker - body_p)
-                actual_rotation = r.T @ world_marker_rotation
-                turn = cv2.Rodrigues(actual_rotation @ rotation(observed_q).T)[0].reshape(3)
-                to_camera = np.asarray((extrinsics or {}).get('translation', [0.0] * 3)) - actual_p
-                distance = float(np.linalg.norm(to_camera))
-                incidence = np.degrees(np.arccos(np.clip(actual_rotation[:, 2] @ to_camera / distance, -1, 1)))
+                actual = in_body(world_marker, world_marker_rotation, body_p, r)
                 uncertainty_samples.append(
-                    (
-                        distance,
-                        float(incidence),
-                        within_reported(actual_p - observed_p, covariance[:3, :3]),
-                        within_reported(turn, covariance[3:, 3:]),
-                    )
+                    compare_with_truth(actual, observed_p, rotation(observed_q), covariance, camera_offset)
                 )
             if flush and pending_poses:
                 unmatched += len(pending_poses)

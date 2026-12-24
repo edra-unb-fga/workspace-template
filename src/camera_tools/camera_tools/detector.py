@@ -57,6 +57,7 @@ class DetectorNode(Node):
         self.infos = deque(maxlen=64)
         self._state_lock = threading.RLock()
         self._stopped = False
+        self.worker = threading.Thread(target=self.work, daemon=True)
         self.setup()
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
@@ -78,7 +79,6 @@ class DetectorNode(Node):
         self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self.health, clock=self.wall_clock)
-        self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
 
     def setup(self):
@@ -287,7 +287,8 @@ class DetectorNode(Node):
         with self._state_lock:
             self._stopped = True
             self.latest.close()
-        self.worker.join(timeout=2)
+        if self.worker.is_alive():  # It never started when setup() failed.
+            self.worker.join(timeout=2)
         return super().destroy_node()
 
 

@@ -902,6 +902,38 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         'orientation_within_95': float(orientation_error_deg == 0.0),
     }
     assert uncertainty['distance 2-4 m'] == uncertainty['all']
+    if orientation_error_deg == 0.0:  # Seen from straight above.
+        assert uncertainty['angle 0-15 deg'] == uncertainty['all']
+
+
+def test_truth_is_compared_in_the_body_of_a_turned_vehicle():
+    from evaluate_aruco import compare_with_truth, in_body
+
+    # The vehicle faces north (+Y) and leans; the marker is 3 m ahead of it, 4 m below, face up.
+    north = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    lean = np.array([[0.8, 0.0, 0.6], [0.0, 1.0, 0.0], [-0.6, 0.0, 0.8]])
+    vehicle = north @ lean
+    where, facing = in_body(np.array([5.0, 9.0, 0.0]), np.eye(3), np.array([5.0, 6.0, 4.0]), vehicle)
+    assert np.allclose(vehicle @ where, [0.0, 3.0, -4.0]) and np.allclose(vehicle @ facing, np.eye(3))
+    # Long and thin along body x, where the covariance of the observation says so.
+    covariance = np.diag([0.25, 0.0001, 0.0001, 0.25, 0.0001, 0.0001])
+    along, across = np.array([0.5, 0.0, 0.0]), np.array([0.0, 0.5, 0.0])
+    turned = np.array([[1.0, 0.0, 0.0], [0.0, 0.8, -0.6], [0.0, 0.6, 0.8]])  # 37 degrees about body x.
+    no_offset = np.zeros(3)
+    distance, angle, position, orientation = compare_with_truth(
+        (where, facing), where + along, turned @ facing, covariance, no_offset
+    )
+    assert distance == pytest.approx(5.0) and angle == pytest.approx(math.degrees(math.atan2(3, 4)))
+    assert position is True and orientation is True
+    sideways = turned[[1, 2, 0]][:, [1, 2, 0]]
+    assert compare_with_truth((where, facing), where + across, sideways @ facing, covariance, no_offset)[2:] == (
+        False,
+        False,
+    )
+    # The camera is 1 m below the vehicle's centre, so nearer to the marker and at a wider angle.
+    below = vehicle.T @ np.array([0.0, 0.0, -1.0])
+    distance, angle, *_ = compare_with_truth((where, facing), where, facing, covariance, below)
+    assert distance == pytest.approx(math.sqrt(18)) and angle == pytest.approx(45.0)
 
 
 def test_reported_uncertainty_is_compared_with_the_true_error():

@@ -16,7 +16,8 @@ The messages are standard: `vision_msgs/Detection3DArray` on `/perception/<detec
 | **The score is about the class only** | Above 0 and up to 1. It says nothing about the position |
 
 `bbox` holds the same pose and the known size, or 0 for a size that is not known. What a
-detector accepts as seen is its own decision: a candidate that it rejects is not reported. A
+detector accepts as seen is its own decision. A candidate that it rejects is not reported, and
+`/diagnostics` says that there was one. A
 detector that cannot tell a distance has no position, so it does not use these messages.
 
 **To read a detection**, check the uncertainty before using a value. Every comparison such as
@@ -25,7 +26,8 @@ gives not-a-number or an error, never a plausible wrong heading.
 
 The same detections in `base_link` are on `/perception/<detector>/body`, with the same time.
 Their uncertainty does not include the camera mount. While the mount transform is missing, that
-topic is silent and `optical` goes on.
+topic is silent and `optical` goes on, at up to 10 images a second because each one waits for the
+mount.
 
 ## Write a detector
 
