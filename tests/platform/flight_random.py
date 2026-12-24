@@ -40,6 +40,8 @@ class Truth:
     offset: tuple
     armed_by: str | None
     owner: str | None
+    flights_of_others: int
+    restarts: int
 
 
 class Judge:
@@ -60,6 +62,10 @@ class Judge:
         self.mixed = False  # somebody else armed in that time
         self.disarm_sent = self.disarm_done = None  # since then: the first one, and when PX4 accepted one
         self.disarm_at = -math.inf  # the last one, in real time
+        self.settled = False  # it was told enough to know that the arm command is not on its way any more
+        self.wrong_disarm = None  # the last one that it had no reason to send
+        self.reasons, self.flights_of_others = None, 0  # as the last status showed them
+        self.restarts = 0  # of PX4, before the mission began
         self.arms = {}  # id of an arm command -> its number and the mission
         self.limits, self.start, self.ground, self.map_known = None, None, None, True
         self.seen_at = self.steered_at = self.asked_at = -math.inf
@@ -77,6 +83,7 @@ class Judge:
 
     def _clock_went_back(self, now):
         self.told.clear()
+        self.disarm_sent = self.disarm_done = None
         self.steered_at = self.asked_at = -math.inf
         self.goal_at, self.progress_at = now, self.progress_at + now - self.seen_at
         if self.ours:
@@ -85,7 +92,9 @@ class Judge:
     def measured(self, message):
         px4, truth = self.world.px4, self.truths
         place, offset = tuple(px4.place), tuple(px4.offset)
-        truth[id(message)] = Truth(message, self.world.real, place, offset, px4.armed_by, px4.owner)
+        truth[id(message)] = Truth(
+            message, self.world.real, place, offset, px4.armed_by, px4.owner, px4.flights_of_others, px4.restarts
+        )
 
     def _true(self, kind):
         """What was true when the newest message of this kind, that the core has, was sent."""
@@ -96,6 +105,9 @@ class Judge:
         if now < self.seen_at:
             self._clock_went_back(now)
         self.seen_at = now
+        ages = [now - self.told[kind].stamp if kind in self.told else 0.0 for kind in (ft.Status, ft.Landed)]
+        if self.world.paused or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
+            self.disarm_sent = self.disarm_done = None  # after a gap, the disarm is sent and answered again
         for item in inputs:
             self._hear(item, now)
         # An order to end that comes together with the start of a mission is meant for that mission too.
@@ -138,7 +150,7 @@ class Judge:
             if isinstance(item, ft.Status | ft.Landed) and self.disarm_done is not None and self._told_down():
                 if min(self._true(ft.Status).real, self._true(ft.Landed).real) > self.disarm_done:
                     # PX4 takes commands in their order, so the arm command from before is not on its way.
-                    self.arm_sent, self.mixed, self.disarm_done = None, False, None
+                    self.arm_sent, self.mixed, self.disarm_done, self.settled = None, False, None, True
             elif isinstance(item, ft.Position) and old:
                 steps = [(getattr(item, n) - getattr(old, n)) % 256 for n in ('sideways_resets', 'height_resets')]
                 self.map_known &= max(steps) < 2
@@ -181,6 +193,14 @@ class Judge:
         else:
             self.over |= self.ours
             self.ours, self.asked_at = False, -math.inf  # that landing is over
+        reasons = (status.arm_reason, status.disarm_reason)
+        others = truth.flights_of_others > self.flights_of_others and status.arm_reason in (STICK, RADIO)
+        if others and not status.armed and self.reasons not in (None, reasons):
+            # They armed and disarmed again. Another reason than before shows it, also if no armed status came.
+            self.foreign, self.mixed = True, self.mixed or self.arm_sent is not None
+        self.reasons, self.flights_of_others = reasons, truth.flights_of_others
+        if truth.restarts > self.restarts:
+            self.foreign = True  # PX4 has another map now, so this mission is over
 
     def _begin(self, reply, now):
         if self._arm_on_its_way():
@@ -191,7 +211,7 @@ class Judge:
         self.arm_sent = None
         self.was_down, self.map_known = True, True
         self.limits, self.mission_id = reply.limits, reply.request.mission_id
-        self.start = self._true(ft.Position).place
+        self.start, self.restarts = self._true(ft.Position).place, self._true(ft.Status).restarts
         self.goal_at = self.progress_at = now
         self.progress = 0
 
@@ -207,8 +227,14 @@ class Judge:
         if isinstance(item, ft.Disarm):
             if not told_down:
                 self.fail('a disarm was sent to a drone that is not down')
-            if self.mixed and not asked_to_begin:
-                self.fail('a disarm after somebody else armed')
+            wrong = [
+                (self.mixed and not asked_to_begin, 'a disarm after somebody else armed'),
+                (self.settled, 'a disarm after the arm command was settled'),
+                (self.disarm_done is not None, 'a disarm while an accepted one waits for its reports'),
+            ]
+            for rule in [rule for applies, rule in wrong if applies]:
+                self.fail(rule)
+                self.wrong_disarm = item
             if self.world.real - self.disarm_at < 0.99:
                 self.fail('two disarms within a second')
             self.disarm_at = self.world.real
@@ -229,11 +255,12 @@ class Judge:
         if isinstance(item, ft.Arm):
             self.arms[id(item)] = (len(self.arms), self.mission_id)
             self.arm_sent, self.ours, self.asked_at = self.world.real, False, -math.inf
-            self.disarm_sent = self.disarm_done = None
+            self.disarm_sent, self.disarm_done, self.settled = None, None, False
             self.ground = self._true(ft.Position).place
             if not told_down or now - status.stamp > 2.6 or now - landed.stamp > 3.6:
                 self.fail('it armed without knowing that it may')
-            if self.ended or not any(isinstance(goal, ft.Takeoff) for goal in self._live_goals()):
+            takeoffs = [goal for goal in self._live_goals() if isinstance(goal, ft.Takeoff)]
+            if self.ended or not any(goal.mission_id == self.mission_id for goal in takeoffs):
                 self.fail('it armed without a takeoff')
         elif isinstance(item, ft.AskToLand):
             if self.asked_at > -math.inf:
@@ -282,11 +309,13 @@ class Judge:
         """What the core reports as done must be true, whatever happened on the way."""
         if isinstance(goal, ft.Land):
             status, landed = self._true(ft.Status), self._true(ft.Landed)
-            if status.armed_by or landed.place[2] > 0.0:
+            if status.armed_by or landed.place[2] > 0.0 or not self._told_down():
                 self.fail('it reported a landing that is not true', goal)
             return
         if not self.ours or self.foreign:
             self.fail('a goal succeeded that the adapter did not fly', goal)
+        if isinstance(goal, ft.Takeoff) and self.told[ft.Landed].landed:
+            self.fail('a takeoff succeeded on the ground', goal)
         if not self.map_known or isinstance(goal, ft.Hold):
             return
         if isinstance(goal, ft.Takeoff):
@@ -307,6 +336,9 @@ class Judge:
             px4.armed_with = None
             if number != len(self.arms) - 1 or mission_id != self.mission_id:
                 self.fail('an old arm command took effect in a later flight')
+        if px4.stopped is not None and px4.stopped is self.wrong_disarm:
+            # Any disarm can cross with a pilot who arms at that moment, but not one that had no reason.
+            self.fail('a disarm stopped the drone of a pilot')
         if any(goal_id not in self.results for goal_id in self.goals):
             self.goal_at = now
         flying = px4.place[2] > IN_AIR and now - self.steered_at < 0.1
@@ -370,6 +402,26 @@ class Flight(World):
         if not self.px4.armed:
             self.px4.arm(RADIO)
 
+    def fault_unseen_radio_cycle(self):
+        """Somebody arms and disarms, and no status in between arrives. Perhaps they arm again."""
+        if not self.px4.armed:
+            self.fault_status_lost()
+            self.px4.arm(RADIO)
+            self.later(0.0, 0.3, lambda: self.px4.armed_by == 'pilot' and self.px4.disarm(RADIO))
+            if self.rng.random() < 0.3:
+                self.later(2.0, 6.0, self.fault_radio_arms)
+
+    def fault_px4_restarts(self):
+        def back():
+            if not self.px4.armed:
+                self.px4.restart()
+            self.down.cut.clear(), self.up.cut.clear()
+
+        if not self.px4.armed:
+            self.down.cut |= {*TELEMETRY, ft.Ack, ft.Battery}
+            self.up.cut |= set(ft.TO_PX4)
+            self.later(1.0, 8.0, back)
+
     def fault_rearmed_after_the_flight(self):
         self.rearms = True  # see tick()
 
@@ -430,6 +482,8 @@ class Flight(World):
             self.fault_pilot,
             self.fault_clock_goes_back,
             self.fault_status_lost,
+            self.fault_unseen_radio_cycle,
+            self.fault_px4_restarts,
             self.fault_jump,
         ]
         for order in self.rng.sample(orders, self.rng.choice([0, 1, 1, 2])):

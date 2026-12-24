@@ -386,6 +386,19 @@ def test_each_request_causes_one_disarm_and_no_more_than_one_a_second():
     assert len(r.sent(since=since)) <= 3 and r.ask(ft.BeginMission('m2')).accepted
 
 
+def test_an_accepted_disarm_is_the_last_one():
+    r = after_a_pilot()
+    since = r.mark()
+    r.ask(ft.BeginMission('first'))
+    r.give(r.ack('DISARM'))
+    r.down.cut = {ft.Landed}
+    r.run(1.2)
+    assert r.ask(ft.BeginMission('second')).code == Code.NOT_READY  # "landed" is still missing
+    r.give(r.landed(True))
+    assert r.ask(ft.BeginMission('third')).accepted  # proven, and no tick had to come first
+    assert r.sent(since=since) == [ft.Disarm()]
+
+
 @pytest.mark.parametrize('missing', ['landed', 'fresh reports', 'disarmed'])
 def test_a_request_causes_no_disarm_unless_the_drone_is_down(missing):
     r = after_a_pilot()
@@ -493,6 +506,49 @@ def test_a_pilot_who_gives_offboard_back_unseen_has_still_taken_over(phase):
     r.down.cut = set()
     r.give(r.status())
     assert is_silent(r)
+
+
+def unseen_cycle(r):
+    """Somebody arms with the radio and disarms again, and no status in between arrives."""
+    r.down.cut = {ft.Status}
+    r.px4.arm(RADIO)
+    r.run(0.35)
+    r.px4.disarm(RADIO)
+    r.down.cut = set()
+    return r.give(r.status())
+
+
+@pytest.mark.parametrize('phase', [Phase.WAITING, Phase.PREPARING, Phase.TAKING_OFF, Phase.LANDING])
+def test_a_flight_of_somebody_else_shows_after_it_has_ended(phase):
+    arming = phase in (Phase.TAKING_OFF, Phase.LANDING)
+    r = asked() if arming else Rig().to(phase)
+    goal = r.last
+    if phase == Phase.LANDING:
+        r.land()
+    unseen_cycle(r)
+    assert r.phase in (Phase.IDLE, Phase.HANDED_OVER)
+    assert r.core.vehicle_state().last_mission_code == Code.PILOT_TOOK_OVER
+    assert goal is None or r.code() == Code.PILOT_TOOK_OVER
+    since = r.mark()
+    r.run(8.0)
+    assert r.phase == Phase.IDLE and not r.sent(since=since)  # also no disarm, which could stop that pilot
+    reply = r.ask(ft.BeginMission('m2'))
+    assert reply.accepted != arming and (not arming or 'old arm command' in reply.message)
+
+
+def test_somebody_elses_flight_never_settles_our_arm_command():
+    """A ground station arms, flies in another mode, and selects Offboard later."""
+    r = asked()
+    r.px4.pilot_takes()
+    r.px4.arm(COMMAND)
+    r.give(r.status())
+    r.px4.pilot_returns_offboard()
+    r.give(r.status())
+    r.px4.disarm(COMMAND)
+    r.give(r.status())
+    r.run(1.5)
+    assert r.phase == Phase.IDLE
+    assert r.ask(ft.BeginMission('m2')).message == 'clearing an old arm command, try again'
 
 
 def test_a_pilot_who_was_there_before_the_armed_status_has_taken_over():
@@ -1299,6 +1355,11 @@ def test_an_older_message_does_not_replace_a_newer_one():
     r.give(r.status())
     r.give(before)
     assert r.core.vehicle_state().control == ft.Control.PILOT
+    before = r.status()
+    r.px4.disarm(STICK)
+    r.give(r.status())
+    r.give(before)
+    assert not r.core.vehicle_state().armed
 
 
 @pytest.mark.parametrize('phase', [Phase.MOVING, Phase.LANDING, Phase.PREPARING])
@@ -1642,6 +1703,21 @@ def test_a_missed_jump_brakes_at_a_new_point():
     assert x < r.aimed_at()[0] < x + 3.0
     r.run(30.0, until=lambda: r.phase == Phase.IDLE)
     assert r.core.vehicle_state().last_mission_code == Code.MAP_LOST
+
+
+@pytest.mark.parametrize('phase', [Phase.WAITING, Phase.PREPARING, Phase.TAKING_OFF])
+def test_a_restart_of_px4_ends_the_mission(phase):
+    """Its map starts somewhere else, so the mission's points mean nothing any more."""
+    r = asked() if phase == Phase.TAKING_OFF else Rig().to(phase)
+    epoch = r.core.vehicle_state().estimate_epoch
+    r.px4.restart()
+    r.give(r.status())
+    assert r.core.vehicle_state().estimate_epoch > epoch
+    r.run(6.0, until=lambda: r.phase == Phase.IDLE)
+    asking = phase == Phase.TAKING_OFF  # that arm command stays open, and is the last thing to tell
+    assert r.core.vehicle_state().last_mission_code == (Code.ARM_NOT_ANSWERED if asking else Code.MAP_LOST)
+    assert phase == Phase.WAITING or r.code() == (Code.MAP_LOST if asking else r.code())
+    assert r.ask(ft.BeginMission('m2')).accepted != asking
 
 
 # ---- what others see ----

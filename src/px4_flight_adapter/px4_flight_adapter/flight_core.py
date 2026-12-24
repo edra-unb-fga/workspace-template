@@ -263,6 +263,8 @@ class FlightCore:
         self.jump = None  # small, large or missed, during the step that brings it
         self.restart = 0  # position messages left until goals flow again after a jump
         self.refusal = None  # PX4's, during the step that brings it
+        self.last_status = None  # also across a clock that ran backwards
+        self.missed_flight = False  # somebody armed and disarmed unseen, during the step that shows it
         self.now = self.real_when_moved = self.real = None
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
@@ -283,7 +285,7 @@ class FlightCore:
         """
         if sum(isinstance(item, FROM_PX4) for item in inputs) > 1:
             raise ValueError('give each message from PX4 a step of its own')
-        self.out, self.jump, self.refusal = [], None, None
+        self.out, self.jump, self.refusal, self.missed_flight = [], None, None, False
         self._watch_clock(clock)
         self._watch_link()
         new_position = False
@@ -331,10 +333,13 @@ class FlightCore:
         new_position = False
         match item:
             case Status() if self._is_new(self.status, item):
+                self._see_what_was_missed(item)
                 self.status = item
                 self._see_owner(item)
+                self._settle_arm()
             case Landed() if self._is_new(self.landed, item):
                 self.landed = item
+                self._settle_arm()
             case Position() if self._is_new(self.position, item):
                 self.position, new_position = item, True
                 self._correct_jump(item)
@@ -353,17 +358,29 @@ class FlightCore:
         # PX4's link delivers in order and drops what comes late.
         return old is None or item.stamp > old.stamp
 
+    def _see_what_was_missed(self, new):
+        """PX4 keeps why it armed and when it entered its mode, so a status also tells what happened before it."""
+        old, self.last_status = self.last_status, new
+        if old is None:
+            return
+        if new.mode_since < old.mode_since:
+            # PX4 started again. Its map is a new one, as after a missed jump.
+            self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
+        reasons_changed = (new.arm_reason, new.disarm_reason) != (old.arm_reason, old.disarm_reason)
+        # An arming reason of 0 only says that PX4 has not armed since it started.
+        self.missed_flight = not new.armed and reasons_changed and new.arm_reason not in (0, *COMMANDS)
+
     def _see_owner(self, status):
         """The one place that reads from PX4 whose flight this is. See Nobody, Asked, Ours and Over."""
         flight, by_command = self.flight, status.arm_reason in COMMANDS
         if isinstance(flight, Ours):
             if not (status.armed and by_command and status.armed_since == flight.armed_since):
                 self.flight = Over()
-        elif isinstance(flight, Asked) and status.armed:
+        elif isinstance(flight, Asked) and (status.armed or self.missed_flight):
             if not by_command or status.selected_mode != Nav.OFFBOARD:
-                # INTERPRETED: our command is still on its way, also after this other flight has ended.
+                # INTERPRETED: our command is still on its way, whatever that other flight does from here on.
                 flight.others = True
-            elif status.stamp > flight.after:
+            elif not flight.others and status.stamp > flight.after:
                 wanted = isinstance(self.state, TakingOff | Landing) and status.mode_since == flight.mode_since
                 self.flight = Ours(self.now, status.armed_since, status.mode_since) if wanted else Over()
 
@@ -538,6 +555,8 @@ class FlightCore:
         s, state = self.status, self.state
         if s is None or isinstance(state, HandedOver):
             return None
+        if self.missed_flight:
+            return self._who('somebody else armed and disarmed while no status came', s.arm_reason)
         if not s.armed:
             # After a flight of ours, unless it ended as it should. Before one, "disarmed" is normal, or old news.
             ended_well = s.disarm_reason in (Why.LANDING, Why.UNUSED)
@@ -1010,17 +1029,17 @@ class FlightCore:
             self._enter(taking_off, 'taking off')
 
     def _settle_arm(self):
-        """Prove that an unanswered arm command is no longer on its way: PX4 handles commands in order."""
-        flight = self.flight
-        if flight.disarm_accepted is not None:
-            if self._safe() and min(self.status.stamp, self.landed.stamp) > flight.disarm_accepted:
-                self.flight, self.detail = Nobody(), 'the open arm command is settled'
-        elif self._arm_overdue() and not self._data_lost() and not flight.others:
-            self._send_disarm()  # with somebody else around, a disarm of ours could stop a pilot who arms again
+        """An accepted disarm and the reports after it prove that the arm command is no longer on its way:
+        PX4 handles commands in order."""
+        accepted = self.flight.disarm_accepted if isinstance(self.flight, Asked) else None
+        if accepted is not None and self._safe() and min(self.status.stamp, self.landed.stamp) > accepted:
+            self.flight = Nobody()
+            if isinstance(self.state, Idle):
+                self.detail = 'the open arm command is settled'
 
     def _send_disarm(self):
         flight = self.flight
-        if self.now >= flight.disarm_due:
+        if flight.disarm_accepted is None and self.now >= flight.disarm_due:
             flight.disarm_due = self.now + self.numbers.disarm_every
             flight.disarm_after = min(flight.disarm_after, self.newest)
             self.out.append(Disarm())
@@ -1063,7 +1082,9 @@ class FlightCore:
         if not tick:
             return
         if isinstance(self.state, Idle) and isinstance(self.flight, Asked):
-            self._settle_arm()
+            # With somebody else around, a disarm of ours could stop a pilot who arms again.
+            if self._arm_overdue() and not self._data_lost() and not self.flight.others:
+                self._send_disarm()
         elif isinstance(self.state, Preparing):
             self._prepare(self.state)
         elif self._steers() or (isinstance(self.state, TakingOff) and isinstance(self.flight, Asked)):

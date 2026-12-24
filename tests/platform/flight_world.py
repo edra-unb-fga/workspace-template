@@ -35,7 +35,8 @@ class Px4:
         self.battery = ft.BatteryLevel.OK
         self.armed, self.landed, self.flown, self.failsafe = False, True, False, False
         self.nav = self.selected = 4
-        self.mode_since = self.armed_since = 0.0
+        # PX4's own clock, since it started. Nothing but a restart sets it back.
+        self.uptime, self.mode_since, self.armed_since = 100.0, 1.0, 0.0
         self.arm_reason = self.disarm_reason = 0
         self.answers_commands = True
         self.heartbeat_at = self.goto_at = self.armed_at = self.down_since = self.pilot_since = -math.inf
@@ -46,6 +47,8 @@ class Px4:
         self.armed_by = self.owner = None
         self.armed_with = None  # the command of ours that armed it last
         self.refuse_arm = False  # once, whatever the checks say
+        self.restarts = self.flights_of_others = 0
+        self.stopped = None  # the disarm of ours that stopped a pilot's drone
         self._sent = {}
 
     # ---- what the adapter sends ----
@@ -72,6 +75,7 @@ class Px4:
             case ft.Disarm():
                 accepted = self.maybe_landed() or not self.armed
                 if accepted and self.armed:
+                    self.stopped = message if self.armed_by == 'pilot' else None
                     self.disarm(COMMAND)
                 self._answer(message, accepted)
             case ft.AskToLand():
@@ -89,7 +93,7 @@ class Px4:
 
     def _enter_mode(self, mode):
         if mode != self.nav:
-            self.nav, self.mode_since = mode, self.time
+            self.nav, self.mode_since = mode, self.uptime
 
     def checks_pass(self):
         alive = self.time - self.heartbeat_at < 1.0
@@ -104,8 +108,9 @@ class Px4:
     def arm(self, reason):
         """A pilot may do this with the sticks or a switch, and PX4 stays in the mode that is selected."""
         self.armed, self.arm_reason, self.armed_at, self.flown, self.smooth = True, reason, self.time, False, None
-        self.armed_since = self.time
+        self.armed_since = self.uptime
         self.armed_by = self.owner = 'adapter' if reason == COMMAND else 'pilot'
+        self.flights_of_others += self.armed_by == 'pilot'
 
     def disarm(self, reason):
         self.armed, self.disarm_reason, self.failsafe = False, reason, False
@@ -118,6 +123,16 @@ class Px4:
 
     def pilot_returns_offboard(self):
         self._mode(OFFBOARD)
+
+    def restart(self):
+        """On the ground. It forgets why it armed, and its estimate starts at another origin."""
+        self.uptime, self.mode_since = 5.0, self.mode_since / 2
+        self.nav = self.selected = 4
+        self.arm_reason = self.disarm_reason = 0
+        self.offset, self.resets = [self.offset[0] + 12.0, self.offset[1] - 5.0, 0.5], [0, 0, 0]
+        self.goto, self.smooth, self.acks, self._sent = None, None, [], {}
+        self.heartbeat_at = self.goto_at = -math.inf
+        self.restarts += 1
 
     def jump(self, sideways=(0.0, 0.0), height=0.0, heading=0.0, times=1):
         """Correct the estimate. times above 1: some reports never leave PX4."""
@@ -139,6 +154,7 @@ class Px4:
 
     def advance(self, dt):
         self.time += dt
+        self.uptime += dt
         if self.time - self.goto_at > 0.5:
             self.goto = None  # PX4 forgets a goal that is not repeated, and goes on with its last output
         self._failsafes()

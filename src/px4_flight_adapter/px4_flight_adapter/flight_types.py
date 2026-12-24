@@ -199,7 +199,7 @@ class Status:
 
     armed_since and mode_since are armed_time and nav_state_timestamp as PX4 sends them, not converted to flight
     time. They are only compared with themselves: another value means that PX4 armed again, or left the mode and
-    came back, also if no status said so.
+    came back, also if no status said so. A smaller mode_since means that PX4 has started again.
     """
 
     stamp: float
