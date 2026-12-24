@@ -39,7 +39,7 @@ Use `gui` instead of `up` to inspect Gazebo/RViz. Graphics selection is automati
 
 | Command | Runs | Stops, naming the files, when |
 | --- | --- | --- |
-| `tools/demo test` | the built images | an image holds other source, scenarios, profiles, tools or tests than the checkout |
+| `tools/demo test` | the built images | an image holds other source, scenarios, profiles, vehicles, tools or tests than the checkout |
 | `tools/demo test --dev`, `up --dev`, `gui --dev` | this checkout over the built images | a `dev-build` is older than the checkout, or the image differs in something the overlay does not replace (Docker dependency inputs, `core-vision` packages) |
 | `tools/demo up`, `gui` without `--dev` | the built images | an image cannot be read; one that merely differs from the checkout starts with a warning |
 
@@ -69,7 +69,7 @@ tools/demo down
 
 The test tree is split by ownership under `tests/`: `tests/platform/` (reusable platform contracts, auto-marked `platform`), `tests/reference/` (named template scenarios, markers, and ArUco examples, auto-marked `reference`), and `tests/repo/` (Docker, CI, lint, and CLI checks, marked `repo`). Shared pytest hooks and `repo_root()` live in `tools/edra_pytest.py` (loaded by `tests/conftest.py`). Use `tools/demo test --platform-only` to run only `tests/platform/` via explicit directory selection.
 
-`--dev` runs the whole checkout: packages from the overlay, and `tools/`, `scenarios/`, `profiles/` and the container entrypoint scripts straight from the mounted files (`--platform-dev` is the same option under its older name). The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
+`--dev` runs the whole checkout: packages from the overlay, and `tools/`, `scenarios/`, `profiles/`, `vehicles/` and the container entrypoint scripts straight from the mounted files (`--platform-dev` is the same option under its older name). The development overlay mounts this checkout at `/workspace`; `build-core`/`install-core`/`log-core` and `build-sim`/`install-sim`/`log-sim` are persistent, ignored directories owned by your host UID so `core` and `sim` package graphs never cross-contaminate. No host ROS installation is used. Source edits are visible to the containers; a `dev-build` rebuild is needed for compiled code and installed resources, and running processes must be restarted to load changes. Use `--restart` for a full simulation reset after rebuilding. Keep clean-image verification as the final gate: a successful overlay build is not release evidence.
 
 Python, XML and YAML edits are linked in a qualified `--symlink-install` build; restart
 processes to load them. Rebuild after changing compiled code, interfaces, entrypoints,

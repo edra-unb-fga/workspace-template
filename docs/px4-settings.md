@@ -1,0 +1,58 @@
+# PX4 settings
+
+PX4 decides what the drone does when a link or the battery fails, and how hard it
+accelerates, tilts and turns. In simulation, startup writes the agreed settings to PX4,
+reads them back from the running PX4, and stops if one differs. The reasons for each value
+are in the [flight behaviour](flight-behaviour.md) contract.
+
+## Where the values are
+
+| What | Where |
+| --- | --- |
+| Speeds, accelerations, jerk, tilt and turning, in m/s, m/s² and degrees, and who can take over | [`vehicles/x500.yaml`](../vehicles/x500.yaml). All four simulated models are this airframe |
+| Failsafes, the same for every vehicle: [section 5](flight-behaviour.md#5-px4-settings-this-depends-on) of the contract | [`tools/px4_settings.py`](../tools/px4_settings.py) |
+| PX4's names and units for all of them | only `tools/px4_settings.py` |
+
+`supervisor` names who can take over from the mission. Only `nobody` exists so far, and any
+other value is refused.
+
+## Change a value
+
+1. Edit `vehicles/x500.yaml`. A missing, misspelled or zero value is refused, by name, before a
+   running session is touched.
+2. Start again with `tools/demo up <scenario> --dev --restart`, or rebuild the `sim` image. The
+   [build guide](building.md#incremental-source-development) explains `--dev`.
+
+Nothing changes a setting after startup: no mission, no goal and no program in this repository.
+These limits act on `GotoSetpoint`, which the coming adapter sends, and on PX4's own modes such
+as Land. Today's adapter sends `TrajectorySetpoint`, which PX4 follows without the limits on
+speed for goals, acceleration, jerk and turning. Only the largest tilt holds there too.
+
+## When startup stops
+
+```text
+PX4 does not have the agreed settings, so nothing may fly:
+  reaction to a critical battery (COM_LOW_BAT_ACT): asked for 2 (Land), but PX4 has 3
+```
+
+Each line gives the setting in plain words, PX4's name, what was asked and what PX4 has. The
+usual reasons:
+
+- **PX4 changed the value itself.** It lowers a speed that is above its own maximum
+  (`MPC_XY_VEL_MAX`, `MPC_Z_VEL_MAX_UP`, `MPC_Z_VEL_MAX_DN`), and it replaces many values at once
+  when `SYS_VEHICLE_RESP`, `MPC_XY_VEL_ALL` or `MPC_Z_VEL_ALL` is zero or more.
+- **`PX4 does not know this setting`**: another PX4 version renamed or removed it.
+- **`cannot read` or `cannot ask`**: PX4 stopped or gave no usable answer. Nothing was compared, so
+  startup stops as well.
+
+## How the check works
+
+PX4's startup script writes the values before it starts any flight code, so the drone is
+disarmed. The check waits until that script has ended. After that only PX4's position
+controller changes settings by itself, and it looks at them at the start of each round. The
+check reads all settings, waits until the controller has finished two more rounds, and reads
+again until two readings are the same.
+
+The program that connects PX4 to ROS starts only after the check has passed, so no flight can
+begin before it. The result is never stored: each start of the `sim` container removes the
+sign of an earlier one and checks again, and `core` starts only when `sim` is ready.
