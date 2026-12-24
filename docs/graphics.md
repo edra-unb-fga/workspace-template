@@ -1,6 +1,6 @@
 # Graphics setup for the simulator
 
-Gazebo and RViz render **inside** the desktop container. The Linux host supplies a working graphics driver, device access, and an authenticated X11 display. The image supplies Mesa's Intel `iris` and AMD `radeonsi` drivers; on the tested Intel machine both are present in `/usr/lib/x86_64-linux-gnu/dri/`. A device mapping changes the runtime, not the PX4 or ROS build. Start with [the Compose walkthrough](walkthrough.md) after checking the host below.
+Gazebo and RViz render **inside** the `sim` container. The Linux host supplies a working graphics driver, device access, and an authenticated X11 display. The image supplies Mesa's Intel `iris` and AMD `radeonsi` drivers; on the tested Intel machine both are present in `/usr/lib/x86_64-linux-gnu/dri/`. A device mapping changes the runtime, not the PX4 or ROS build. Start with [the Compose walkthrough](walkthrough.md) after checking the host below.
 
 Accessible Intel/AMD DRI is selected by default, using the render node's PCI vendor. Use `--software` (or `--no-dri`) to disable access, `--dri` to require an accessible Intel/AMD render node, and `--nvidia` to request the separate NVIDIA path. Explicit `--dri` rejects NVIDIA render nodes and directs them to `--nvidia`, and NVIDIA requires `--nvidia` even if its host has render nodes. A missing or inaccessible supported device produces a warning and software fallback, which can be slow even headless when cameras render. GPU access remains configurable for machines without devices, driver diagnosis, renderer comparisons and restricted deployments.
 
@@ -43,7 +43,7 @@ Run `nvidia-smi` on the host first. Install the host driver and configure the [N
 docker run --rm --runtime=nvidia --gpus all ubuntu nvidia-smi
 ```
 
-The [`--nvidia` overlay](../compose.nvidia.yaml) requests an NVIDIA GPU and exposes the `graphics`, `display`, and `utility` driver capabilities needed for OpenGL/X11 and diagnostics; these are additional to Docker Compose's [GPU reservation](https://docs.docker.com/compose/how-tos/gpu-support/). The same reference image is built with `tools/demo build`; no CUDA build is needed for this OpenGL workload. See NVIDIA's [driver-capability reference](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
+The [`--nvidia` overlay](../compose.nvidia.yaml) requests an NVIDIA GPU and exposes the `graphics`, `display`, and `utility` driver capabilities needed for OpenGL/X11 and diagnostics; these are additional to Docker Compose's [GPU reservation](https://docs.docker.com/compose/how-tos/gpu-support/). The image is the one from `tools/demo build`; no CUDA build is needed for this OpenGL workload. See NVIDIA's [driver-capability reference](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
 
 ```bash
 tools/demo build
