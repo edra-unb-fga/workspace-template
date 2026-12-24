@@ -26,8 +26,8 @@ gives not-a-number or an error, never a plausible wrong heading.
 
 The same detections in `base_link` are on `/perception/<detector>/body`, with the same time.
 Their uncertainty does not include the camera mount. While the mount transform is missing, that
-topic is silent and `optical` goes on, at up to 10 images a second because each one waits for the
-mount.
+topic is silent, also for an image with nothing in it. `optical` goes on, at up to 10 images a
+second because each one waits for the mount.
 
 ## Write a detector
 
@@ -54,7 +54,19 @@ def main():
     run(PadNode)
 ```
 
-If an image cannot be judged, raise an error. The image then stays unanswered.
+Every detection is checked again before it is published, also one made without
+`make_detection()`. If one breaks a rule, the whole image stays unanswered and `/diagnostics` says
+`rejected: detection 2: ...`. If an image cannot be judged, raise an error, with the same effect.
+
+Three things that are easy to miss:
+
+- **Colour:** `detect()` gets a grey image, because `encoding` is `'mono8'`. Set
+  `encoding = 'bgr8'` in the class for a detector that needs colour.
+- **Slow detectors:** a result is dropped when its image is older than `max_age_s` (0.5 s) by then,
+  and `/diagnostics` says `stale_result`. Set the parameter higher for a slow model.
+- **Drawing:** `show(header, detections)` also gets an empty list to clear the drawing. `header`
+  is `None` then, unless an image was just answered.
+
 `aruco_perception/spot.py` is a complete example of about 60 lines: it finds bright round spots
 of a known diameter and knows where they are, but not which way they face.
 
@@ -95,4 +107,26 @@ marker look 1 to 3 % too far away. The error always goes the same way, so averag
 images does not remove it, and the reported position has to be wide enough to hold it. Also too
 careful is the orientation close to the front, because either of two orientations may be true.
 
-Real cameras are not measured. `tools/demo evaluate-aruco` reports the same comparison for a flight.
+**How much this proves:** less than the counts suggest. The 1731 detections come from 668 images of
+two flights, with up to four markers in one image and much hovering, so neighbouring ones show
+nearly the same view and err together. The rendered images are independent of each other.
+
+`tools/demo evaluate-aruco` reports the same comparison for a flight.
+
+### Real cameras
+
+The numbers above are for sharp simulated images. Real cameras are not measured, and noise, blur and
+compression make corners worse. If one corner is really off by 0.5 to 1 pixel, only 60 to 90 % of the
+orientations lie inside the reported 95 % region, depending on the views. Measure before relying
+on it:
+
+1. Calibrate the camera. Show it one flat marker of the exact size, at least 100 pixels wide, from
+   many distances and angles, moving as in a flight.
+2. Take `reprojection_error_px` from `/diagnostics` for each image, and calculate the square root
+   of the mean of the squares. Multiply by 1.4. That is the error of one corner.
+3. Set the observer's parameter `corner_error_px` to it (default 0.1). With 0.5 and 1 pixel of added
+   noise, this brings the orientation from 89 and 80 % back to 99 %.
+
+This does not find errors that all corners share, because they fit a wrong pose perfectly. Compare
+some distances with a tape measure: if they are off by more than the reported uncertainty, change
+the 0.4 pixels for the sides of the marker, in `geometry.py`.

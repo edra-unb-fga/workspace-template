@@ -25,6 +25,13 @@ def covariance(detection):
     return np.reshape(detection.results[0].pose.covariance, (6, 6))
 
 
+def test_all_zero_quaternion_is_not_a_known_orientation():
+    # The default of a hand-filled message in some languages.
+    detection = make_detection('pad', 0.7, [1.0, 2.0, 3.0], FULL, orientation=UPRIGHT)
+    detection.results[0].pose.pose.orientation.w = 0.0
+    assert not orientation_known(detection)
+
+
 def test_unknown_orientation_cannot_pass_for_a_known_one():
     detection = make_detection('pad', 0.7, [1.0, 2.0, 3.0], POSITION)
     pose = detection.results[0].pose.pose

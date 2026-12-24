@@ -1,5 +1,7 @@
 """Finds ArUco markers of one size and reports them by the rules in docs/detections.md."""
 
+import math
+
 import cv2
 import numpy as np
 from visualization_msgs.msg import Marker, MarkerArray
@@ -7,7 +9,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
 
-from .geometry import pose_candidates, pose_covariance, quaternion_from_matrix
+from .geometry import CORNER_ERROR_PX, pose_candidates, pose_covariance, quaternion_from_matrix
 
 
 def format_decode_counts(counts):
@@ -30,6 +32,9 @@ class ArucoNode(DetectorNode):
 
     def setup(self):
         self.size = float(self.declare_parameter('marker_size_m', 0.5).value)
+        self.corner_error = float(self.declare_parameter('corner_error_px', CORNER_ERROR_PX).value)
+        if not 0.0 < self.corner_error < math.inf:
+            raise ValueError('corner_error_px must be a positive number of pixels')
         self.dictionary_name = self.declare_parameter('dictionary', 'DICT_4X4_50').value
         target = int(self.declare_parameter('target_id', 7).value)
         self.targets = set(self.declare_parameter('target_ids', [target]).value or ())
@@ -72,7 +77,7 @@ class ArucoNode(DetectorNode):
                     f'{self.dictionary_name}:{marker_id}',
                     1.0,
                     translation,
-                    pose_covariance(candidates, self.size, matrix, distortion),
+                    pose_covariance(candidates, self.size, matrix, distortion, self.corner_error),
                     orientation=quaternion_from_matrix(cv2.Rodrigues(rotation)[0]),
                     size=(self.size, self.size, 0.0),
                 )

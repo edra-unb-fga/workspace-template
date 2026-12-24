@@ -25,19 +25,22 @@ def _callback(source, call):
     return None
 
 
+def _classes(source, names):
+    """Names of the classes in this file that are built on one of these, however it is imported."""
+    return {
+        node.name
+        for node in source.nodes
+        if isinstance(node, ast.ClassDef) and any(source.symbol(b).split('.')[-1] in names for b in node.bases)
+    }
+
+
 def _detector_classes(files):
     """Names of DetectorNode and of every class that is built on it, in any file."""
-    classes = [
-        (node.name, {source.symbol(base).split('.')[-1] for base in node.bases})
-        for source in files.values()
-        if source.suffix == '.py'
-        for node in source.nodes
-        if isinstance(node, ast.ClassDef)
-    ]
+    sources = [source for source in files.values() if source.suffix == '.py']
     detectors, size = {'DetectorNode'}, 0
     while len(detectors) > size:
         size = len(detectors)
-        detectors |= {name for name, bases in classes if bases & detectors}
+        detectors = detectors.union(*(_classes(source, detectors) for source in sources))
     return detectors
 
 
@@ -57,7 +60,8 @@ def observers(files, report):
             and source.symbol(node.func).split('.')[-1] == 'create_subscription'
             and source.symbol(argument(node, 0, 'msg_type')).split('.')[-1] in MESSAGES
         ]
-        if subscriptions or any(name.split('.')[-1] in detectors for name in source.imports.values()):
+        imported = any(name.split('.')[-1] in detectors for name in source.imports.values())
+        if subscriptions or imported or _classes(source, detectors):
             _no_flight_control(source, report)
         if not subscriptions:
             continue

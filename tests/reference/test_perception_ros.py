@@ -131,6 +131,31 @@ def test_empty_list_of_targets_is_refused():
         rclpy.shutdown()
 
 
+def test_corner_error_setting_reaches_the_reported_uncertainty():
+    import cv2
+
+    spread = {}
+    view = np.pad(
+        cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 200),
+        100,
+        constant_values=255,
+    )
+    info = CameraInfo(width=400, height=400, k=[500.0, 0.0, 200.0, 0.0, 500.0, 200.0, 0.0, 0.0, 1.0])
+    for value in (None, 1.0, 0.0):
+        rclpy.init(domain_id=172, args=None if value is None else ['--ros-args', '-p', f'corner_error_px:={value}'])
+        try:
+            if value == 0.0:
+                with pytest.raises(ValueError, match='corner_error_px'):
+                    ArucoNode()
+                continue
+            node = ArucoNode()
+            spread[value] = node.detect(view, info).detections[0].results[0].pose.covariance[35]
+            node.destroy_node()
+        finally:
+            rclpy.shutdown()
+    assert spread[1.0] > 4 * spread[None]
+
+
 def test_marker_without_a_pose_is_named_next_to_a_good_one(monkeypatch):
     import cv2
 
@@ -571,10 +596,15 @@ def test_missing_mount_silences_the_body_topic_but_not_the_camera(observer_frame
     node.body.publish.assert_not_called()
     markers = node.markers.publish.call_args.args[0].markers
     assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
-    # Seeing nothing needs no mount.
+    # Silence means the same thing when there is nothing to see.
     node.detector.detectMarkers.return_value = ([], None, None)
     node.process(image, [info])
-    assert node.state == 'missing' and not node.body.publish.call_args.args[0].detections
+    assert node.state == 'tf_unavailable'
+    assert node.optical.publish.call_args.args[0].detections == []
+    node.body.publish.assert_not_called()
+    node.tf.lookup_transform.side_effect = None
+    node.process(image, [info])
+    assert node.state == 'missing' and node.body.publish.call_args.args[0].detections == []
 
 
 def test_missing_after_observation_clears_error(observer_frame):

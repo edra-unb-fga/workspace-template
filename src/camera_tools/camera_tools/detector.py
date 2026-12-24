@@ -17,7 +17,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 
-from camera_tools.detections import in_frame
+from camera_tools.detections import check_detection, in_frame
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,
@@ -45,7 +45,7 @@ class DetectorNode(Node):
     image with its calibration, and publishes nothing for an image that was not looked at.
     """
 
-    encoding = 'mono8'
+    encoding = 'mono8'  # What detect() gets. A detector that needs colour sets 'bgr8'.
 
     def __init__(self, name, topic):
         super().__init__(name)
@@ -93,7 +93,7 @@ class DetectorNode(Node):
         return ()
 
     def show(self, header, detections):
-        """Draw the detections in the body frame. An empty list clears the drawing."""
+        """Draw the detections in the body frame. An empty list clears the drawing; its header may be None."""
 
     @property
     def snapshot(self):
@@ -243,8 +243,12 @@ class DetectorNode(Node):
             return
 
         findings = self.detect(self.bridge.imgmsg_to_cv2(image, desired_encoding=self.encoding), info)
-        for detection in findings.detections:
+        for number, detection in enumerate(findings.detections, start=1):
             detection.header = image.header
+            try:
+                check_detection(detection)
+            except ValueError as error:
+                raise ValueError(f'detection {number}: {error}') from error
         optical = Detection3DArray(header=image.header, detections=findings.detections)
         state = 'observed' if optical.detections else findings.nothing
         body = self._in_body(optical)
@@ -270,17 +274,17 @@ class DetectorNode(Node):
         header = copy.deepcopy(optical.header)
         header.frame_id = self.body_frame
         body = Detection3DArray(header=header)
-        if optical.detections:
-            try:
-                transform = self.tf.lookup_transform(
-                    self.body_frame,
-                    optical.header.frame_id,
-                    rclpy.time.Time.from_msg(optical.header.stamp),
-                    timeout=Duration(seconds=0.1),
-                )
-            except TransformException:
-                return None
-            body.detections = [in_frame(detection, transform, header) for detection in optical.detections]
+        # Also for an image with nothing in it: silence must not depend on what was seen.
+        try:
+            transform = self.tf.lookup_transform(
+                self.body_frame,
+                optical.header.frame_id,
+                rclpy.time.Time.from_msg(optical.header.stamp),
+                timeout=Duration(seconds=0.1),
+            )
+        except TransformException:
+            return None
+        body.detections = [in_frame(detection, transform, header) for detection in optical.detections]
         return body
 
     def destroy_node(self):

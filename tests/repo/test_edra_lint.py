@@ -303,8 +303,14 @@ def test_detector_built_on_the_shared_node_must_not_fly(tmp_path):
         'src/heir/node.py',
         'from own.node import PadNode\nfrom flight_interfaces.srv import Hold\nclass BigPad(PadNode):\n    pass\n',
     )
+    fly = 'from flight_interfaces.action import Land\n'
+    module = 'import camera_tools.detector\nclass X(camera_tools.detector.DetectorNode):\n    pass\n'
+    write(tmp_path, 'src/module/node.py', fly + module)
+    write(tmp_path, 'src/heir2/node.py', fly + 'import own.node as own\nclass Y(own.PadNode):\n    pass\n')
     findings, _ = lint(tmp_path, {'EDRA003'})
     assert {(f.path, f.rule) for f in findings} == {
+        ('src/module/node.py', 'EDRA003'),
+        ('src/heir2/node.py', 'EDRA003'),
         ('src/bad/node.py', 'EDRA003'),
         ('src/worse/node.py', 'EDRA003'),
         ('src/heir/node.py', 'EDRA003'),

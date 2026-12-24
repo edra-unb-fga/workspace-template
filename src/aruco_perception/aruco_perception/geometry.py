@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+CORNER_ERROR_PX = 0.1  # One corner of a large marker, per axis, in sharp simulated images.
+
 
 def object_corners(size):
     half = size / 2
@@ -32,12 +34,13 @@ def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0):
             continue
         projected = cv2.projectPoints(obj, rotation, translation, matrix, distortion)[0].reshape(4, 2)
         error = float(np.sqrt(np.mean(np.sum((projected - points) ** 2, axis=1))))
-        if error <= max_error_px:
-            candidates.append((error, rotation.reshape(3), t))
-    return sorted(candidates, key=lambda value: value[0])
+        candidates.append((error, rotation.reshape(3), t))
+    candidates.sort(key=lambda value: value[0])
+    # Only the best one decides. How much the other counts is up to pose_covariance().
+    return candidates if candidates and candidates[0][0] <= max_error_px else []
 
 
-def _corner_errors(corners, error):
+def _corner_errors(corners, error, corner_error_px=CORNER_ERROR_PX):
     """Pixel error of one corner, and covariance of (x1, y1, ... x4, y4). Measured, see docs/detections.md."""
     sides = np.roll(corners, -1, axis=0) - corners
     lengths = np.linalg.norm(sides, axis=1)
@@ -46,7 +49,7 @@ def _corner_errors(corners, error):
     sine = np.abs(before[:, 0] * along[:, 1] - before[:, 1] * along[:, 0])[:, None]
     # Each corner by itself: less exact on small markers, and wherever the best fit is bad.
     # A corner is where two sides meet. In a steep view it becomes flat or sharp, and slides along them.
-    sigma = float(np.hypot(0.1 + 6.0 / min(lengths), np.sqrt(2.0) * error))
+    sigma = float(np.hypot(corner_error_px + 6.0 / min(lengths), np.sqrt(2.0) * error))
     single = np.zeros((8, 8))
     for i in range(4):
         meeting = np.stack([before[i], along[i]]) / sine[i]
@@ -63,7 +66,7 @@ def _corner_errors(corners, error):
     return sigma, single + common.T @ common
 
 
-def pose_covariance(candidates, size, matrix, distortion):
+def pose_covariance(candidates, size, matrix, distortion, corner_error_px=CORNER_ERROR_PX):
     """Uncertainty of the best candidate: (x, y, z, rotation about the fixed camera axes).
 
     A corner error in the image is carried to the pose through the projection, so far, small
@@ -80,7 +83,7 @@ def pose_covariance(candidates, size, matrix, distortion):
         # Rotating the points first makes the derivative the one about the camera's own axes.
         projected, jacobian = cv2.projectPoints(obj @ turn.T, np.zeros(3), translation, matrix, distortion)
         if index == 0:
-            sigma, corner_covariance = _corner_errors(projected.reshape(4, 2), error)
+            sigma, corner_covariance = _corner_errors(projected.reshape(4, 2), error, corner_error_px)
         inverse = np.linalg.pinv(np.hstack([jacobian[:, 3:6], jacobian[:, :3]]))
         change = np.concatenate([translation - best_translation, cv2.Rodrigues(turn @ best.T)[0].reshape(3)])
         weight = np.exp(-4 * (error**2 - best_error**2) / (2 * sigma**2))

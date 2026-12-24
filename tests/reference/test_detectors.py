@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import Quaternion, TransformStamped
 from sensor_msgs.msg import CameraInfo
 
 import edra_pytest
@@ -18,7 +18,8 @@ sys.path.insert(0, str(edra_pytest.repo_root() / 'src/aruco_perception'))
 from aruco_perception.geometry import _corner_errors, object_corners, pose_candidates, pose_covariance
 from aruco_perception.node import ArucoNode
 from aruco_perception.spot import SpotNode
-from camera_tools.detections import orientation_known
+from camera_tools.detections import make_detection, orientation_known
+from camera_tools.detector import Findings
 
 WIDTH, HEIGHT, FOCAL = 640, 360, 270.0
 K = np.array([[FOCAL, 0.0, WIDTH / 2], [0.0, FOCAL, HEIGHT / 2], [0.0, 0.0, 1.0]])
@@ -126,6 +127,43 @@ def test_image_that_cannot_be_judged_stays_unanswered(detector):
     while not detector.state.startswith('rejected') and time.monotonic() < deadline:
         time.sleep(0.01)
     assert detector.state == 'rejected: cannot judge'
+    detector.optical.publish.assert_not_called()
+    detector.body.publish.assert_not_called()
+
+
+def _set(target, path, value):
+    *parents, last = path.split('.')
+    for name in parents:
+        target = target[int(name)] if name.isdigit() else getattr(target, name)
+    setattr(target, last, value)
+
+
+@pytest.mark.parametrize(
+    'path, value, reason',
+    [
+        ('results', [], 'needs a class'),
+        ('results.0.hypothesis.class_id', '', 'needs a class'),
+        ('results.0.hypothesis.score', 0.0, 'score'),
+        ('results.0.pose.covariance', [0.0] * 36, 'positive'),
+        ('results.0.pose.covariance', np.eye(6).flatten().tolist(), 'infinite variance'),
+        ('results.0.pose.pose.orientation', Quaternion(x=0.0, y=0.0, z=0.0, w=0.0), 'unit quaternion'),
+        ('results.0.pose.pose.position.x', float('nan'), 'position'),
+        ('bbox.center.position.x', 9.0, 'bbox'),
+        ('bbox.size.x', -1.0, 'size'),
+        ('id', '7', 'id'),
+    ],
+)
+def test_wrong_detection_is_not_published_by_any_detector(detector, path, value, reason):
+    """A detector can fill the message itself, without make_detection()."""
+    good, wrong = (make_detection('pad', 0.7, [0.1, 0.2, 2.0], np.eye(3) * 0.01) for _ in range(2))
+    _set(wrong, path, value)
+    detector.detect = Mock(return_value=Findings([good, wrong]))
+    image = detector.bridge.cv2_to_imgmsg(np.zeros((HEIGHT, WIDTH), dtype=np.uint8), encoding='mono8')
+    image.header.frame_id = 'camera_optical_frame'
+    image.header.stamp = detector.get_clock().now().to_msg()
+    info = CameraInfo(header=image.header, width=WIDTH, height=HEIGHT, k=K.flatten().tolist())
+    with pytest.raises(ValueError, match=f'detection 2: .*{reason}'):
+        detector.process(image, [info])
     detector.optical.publish.assert_not_called()
     detector.body.publish.assert_not_called()
 
@@ -264,6 +302,26 @@ def test_corner_error_follows_size_fit_and_shape():
     assert corner[0, 0] > 4 * corner[1, 1] > 0
 
 
+@pytest.mark.parametrize('noise_px', [0.5, 1.0])
+def test_corner_error_setting_covers_a_noisier_camera(noise_px):
+    """The default fits sharp simulated images. A real camera needs its own number."""
+
+    def held(corner_error_px):
+        rng = np.random.default_rng(21)
+        inside = []
+        for _ in range(300):
+            rotation = facing(rng.uniform(20, 60), *rng.uniform(0, 2 * np.pi, 2))
+            position = np.array([rng.uniform(-0.2, 0.2), rng.uniform(-0.1, 0.1), 1.0]) * rng.uniform(1.0, 2.5)
+            corners = cv2.projectPoints(object_corners(0.5), cv2.Rodrigues(rotation)[0], position, K, FLAT)[0]
+            candidates = pose_candidates(corners.reshape(4, 2) + rng.normal(0, noise_px, (4, 2)), 0.5, K, FLAT, 9.0)
+            covariance = pose_covariance(candidates, 0.5, K, FLAT, corner_error_px)[3:, 3:]
+            error = cv2.Rodrigues(rotation @ cv2.Rodrigues(candidates[0][1])[0].T)[0].reshape(3)
+            inside.append(error @ np.linalg.solve(covariance, error) <= CHI2_95)
+        return np.mean(inside)
+
+    assert held(0.1) < 0.9 < 0.94 < held(noise_px)
+
+
 def test_two_plausible_orientations_keep_the_position_and_widen_the_orientation():
     """A small marker from the front: the image fits a marker tilted either way."""
     rotation, position = facing(12, 0.4, 0.8), np.array([0.0, 0.0, 6.0])
@@ -280,3 +338,16 @@ def test_two_plausible_orientations_keep_the_position_and_widen_the_orientation(
     alone = pose_covariance(candidates[:1], 0.5, K, FLAT)
     assert axis @ covariance[3:, 3:] @ axis > axis @ alone[3:, 3:] @ axis
     assert np.sqrt(np.trace(covariance[:3, :3])) < 0.5
+
+
+def test_second_orientation_counts_also_when_it_fits_too_badly_alone():
+    """The best fit just passes the limit; the other one is hardly worse, so it may be the true one."""
+    rotation, position = facing(12, 0.4, 0.8), np.array([0.0, 0.0, 6.0])
+    corners = cv2.projectPoints(object_corners(0.5), cv2.Rodrigues(rotation)[0], position, K, FLAT)[0].reshape(4, 2)
+    off = np.array([[1.0, 0.4], [-1.0, 0.7], [0.8, -0.5], [-0.9, -0.6]])
+    first, second = (error for error, *_ in pose_candidates(corners + off, 0.5, K, FLAT, 99.0))
+    assert first < second < first + 0.3
+    between = (first + second) / 2
+    candidates = pose_candidates(corners + off, 0.5, K, FLAT, between)
+    assert [error for error, *_ in candidates] == [first, second]
+    assert pose_candidates(corners + off, 0.5, K, FLAT, first - 0.01) == []

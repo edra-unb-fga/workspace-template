@@ -65,7 +65,8 @@ The observer's own parameters say what it looks for: `dictionary`, `marker_size_
 coded square, excluding its white margin. Every marker with a wanted ID gives one detection with
 the class `<dictionary>:<ID>`, also when several have the same ID. The score is always 1: a
 decoded ID is not a guess. In a scenario, `kind: aruco` takes one `target_id`; for several, start
-`aruco_node` as a `kind: custom` node with `target_ids`.
+`aruco_node` as a `kind: custom` node with `target_ids`. That list then counts alone and must
+include `target_id`, which the evaluator looks for; nothing checks this.
 
 The bounded worker keeps only the latest image, pairs CameraInfo within 50 ms, refines marker
 corners to subpixel precision and fits the pose to them. A marker is rejected only when no pose
@@ -74,7 +75,8 @@ in front of the camera fits its corners within 2 pixels; `/diagnostics` lists it
 
 **Where its uncertainty comes from.** The error of the corners in the image is carried to the pose
 through the camera model. So distance, angle and size in the image count by themselves. Three
-errors are counted: each corner by itself, larger on small markers and along the sides of a corner
+errors are counted: each corner by itself (`corner_error_px`, to be measured for a
+[real camera](detections.md#real-cameras)), larger on small markers and along the sides of a corner
 that looks flat or sharp; all four sides a little inside
 the true square, which makes the marker look too far away; and half a pixel for the whole image,
 because a calibration does not say whether it counts from the centre or the edge of a pixel. A flat
