@@ -82,7 +82,7 @@ It has no ROS, threads or clock of its own, and nothing uses it: today's flights
 follow the sections above. Issue #86 describes the flight behaviour that it implements,
 and issue #91 connects it to ROS.
 
-Its tests need neither ROS nor a simulator and take about half a minute:
+Its tests need neither ROS nor a simulator and take about a minute:
 
 ```bash
 python3 -m pytest tests/platform/test_flight_core_*.py        # needs only pytest and PyYAML
