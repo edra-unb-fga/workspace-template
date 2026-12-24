@@ -1384,6 +1384,32 @@ TEST(MissionPackagesTest, MissionRunsASubtreeAndANodeOfAnotherPackage)
   }
 }
 
+TEST(MissionPackagesTest, FileThatChangesAfterTheCheckIsNotRead)
+{
+  const auto patrol = [](const std::string & node) {
+    return R"(<root BTCPP_format="4"><BehaviorTree ID="Patrol"><)" + node +
+           "/></BehaviorTree></root>";
+  };
+  Workspace workspace;
+  workspace.tree("team", "patrol.xml", patrol("AlwaysSuccess"));
+  auto params = baseParams("Patrol");
+  params.emplace_back("mission_packages", std::vector<std::string>{"team"});
+  ExecutorHarness harness(
+    params, "", [](int, const auto &, const auto & res, FlightState &, std::mutex &) {
+      res->accepted = res->safe = true;
+      res->status = FinishExecution::Response::STATUS_RELEASED;
+    });
+  workspace.tree("team", "patrol.xml", patrol("AlwaysFailure"));
+  // The changed parameter makes the server drop and register its trees again.
+  harness.executor_node->set_parameter({"ros_plugins_timeout", 1000});
+  harness.publishCurrentState();
+  auto goal = harness.sendGoal("Patrol");
+  ASSERT_NE(goal, nullptr);
+  auto result = harness.action_client->async_get_result(goal);
+  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+}
+
 TEST(MissionPackagesTest, UncheckedDirectoriesAreRefused)
 {
   for (const std::string name : {"plugins", "behavior_trees"}) {

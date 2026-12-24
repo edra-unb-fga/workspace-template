@@ -39,7 +39,7 @@ public:
     std::vector<std::string> packages, const std::string & mission,
     BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & params);
 
-  /// Registers the files that the mission uses, and no others.
+  /// Registers the files that the mission uses, and no others, as they were when they were checked.
   void registerTrees(BT::BehaviorTreeFactory & factory) const;
 
   /// Creates the mission's tree without ticking it and checks that everything it reads is set by
@@ -53,6 +53,7 @@ private:
   {
     std::filesystem::path path;
     std::string label;  // package/trees/name.xml
+    std::string text;
     std::unique_ptr<tinyxml2::XMLDocument> xml;
     std::vector<size_t> includes;
     std::vector<std::string> include_problems;
@@ -68,7 +69,6 @@ private:
   size_t readFile(const std::filesystem::path & path, const std::string & label);
   void readInclude(size_t file, const tinyxml2::XMLElement & include);
   void checkUsedFiles(const BT::BehaviorTreeFactory & factory, const BT::RosNodeParams & params);
-  void checkSubtreeInputs();
   std::string culprit(BT::BehaviorTreeFactory & factory, const std::string & error) const;
 
   std::string position(size_t file, const tinyxml2::XMLElement & element) const;

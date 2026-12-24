@@ -193,15 +193,8 @@ protected:
   // server drops its trees first, but keeps the nodes.
   void registerNodesIntoFactory(BT::BehaviorTreeFactory & factory) override
   {
-    if (!loader_) {
-      return;
-    }
-    try {
+    if (loader_) {
       loader_->registerTrees(factory);
-    } catch (const mission_executor::MissionError & error) {
-      // A file changed since the check. This can run in the thread of a goal, which then fails.
-      RCLCPP_ERROR(node()->get_logger(), "%s", error.what());
-      factory.clearRegisteredBehaviorTrees();
     }
   }
 

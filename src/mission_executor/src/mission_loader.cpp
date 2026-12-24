@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
-#include <optional>
 #include <regex>
 #include <unordered_map>
 
@@ -49,12 +48,7 @@ std::string attribute(const XMLElement & element, const char * name)
 
 bool autoremaps(const XMLElement & call)
 {
-  try {
-    return call.Attribute("_autoremap") &&
-           BT::convertFromString<bool>(attribute(call, "_autoremap"));
-  } catch (const std::exception &) {
-    return true;  // Creating the tree finds the same mistake, and check() names the file.
-  }
+  return call.Attribute("_autoremap") && BT::convertFromString<bool>(attribute(call, "_autoremap"));
 }
 
 // The element and everything in it, parents first. A created tree has its nodes in this order.
@@ -274,20 +268,28 @@ void MissionLoader::loadPlugins(BT::BehaviorTreeFactory & factory, const BT::Ros
     for (const auto & file : filesIn(shareOf(installed_, package) / "plugins", ".so")) {
       const auto label = package + "/plugins/" + file.filename().string();
       try {
-        // First into a factory of its own: a name that is taken would stop the plugin halfway.
-        bool unique = true;
-        for (const auto & node : nodesIn(file, params)) {
-          const auto [owner, added] = node_owner_.emplace(node, label);
-          if (!added) {
-            unique = false;
-            problems_.push_back(label + ": node " + node + " is also in " + owner->second);
-          }
-        }
-        if (unique) {
-          registerPlugin(factory, file, params);
-        }
+        registerPlugin(factory, file, params);
       } catch (const std::exception & error) {
-        problems_.push_back(label + ": " + error.what());
+        // A name that is taken stops the plugin halfway. Alone, it shows all its names.
+        const auto known = problems_.size();
+        try {
+          for (const auto & node : nodesIn(file, params)) {
+            const auto owner = node_owner_.find(node);
+            if (owner != node_owner_.end()) {
+              problems_.push_back(label + ": node " + node + " is also in " + owner->second);
+            }
+          }
+        } catch (const std::exception &) {
+          // It fails alone too, for the reason above.
+        }
+        if (problems_.size() == known) {
+          problems_.push_back(label + ": " + error.what());
+        }
+      }
+      for (const auto & [node, manifest] : factory.manifests()) {
+        if (factory.builtinNodes().count(node) == 0) {
+          node_owner_.emplace(node, label);
+        }
       }
     }
   }
@@ -307,9 +309,16 @@ size_t MissionLoader::readFile(const fs::path & path, const std::string & label)
     return known->second;
   }
   const size_t index = files_.size();
-  files_.push_back({path, label, std::make_unique<tinyxml2::XMLDocument>(), {}, {}});
+  std::ifstream stream(path);
+  files_.push_back(
+    {path,
+     label,
+     {std::istreambuf_iterator<char>(stream), {}},
+     std::make_unique<tinyxml2::XMLDocument>(),
+     {},
+     {}});
   auto & xml = *files_[index].xml;
-  if (xml.LoadFile(path.c_str()) != tinyxml2::XML_SUCCESS || !xml.RootElement()) {
+  if (xml.Parse(files_[index].text.c_str()) != tinyxml2::XML_SUCCESS || !xml.RootElement()) {
     problems_.push_back(
       label + ":" + std::to_string(xml.ErrorLineNum()) +
       ": not valid XML: " + (xml.Error() ? xml.ErrorName() : "no root element"));
@@ -413,7 +422,12 @@ void MissionLoader::checkUsedFiles(
                 return definesTree(share, called);
               }));
           }
-        } else if (!name.empty() && factory.manifests().count(name) == 0) {
+        } else if (name.empty() || factory.manifests().count(name) != 0) {
+          continue;
+        } else if (trees_.count(name) != 0) {
+          problems_.push_back(
+            where + name + " is a tree, not a node: write <SubTree ID=\"" + name + "\" .../>");
+        } else {
           problems_.push_back(
             where + "node " + name + " is in no package of this mission; " +
             owners(installed_, packages_, [&](const fs::path & share) {
@@ -423,7 +437,6 @@ void MissionLoader::checkUsedFiles(
       }
     }
   }
-  checkSubtreeInputs();
   throwIfProblems();
 
   std::unordered_map<std::string, BT::NodeType> nodes;
@@ -433,9 +446,7 @@ void MissionLoader::checkUsedFiles(
   for (const size_t file : used_files_) {
     try {
       // Registering checks this too, but counts the lines of a copy without blank lines.
-      std::ifstream stream(files_[file].path);
-      const std::string content{std::istreambuf_iterator<char>(stream), {}};
-      BT::VerifyXML(content, nodes);
+      BT::VerifyXML(files_[file].text, nodes);
     } catch (const std::exception & error) {
       problems_.push_back(files_[file].label + ": " + error.what());
     }
@@ -443,66 +454,20 @@ void MissionLoader::checkUsedFiles(
   throwIfProblems();
 }
 
-// The inputs that a <TreeNodesModel> declares for a subtree.
-void MissionLoader::checkSubtreeInputs()
-{
-  struct Port
-  {
-    std::string position, kind;
-    std::optional<std::string> fallback;
-  };
-  std::map<std::string, std::map<std::string, Port>> models;
-  for (const size_t file : used_files_) {
-    const auto * all = files_[file].xml->RootElement()->FirstChildElement("TreeNodesModel");
-    for (auto model = all ? all->FirstChildElement("SubTree") : nullptr; model;
-         model = model->NextSiblingElement("SubTree")) {
-      for (auto port = model->FirstChildElement(); port; port = port->NextSiblingElement()) {
-        const std::string kind = port->Name();
-        if (kind != "input_port" && kind != "output_port" && kind != "inout_port") {
-          continue;
-        }
-        Port declared{position(file, *port), kind, std::nullopt};
-        if (port->Attribute("default")) {
-          declared.fallback = attribute(*port, "default");
-        }
-        const auto id = attribute(*model, "ID");
-        const auto name = attribute(*port, "name");
-        const auto [first, unique] = models[id].emplace(name, declared);
-        if (
-          !unique &&
-          (first->second.kind != declared.kind || first->second.fallback != declared.fallback)) {
-          problems_.push_back(
-            declared.position + ": port " + name + " of subtree " + id +
-            " is declared differently in " + first->second.position);
-        }
-      }
-    }
-  }
-  for (const auto & [id, tree] : trees_) {
-    if (used_files_.count(tree.file) == 0) {
-      continue;
-    }
-    for (const auto * call : nodesOf(*tree.element)) {
-      const auto model = models.find(attribute(*call, "ID"));
-      if (nodeName(*call) != "SubTree" || model == models.end() || autoremaps(*call)) {
-        continue;
-      }
-      for (const auto & [name, port] : model->second) {
-        if (!port.fallback && !call->Attribute(name.c_str())) {
-          problems_.push_back(
-            position(tree.file, *call) + ": subtree " + model->first + " is called without " +
-            name + ", which " + port.position + " declares");
-        }
-      }
-    }
-  }
-}
-
+// Registers the text that was checked: the file can have changed since.
 void MissionLoader::registerTrees(BT::BehaviorTreeFactory & factory) const
 {
   for (const size_t file : used_files_) {
+    tinyxml2::XMLDocument xml;
+    xml.Parse(files_[file].text.c_str());
+    // The included files are registered here too, and nobody has to find them again.
+    while (auto * include = xml.RootElement()->FirstChildElement("include")) {
+      xml.RootElement()->DeleteChild(include);
+    }
+    tinyxml2::XMLPrinter printer;
+    xml.Print(&printer);
     try {
-      factory.registerBehaviorTreeFromFile(files_[file].path);
+      factory.registerBehaviorTreeFromText(printer.CStr());
     } catch (const std::exception & error) {
       throw MissionError(files_[file].label + ": " + error.what());
     }
@@ -564,6 +529,10 @@ void MissionLoader::check(
   std::vector<std::vector<const XMLElement *>> elements;
   std::map<const BT::TreeNode *, Use> callers;
   std::vector<Use> reads, assignments, writes;
+  const auto where = [&](const Use & use) {
+    return position(trees_.at(scopes[use.scope]->tree_ID).file, *elements[use.scope][use.node]);
+  };
+  std::set<std::string> problems;
   for (size_t scope = 0; scope < scopes.size(); ++scope) {
     elements.push_back(nodesOf(*trees_.at(scopes[scope]->tree_ID).element));
     for (size_t node = 0; node < scopes[scope]->nodes.size(); ++node) {
@@ -591,7 +560,11 @@ void MissionLoader::check(
             (self.registrationName() == "Precondition" && port == "if")) {
             scripts.push_back(value);
           } else if (self.registrationName() == "SetBlackboard" && port == "output_key") {
-            writes.push_back({scope, node, value});
+            if (value.empty()) {
+              problems.insert(where({scope, node, ""}) + ": SetBlackboard needs an output_key");
+            } else {
+              writes.push_back({scope, node, value});
+            }
           }
         }
         for (const auto & [port, value] : config.output_ports) {
@@ -628,10 +601,6 @@ void MissionLoader::check(
     written.insert(entry(use));
   }
 
-  const auto where = [&](const Use & use) {
-    return position(trees_.at(scopes[use.scope]->tree_ID).file, *elements[use.scope][use.node]);
-  };
-  std::set<std::string> problems;
   for (const auto & read : reads) {
     const auto wanted = entry(read);
     if (!wanted->value.empty() || written.count(wanted) != 0) {
@@ -639,16 +608,17 @@ void MissionLoader::check(
     }
     const auto reader =
       scopes[read.scope]->nodes[read.node]->registrationName() + " in " + where(read);
-    // Follow the value outwards, to the call that does not pass it on.
+    // Follow the value outwards, to the call that does not pass it on. No call passes @ or _ names.
     auto missing = read;
-    while (missing.scope != 0 && missing.key.front() != '@') {
+    const auto starts_with = [&](char mark) { return missing.key.front() == mark; };
+    while (missing.scope != 0 && !starts_with('@') && !starts_with('_')) {
       const auto & caller = callers.at(scopes[missing.scope]->nodes.front().get());
       const auto & call = *elements[caller.scope][caller.node];
       const auto passed = attribute(call, missing.key.c_str());
       const auto outer = BT::TreeNode::getRemappedKey(missing.key, passed);
       if (outer) {
         missing = {caller.scope, caller.node, std::string(outer.value())};
-      } else if (passed.empty() && autoremaps(call) && missing.key.front() != '_') {
+      } else if (passed.empty() && autoremaps(call)) {
         missing = {caller.scope, caller.node, missing.key};
       } else {
         problems.insert(
@@ -657,10 +627,11 @@ void MissionLoader::check(
         break;
       }
     }
-    if (missing.scope == 0 || missing.key.front() == '@') {
+    if (missing.scope == 0 || starts_with('@') || starts_with('_')) {
       problems.insert(
-        where(missing) + ": {" + missing.key + "} is never set, but " + reader +
-        " needs it: it is not a parameter of the mission, and no node writes it");
+        where(missing) + ": {" + missing.key + "} is never set, but " + reader + " needs it: " +
+        (starts_with('_') ? "a name with _ stays inside its tree, and no node there writes it"
+                          : "it is not a parameter of the mission, and no node writes it"));
     }
   }
   // _autoremap passes the caller's values, but BehaviorTree.CPP creates the tree before the mission
@@ -682,7 +653,7 @@ void MissionLoader::check(
           problems.insert(
             where(caller) + ": subtree " + scopes[scope]->tree_ID + " has a default for " + key +
             ", which _autoremap would use instead of the caller's value: pass " + key + "=\"{" +
-            key + "}\"");
+            key + "}\", or a value of your own");
         }
       }
     }

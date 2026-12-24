@@ -222,24 +222,6 @@ TEST_F(MissionLoaderTest, TreeWithTheNameOfANode)
     "places/plugins/libplace_nodes.so");
 }
 
-TEST_F(MissionLoaderTest, SubtreePortDeclaredInTwoWays)
-{
-  const auto model = [](const std::string & fallback) {
-    return "<TreeNodesModel><SubTree ID=\"Pause\">\n<input_port name=\"time\" default=\"" +
-           fallback + "\"/></SubTree></TreeNodesModel>";
-  };
-  const std::string pause = R"(<BehaviorTree ID="Pause"><Wait seconds="{time}"/></BehaviorTree>)";
-  const std::string patrol = R"(<BehaviorTree ID="Patrol"><SubTree ID="Pause"/></BehaviorTree>)";
-  workspace.tree("shared", "pause.xml", root(model("1") + pause));
-  workspace.tree("team", "patrol.xml", root(model("1") + patrol));
-  EXPECT_EQ(load({"team", "shared"}), "");
-  workspace.tree("team", "patrol.xml", root(model("9") + patrol));
-  EXPECT_EQ(
-    load({"team", "shared"}),
-    "shared/trees/pause.xml:3: port time of subtree Pause is declared differently in "
-    "team/trees/patrol.xml:3");
-}
-
 // ---- Included files ----
 
 TEST_F(MissionLoaderTest, IncludedFileOfADeclaredPackage)
@@ -366,21 +348,8 @@ TEST_F(MissionLoaderTest, DeclaredInputIsMissing)
       "name=\"time\"/></SubTree></TreeNodesModel>"));
   EXPECT_EQ(
     loadPatrol("<SubTree ID=\"Pause\"/>"),
-    "team/trees/patrol.xml:3: subtree Pause is called without time, which places/trees/land.xml:3 "
-    "declares");
-}
-
-TEST_F(MissionLoaderTest, ModelWithMoreThanPorts)
-{
-  workspace.tree(
-    "places", "search.xml",
-    root(
-      "<BehaviorTree ID=\"Search\"><FindPlace height=\"{height}\" "
-      "place=\"{found}\"/></BehaviorTree>"
-      "<TreeNodesModel><SubTree ID=\"Search\"><MetadataFields><Metadata a=\"b\"/></MetadataFields>"
-      "<input_port name=\"height\"/><output_port name=\"found\" default=\"{found}\"/></SubTree>"
-      "</TreeNodesModel>"));
-  EXPECT_EQ(loadPatrol(kSearch), "");
+    "team/trees/patrol.xml:2: In the <TreeNodesModel> the <Subtree ID=\"Pause\"> is defining a "
+    "mandatory port called [time], but you are not remapping it");
 }
 
 TEST_F(MissionLoaderTest, PortThatIsReadAndWrittenNeedsAValue)
@@ -414,7 +383,9 @@ TEST_F(MissionLoaderTest, DefaultThatHidesTheValueOfTheCaller)
   EXPECT_EQ(
     loadPatrol("<SubTree ID=\"Climb\" _autoremap=\"true\"/>"),
     "team/trees/patrol.xml:3: subtree Climb has a default for takeoff_m, which _autoremap would "
-    "use instead of the caller's value: pass takeoff_m=\"{takeoff_m}\"");
+    "use instead of the caller's value: pass takeoff_m=\"{takeoff_m}\", or a value of your "
+    "own");
+  EXPECT_EQ(loadPatrol("<SubTree ID=\"Climb\" _autoremap=\"true\" takeoff_m=\"3\"/>"), "");
   EXPECT_EQ(
     loadPatrol("<SubTree ID=\"Climb\" _autoremap=\"true\" takeoff_m=\"{takeoff_m}\"/>"), "");
   EXPECT_EQ(loadPatrol("<SubTree ID=\"Climb\"/>"), "");
@@ -435,12 +406,32 @@ TEST_F(MissionLoaderTest, OtherWaysToNameAValue)
     0u);
   EXPECT_EQ(
     loadPatrol("<Sequence><Script code=\"@here := 1\"/><SubTree ID=\"Global\"/></Sequence>"), "");
+  // No call can pass a name with _.
+  workspace.tree(
+    "places", "private.xml", tree("Private", "<IsPlace place=\"{_here}\" expected=\"1\"/>"));
+  for (const std::string call :
+       {"<SubTree ID=\"Private\"/>", "<SubTree ID=\"Private\" _autoremap=\"true\"/>",
+        "<SubTree ID=\"Private\" _here=\"1\"/>"}) {
+    EXPECT_EQ(
+      loadPatrol(call),
+      "places/trees/private.xml:3: {_here} is never set, but IsPlace in places/trees/private.xml:3 "
+      "needs it: a name with _ stays inside its tree, and no node there writes it");
+  }
   // A condition of a call is read in the tree of the caller.
   EXPECT_EQ(loadPatrol("<SubTree ID=\"Search\" height=\"1\" _skipIf=\"takeoff_m &lt; 1\"/>"), "");
   EXPECT_EQ(
     loadPatrol("<SubTree ID=\"Search\" height=\"1\" _skipIf=\"low\"/>")
       .rfind("team/trees/patrol.xml:3: {low} is never set", 0),
     0u);
+}
+
+TEST_F(MissionLoaderTest, ValueIsWrittenToNoName)
+{
+  workspace.tree(
+    "places", "nameless.xml", tree("Nameless", "<SetBlackboard output_key=\"\" value=\"1\"/>"));
+  EXPECT_EQ(
+    loadPatrol("<SubTree ID=\"Nameless\" _autoremap=\"true\"/>"),
+    "places/trees/nameless.xml:3: SetBlackboard needs an output_key");
 }
 
 // ---- What BehaviorTree.CPP finds itself gets the name of the file. ----
@@ -481,7 +472,31 @@ TEST_F(MissionLoaderTest, MistakesThatOnlyRegisteringFindsNameTheFile)
     "team", "patrol.xml",
     root(
       "<include path=\"patrol.xml\"/><BehaviorTree ID=\"Patrol\"><AlwaysSuccess/></BehaviorTree>"));
-  EXPECT_EQ(load({"team"}).rfind("team/trees/patrol.xml: ", 0), 0u) << load({"team"});
+  // BehaviorTree.CPP refuses this, but the loader reads every file only once.
+  EXPECT_EQ(load({"team"}), "");
+}
+
+TEST_F(MissionLoaderTest, TreeIsUsedLikeANode)
+{
+  EXPECT_EQ(
+    loadPatrol("<Search height=\"1\"/>"),
+    "team/trees/patrol.xml:3: Search is a tree, not a node: write <SubTree ID=\"Search\" .../>");
+}
+
+TEST_F(MissionLoaderTest, RegistersWhatWasChecked)
+{
+  workspace.tree("team", "more/part.xml", tree("Part", "<AlwaysSuccess/>"));
+  workspace.tree(
+    "team", "patrol.xml",
+    root(
+      "<include path=\"more/part.xml\"/>"
+      "<BehaviorTree ID=\"Patrol\"><SubTree ID=\"Part\"/></BehaviorTree>"));
+  BT::BehaviorTreeFactory factory;
+  const mission_executor::MissionLoader loader(
+    {"team"}, "Patrol", factory, BT::RosNodeParams(node));
+  workspace.tree("team", "more/part.xml", tree("Part", "<AlwaysFailure/>"));
+  loader.registerTrees(factory);
+  EXPECT_EQ(factory.createTree("Patrol").tickOnce(), BT::NodeStatus::SUCCESS);
 }
 
 TEST_F(MissionLoaderTest, LibraryThatRegistersNothing)

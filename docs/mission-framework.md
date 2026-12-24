@@ -196,7 +196,7 @@ runner `mission_packages`: the mission's own package first, then those in `packa
   a parameter of the mission nor written by a node or script. A port that a node both reads and
   writes needs a value too;
 - a subtree called with `_autoremap` has a default for a value that the caller also has:
-  BehaviorTree.CPP would use the default. Pass that value explicitly;
+  BehaviorTree.CPP would use the default. Pass that value, or one of your own, explicitly;
 - a plugin library does not load, or a file has another mistake that BehaviorTree.CPP finds.
 
 ```text
@@ -217,7 +217,8 @@ port, declare it, and callers without `_autoremap` must give it:
 ```
 
 The check creates every node of the tree once more, without ticking it. Constructors must
-therefore not command anything. Files that were renamed or deleted in the source stay installed
+therefore not command anything. The runner flies the trees that it checked: a file that is edited
+later counts from the next start. Files that were renamed or deleted in the source stay installed
 until the install directory is cleaned, and can then be reported as a second tree with one name.
 
 ## Write a node
