@@ -27,7 +27,8 @@ flowchart LR
 The ROS action contract keeps mission policy out of the PX4 message layer. BT nodes wait for action results without blocking the ROS executor, and cancellation asks the adapter to land. The adapter sends position targets and proof of life at 10 Hz, with a short bounded handoff between completed actions. If the mission process stalls or disappears, the adapter eventually stops the heartbeat; PX4's Offboard-loss response takes over. The startup sets `COM_OF_LOSS_T=1` second and `COM_OBL_RC_ACT=4` (Land) through PX4's supported `PX4_PARAM_*` environment override. This is a simulation setting, not a hardware flight policy.
 
 The C++ mission runner uses the official [BehaviorTree.ROS2](https://behaviortree.dev/docs/ros2_integration/)
-`TreeExecutionServer`, ROS action/service wrappers and a loadable flight-node plugin.
+`TreeExecutionServer`, loadable plugins, and [its own base classes](mission-framework.md#write-a-node)
+for action, service and condition nodes.
 `reference_missions` supplies XML trees and configuration; the executor has no PX4 message
 dependency. Select the mission before startup with `--mission waypoint`, `route`, `hover`
 or `multi_flight`, then invoke `tools/demo mission`. Only the selected tree is admitted.
@@ -54,7 +55,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | --- | --- | --- | --- | --- |
 | `flight_interfaces` | `core` | `platform` | Cancellable Takeoff/GoTo/Land actions, execution services, and `FlightState` | C++ interface package |
 | `px4_flight_adapter` | `core` | `platform` | Sole PX4 Offboard owner, ENU/NED conversion, heartbeat, and recovery | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
-| `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, transition logging | C++ executor + gtests |
+| `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe` | Single source for camera topics |
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`), camera extrinsics | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
