@@ -216,6 +216,7 @@ MOUNTS = {
     'x500_front': ([0.12, 0.03, 0.002], FORWARD),
     'x500_down': ([0, 0, -0.14], DOWNWARD),
     'x500_depth': ([0.13233, 0, 0.02078], FORWARD),
+    'x500_depth_down': ([0.01878, 0, -0.15233], DOWNWARD),
 }
 
 
@@ -475,3 +476,18 @@ def test_two_cameras_see_what_their_position_says(two_eyes, look, tmp_path):
         rows, columns = np.nonzero(pixels[:, :, channel] > rest + 80)
         assert len(rows) > 5, f'{name} does not see its ball'
         assert (columns.mean(), rows.mean()) == pytest.approx(expected, abs=1.5), name
+
+
+def test_the_downward_depth_camera_measures_the_height_above_ground_and_above_a_box(look, tmp_path):
+    box = {'name': 'box', 'position_enu_m': [0, 0], 'height_m': 0.6, 'yaw_rad': 0, 'pad_size_m': 1.0}
+    data = _synthetic_scenario(vehicle=resolver.load_vehicle('x500_depth_down'))
+    data |= {'arena': {'name': 'field', 'objects': [box]}, 'spawn_pose_enu': [0, 0, 0, 0, 0, 0]}
+    module('prepare_sim').prepare(data, tmp_path / 'output')
+    seen = look(data, '0 0 3 0 0 0')
+    image = seen['/camera/depth/image_raw']
+    assert image.encoding == '32FC1' and image.header.frame_id == 'camera_optical_frame'
+    depth = np.frombuffer(image.data, np.float32).reshape(image.height, image.width)
+    camera = 3 + 0.24 + data['vehicle']['cameras']['camera']['extrinsics']['translation'][2]
+    middle = image.height // 2, image.width // 2
+    assert depth[middle] == pytest.approx(camera - 0.6, abs=0.01)
+    assert depth[middle[0], 20] == pytest.approx(camera, abs=0.01)
