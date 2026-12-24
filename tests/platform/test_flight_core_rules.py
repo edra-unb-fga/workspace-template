@@ -1053,6 +1053,30 @@ def test_default_speeds_and_the_limits_themselves():
     assert r.code() is None
 
 
+def test_the_time_for_facing_a_point_has_room_for_half_a_turn():
+    r = Rig().to(Phase.HOVERING)
+    past = {'heading_mode': ft.Heading.FACE_POINT, 'face_point': ft.Point('mission', 2.0, 0.0, 5.0)}
+    r.goto(4.0, 0.0, 5.0, max_yaw_rate=math.radians(3), **past)
+    r.run(150.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK
+
+
+@pytest.mark.parametrize('then', ['hold', 'cancel', 'land'])
+def test_the_missions_turning_limit_holds_without_a_goto(then):
+    """Braking and holding have no limit on speed, but they do not turn faster than the mission may."""
+    r = Rig().to(Phase.IDLE)
+    r.begin(max_yaw_rate=0.1)
+    r.takeoff()
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    r.goto(15.0, 0.0, 5.0, heading_mode=ft.Heading.ANGLE, heading=2.5)
+    r.run(2.0)
+    {'hold': lambda: r.hold(until_replaced=True), 'cancel': r.cancel, 'land': r.land}[then]()
+    r.run(0.1)
+    last = r.sent(ft.GotoSetpoint)[-1]
+    assert (last.heading, last.max_horizontal_speed, last.max_vertical_speed) == (2.5, None, None)
+    assert last.max_yaw_rate == 0.1
+
+
 def test_begin_mission():
     r = Rig().to(Phase.IDLE)
     assert r.begin('').code == Code.INVALID_REQUEST

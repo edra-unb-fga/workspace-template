@@ -250,6 +250,16 @@ BROKEN = {
         'state.aimed = self._here()\n            self._send_goto(state.aimed)\n        else:\n            ground = state.aimed',
         partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
     ),
+    'facing a point only counts the first turn': (
+        'math.pi if face else',
+        '',
+        rules.test_the_time_for_facing_a_point_has_room_for_half_a_turn,
+    ),
+    'holding and braking turn as fast as PX4 can': (
+        'None if heading is None else self.mission.limits.max_yaw_rate',
+        'None',
+        partial(rules.test_the_missions_turning_limit_holds_without_a_goto, 'hold'),
+    ),
     'the ground is not checked again before arming': (
         'self._check_space(target)  # again',
         'pass  # again',

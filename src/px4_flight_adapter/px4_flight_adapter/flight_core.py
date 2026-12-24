@@ -853,7 +853,8 @@ class FlightCore:
                 raise Refused(Code.INVALID_REQUEST, f'unknown heading mode {goal.heading_mode}')
         settle = goal.settle_time or n.settle_time
         state = Moving(goal, target, angle, face, speeds, goal.tolerance or n.tolerance, settle)
-        turning = abs(wrap(self._heading_to_command(state) - self.position.heading))
+        # Facing a point can take half a turn, when the drone flies past it.
+        turning = math.pi if face else abs(wrap(self._heading_to_command(state) - self.position.heading))
         needs = math.hypot(x, y) / speeds[0] + abs(z) / speeds[1] + turning / speeds[2]
         state.give_up_at = self.now + (goal.timeout or self._time_for(needs, settle))
         return state
@@ -1131,7 +1132,7 @@ class FlightCore:
                 self._send_goto(state.stop.point, self._heading_to_command())
 
     def _send_goto(self, point, heading=None, *speeds, max_vertical_speed=None):
-        limits = speeds or (None, max_vertical_speed, None)
+        limits = speeds or (None, max_vertical_speed, None if heading is None else self.mission.limits.max_yaw_rate)
         self.heading = self.heading if heading is None else heading
         self.out.append(GotoSetpoint(add(self.mission.origin, point), heading, *limits))
 
