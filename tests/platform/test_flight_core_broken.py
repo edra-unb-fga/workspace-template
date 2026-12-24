@@ -199,6 +199,12 @@ BROKEN = {
         'min(item.stamp, self.now)',
         rules.test_a_sign_of_life_never_moves_the_time_back_or_ahead,
     ),
+    'goals that come together are sorted': (
+        'for item in inputs:\n            if isinstance(item, Takeoff | GoTo | Hold | Land):',
+        "for item in sorted(inputs, key=lambda goal: getattr(goal, 'sequence', 0)):\n"
+        '            if isinstance(item, Takeoff | GoTo | Hold | Land):',
+        rules.test_goals_that_come_together_keep_their_order,
+    ),
     'a takeoff succeeds before it is off the ground': (
         'arrived = not self._touches_ground() and self._near',
         'arrived = self._near',

@@ -475,9 +475,9 @@ class FlightCore:
             self._react('cancel', Code.CANCELLED, 'cancelled by the mission')
         self._watch_goal_time()
 
-        goals = [item for item in inputs if isinstance(item, Takeoff | GoTo | Hold | Land)]
-        for goal in sorted(goals, key=lambda goal: goal.sequence):
-            self._new_goal(goal)
+        for item in inputs:
+            if isinstance(item, Takeoff | GoTo | Hold | Land):
+                self._new_goal(item)
         for item in inputs:
             if isinstance(item, BeginMission) and self._answer_begin(item):
                 for order in inputs:

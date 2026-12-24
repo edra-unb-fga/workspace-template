@@ -615,6 +615,13 @@ def test_any_gap_in_the_reports_voids_an_answered_disarm(kind):
 
 
 # ---- goals: order, cancelling, answers ----
+def test_goals_that_come_together_keep_their_order():
+    r = Rig().to(Phase.WAITING)
+    high, low = ft.Takeoff('m1', 2, 0.2), ft.Takeoff('m1', 1, 4.0)
+    r.give(high, low)
+    assert (r.code(high), r.code(low), r.phase) == (Code.INVALID_REQUEST, Code.OUT_OF_ORDER, Phase.WAITING)
+
+
 def test_a_finished_takeoff_is_off_the_ground():
     r = Rig().to(Phase.WAITING)
     r.takeoff()
