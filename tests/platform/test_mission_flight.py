@@ -1,0 +1,223 @@
+"""The mission program and the flight node, each as a program of its own, flying the stand-in for PX4."""
+
+import importlib.util
+import math
+import signal
+import subprocess
+
+import pytest
+from action_msgs.msg import GoalStatus
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
+from btcpp_ros2_interfaces.action import ExecuteTree
+from flight_interfaces_next.msg import VehicleState
+from flight_interfaces_next.srv import LandNow
+from flight_stand_in import StandIn, ft
+from rclpy.action import ActionClient
+
+from yamlio import load_unique
+
+MISSIONS = {
+    'hover': ('reference_missions', 90),
+    'waypoint': ('reference_missions', 90),
+    'route': ('reference_missions', None),
+    'multi_flight': ('reference_missions', None),
+    'inspection': ('downstream_example', None),
+}
+BEGIN = '<BeginMission service_name="flight/begin_mission"/>'
+TAKEOFF = '<Takeoff action_name="flight/takeoff" height="2"/>'
+HOVER = '<Hold action_name="flight/hold" until_replaced="true"/>'
+LAND = '<Land action_name="flight/land"/>'
+
+
+def go_to(x, y, z, frame='mission', more=''):
+    return f'<GoTo action_name="flight/go_to" frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
+
+
+def launch_parameters(mission):
+    """What demo.launch.py makes of a mission, on the simulator's clock."""
+    path = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
+    spec = importlib.util.spec_from_file_location('demo_launch', path)
+    launch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launch)
+    return launch._write_executor_params_file(launch._executor_parameters(mission))
+
+
+class Program:
+    """mission_runner, as the demo starts it."""
+
+    def __init__(self, world, mission, env=None):
+        self.world, self.tree = world, mission['tree']
+        self.process = subprocess.Popen(
+            [
+                get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner',
+                *('--ros-args', '--params-file', launch_parameters(mission)),
+            ],
+            env=env,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
+
+    def start_mission(self):
+        world = self.world
+        world.run(60.0, until=lambda: self.client.server_is_ready() and world.state.ground == ready)
+        handle = world.answer(self.client.send_goal_async(ExecuteTree.Goal(target_tree=self.tree)), 30.0)
+        assert handle.accepted
+        self.handle = handle
+        self.result = handle.get_result_async()
+
+    def ends(self, status, seconds=120.0):
+        answer = self.world.answer(self.result, seconds)
+        assert answer.status == status, answer
+        return answer.result.return_message
+
+    def stop(self, how=signal.SIGINT):
+        if self.process.poll() is None:
+            self.process.send_signal(how)
+        try:
+            return self.process.communicate(timeout=10)[1]
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            return self.process.communicate()[1]
+
+
+ready = VehicleState.GROUND_CAN_BE_PREPARED
+
+
+@pytest.fixture
+def world():
+    stand_in = StandIn(domain=172)
+    try:
+        yield stand_in
+    finally:
+        stand_in.close()
+
+
+@pytest.fixture
+def program(world, monkeypatch, tmp_path):
+    """Starts both programs. The mission is a dictionary as in a scenario, or the inside of a tree."""
+    monkeypatch.setenv('ROS_DOMAIN_ID', '172')
+    programs = []
+
+    def start(mission):
+        if isinstance(mission, str):
+            # A package of its own, with nothing but this tree.
+            (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
+            (tmp_path / 'share/ament_index/resource_index/packages/test_trees').touch()
+            (tmp_path / 'share/test_trees/trees').mkdir(parents=True)
+            (tmp_path / 'share/test_trees/trees/test.xml').write_text(
+                f'<root BTCPP_format="4"><BehaviorTree ID="Test">{mission}</BehaviorTree></root>'
+            )
+            monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
+            limits = {'mission_timeout_s': 300.0, 'recovery_timeout_s': 15.0}
+            mission = {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
+        world.start()
+        programs.append(Program(world, mission))
+        return programs[-1]
+
+    yield start
+    for item in programs:
+        print(item.stop())
+
+
+@pytest.mark.parametrize('name', MISSIONS)
+def test_shipped_missions_fly(world, program, name):
+    package, heading = MISSIONS[name]
+    with open(f'{get_package_share_directory(package)}/config/{name}.yaml', encoding='utf-8') as file:
+        mission = {'package': package, **load_unique(file)}
+    mission['parameters']['hold_s'] = 1.0
+    running = program(mission)
+    begins_facing = world.px4.heading
+    running.start_mission()
+    headings = []
+    world.on_step = lambda: world.phase('HOLDING')() and headings.append(math.degrees(world.px4.heading))
+    message = running.ends(GoalStatus.STATUS_SUCCEEDED)
+    mission_id, _, detail = message.partition(' ')
+    assert detail == 'landed and disarmed confirmed'
+    assert (world.state.last_mission_id, world.state.last_mission_code) == (mission_id, 0)
+    assert world.px4.landed and not world.px4.armed
+    # Two of them look at something in the north. The others keep the heading they had on the ground.
+    expected = math.degrees(begins_facing) if heading is None else heading
+    assert headings and all(abs(math.remainder(value - expected, 360)) < 6 for value in headings)
+
+
+def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program):
+    leg = go_to(0.5, 0, 0, 'body_level', 'code="{code}"')
+    running = program(
+        f'<Sequence>{BEGIN}{TAKEOFF}'
+        f'<Fallback>{go_to(60, 0, 2, more="""code="{code}" """)}<ScriptCondition code="code == 105"/></Fallback>'
+        f'{leg * 6}{LAND}</Sequence>'
+    )
+    start = tuple(world.px4.place)
+    running.start_mission()
+    running.ends(GoalStatus.STATUS_SUCCEEDED)
+    assert math.dist(world.px4.place[:2], start[:2]) == pytest.approx(3.0, abs=0.5)
+
+
+def test_cancelling_the_mission_lands(world, program):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    running.handle.cancel_goal_async()
+    message = running.ends(GoalStatus.STATUS_CANCELED)
+    assert message.endswith('landed and disarmed confirmed')
+    assert world.state.last_mission_code == ft.Code.MISSION_ENDED
+
+
+@pytest.mark.parametrize('how', [signal.SIGINT, signal.SIGTERM])
+def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, how):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    running.process.send_signal(how)
+    # At once, and not only after the 5 s without a sign of life.
+    world.run(4.0, until=world.phase('LANDING'))
+    assert 'the mission program was stopped' in world.state.detail
+    world.run(60.0, until=world.phase('IDLE'))
+    assert world.state.last_mission_code == ft.Code.MISSION_ENDED
+    assert running.process.wait(timeout=10) == 0
+
+
+def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, program):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    running.process.send_signal(signal.SIGSTOP)
+    try:
+        world.run(60.0, until=world.phase('IDLE'))
+    finally:
+        running.process.send_signal(signal.SIGCONT)
+    assert world.state.last_mission_code == ft.Code.MISSION_PROGRAM_DEAD
+    assert '(code 308)' in running.ends(GoalStatus.STATUS_ABORTED)
+
+
+def test_land_now_ends_a_mission_that_does_not_look(world, program):
+    # Nothing in this tree waits for the adapter.
+    running = program(
+        f'<Sequence>{BEGIN}<Fallback><Sequence>{TAKEOFF}<Sleep msec="600000"/></Sequence></Fallback></Sequence>'
+    )
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOVERING'))
+    assert world.call(LandNow, reason='a visitor on the field').accepted
+    message = running.ends(GoalStatus.STATUS_ABORTED)
+    assert 'a visitor on the field' in message and '(code 306)' in message
+    assert message.endswith('landed and disarmed confirmed')
+
+
+@pytest.mark.parametrize('comes_back', [False, True])
+def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    world.flight_node.stop(signal.SIGKILL)
+    world.flight_node = None
+    if comes_back:
+        world.run(3.0)
+        world.start()
+    # Without the node, the program waits for recovery_timeout_s, on the computer's clock.
+    message = running.ends(GoalStatus.STATUS_ABORTED)
+    assert 'the flight adapter' in message
+    assert message.endswith('landed and disarmed confirmed') is comes_back
+    if comes_back:
+        assert not world.px4.armed
+        running.start_mission()  # the next one can fly
