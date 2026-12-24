@@ -8,13 +8,11 @@ jump is still right after it. A place kept in ``map`` is not. The camera must be
 ``/tf_static`` says where it sits.
 """
 
-import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import deque
 from operator import itemgetter
 
 from flight_interfaces_next.msg import VehicleState
-from nav_msgs.msg import Odometry
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -32,44 +30,50 @@ class NoPose(Exception):
 
 
 class ImagePose:
+    """Both histories count in the time when PX4 measured the position: that is the stamp of a state, too."""
+
     def __init__(self, node):
         # Each: (stamp, something), oldest first.
         self.sent = deque()  # flight_node's transforms, by the name of their frame
-        self.poses = deque()  # whether PX4 knew the pose
-        self.missions = deque()  # from here on, the mission has this ID
+        self.states = deque()  # from here on: (the mission's ID, whether PX4 knew its position)
         self.jumps = set()
-        self.state_at = 0  # up to here every jump and mission is known
+        self.late = set()  # the histories whose newest message came too late
         self.buffer = Buffer(node=node)
         self.listener = TransformListener(self.buffer, node, static_only=True)
         # The same message goes into the buffer and into our own list, so they cannot have different gaps.
         node.create_subscription(TFMessage, '/tf', self._on_tf, 100)
-        node.create_subscription(Odometry, 'flight/odometry', self._on_odometry, 50)
         node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
 
     def _on_tf(self, msg):
         frames = {item.child_frame_id: item for item in msg.transforms}
-        if 'base_link' in frames:
-            self._remember(self.sent, _nanoseconds(frames['base_link'].header.stamp), frames)
+        if 'base_link' in frames and not self._remember(self.sent, frames['base_link'].header.stamp, frames):
+            return
         for item in msg.transforms:
             self.buffer.set_transform(item, 'flight_node')
 
-    def _on_odometry(self, msg):
-        self._remember(self.poses, _nanoseconds(msg.header.stamp), math.isfinite(msg.pose.pose.position.x))
-
     def _on_state(self, msg):
-        self.state_at = _nanoseconds(msg.header.stamp)
-        if not self.missions or self.missions[-1][1] != msg.mission_id:
-            self._remember(self.missions, self.state_at, msg.mission_id)
-        if jump := _nanoseconds(msg.last_jump):
-            self.jumps = {at for at in self.jumps if at > self.state_at - KEPT} | {jump}
+        # Without a stamp there is no position yet.
+        if _nanoseconds(msg.header.stamp) and self._remember(
+            self.states, msg.header.stamp, (msg.mission_id, msg.position_valid)
+        ):
+            oldest = self.states[-1][0] - KEPT
+            self.jumps = {at for at in (*self.jumps, _nanoseconds(msg.last_jump)) if at > oldest}
 
     def _remember(self, history, stamp, item):
-        if history and stamp < history[-1][0]:  # the clock ran backwards
-            for old in (self.sent, self.poses, self.missions, self.jumps, self.buffer):
+        """Returns False for a late one. Two in a row mean that the clock was set back, and what was before is void."""
+        stamp = _nanoseconds(stamp)
+        if not history or stamp >= history[-1][0]:
+            self.late.discard(id(history))
+        elif id(history) not in self.late:
+            self.late.add(id(history))
+            return False
+        else:
+            for old in (self.sent, self.states, self.jumps, self.late, self.buffer):
                 old.clear()
         history.append((stamp, item))
         while len(history) > 1 and history[1][0] < stamp - KEPT:
             history.popleft()
+        return True
 
     def look_up(self, frame, camera_frame, stamp):
         """The transform from ``camera_frame`` at ``stamp`` (of the image) to ``frame``. Raises NoPose."""
@@ -81,21 +85,31 @@ class ImagePose:
             raise NoPose(str(error)) from error
 
     def _check(self, frame, at):
-        # Both: a state may be younger than the newest pose, and then it does not know yet what comes with that.
-        if min(self.state_at, self.poses[-1][0] if self.poses else 0) < at + NEAR_JUMP:
+        if not self.states or self.states[-1][0] < at + NEAR_JUMP:
             raise NoPose('too early to tell: ask again in a moment')
-        (first, _), (last, _) = _around(self.poses, at)
-        if not all(known for stamp, known in self.poses if first <= stamp <= last):
-            raise NoPose('PX4 did not know its position at the time of the image')
+        self._check_states(frame, at, at)  # while PX4 knows no position there are no transforms to look at
         (first, before), (last, after) = _around(self.sent, at)
-        if not all(known for stamp, known in self.poses if first <= stamp <= last):
-            raise NoPose('PX4 did not know its position at the time of the image')
-        missions = {name for stamp, name in self.missions if first < stamp <= at + NEAR_JUMP}
-        missions |= {name for _, name in [pair for pair in self.missions if pair[0] <= first][-1:]}
-        if len(missions) != 1 or not all(frame in ('map', *sample) for sample in (before, after)):
+        self._check_states(frame, first, last)
+        if not all(frame in ('map', *sample) for sample in (before, after)):
             raise NoPose('no mission, or more than one, at the time of the image')
         if any(abs(jump - at) <= NEAR_JUMP for jump in self.jumps) or _origin(before) != _origin(after):
             raise NoPose('the map jumped at the time of the image')
+
+    def _check_states(self, frame, first, last):
+        """One mission and a known position, from the last state up to ``first`` to the first one from ``last`` on.
+
+        There is a state for every change. Several can have the stamp of one position: then all of them count.
+        """
+        start, end = bisect_right(self.states, first, key=when), bisect_left(self.states, last, key=when)
+        if not start:
+            raise NoPose('no pose from the time of the image')
+        start = bisect_left(self.states, self.states[start - 1][0], key=when)
+        around = [item for _, item in list(self.states)[start : end + 1]]
+        if not all(known for _, known in around):
+            raise NoPose('PX4 did not know its position at the time of the image')
+        missions = {mission for mission, _ in around}
+        if frame != 'map' and (len(missions) > 1 or '' in missions):
+            raise NoPose('no mission, or more than one, at the time of the image')
 
 
 def _around(history, at):

@@ -1,12 +1,10 @@
 """When ``ImagePose`` may answer, message by message. Whole flights are in test_flight_poses."""
 
-import math
 import sys
 
 import pytest
 import rclpy
 from flight_interfaces_next.msg import VehicleState
-from nav_msgs.msg import Odometry
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 
@@ -20,7 +18,10 @@ MS = 1_000_000
 
 
 class Sent:
-    """What flight_node sends. Times are ms after the start, and the start is a wall clock's: large numbers."""
+    """What flight_node sends. Times are ms after the start, and the start is a wall clock's: large numbers.
+
+    A state has the time of the newest position in it, as a pose has.
+    """
 
     START = 1_700_000_000_000_000_000
 
@@ -31,25 +32,20 @@ class Sent:
     def stamp(self, ms, extra=0):
         return Time(nanoseconds=self.START + ms * MS + extra).to_msg()
 
-    def state(self, ms, mission='a', jump=None, extra=0):
-        msg = VehicleState(mission_id=mission)
+    def state(self, ms, mission='a', jump=None, extra=0, known=True):
+        msg = VehicleState(mission_id=mission, position_valid=known)
         msg.header.stamp = self.stamp(ms)
         if jump is not None:
             msg.last_jump = self.stamp(jump, extra)
         self.poses._on_state(msg)
 
-    def pose(self, ms, x, origin=0.0, known=True, tf=True):
+    def pose(self, ms, x, origin=0.0):
         """The drone at x, and the mission's origin at ``origin``, both in map."""
-        msg = Odometry()
-        msg.header.stamp = self.stamp(ms)
-        msg.pose.pose.position.x = float(x) if known else math.nan
-        self.poses._on_odometry(msg)
-        if tf and known:
-            places = {'base_link': x} | ({} if origin is None else {'mission': origin, 'takeoff': origin})
-            sent = [transform(child, 0.0, (float(at), 0.0, 0.0), level(0.0)) for child, at in places.items()]
-            for item in sent:
-                item.header.stamp = msg.header.stamp
-            self.poses._on_tf(TFMessage(transforms=sent))
+        places = {'base_link': x} | ({} if origin is None else {'mission': origin, 'takeoff': origin})
+        sent = [transform(child, 0.0, (float(at), 0.0, 0.0), level(0.0)) for child, at in places.items()]
+        for item in sent:
+            item.header.stamp = self.stamp(ms)
+        self.poses._on_tf(TFMessage(transforms=sent))
 
     def later(self, ms, **state):
         """Time goes on, so that nothing is too early."""
@@ -79,7 +75,7 @@ def test_between_two_good_poses(sent):
     assert sent.x(60) == pytest.approx(0.6, abs=1e-6)
     assert sent.x(55, 'map') == pytest.approx(5.55, abs=1e-6)
     with pytest.raises(NoPose, match='too early'):
-        sent.x(91)
+        sent.x(201)
     with pytest.raises(NoPose, match='no pose from the time'):
         sent.x(-1)
 
@@ -120,10 +116,48 @@ def test_not_when_the_next_mission_begins_at_the_same_place(sent):
         sent.x(10)
 
 
+def test_not_before_the_mission_began(sent):
+    """It begins on the ground, where the drone does not move: the poses alone look the same before and after."""
+    sent.state(1000, mission='')
+    sent.pose(1010, 4.0)
+    sent.state(1020, mission='b')
+    sent.pose(1030, 4.0)
+    sent.pose(1040, 4.0)
+    sent.later(1200, mission='b')
+    for ms in (1010, 1011, 1020, 1029):
+        with pytest.raises(NoPose, match='mission'):
+            sent.x(ms)
+    assert sent.x(1031) == pytest.approx(4.0)
+
+
+def test_not_between_two_positions_when_the_mission_begins_there(sent):
+    """Both states know no newer position than the one at 20."""
+    sent.pose(0, 4.0)
+    sent.pose(20, 4.0)
+    sent.state(20, mission='')
+    sent.state(20, mission='b')
+    sent.pose(40, 4.0)
+    sent.later(500, mission='b')
+    with pytest.raises(NoPose, match='mission'):
+        sent.x(30)
+
+
+def test_an_image_from_before_the_end_of_a_mission_still_counts(sent):
+    """What the state says is true from its own position on, whenever it was sent."""
+    for ms in range(0, 300, 10):
+        sent.pose(ms, 1.0)
+    sent.state(160)
+    sent.state(200, mission='')
+    sent.state(400, mission='')
+    assert sent.x(155) == pytest.approx(1.0)
+    with pytest.raises(NoPose, match='mission'):
+        sent.x(205)
+
+
 def test_not_across_a_gap_in_the_transforms_alone(sent):
-    """Every pose is there, but some of the transforms got lost."""
-    for ms in range(0, 400, 10):
-        sent.pose(ms, 1.0 if 100 < ms < 300 else 0.0, tf=not 100 < ms < 300)
+    """PX4 knew its position all the time, but some of the transforms got lost."""
+    for ms in (*range(0, 110, 10), *range(300, 400, 10)):
+        sent.pose(ms, 0.0)
     sent.state(600)
     with pytest.raises(NoPose, match='no pose from the time'):
         sent.x(200)
@@ -140,21 +174,19 @@ def test_the_gap_may_be_a_tenth_of_a_second_and_no_nanosecond_more(sent):
         sent.x(150)
 
 
-def test_not_when_px4_did_not_know_one_pose_in_between(sent):
+def test_not_when_px4_did_not_know_one_position_in_between(sent):
     sent.pose(0, 0.0)
-    sent.pose(10, 0.0, known=False)
+    sent.state(10, known=False)
+    sent.state(20)
     sent.pose(20, 0.0)
-    sent.later(600)
-    for ms in (5, 10, 15):
+    sent.pose(30, 0.0)
+    sent.state(100)
+    sent.state(200, known=False)  # and then for longer
+    sent.state(400, known=False)
+    for ms in (5, 10, 15, 210, 300):
         with pytest.raises(NoPose, match='did not know'):
             sent.x(ms)
-    sent.pose(700, 0.0)
-    sent.pose(710, 0.0, tf=False)  # these transforms got lost, so 700 and 730 are the two around 705
-    sent.pose(720, 0.0, known=False)
-    sent.pose(730, 0.0)
-    sent.later(1300)
-    with pytest.raises(NoPose, match='did not know'):
-        sent.x(705)
+    assert sent.x(25) == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize('side', [-1, 1])
@@ -168,30 +200,16 @@ def test_a_jump_a_tenth_of_a_second_away_is_near(sent, side):
 
 
 def test_the_answer_waits_until_a_jump_right_after_the_image_is_known(sent):
-    """A state may be younger than the newest pose. Then it does not know yet what that pose will bring."""
+    """The poses are ahead, and the state is behind. Only that says that the map has jumped, or its heading."""
     for ms in range(0, 400, 10):
         sent.pose(ms, 0.0)
     sent.state(399)
     with pytest.raises(NoPose, match='too early'):
         sent.x(300)
-    sent.state(401)
-    with pytest.raises(NoPose, match='too early'):
-        sent.x(300)
-    sent.pose(400, 5.0, origin=5.0)
-    assert sent.x(300) == pytest.approx(0.0)
-    sent.state(410, jump=400)
+    sent.state(400, jump=400)
     with pytest.raises(NoPose, match='jumped'):
         sent.x(300)
-
-
-def test_not_when_the_mission_ends_right_after_the_image(sent):
-    for ms in range(0, 600, 10):
-        sent.pose(ms, 0.0)
-    sent.state(300, mission='')
-    sent.state(600, mission='')
-    assert sent.x(199) == pytest.approx(0.0)
-    with pytest.raises(NoPose, match='mission'):
-        sent.x(200)
+    assert sent.x(299) == pytest.approx(0.0)
 
 
 def test_not_across_a_moved_origin(sent):
@@ -213,3 +231,38 @@ def test_goes_on_after_the_clock_ran_backwards(sent):
     assert sent.x(255) == pytest.approx(2.0)
     with pytest.raises(NoPose):
         sent.x(50050)
+
+
+def test_one_late_message_does_not_make_the_rest_void(sent):
+    for ms in range(1000, 1300, 20):
+        sent.pose(ms, 4.0)
+        sent.state(ms)
+    sent.pose(1010, 9.0)
+    sent.state(1100, mission='b')
+    sent.pose(1300, 4.0)
+    sent.state(1400)
+    assert sent.x(1010) == pytest.approx(4.0)
+    assert sent.x(1105) == pytest.approx(4.0)
+
+
+def test_a_state_without_a_position_says_nothing(sent):
+    """The node has just started, or PX4 has."""
+    sent.pose(0, 1.0)
+    sent.pose(20, 1.0)
+    sent.poses._on_state(VehicleState(mission_id=''))
+    sent.poses._on_state(VehicleState(mission_id=''))
+    sent.later(200)
+    assert sent.x(10) == pytest.approx(1.0)
+
+
+def test_nothing_from_before_the_clock_was_set_back_counts(sent):
+    """The next mission is first heard of at 130, and nobody knows what was before."""
+    for ms in (1000, 1010, 1020):
+        sent.pose(ms, 4.0)
+        sent.state(ms)
+    for ms in (100, 110, 120, 220, 230):
+        sent.pose(ms, 2.0)
+    for ms in (130, 230, 330):
+        sent.state(ms, mission='b')
+    with pytest.raises(NoPose):
+        sent.x(115)
