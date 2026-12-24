@@ -12,6 +12,7 @@ numeric mission values fail early.
 | Scenario | PX4 model | Expected sensor |
 | --- | --- | --- |
 | `x500` | `gz_x500` | no camera |
+| `flight_report` | `gz_x500` | no camera, evaluation pose for the [flight report](verification.md#flight-behaviour-report) |
 | `x500_front` | `gz_x500_mono_cam` | forward RGB |
 | `x500_down` | `gz_x500_mono_cam_down` | downward RGB |
 | `x500_depth` | `gz_x500_depth` | forward RGB and depth |

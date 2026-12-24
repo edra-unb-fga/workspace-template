@@ -1,0 +1,297 @@
+"""Replay an x500 trial using only the Python standard library."""
+
+import argparse
+import itertools
+import json
+import math
+from pathlib import Path
+
+# Flight behaviour §§3, 7. All durations except the clock watchdog are simulated.
+TEST_LEG_PEAK = 2.4
+TEST_LEG_TILT = 20
+ARRIVAL = 0.4
+SLOW = 0.3
+SETTLE = 1.0
+REQUESTED_HEADING = 6
+CANCEL_SPEED = 3.0
+STOP_DISTANCE = 5
+SPEED_RISE = 0.2
+BRAKING_LIMIT = 10
+TOUCHDOWN_DOWN = 1
+TOUCHDOWN_SIDEWAYS = 0.3
+CLOCK_STOPPED = 10
+
+# Proposed report tolerances, pending approval. These are not contract limits.
+ROUTE_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
+TAKEOFF_HEIGHT_M = 1.0
+VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
+BRAKE_HEADING = 6
+LAND_RECEIPT_GRACE = 0.5
+HEARTBEAT_GAP = 1.0
+TRUTH_GAP = 0.1
+
+GAPS = {'truth': TRUTH_GAP, 'estimate': 0.5, 'status': 2.5, 'landed': 3.5}
+
+
+def trial_route(case):
+    # 5 m over 12 m at 3 m/s needs 1.25 m/s up or down.
+    return (8.0 if case == 'descend' else 3.0), [12.0, 0.0, 8.0 if case == 'climb' else 3.0]
+
+
+def body_position(p, q):
+    # x500_base model origin is below base_link. Rotate the offset before differencing.
+    x, y, z, w = q
+    up = (2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y))
+    return [a + 0.24 * b for a, b in zip(p, up, strict=True)]
+
+
+def window(rows, start, end):
+    result = [r for r in rows if start <= r['t'] <= end]
+    if not result:
+        raise ValueError(f'empty interval {start}..{end}')
+    return result
+
+
+def streams_ready(data, now):
+    return (
+        all(
+            len(data[k]) >= 2
+            and 0 < data[k][-1]['t'] - data[k][-2]['t'] <= gap + 1e-9
+            and abs(now - data[k][-1]['t']) <= gap
+            for k, gap in GAPS.items()
+        )
+        and data['estimate'][-1]['valid']
+    )
+
+
+def tilt(row):
+    return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
+
+
+def hold_error(rows, cancel_height=None):
+    first = rows[0]['p']
+    if cancel_height is None:
+        return max(math.dist(first, r['p']) for r in rows)
+    # During vertical braking, returning to the cancellation height is allowed.
+    low, high = sorted((first[2], cancel_height))
+    return max(max(math.dist(first[:2], r['p'][:2]), low - r['p'][2], r['p'][2] - high) for r in rows)
+
+
+def check_control(data, check, failures):
+    start, end = data['takeoff'], data['end']
+    commands = [r for r in data['commands'] if r['t'] >= start]
+    if not any(
+        r['kind'] in ('goto', 'setpoint') and r['t'] <= data.get('cancel', data.get('land', end)) for r in commands
+    ):
+        raise ValueError('missing movement commands')
+    # MAV_CMD_NAV_LAND can also be sent by the adapter during recovery.
+    land = min(
+        (r for r in commands if r['kind'] == 'command' and r.get('code') == 21 and r['t'] > start),
+        key=lambda r: r['t'],
+        default=None,
+    )
+    sent = land['t'] if land else math.inf
+    planned = data.get('land', math.inf)
+    controlled = False
+    takeover = math.inf
+    for r in window(data['status'], start, end):
+        controlled |= r['offboard'] and r['armed']
+        observed = max(r['t'], r['seen'])
+        expected = (r['landing'] or not r['armed']) and observed >= sent
+        if controlled and (r['failsafe'] or not r['offboard'] or not r['armed']):
+            if observed < planned and 'lost control' not in failures:
+                failures.append('lost control')
+            if not expected:
+                takeover = r['seen']
+                break
+    if not controlled:
+        raise ValueError('no armed Offboard status')
+    check('commands_after_takeover', sum(max(c['t'], c.get('seen', c['t'])) > takeover for c in data['commands']), 0)
+    if not land:
+        failures.append('missing Land')
+    else:
+        # Cross-topic callback order says nothing about sends on the same tick.
+        deadline = land.get('seen', math.inf) + LAND_RECEIPT_GRACE
+        late = sum(
+            c['t'] > sent
+            or (c['t'] == sent and c['kind'] == 'command' and c.get('code') == 21)
+            or c.get('seen', 0) > deadline
+            for c in data['commands']
+        )
+        check('commands_after_land', late - 1, 0)  # Exclude the first Land itself.
+    until = min(sent, takeover, end)
+    beats = sorted(c['t'] for c in commands if c['kind'] == 'heartbeat' and c['t'] <= until)
+    if not beats:
+        raise ValueError('missing heartbeats')
+    check('heartbeat_gap_s', max(b - a for a, b in itertools.pairwise([*beats, until])), HEARTBEAT_GAP)
+    return sent
+
+
+def judge(data):
+    failures = []
+    metrics = {}
+
+    def check(name, value, limit):
+        metrics[name] = value
+        if not value <= limit:
+            failures.append(name)
+
+    start, go, end = data['takeoff'], data['goto'], data['end']
+    case = data['case']
+    cancel = case != 'leg'
+    cut = data['cancel'] if cancel else data['land']
+    if not start < go < cut < end or case not in ('leg', 'cancel', 'climb', 'descend'):
+        raise ValueError('invalid trial')
+    for name, gap in GAPS.items():
+        rows = data[name]
+        # PX4 can resend an unchanged status. Receipt time never refreshes its source stamp.
+        stamps = [r['t'] for r in rows if start < r['t'] <= end]
+        if rows and rows[0]['t'] <= start:
+            stamps.insert(0, start)
+        if name == 'status':
+            stamps = [stamp for stamp, _ in itertools.groupby(stamps)]
+        if (
+            not stamps
+            or stamps[0] > start
+            or abs(end - stamps[-1]) > gap + 1e-9
+            or any(not 0 < b - a <= gap + 1e-9 for a, b in itertools.pairwise(stamps))
+        ):
+            raise ValueError(f'missing or interrupted {name}')
+    truth = data['truth']
+    estimate = data['estimate']
+    if not all(r['valid'] for r in window(estimate, go, data.get('land', end))):
+        raise ValueError('invalid estimate')
+    for r in window(truth, start, end):
+        if (
+            len(r['p']) != 3
+            or len(r['v']) != 3
+            or len(r['q']) != 4
+            or not math.isclose(math.hypot(*r['q']), 1, abs_tol=1e-4)
+        ):
+            raise ValueError('invalid pose')
+    origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
+    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), ROUTE_M)
+    leg = window(truth, go, cut)
+    x, y, z = origin
+    dx, dy, dz = data['target']
+    if (dx, dy) != (12, 0) or data['heading_deg'] != 0:
+        raise ValueError('expected 12 m east trial')
+
+    departure = next(r['p'] for r in reversed(truth) if r['t'] <= go)
+    check('takeoff_height_m', abs(departure[2] - z - data['height']), TAKEOFF_HEIGHT_M)
+    target = (x + dx, y + dy, z + dz)
+    direction = [a - b for a, b in zip(target, departure, strict=True)]
+    length_sq = sum(v * v for v in direction)
+    if not length_sq:
+        raise ValueError('empty route')
+
+    def route_error(r):
+        offset = [a - b for a, b in zip(r['p'], departure, strict=True)]
+        fraction = sum(a * b for a, b in zip(offset, direction, strict=True)) / length_sq
+        u = min(1, max(0, fraction))
+        return math.dist(offset, [u * v for v in direction])
+
+    metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
+    metrics['tilt_deg'] = max(map(tilt, leg))
+    check('route_m', max(map(route_error, leg)), ROUTE_M)
+    if not cancel:
+        if cut - go < SETTLE:
+            raise ValueError('short leg')
+        check('speed_m_s', metrics['speed_m_s'], TEST_LEG_PEAK)
+        check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
+        settled = window(leg, cut - SETTLE, cut)
+        check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
+        check('settle_m_s', max(math.hypot(*r['v']) for r in settled), math.nextafter(SLOW, 0))
+        check(
+            'heading_deg',
+            max(
+                abs(math.remainder(r['heading'] - data['heading_deg'], 360))
+                for r in window(estimate, cut - SETTLE, cut)
+            ),
+            REQUESTED_HEADING,
+        )
+    else:
+        brake_end = min(end, data.get('land', end), cut + BRAKING_LIMIT)
+        brake = window(truth, cut, brake_end)
+        before = leg[-1]
+        metrics['cancel_vz_m_s'] = vz = before['v'][2]
+        if (case == 'climb' and vz <= 0) or (case == 'descend' and vz >= 0):
+            failures.append('vertical direction')
+        slow = next((r['t'] for r in brake if math.hypot(*r['v']) < SLOW), None)
+        if slow is None:
+            failures.append('braking limit')
+        else:
+            metrics['slow_s'] = slow - cut
+            hold = window(truth, slow, data.get('land', end))
+            check('hold_m', hold_error(hold, before['p'][2] if case in ('climb', 'descend') else None), HOLD_M)
+        check('stop_m', max(math.dist(before['p'][:2], r['p'][:2]) for r in brake), STOP_DISTANCE)
+        check(
+            'height_excursion_m',
+            max(abs(r['p'][2] - before['p'][2]) for r in brake),
+            LEVEL_HEIGHT_M if case == 'cancel' else VERTICAL_BRAKE_M,
+        )
+        at_cancel = window(estimate, go, cut)[-1]
+        check(
+            'brake_heading_deg',
+            max(
+                abs(math.remainder(r['heading'] - at_cancel['heading'], 360)) for r in window(estimate, cut, brake_end)
+            ),
+            BRAKE_HEADING,
+        )
+        speed = at_cancel['speed']
+        metrics['cancel_m_s'] = speed
+        if speed < CANCEL_SPEED:
+            failures.append('cancel at speed')
+        check('rise_m_s', max(r['speed'] for r in window(estimate, cut, brake_end)) - speed, SPEED_RISE)
+        if (
+            'land' not in data
+            or any(r['value'] for r in window(data['landed'], cut, brake_end))
+            or any(
+                (r['landing'] or not r['armed']) and max(r['t'], r['seen']) < data['land']
+                for r in window(data['status'], cut, brake_end)
+            )
+        ):
+            failures.append('stay airborne')
+
+    sent = check_control(data, check, failures)
+    if (
+        data['status'][-1]['armed']
+        or not data['landed'][-1]['value']
+        or not any(not r['value'] for r in window(data['landed'], go, end))
+    ):
+        raise ValueError('missing flight or landing evidence')
+    touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= z + 0.05), None)
+    if touch is None:
+        raise ValueError('missing touchdown')
+    if math.isfinite(sent):
+        requested = min(data.get('land', sent), sent)
+        at_land = next(r['p'] for r in reversed(truth) if r['t'] <= requested)
+        waiting = max((math.dist(at_land, r['p']) for r in truth if requested < r['t'] <= sent), default=0)
+        grounded = max(math.dist(at_land[:2], r['p'][:2]) for r in truth[touch:])
+        check('landing_error_m', max(waiting, grounded), LANDING_M)
+    check('final_tilt_deg', tilt(truth[-1]), math.nextafter(90, 0))
+    impact = truth[touch]['v']
+    check('touchdown_down_m_s', -impact[2], TOUCHDOWN_DOWN)
+    check('touchdown_side_m_s', math.hypot(*impact[:2]), TOUCHDOWN_SIDEWAYS)
+    return metrics, failures
+
+
+def report(data):
+    try:
+        json.dumps(data, allow_nan=False)
+        metrics, failures = judge(data)
+    except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError) as exc:
+        print('FAIL recording:', exc)
+        return 1
+    print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))
+    print('FAIL' if failures else 'PASS', *failures)
+    return int(bool(failures))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('recording', type=Path)
+    try:
+        raise SystemExit(report(json.loads(parser.parse_args().recording.read_text())))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f'FAIL recording: {exc}') from exc
