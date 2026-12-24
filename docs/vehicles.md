@@ -54,9 +54,8 @@ A camera's name is the first part of its topics and of its frame:
 | `front` | `/front/image_raw`, `/front/camera_info`, and so on | `front_optical_frame` |
 
 A vehicle can have several. The ArUco observer, RViz and the benchmark use the one called `camera`,
-so give that name to the main camera. The topic constants in `camera_tools.topics`, which `tools/demo check`
-requires in perception nodes, exist only for that camera. `tools/demo camera` and `tools/demo verify`
-check all of them.
+so give that name to the main camera. So does every [detector](detections.md), because the topic constants in
+`camera_tools.topics` exist only for that camera. `tools/demo camera` and `tools/demo verify` check all cameras.
 
 **Nobody writes down where a camera sits.** Startup reads it from the model, publishes it as the
 transform from `base_link` to the camera's frame, and records it as
