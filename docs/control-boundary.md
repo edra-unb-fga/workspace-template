@@ -80,7 +80,7 @@ context, a spinning executor and a reachable adapter it allows a short finish
 RPC (up to 500 ms during shutdown). This cannot guarantee release during graph
 teardown, signal-driven context shutdown or process death.
 
-In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
+In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. One is not checked: arming without a radio comes from `COM_RC_IN_MODE`, which PX4's own simulator startup sets. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/flight_modes/offboard), [PX4 ROS 2 Offboard example](https://docs.px4.io/main/en/ros/ros2_offboard_control), and [PX4 failsafes](https://docs.px4.io/main/en/config/safety). The example is useful for message ordering, while this starter adds an action boundary, cancellation, stale-data checks, and bounded handoff. The first implementation is simulation-only until vehicle-specific flight review and hardware validation.
 

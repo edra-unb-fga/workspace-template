@@ -23,7 +23,13 @@ other value is refused.
 2. Start again with `tools/demo up <scenario> --dev --restart`, or rebuild the `sim` image. The
    [build guide](building.md#incremental-source-development) explains `--dev`.
 
+Settings from outside do not count: startup drops `PX4_PARAM_*` variables that are already in the
+container's environment, and names them in the log.
+
 Nothing changes a setting after startup: no mission, no goal and no program in this repository.
+A ROS program could still reset all of them, see the
+[contract](flight-behaviour.md#acceleration-tilt-and-turning), so yours must not.
+
 These limits act on `GotoSetpoint`, which the coming adapter sends, and on PX4's own modes such
 as Land. Today's adapter sends `TrajectorySetpoint`, which PX4 follows without the limits on
 speed for goals, acceleration, jerk and turning. Only the largest tilt holds there too.
@@ -45,14 +51,17 @@ usual reasons:
 - **`cannot read` or `cannot ask`**: PX4 stopped or gave no usable answer. Nothing was compared, so
   startup stops as well.
 
+`tools/demo` shows the other failures of the startup script in the same place, for example that PX4
+or Gazebo stopped, or that PX4 did not connect to ROS.
+
 ## How the check works
 
 PX4's startup script writes the values before it starts any flight code, so the drone is
 disarmed. The check waits until that script has ended. After that only PX4's position
-controller changes settings by itself, and it looks at them at the start of each round. The
-check reads all settings, waits until the controller has finished two more rounds, and reads
-again until two readings are the same.
+controller changes any of these settings by itself, and it looks at them at the start of
+each round. The check reads all settings, waits until the controller has finished two more rounds,
+and reads again until two readings are the same.
 
-The program that connects PX4 to ROS starts only after the check has passed, so no flight can
-begin before it. The result is never stored: each start of the `sim` container removes the
+The program that connects PX4 to ROS starts only after the check has passed, so no flight over ROS
+can begin before it. The result is never stored: each start of the `sim` container removes the
 sign of an earlier one and checks again, and `core` starts only when `sim` is ready.
