@@ -210,6 +210,11 @@ BROKEN = {
         'arrived = self._near',
         rules.test_a_finished_takeoff_is_off_the_ground,
     ),
+    'the ground is not checked again before arming': (
+        'self._check_space(target)  # again',
+        'pass  # again',
+        rules.test_the_ground_may_drift_before_a_takeoff,
+    ),
     'a refused start does not use up its ID': (
         'self.used_ids.add(request.mission_id)',
         'pass',

@@ -997,6 +997,12 @@ class FlightCore:
             self._send_goto(state.ground)
         else:
             target = add(state.ground, (0.0, 0.0, state.goal.height))
+            try:
+                self._check_space(target)  # again, because the ground may have drifted since the goal was accepted
+            except Refused as refused:
+                self._answer(refused.code, str(refused))
+                self._enter(Waiting(), str(refused))
+                return
             self._send_goto(state.ground)
             self.out.append(Arm())
             self.flight = Asked(self.now, self.newest, self.status.mode_since)

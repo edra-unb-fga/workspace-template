@@ -635,6 +635,16 @@ def test_a_finished_takeoff_is_off_the_ground():
     r.run(3.0, until=lambda: r.code() == Code.OK)
 
 
+def test_the_ground_may_drift_before_a_takeoff():
+    r = Rig().to(Phase.WAITING)
+    r.takeoff(20.0)
+    r.px4.offset[2] += 0.2  # slowly, so PX4 counts no jump
+    r.run(2.0)
+    assert (r.code(), r.phase) == (Code.OUTSIDE_LIMITS, Phase.WAITING) and not r.sent(ft.Arm)
+    r.takeoff(19.5)
+    r.run(5.0, until=lambda: r.sent(ft.Arm))
+
+
 def test_only_the_present_mission_can_be_ended():
     r = Rig().to(Phase.WAITING)
     r.ask(ft.EndMission('m1'))
