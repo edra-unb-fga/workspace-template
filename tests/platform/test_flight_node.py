@@ -173,6 +173,9 @@ def test_two_clients_and_one_that_dies(world):
     world.take_off()
     mine = world.go_to(-40.0, 0.0, 3.0, max_horizontal_speed=0.5)  # long enough for the other program to start
     env = {**os.environ, 'ROS_DOMAIN_ID': str(world.domain)}
+    # A program that starts can hold the node off the processor. The node calls PX4's data lost after 0.5 s of
+    # flight time: 0.17 s of real time at this world's usual speed, so meanwhile it flies as fast as real life.
+    fast, world.speed = world.speed, 1.0
     other = subprocess.Popen([sys.executable, '-c', CLIENT], env=env, stdout=subprocess.PIPE, text=True)
     try:
         mine.ends('REPLACED')  # by the other client's goal
@@ -180,6 +183,7 @@ def test_two_clients_and_one_that_dies(world):
     finally:
         other.kill()
         said, _ = other.communicate()
+    world.speed = fast
     assert said == 'accepted True\n'
     # Its goal goes on, and the end of it finds nobody. The one who is left can still fly.
     world.run(60.0, until=lambda: world.state.phase == VehicleState.PHASE_HOVERING)
