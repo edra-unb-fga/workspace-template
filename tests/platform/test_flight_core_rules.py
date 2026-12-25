@@ -1484,19 +1484,36 @@ def test_vehicle_with_min_height_above_low_height_and_low_min_takeoff_height():
 
 def test_arrival_tolerance_and_small_height_jump_near_min_height():
     r = Rig().to(Phase.HOVERING)
-    # Default tolerance (0.4 m) allows a goal at min_height (0.3 m); a small height jump shifts origin and goal
-    # together, so the goal stays flown and arrives at the same true place.
+    # Default tolerance (0.4 m) accepts a goal at min_height (0.3 m) and arrives within 0.4 m.
+    r.goto(0.0, 0.0, 0.3)
+    r.run(20.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK and r.here[2] == pytest.approx(0.3, abs=0.4)
+    # With a tighter tolerance, a small height jump shifts origin and goal together, so the goal stays flown.
+    r.goto(0.0, 0.0, 2.0)
+    r.run(15.0, until=lambda: r.code() == Code.OK)
     r.goto(0.0, 0.0, 0.3, tolerance=0.1)
     r.run(15.0, until=lambda: r.here[2] < 1.0)
     r.px4.jump(height=-0.25)
     r.run(20.0, until=lambda: r.code() is not None)
     assert r.code() == Code.OK and r.here[2] == pytest.approx(0.3, abs=0.1)
-    # If pushed below min_height (e.g. 0.2 m), climbing straight up is allowed while going far sideways is refused.
+    # If pushed below min_height (0.2 m), climbing straight up is allowed while going far sideways is refused.
     r.px4.place[2] = 0.2
-    r.run(0.1)
+    r.give(r.position())
     r.goto(3.0, 0.0, 2.0)
     assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
     r.goto(0.0, 0.0, 2.0)
+    assert r.code() is None
+
+
+def test_vehicle_custom_low_flight_limits():
+    r = Rig(ft.Numbers(low_height=2.0, low_sideways=0.5)).to(Phase.HOVERING)
+    r.goto(0.6, 0.0, 1.5)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'come closer first' in r.answers()[0].message
+    r.goto(0.5, 0.0, 1.5, tolerance=0.1)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    r.goto(1.1, 0.0, 3.0)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    r.goto(1.0, 0.0, 3.0)
     assert r.code() is None
 
 

@@ -356,7 +356,7 @@ class Judge:
 
     def _low_step(self, goal):
         """A GoTo that begins or ends below low_height may go at most low_sideways sideways."""
-        if not self.map_known or ft.Position not in self.told:
+        if not self.map_known or self.start is None or ft.Position not in self.told:
             return
         pos = self.told[ft.Position]
         here = [a - b for a, b in zip(self._true(ft.Position).place, self.start, strict=True)]
