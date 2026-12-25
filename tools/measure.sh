@@ -6,6 +6,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   exec bash "$(dirname "$0")/demo" measure "$@"
 fi
 _verify_project_ownership measure
+_check_foreign_edra_instances refuse 'measure because its CPU, memory and simulation-speed numbers would be wrong'
 sim_container=$("${compose[@]}" ps -q sim)
 core_container=$("${compose[@]}" ps -q core)
 test -n "$sim_container"
