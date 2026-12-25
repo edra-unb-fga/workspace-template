@@ -1,5 +1,22 @@
 # Troubleshooting
 
+## When a program stops or dies
+
+| What stops or dies | What happens | Who lands the drone | What you do |
+| --- | --- | --- | --- |
+| `mission_runner` | `demo.launch.py` keeps `flight_node` up and asks it for `land_now` (`code 306`, `land now: mission_runner has exited`); `flight_node` lands and disarms, then `core` exits (code 1), leaving `sim` running. A running `tools/demo mission` exits 137 | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
+| `camera_frames` | Same as `mission_runner`, naming `camera_frames` in `detail`; `flight_node` lands and disarms (`code 306`), then `core` exits (code 1), leaving `sim` running | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
+| `mission_runner` and `camera_frames` together | Both exit handlers share the `land_now` request limit; `flight_node` lands and disarms (`code 306`), then `core` exits (code 1), leaving `sim` running | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
+| `flight_node` | `demo.launch.py` exits `core` at once (code 1) | PX4 Offboard-loss failsafe (~1 s after heartbeat loss) | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
+| Perception node (e.g., `aruco_node`) | `demo.launch.py` restarts it after 2 s; `core` stays up and the mission continues | Nobody (flight goes on) | Usually nothing; check `tools/demo logs core` if it keeps restarting |
+| `tools/demo mission` (Ctrl-C) | The launcher cancels the active mission (`code 307`, exits 130); `core` and `sim` stay up | `flight_node` (asked by `mission_runner`) | Run `tools/demo mission` again when ready |
+| `core` container (e.g., `docker kill`) | `core` stops while `sim` stays running | PX4 Offboard-loss failsafe (~1 s after heartbeat loss) | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
+| `tools/demo down` during a mission | Stops and removes both `core` and `sim` immediately (exit 143 each, no traceback, no containers left) | Nobody (simulation stops) | Run `tools/demo up ...` to start a fresh session |
+
+`tools/demo stop` does not exist; use `tools/demo mission --cancel` (or Ctrl-C in `tools/demo mission`) to cancel a mission, `tools/demo land` to land immediately if the mission program hangs, or `tools/demo down` to stop the stack. If `tools/demo mission` is run right after `core` exited, Docker prints `service "core" is not running`; inspect `tools/demo logs core` to see why it exited.
+
+## Common checks
+
 - **PX4 never connects:** inspect the XRCE Agent process and `/fmu/out/vehicle_status_v4`; both PX4 and ROS use `ROS_DOMAIN_ID=0` by default in the container. PX4 v1.18 SITL starts its XRCE client from its init script. The pinned PX4 build publishes versioned status (`_v4`) and position (`_v1`) topics. The Agent (`2.4.x`) is built with its bundled FastDDS 2.x into `/opt/microxrce-install` (wrapped at `/usr/local/bin/MicroXRCEAgent`) with its optional logger disabled so it never shadows Lyrical's FastDDS 3.x; use `gz-env /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status` in `tools/demo shell sim` and `ros2 topic info -v /fmu/out/vehicle_status_v4` in `tools/demo shell` to check the link and DDS publisher.
 - **Startup stops with `PX4 does not have the agreed settings`:** the message names each setting, what was asked and what PX4 has. See [PX4 settings](px4-settings.md#when-startup-stops).
 - **The drone does not take off:** `not_ready_reason` in `/flight/state` says what is missing, and the result of the takeoff has PX4's reason.
