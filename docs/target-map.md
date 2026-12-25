@@ -53,7 +53,7 @@ The list is also the topic `targets` (`target_interfaces/TargetList`), at least 
 
 ## What a target seen only in passing is worth
 
-Good enough to fly there, and no more. In the simulator the drone's own position, tilt and heading were as good as the map assumes (95 % of sightings: 0.05 m, 0.5°, 1.2°). The detector was not, at the edge of the image: with a corner of the marker within a few pixels of the border, it reported the marker about 15 % too far away, up to 0.67 m off, and said it was sure. That was 5 of 1532 sightings, and often the first ones of a target. So a place from passing flight can be 0.3 m off, sideways and in height, whatever uncertainty the map states. Watching from above corrects it.
+Good enough to fly there, and no more. In the simulator the drone's own position, tilt and heading were as good as the map assumes (95 % of sightings: 0.05 m, 0.5°, 1.2°). The detector was not, at the edge of the image: with a corner of the marker within a few pixels of the border, it reported the marker about 15 % too far away, up to 0.67 m off, and said it was sure. That was 8 of 3057 sightings in two flights, at the moments a target comes into view. So a place from passing flight can be 0.3 m off. Sideways the map states more than that while the drone moves fast; in height it states less than 0.1 m, which is too little. Watching from above corrects the place.
 
 ## When may a landing begin
 
