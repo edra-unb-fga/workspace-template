@@ -611,6 +611,17 @@ void MissionLoader::check(
     written.insert(entry(use));
   }
 
+  // BehaviorTree.CPP takes "3 s" for 3 and "0,5" for 0, so look at every text that becomes a number.
+  // Those of the mission's own parameters are numbers in the tree already.
+  std::map<std::shared_ptr<BT::Blackboard::Entry>, std::string> texts;
+  const auto parameters = BT::Blackboard::create();
+  set_values(*parameters);
+  for (const auto key : parameters->getKeys()) {
+    const auto & value = parameters->getEntry(std::string(key))->value;
+    if (value.isString()) {
+      texts[tree.rootBlackboard()->getEntry(std::string(key))] = value.cast<std::string>();
+    }
+  }
   for (size_t scope = 0; scope < scopes.size(); ++scope) {
     for (size_t node = 0; node < scopes[scope]->nodes.size(); ++node) {
       const BT::TreeNode & self = *scopes[scope]->nodes[node];
@@ -635,18 +646,20 @@ void MissionLoader::check(
           continue;
         }
         const std::string & value = used->second;
-        bool complete = true;
+        std::string text = value;
         if (const auto key = BT::TreeNode::getRemappedKey(port, value)) {
           const auto source = entry({scope, node, std::string(key.value())});
           if (source->value.empty() || written.count(source) != 0) {
             continue;  // nobody sets it, see below, or it comes in flight
           }
-        } else {
-          // BehaviorTree.CPP takes "3 s" for 3, and "0,5" for 0.
-          char * end = nullptr;
-          std::strtod(value.c_str(), &end);
-          complete = *end == '\0';
+          const auto parameter = texts.find(source);
+          text = parameter != texts.end()   ? parameter->second
+                 : source->value.isString() ? source->value.cast<std::string>()
+                                            : "";
         }
+        char * end = nullptr;
+        std::strtod(text.c_str(), &end);
+        const bool complete = *end == '\0';
         const auto number = self.getInput<double>(port);
         const bool must = std::find(needed.begin(), needed.end(), port) != needed.end();
         if (!complete || !number || (must && std::isnan(number.value()))) {

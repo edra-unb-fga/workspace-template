@@ -49,6 +49,7 @@ protected:
       loader.check(factory, [](BT::Blackboard & board) {
         board.set("takeoff_m", 2.0);
         board.set("word", std::string("soon"));
+        board.set("with_unit", std::string("3 s"));
         board.set("not_a_number", std::nan(""));
       });
     } catch (const mission_executor::MissionError & error) {
@@ -386,10 +387,15 @@ TEST_F(MissionLoaderTest, OurOwnNodesNeedTheirValues)
   EXPECT_EQ(loadPatrol(R"(<GoTo x="1" y="-2.5" z="3e0" frame="mission" tolerance=".5"/>)"), "");
   // A parameter of the mission is known before the flight, and what a node writes is not.
   EXPECT_EQ(loadPatrol(R"(<Wait seconds="{takeoff_m}"/>)"), "");
-  for (const std::string name : {"word", "not_a_number"}) {
+  for (const std::string name : {"word", "with_unit", "not_a_number"}) {
     const auto wait = loadPatrol("<Wait seconds=\"{" + name + "}\"/>");
     EXPECT_EQ(wait.rfind("team/trees/patrol.xml:", 0), 0u) << name << ": " << wait;
   }
+  workspace.tree("team", "pause.xml", tree("Pause", R"(<Wait seconds="{pause}"/>)"));
+  EXPECT_EQ(
+    loadPatrol(R"(<SubTree ID="Pause" pause="3 s"/>)"),
+    "team/trees/pause.xml:3: Wait needs a number for seconds, not {pause}");
+  EXPECT_EQ(loadPatrol(R"(<SubTree ID="Pause" pause="3"/>)"), "");
   EXPECT_EQ(
     loadPatrol(R"(<Sequence><Script code="pause := 'soon'"/><Wait seconds="{pause}"/></Sequence>)"),
     "");

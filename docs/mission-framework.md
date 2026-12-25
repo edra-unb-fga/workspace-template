@@ -99,7 +99,8 @@ real-time factor of 0.25, one simulated second takes about four wall seconds. Th
 | `TimeLimit` | `seconds` | Stops its child and fails when the time has passed |
 
 Both need their `seconds`, as `Takeoff` needs `height` and `GoTo` needs a place and a frame. Without it, or with
-something that is no number, such as `3 s` or `0,5`, the mission is refused before the flight.
+something that is no number, such as `3 s` or `0,5`, the mission is refused before the flight. What a node or a script
+of the tree writes is known only in flight.
 
 `TimeLimit` and `mission_timeout_s` look at the time before they tick, so nothing new starts
 once the time is over. A child that would finish in the first tick after the limit is too late.
