@@ -610,6 +610,7 @@ def _read_vehicle(name, above=()):
     try:
         base, vehicle = _merge_vehicle(name, given, (*above, name))
         vehicle.setdefault('flight', {})
+        vehicle.setdefault('localization', 'gps')
         same_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'], '')
         if isinstance(vehicle['model'], dict):
             package_resource(vehicle['model'], 'model')

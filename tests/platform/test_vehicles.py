@@ -91,7 +91,9 @@ def test_a_wrong_vehicle_file_is_refused_in_one_line(load, tmp_path, fields, mes
     assert message in str(error.value)
 
 
-@pytest.mark.parametrize('field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight')])
+@pytest.mark.parametrize(
+    'field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight', 'localization')]
+)
 def test_a_vehicle_on_its_own_has_to_say_everything(load, field):
     fields = copy() | {'name': 'mine'}
     assert load(dict(fields))['name'] == 'mine'
@@ -256,7 +258,7 @@ def test_every_number_of_the_flight_node_comes_from_the_vehicle():
     assert X500.keys() == startup | {block for block, _ in NUMBERS}
 
 
-def test_x500_vision_uses_vision_localization_and_airframe_4005():
+def test_x500_vision_uses_vision_localization_and_airframe_4005(load):
     vehicle = scenario.load_vehicle('x500_vision')
     assert (vehicle['model'], vehicle['airframe'], vehicle['localization'], vehicle['cameras']) == (
         'x500_vision',
@@ -265,6 +267,8 @@ def test_x500_vision_uses_vision_localization_and_airframe_4005():
         {},
     )
     assert scenario.load_vehicle('x500')['localization'] == 'gps'
+    # A standalone vehicle file written before localization existed still loads and defaults to gps.
+    assert load(copy(name='mine', localization=None))['localization'] == 'gps'
 
 
 def test_a_number_that_only_one_side_knows_is_named():
