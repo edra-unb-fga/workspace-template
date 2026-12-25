@@ -199,6 +199,7 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
        s.list.targets[0].may_land = false, s.list.targets[0].reason = "the map's own words";
      }},
     {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
+    {"two clocks differ", [](auto & s) { s.seen_ago = -5; }},
     {"the mission is over", [](auto & s) { s.drone.mission_ending = true; }},
     {"the mission is over", [](auto & s) { s.drone.mission_id = "another"; }},
     {"not heard of this mission", [](auto & s) { s.list.mission_id = "another"; }},
@@ -310,6 +311,18 @@ TEST(MarkTargetTest, ARefusalFailsWithTheMapsWords)
   EXPECT_EQ(tree.mission->mark_revision, 0u);
   ASSERT_EQ(world.requests.size(), 1u);
   EXPECT_EQ(world.requests[0].mark, Target::MARK_NONE);
+}
+
+TEST(MarkTargetTest, AMapThatStoppedIsNamedAsThat)
+{
+  World world;
+  Tree tree(
+    R"(<Sequence><MarkTarget target="1" mark="visited"/><NextTarget target="{@next}"/></Sequence>)");
+  settle();
+  world.change([](auto & s) { s.map_sends = false; });
+  std::this_thread::sleep_for(1200ms);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("sent nothing"), std::string::npos) << tree.why();
 }
 
 TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)

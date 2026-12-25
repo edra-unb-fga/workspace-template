@@ -534,21 +534,33 @@ class TopicInput
 public:
   template <class CallbackT>
   TopicInput(const rclcpp::Node::SharedPtr & node, const BT::TreeNode & owner, CallbackT callback)
+  : TopicInput(node, named(owner), callback)
+  {
+  }
+
+  /// For a topic that no port names.
+  template <class CallbackT>
+  TopicInput(const rclcpp::Node::SharedPtr & node, const std::string & topic, CallbackT callback)
   : group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive))
+  {
+    rclcpp::SubscriptionOptions options;
+    options.callback_group = group_;
+    // This quality of service accepts every publisher, reliable or not.
+    subscription_ =
+      node->create_subscription<MessageT>(topic, rclcpp::SensorDataQoS(), callback, options);
+  }
+
+private:
+  static std::string named(const BT::TreeNode & owner)
   {
     // Messages count from the start of the mission, so the topic must be known by then.
     const auto topic = owner.getInput<std::string>("topic_name");
     if (!topic || topic->empty()) {
       throw BT::RuntimeError(owner.name(), ": topic_name must be set when the tree is created");
     }
-    rclcpp::SubscriptionOptions options;
-    options.callback_group = group_;
-    // This quality of service accepts every publisher, reliable or not.
-    subscription_ =
-      node->create_subscription<MessageT>(*topic, rclcpp::SensorDataQoS(), callback, options);
+    return *topic;
   }
 
-private:
   rclcpp::CallbackGroup::SharedPtr group_;
   typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
 };

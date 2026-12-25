@@ -29,6 +29,7 @@ using target_interfaces::msg::TargetList;
 
 constexpr double kMaxAge = 1.0;  // s. An older list, or news of the drone, says nothing
 constexpr double kWait = 1.0;    // s. So long a node waits for a list that it can use
+constexpr double kAhead = 0.25;  // s. A time further after this clock's is a wrong clock
 constexpr const char * kAdd =
   "Does the scenario have a `target_map:` block? See docs/target-map.md";
 
@@ -44,21 +45,18 @@ template <class MessageT>
 class Newest
 {
 public:
-  Newest(const rclcpp::Node::SharedPtr & node, const std::string & topic)
+  /// topic: its name, or the tree node whose port topic_name has it.
+  template <class TopicT>
+  Newest(const rclcpp::Node::SharedPtr & node, const TopicT & topic)
   : clock_(node->get_clock()),
     inbox_(std::make_shared<Inbox>()),
-    group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive))
-  {
-    rclcpp::SubscriptionOptions options;
-    options.callback_group = group_;
-    subscription_ = node->create_subscription<MessageT>(
-      topic, rclcpp::SensorDataQoS(),
-      [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
+    input_(
+      node, topic, [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
         std::lock_guard<std::mutex> lock(inbox->mutex);
         inbox->newest = std::move(message);
         inbox->received = mission_executor::missionTime(*clock);
-      },
-      options);
+      })
+  {
   }
 
   /// Null before the first one. age: in seconds, endless if nobody knows it.
@@ -81,8 +79,7 @@ private:
 
   rclcpp::Clock::SharedPtr clock_;
   std::shared_ptr<Inbox> inbox_;
-  rclcpp::CallbackGroup::SharedPtr group_;
-  typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
+  mission_executor::detail::TopicInput<MessageT> input_;
 };
 
 /// What the nodes share that read the target list: they wait for a list of this mission that has
@@ -97,7 +94,7 @@ public:
     logger_(mission_executor::detail::lockNode(params)->get_logger()),
     clock_(mission_executor::detail::lockNode(params)->get_clock()),
     timer_(clock_),
-    list_(mission_executor::detail::lockNode(params), topic())
+    list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this))
   {
   }
 
@@ -123,13 +120,18 @@ public:
     std::string waiting;
     if (!list) {
       waiting = std::string("no target list has arrived. ") + kAdd;
-    } else if (list->mission_id != mission_->id) {
-      waiting = "the target map has not heard of this mission: does it get flight/state?";
-    } else if (list->usable && list->revision < mission_->mark_revision) {
+    } else {
+      const bool another = list->mission_id != mission_->id;
       // Not for a map that is not usable: one that started again has no marks, and says why.
-      waiting = "the list does not have the last mark yet";
-    } else if (needsFresh() && !(age <= kMaxAge)) {
-      waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
+      const bool unmarked = list->usable && list->revision < mission_->mark_revision;
+      // A map that stopped is named as that, whatever its last list lacks.
+      if ((needsFresh() || another || unmarked) && !(age <= kMaxAge)) {
+        waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
+      } else if (another) {
+        waiting = "the target map has not heard of this mission: does it get flight/state?";
+      } else if (unmarked) {
+        waiting = "the list does not have the last mark yet";
+      }
     }
     if (!waiting.empty()) {
       return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING : fail(waiting);
@@ -157,16 +159,6 @@ protected:
   rclcpp::Clock::SharedPtr clock_;
 
 private:
-  std::string topic()
-  {
-    // Messages count from the start of the mission, so the topic must be known by then.
-    const auto topic = getInput<std::string>("topic_name");
-    if (!topic || topic->empty()) {
-      throw BT::RuntimeError(name(), ": topic_name must be set when the tree is created");
-    }
-    return *topic;
-  }
-
   mission_executor::MissionTimer timer_;
   Newest<TargetList> list_;
 };
@@ -307,6 +299,9 @@ private:
     }
     if (!target.may_land) {
       return target.reason;
+    }
+    if (since(target.last_seen) < -kAhead) {
+      return "it was seen after this moment: a clock was set back, or two clocks differ";
     }
     if (since(target.may_land_until) > 0) {
       return "it was last seen " + seconds(since(target.last_seen)) +
