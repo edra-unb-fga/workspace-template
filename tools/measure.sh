@@ -21,4 +21,5 @@ if [[ "$rc" -ne 0 && "$rc" -ne 124 ]]; then
   exit "$rc"
 fi
 test -s artifacts/gazebo-stats.txt
+_check_foreign_edra_instances refuse 'measure because another checkout ran during sampling'
 printf 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt\n'

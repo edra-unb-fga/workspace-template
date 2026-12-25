@@ -241,10 +241,17 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkou
 
 _check_foreign_edra_instances() {
   local mode="${1:-warn}" reason="${2:-}" checkout_real
+  if [[ "$mode" == warn && -n "${REFERENCE_TRIAL_ID:-}" ]]; then
+    mode=benchmark
+  fi
+  if [[ "$mode" == benchmark ]]; then
+    mode=refuse
+    reason='benchmark because its timing and resource numbers would be wrong'
+  fi
   checkout_real="$(_checkout_realpath)"
   local stack_cids legacy_cids
   if ! stack_cids="$(docker ps -q --filter "label=reference.stack=edra-reference")"; then
-    echo 'Failed to list running reference simulator containers.' >&2
+    echo 'Failed to list running reference containers.' >&2
     exit 2
   fi
   if ! legacy_cids="$(docker ps -q --filter "label=com.docker.compose.service=reference" --filter "label=reference.trial_id")"; then
@@ -252,7 +259,7 @@ _check_foreign_edra_instances() {
     exit 2
   fi
   local -a cids=() foreign_checkouts=()
-  local cid is_legacy meta proj wdir wdir_real running_check label existing seen
+  local cid is_legacy meta proj wdir trial_id wdir_real running_check label existing seen
   for cid in $stack_cids $legacy_cids; do
     [[ -n "$cid" ]] && cids+=("$cid")
   done
@@ -263,33 +270,40 @@ _check_foreign_edra_instances() {
   for cid in "${uniq_cids[@]}"; do
     is_legacy=0
     case " ${legacy_cids//$'\n'/ } " in *" $cid "*) is_legacy=1;; esac
-    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "reference.trial_id"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
       if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
-        echo 'Failed to verify running reference simulator ownership.' >&2
+        echo 'Failed to verify running reference container ownership.' >&2
         exit 2
       fi
       if [[ -n "$running_check" ]]; then
         if ((is_legacy)); then
-          echo "An older single-container reference simulator is running (${cid}); it shares host IPC and cannot run beside another simulator. Stop it from its checkout first." >&2
+          echo "An older one-container reference simulator is running (${cid}) and cannot run beside another simulator. Stop it from its checkout first." >&2
         else
-          echo 'Failed to verify running reference simulator ownership.' >&2
+          echo 'Failed to verify running reference container ownership.' >&2
         fi
         exit 2
       fi
       continue
     fi
-    proj="${meta%%|*}"
-    wdir="${meta#*|}"
+    IFS='|' read -r proj wdir _ trial_id <<< "$meta"
     wdir_real=''
     if [[ -n "$wdir" ]]; then
       wdir_real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$wdir")"
     fi
-    if [[ "$proj" == "$COMPOSE_PROJECT_NAME" && -n "$wdir_real" && "$wdir_real" == "$checkout_real" ]]; then
-      continue
+    if [[ -n "$wdir_real" && "$wdir_real" == "$checkout_real" ]]; then
+      if [[ "$proj" == "$COMPOSE_PROJECT_NAME" ]]; then
+        continue
+      fi
+      echo "This checkout already runs containers as Compose project ${proj}. Stop them first: COMPOSE_PROJECT_NAME=${proj} tools/demo down" >&2
+      exit 2
     fi
     label="${wdir_real:-${proj:-$cid}}"
     if ((is_legacy)); then
-      echo "An older single-container reference simulator is running (${label}); it shares host IPC and cannot run beside another simulator. Stop it from its checkout first." >&2
+      echo "An older one-container reference simulator is running (${label}) and cannot run beside another simulator. Stop it from its checkout first." >&2
+      exit 2
+    fi
+    if [[ -n "$trial_id" && "$mode" == warn ]]; then
+      echo "A benchmark is running from ${label}; wait for it to finish before starting another simulator." >&2
       exit 2
     fi
     seen=0
@@ -306,10 +320,10 @@ _check_foreign_edra_instances() {
     foreign_joined+="${foreign_joined:+, }${label}"
   done
   if [[ "$mode" == refuse ]]; then
-    echo "Another reference simulator is running from ${foreign_joined}; refusing ${reason}." >&2
+    echo "Another checkout runs reference containers (simulator, tests or build) from ${foreign_joined}; refusing ${reason}." >&2
     exit 2
   fi
-  echo "Another reference simulator is running from ${foreign_joined}; both share this computer." >&2
+  echo "Another checkout runs reference containers (simulator, tests or build) from ${foreign_joined}; both share this computer." >&2
 }
 
 _verify_project_ownership() {
@@ -649,7 +663,20 @@ case "$action" in
     fi
     # Validate into a separate file before cancelling/resetting an existing run.
     trap 'rm -f .runtime/scenario.json.tmp' EXIT
-    "${scenario_command[@]}" > .runtime/scenario.json.tmp
+    rc=0
+    err=$("${scenario_command[@]}" 2>&1 >.runtime/scenario.json.tmp) || rc=$?
+    [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+    if ((rc)); then
+      if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' <<< "$err"; then
+        cat >&2 <<'TEXT'
+Docker has no free addresses for one more network. Old simulator networks may be left:
+  docker network ls --filter "name=edra-ref-"
+  docker network inspect --format "{{.Name}}: {{len .Containers}}" <name>
+  docker network rm <name>    (only one with 0 containers that nobody needs)
+TEXT
+      fi
+      exit "$rc"
+    fi
     if ! python3 - <<'PY'
 import json, sys
 from pathlib import Path
@@ -694,11 +721,7 @@ if not found:
 PY
     if ((restart)); then
       _verify_project_ownership restart
-      if [[ -n "${REFERENCE_TRIAL_ID:-}" ]]; then
-        _check_foreign_edra_instances refuse 'benchmark because its timing and resource numbers would be wrong'
-      else
-        _check_foreign_edra_instances warn
-      fi
+      _check_foreign_edra_instances warn
       if ((!consumer)); then _resolve_images core sim; fi
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
@@ -727,11 +750,7 @@ PY
         _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
-      if [[ -n "${REFERENCE_TRIAL_ID:-}" ]]; then
-        _check_foreign_edra_instances refuse 'benchmark because its timing and resource numbers would be wrong'
-      else
-        _check_foreign_edra_instances warn
-      fi
+      _check_foreign_edra_instances warn
     fi
     if ((!consumer && !restart)); then _resolve_images core sim; fi
     # Missions run in the container that reads this record, so it only names the arena. Where the
@@ -765,22 +784,7 @@ temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
     sim_start_before=$(_last_start sim)
-    # Shown while it comes, and kept to explain one failure that Docker words badly.
-    up_err="$(mktemp)"
-    up_failed=0
-    { "${compose[@]}" up -d --no-build sim core 2>&1 >&3 3>&- | tee "$up_err" >&2; } 3>&1 || up_failed=1
-    no_pool=0
-    if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' "$up_err"; then no_pool=1; fi
-    rm -f "$up_err"
-    if ((up_failed)); then
-      if ((no_pool)); then
-        cat >&2 <<'TEXT'
-Docker has no free addresses for one more network. Old simulator networks may be left:
-  docker network ls --filter "name=edra-ref-"
-  docker network inspect --format "{{.Name}}: {{len .Containers}}" <name>
-  docker network rm <name>    (only one with 0 containers that nobody needs)
-TEXT
-      fi
+    if ! "${compose[@]}" up -d --no-build sim core; then
       _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
     fi
@@ -1615,7 +1619,12 @@ PY
     # shellcheck source=tools/measure.sh
     source "$PLATFORM_DIR/tools/measure.sh";;
   benchmark)
-    _check_foreign_edra_instances refuse 'benchmark because its timing and resource numbers would be wrong'
+    for arg in "$@"; do
+      if [[ "$arg" == -h || "$arg" == --help ]]; then
+        exec python3 "$PLATFORM_DIR/tools/benchmark.py" "$@"
+      fi
+    done
+    _check_foreign_edra_instances benchmark
     python3 "$PLATFORM_DIR/tools/benchmark.py" "$@";;
   shell)
     svc="${1:-core}"
