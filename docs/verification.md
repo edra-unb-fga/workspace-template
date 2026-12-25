@@ -35,7 +35,7 @@ and receipt times. The recorder rotates the vehicle's `shape.body_height_m` befo
 differencing positions so tilt alone adds no speed.
 
 Either `GotoSetpoint` or `TrajectorySetpoint` provides movement evidence.
-All four trials require control through the trial's Land action. An earlier
+Every trial requires control through the trial's Land action. An earlier
 loss of control fails even if the adapter stays silent. After an observed
 takeover, either a later command stamp or a later receipt counts against
 silence. Older recordings have only source stamps. The first PX4 Land command

@@ -1,6 +1,7 @@
 """The part every camera detector shares: which image to look at, and when to stay silent."""
 
 import copy
+import signal
 import threading
 import time
 from collections import deque
@@ -301,6 +302,10 @@ def run(detector):
     node = detector()
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
+        # Ctrl-C in a terminal reaches this program twice: from the terminal and from the launch.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()

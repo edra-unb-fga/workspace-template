@@ -240,19 +240,26 @@ fi
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkout_project_name)}}"
 
 _check_foreign_edra_instances() {
-  local checkout_real
+  local mode="${1:-warn}" reason="${2:-}" checkout_real
+  if [[ "$mode" == warn && -n "${REFERENCE_TRIAL_ID:-}" ]]; then
+    mode=benchmark
+  fi
+  if [[ "$mode" == benchmark ]]; then
+    mode=refuse
+    reason='benchmark because its timing and resource numbers would be wrong'
+  fi
   checkout_real="$(_checkout_realpath)"
   local stack_cids legacy_cids
   if ! stack_cids="$(docker ps -q --filter "label=reference.stack=edra-reference")"; then
-    echo 'Failed to list running reference simulator containers.' >&2
+    echo 'Failed to list running reference containers.' >&2
     exit 2
   fi
   if ! legacy_cids="$(docker ps -q --filter "label=com.docker.compose.service=reference" --filter "label=reference.trial_id")"; then
     echo 'Failed to list running legacy reference simulator containers.' >&2
     exit 2
   fi
-  local cids=()
-  local cid
+  local -a cids=() foreign_checkouts=()
+  local cid is_legacy meta proj wdir trial_id wdir_real running_check label existing seen
   for cid in $stack_cids $legacy_cids; do
     [[ -n "$cid" ]] && cids+=("$cid")
   done
@@ -260,45 +267,63 @@ _check_foreign_edra_instances() {
     return 0
   fi
   mapfile -t uniq_cids < <(printf '%s\n' "${cids[@]}" | sort -u)
-  local meta
   for cid in "${uniq_cids[@]}"; do
-    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null)"; then
+    is_legacy=0
+    case " ${legacy_cids//$'\n'/ } " in *" $cid "*) is_legacy=1;; esac
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "reference.trial_id"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
       if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
-        echo 'Failed to verify running reference simulator ownership.' >&2
+        echo 'Failed to verify running reference container ownership.' >&2
         exit 2
       fi
       if [[ -n "$running_check" ]]; then
-        echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
+        if ((is_legacy)); then
+          echo "An older one-container reference simulator is running (${cid}) and cannot run beside another simulator. Stop it from its checkout first." >&2
+        else
+          echo 'Failed to verify running reference container ownership.' >&2
+        fi
         exit 2
       fi
       continue
     fi
-    if [[ -z "$meta" ]]; then
-      if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
-        echo 'Failed to verify running reference simulator ownership.' >&2
-        exit 2
-      fi
-      if [[ -n "$running_check" ]]; then
-        echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
-        exit 2
-      fi
-      continue
-    fi
-    local proj="${meta%%|*}"
-    local wdir="${meta#*|}"
-    local wdir_real=''
+    IFS='|' read -r proj wdir trial_id <<< "$meta"
+    wdir_real=''
     if [[ -n "$wdir" ]]; then
-      wdir_real="$(python3 - "$wdir" <<'PY'
-import os, sys
-print(os.path.realpath(sys.argv[1]))
-PY
-)"
+      wdir_real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$wdir")"
     fi
-    if [[ "$proj" != "$COMPOSE_PROJECT_NAME" || -z "$wdir_real" || "$wdir_real" != "$checkout_real" ]]; then
-      echo 'Another reference simulator is running. Stop it from its checkout before startup.' >&2
+    if [[ -n "$wdir_real" && "$wdir_real" == "$checkout_real" ]]; then
+      if [[ "$proj" == "$COMPOSE_PROJECT_NAME" ]]; then
+        continue
+      fi
+      echo "This checkout already runs containers as Compose project ${proj}. Stop them first: COMPOSE_PROJECT_NAME=${proj} tools/demo down" >&2
       exit 2
     fi
+    label="${wdir_real:-${proj:-$cid}}"
+    if ((is_legacy)); then
+      echo "An older one-container reference simulator is running (${label}) and cannot run beside another simulator. Stop it from its checkout first." >&2
+      exit 2
+    fi
+    if [[ -n "$trial_id" && "$mode" == warn ]]; then
+      echo "A benchmark is running from ${label}; wait for it to finish before starting another simulator. If it was killed, remove what it left, in that folder: COMPOSE_PROJECT_NAME=${proj} tools/demo down" >&2
+      exit 2
+    fi
+    seen=0
+    for existing in ${foreign_checkouts[@]+"${foreign_checkouts[@]}"}; do
+      if [[ "$existing" == "$label" ]]; then seen=1; break; fi
+    done
+    if ((!seen)); then foreign_checkouts+=("$label"); fi
   done
+  if ((${#foreign_checkouts[@]} == 0)); then
+    return 0
+  fi
+  local foreign_joined=''
+  for label in "${foreign_checkouts[@]}"; do
+    foreign_joined+="${foreign_joined:+, }${label}"
+  done
+  if [[ "$mode" == refuse ]]; then
+    echo "Another checkout runs reference containers (simulator, tests or build) from ${foreign_joined}; refusing ${reason}." >&2
+    exit 2
+  fi
+  echo "Another checkout runs reference containers (simulator, tests or build) from ${foreign_joined}; both share this computer." >&2
 }
 
 _verify_project_ownership() {
@@ -671,8 +696,20 @@ case "$action" in
       _compose_config
     fi
     # Validate into a separate file before cancelling/resetting an existing run.
-    trap 'rm -f .runtime/scenario.json.tmp' EXIT
-    "${scenario_command[@]}" > .runtime/scenario.json.tmp
+    trap 'rm -f .runtime/scenario.json.tmp .runtime/scenario.err.tmp' EXIT
+    rc=0
+    "${scenario_command[@]}" 2>&1 >.runtime/scenario.json.tmp | tee -i .runtime/scenario.err.tmp >&2 || rc=$?
+    if ((rc)); then
+      if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' .runtime/scenario.err.tmp; then
+        cat >&2 <<'TEXT'
+Docker has no free addresses for one more network. Old simulator networks may be left:
+  docker network ls --filter "name=edra-ref-"
+  docker network inspect --format "{{.Name}}: {{len .Containers}}" <name>
+  docker network rm <name>    (only one with 0 containers that nobody needs)
+TEXT
+      fi
+      exit "$rc"
+    fi
     if ! python3 - <<'PY'
 import json, sys
 from pathlib import Path
@@ -715,9 +752,9 @@ if not found:
     sys.exit('The simulator image is older than tools/demo: its check returned no edra-record. '
              'Run tools/demo build --sim, or use the image of this release.')
 PY
-    _check_foreign_edra_instances
     if ((restart)); then
       _verify_project_ownership restart
+      _check_foreign_edra_instances warn
       if ((!consumer)); then _resolve_images core sim; fi
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
@@ -746,6 +783,7 @@ PY
         _require_running_stack
         echo 'Scenario already running. Use --restart to reset it, or tools/demo mission to run again.' >&2; exit 2
       fi
+      _check_foreign_edra_instances warn
     fi
     if ((!consumer && !restart)); then _resolve_images core sim; fi
     # Missions run in the container that reads this record, so it only names the arena. Where the
@@ -1613,7 +1651,14 @@ PY
   measure)
     # shellcheck source=tools/measure.sh
     source "$PLATFORM_DIR/tools/measure.sh";;
-  benchmark) python3 "$PLATFORM_DIR/tools/benchmark.py" "$@";;
+  benchmark)
+    for arg in "$@"; do
+      if [[ "$arg" == -h || "$arg" == --help ]]; then
+        exec python3 "$PLATFORM_DIR/tools/benchmark.py" "$@"
+      fi
+    done
+    _check_foreign_edra_instances benchmark
+    python3 "$PLATFORM_DIR/tools/benchmark.py" "$@";;
   shell)
     svc="${1:-core}"
     case "$svc" in
@@ -1656,6 +1701,7 @@ PY
       echo 'No core container exists for this checkout; start the scenario with tools/demo up first.' >&2
       exit 2
     fi
+    _check_foreign_edra_instances warn
     "${compose[@]}" restart --no-deps core
     _wait_for_numbers
     ;;

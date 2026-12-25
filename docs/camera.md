@@ -246,7 +246,7 @@ the aircraft, not localization in a world map.
 
 This 2026-10-01 clean Intel GUI check also received actual airborne MarkerArray
 messages and optical/body observations, then confirmed landing. The saved
-MarkerArray configuration uses Jazzy's `Topic` property; the previous `Marker Topic`
+MarkerArray configuration uses the `Topic` property; the previous `Marker Topic`
 key left the display unsubscribed even while pose messages arrived. The view
 focus includes the body and ground target. Image/pose transport tests alone had
 not exposed this display configuration bug.
