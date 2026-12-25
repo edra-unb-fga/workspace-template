@@ -144,9 +144,10 @@ class _Ending:
 class _ReadBack:
     """Asks each node once which numbers it has, because ROS ignores a parameter that no node knows."""
 
-    def __init__(self, context, ending, vehicle, given):
+    def __init__(self, context, ending, vehicle, given, of=None):
         node = get_ros_node(context)
-        self.log, self.ending, self.vehicle, self.given = node.get_logger(), ending, vehicle, given
+        self.log, self.ending, self.given = node.get_logger(), ending, given
+        self.of = of or f'the vehicle {vehicle}'
         self.clients = {name: AsyncParameterClient(node, name) for name in given}
         self.answers = {}
         self.until = time.monotonic() + 60
@@ -160,9 +161,7 @@ class _ReadBack:
                 client.get_parameters(list(self.given[name]), lambda future, name=name: self._hear(name, future))
         problem = self._problem()
         if problem == '':
-            self.log.info(
-                f'all {sum(map(len, self.given.values()))} numbers of the vehicle {self.vehicle} have arrived'
-            )
+            self.log.info(f'all {sum(map(len, self.given.values()))} numbers of {self.of} have arrived')
             return []
         state = self.ending.state
         if problem and (state is None or state.phase in OVER):  # else the drone would lose its flight node
@@ -190,7 +189,7 @@ class _ReadBack:
             for key, value in given.items()
             if self.answers[name].get(key) != value
         ]
-        return f'not every number of the vehicle {self.vehicle} has arrived: {"; ".join(wrong)}' if wrong else ''
+        return f'not every number of {self.of} has arrived: {"; ".join(wrong)}' if wrong else ''
 
 
 def generate_launch_description():
@@ -264,6 +263,22 @@ def _launch_nodes(context):
                 respawn_delay=2.0,
             )
         )
+    # Not a critical node: without the map the flight goes on, and the mission is told that the map is not usable.
+    map_nodes, map_read_back = [], []
+    if 'target_map' in scenario:
+        settings = {'settings': json.dumps(scenario['target_map'])}
+        map_nodes.append(
+            Node(
+                package='target_map',
+                executable='target_map',
+                output='screen',
+                parameters=[settings | {'use_sim_time': use_sim_time}],
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
+        reader = _ReadBack(context, ending, '', {'target_map': settings}, of='the target map')
+        map_read_back.append(OpaqueFunction(function=reader.ask))
     handlers = [
         RegisterEventHandler(
             OnProcessExit(
@@ -286,4 +301,5 @@ def _launch_nodes(context):
         )
     )
     read_back = OpaqueFunction(function=_ReadBack(context, ending, vehicle['name'], given).ask)
-    return handlers + list(critical_nodes.values()) + perception_nodes + [read_back]
+    nodes = list(critical_nodes.values()) + perception_nodes + map_nodes
+    return handlers + nodes + [read_back, *map_read_back]

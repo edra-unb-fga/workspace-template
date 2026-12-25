@@ -1,0 +1,16 @@
+schema: 2
+name: target_map
+vehicle: x500_down
+arena: three_pads
+mission:
+  name: targets
+  package: reference_missions
+perception:
+  kind: aruco
+  dictionary: DICT_4X4_50
+  target_id: 7
+  marker_size_m: 0.5
+# Runs the target map with the approved numbers. docs/target-map.md explains them.
+target_map: {}
+evaluation:
+  ground_truth: true

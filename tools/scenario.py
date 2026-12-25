@@ -44,6 +44,7 @@ SCENARIO_FIELDS = (
     'marker',
     'distractors',
     'perception',
+    'target_map',
     'verification',
     'evaluation',
     'graphics',
@@ -307,6 +308,30 @@ def validate_mission(mission):
         raise ScenarioError(f'{mission["package"]}/config/{mission["name"]}.yaml: the mission cannot fly\n{reason}')
 
 
+def resolve_target_map(data, definition, mission_label):
+    """Fill in every number of the target map, if the scenario asks for one. The mission file may give numbers too."""
+    if 'target_map' not in data and 'target_map' not in definition:
+        return
+    try:
+        from target_map import settings
+    except ImportError:  # outside the core image: the package is in the source tree
+        sys.path.append(str(Path(__file__).resolve().parents[1] / 'src/target_map'))
+        try:
+            from target_map import settings
+        except ImportError as exc:
+            raise ScenarioError('target_map: the package target_map is not installed') from exc
+    try:
+        own = settings.check_block(definition.get('target_map'), f'{mission_label}: target_map')
+        given = settings.check_block(data.get('target_map'))
+        if 'target_map' not in data:
+            return  # the scenario does not ask for a map; the mission's numbers wait for one that does
+        data['target_map'] = settings.complete(own, given)  # the scenario wins
+    except ValueError as exc:
+        raise ScenarioError(str(exc)) from exc
+    for line in settings.warnings(settings.parse(data['target_map'])):
+        print(f'WARNING: {line}', file=sys.stderr)
+
+
 def aruco_identity(config, marker):
     params = {
         'dictionary': config.get('dictionary', DEFAULT_DICTIONARY),
@@ -421,7 +446,7 @@ def mission_resource(package, name):
                 f"{label}: plugins: remove it; the nodes of the mission's own package are always loaded, "
                 'and other packages go into `packages`'
             )
-        known_fields(definition, ('tree', 'package', 'parameters', 'packages'), f'{label}: ')
+        known_fields(definition, ('tree', 'package', 'parameters', 'packages', 'target_map'), f'{label}: ')
     if (
         not isinstance(definition, dict)
         or not isinstance(definition.get('tree'), str)
@@ -1018,6 +1043,7 @@ def _resolve(
         'parameters': params,
         'packages': definition['packages'],
     }
+    resolve_target_map(data, definition, f'{package}/config/{name}.yaml')
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     if not isinstance(data['launch'], dict):
         raise ScenarioError('launch must be a mapping')
