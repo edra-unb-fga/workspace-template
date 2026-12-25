@@ -252,6 +252,31 @@ def test_takeover_by_a_pilot_silences_the_node(world, gone):
     assert not world.call(LandNow, reason='too late').accepted
 
 
+@pytest.mark.parametrize('field', ['x', 'vz', 'heading'])
+def test_a_position_that_is_not_a_number_silences_the_node(world, monkeypatch, field):
+    """PX4 calls it valid all the same."""
+    world.start()
+    world.begin()
+    world.take_off()
+    leg = world.go_to(10.0, 0.0, 3.0)
+    world.run(1.0)
+    translate = world.as_px4
+
+    def broken(item):
+        msg = translate(item)
+        if isinstance(msg, VehicleLocalPosition):
+            setattr(msg, field, math.nan)
+        return msg
+
+    monkeypatch.setattr(world, 'as_px4', broken)
+    leg.ends('POSITION_LOST')
+    world.run(0.3)
+    at = world.px4.time
+    world.run(1.0)
+    assert not world.sent(since=at)
+    assert world.state.phase == VehicleState.PHASE_HANDED_OVER and not world.state.position_valid
+
+
 @pytest.mark.parametrize('sideways', [0.8, 3.0], ids=['small jump', 'large jump'])
 def test_after_a_jump_the_node_sends_the_present_state_three_times(world, sideways):
     world.start()

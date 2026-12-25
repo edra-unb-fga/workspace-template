@@ -86,6 +86,16 @@ def inside(request):
         made.close()
 
 
+def test_every_px4_topic_of_the_node_carries_its_message_version(inside):
+    ends = [(end.topic_name, end.msg_type) for end in (*inside.node.publishers, *inside.node.subscriptions)]
+    ends = [(topic, kind) for topic, kind in ends if topic.startswith('/fmu/')]
+    assert len(ends) == 12
+    for topic, kind in ends:
+        name = re.sub('(?<!^)(?=[A-Z])', '_', kind.__name__).lower()
+        version = getattr(kind, 'MESSAGE_VERSION', 0)
+        assert topic.split('/')[3] == name + (f'_v{version}' if version else '')
+
+
 def test_a_pose_waits_until_px4_says_whether_the_map_jumped(inside):
     inside.position(0)
     inside.odometry(0)
