@@ -112,6 +112,15 @@ def tilt(row):
     return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
 
 
+def from_line(place, start, end):
+    """The distance to the line between the two places."""
+    way = [b - a for a, b in zip(start, end, strict=True)]
+    offset = [b - a for a, b in zip(start, place, strict=True)]
+    fraction = sum(a * b for a, b in zip(offset, way, strict=True)) / sum(v * v for v in way)
+    u = min(1, max(0, fraction))
+    return math.dist(offset, [u * v for v in way])
+
+
 def hold_error(rows, cancel_height=None):
     first = rows[0]['p']
     if cancel_height is None:
@@ -233,23 +242,15 @@ def judge(data):
     departure = next(r['p'] for r in reversed(truth) if r['t'] <= go)
     check('takeoff_height_m', abs(departure[2] - z - data['height']), TAKEOFF_HEIGHT_M)
     target = (x + dx, y + dy, z + dz)
-    direction = [a - b for a, b in zip(target, departure, strict=True)]
-    length_sq = sum(v * v for v in direction)
-    if not length_sq:
+    if departure == list(target):
         raise ValueError('empty route')
-
-    def route_error(r):
-        offset = [a - b for a, b in zip(r['p'], departure, strict=True)]
-        fraction = sum(a * b for a, b in zip(offset, direction, strict=True)) / length_sq
-        u = min(1, max(0, fraction))
-        return math.dist(offset, [u * v for v in direction])
 
     metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
     metrics['tilt_deg'] = max(map(tilt, leg))
     height, _, end_height = ROUTES[case]
     sloped = height != end_height
     name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
-    check(name, max(map(route_error, leg)), limit)
+    check(name, max(from_line(r['p'], departure, target) for r in leg), limit)
     vertical = max(abs(v) for v in (*(r['v'][2] for r in leg), *(r['vz'] for r in window(estimate, go, cut))))
     check('vertical_m_s', vertical, (CANCEL_VERTICAL if cancel and sloped else DEFAULT_VERTICAL) * FASTER)
     if not cancel:

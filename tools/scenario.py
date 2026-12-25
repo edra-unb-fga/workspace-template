@@ -518,7 +518,7 @@ def positive_fields(mapping, fields, path):
 
 def check_flight(flight):
     """The platform's own x500 has every number, so it says which ones exist."""
-    default = yamlio.load_unique((Path(__file__).resolve().parents[1] / 'vehicles/x500.yaml').read_text())['flight']
+    default = yamlio.load_unique(_find_file('x500', None, 'vehicle').read_text())['flight']
     if not isinstance(flight, dict):
         raise ScenarioError('flight: must be a mapping')
     known_fields(flight, default, 'flight.')

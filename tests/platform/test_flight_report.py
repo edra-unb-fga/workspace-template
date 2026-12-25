@@ -1,3 +1,4 @@
+import itertools
 import math
 import sys
 from types import SimpleNamespace
@@ -499,7 +500,7 @@ def test_the_recorder_wants_every_speed_to_be_valid(monkeypatch):
     node = SimpleNamespace(create_subscription=lambda kind, topic, callback, qos: heard.update({kind: callback}))
     monkeypatch.setitem(sys.modules, 'flight_trial', SimpleNamespace(fly=lambda *args: None))
     node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
-    record_flight.record(node, data)
+    record_flight.record(node, data, 0.24)
     names = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
     for wrong in (None, *names):
         heard[VehicleLocalPosition](VehicleLocalPosition(**{name: name != wrong for name in names}))
@@ -561,7 +562,7 @@ def test_report_command_subscriptions(monkeypatch):
     node = Mock()
     node.get_clock.return_value.now.return_value.nanoseconds = 1
     monkeypatch.setattr(flight_trial, 'fly', Mock())
-    record_flight.record(node, {})
+    record_flight.record(node, {}, 0.24)
     subscribed = {call.args[1] for call in node.create_subscription.call_args_list}
     assert {
         topics.GOTO_SETPOINT_TOPIC,
@@ -584,3 +585,55 @@ def test_cancel_stamp_includes_trigger(clock, sample):
     handle, result = Mock(), Mock()
     result.result.return_value.result.code = flight_trial.FlightCode.CANCELLED
     assert trial.cancel_at_speed((handle, result)) == 7.004
+
+
+def tour():
+    """A good one: the leg, the turn, the hold, back at 3 m/s until the cancel, a stop within 3 m, and home."""
+    data = {'takeoff': 0, 'goto': 5, 'turn': 13, 'hold': 17, 'second': 22, 'cancel': 24, 'third': 34, 'land': 38}
+    data.update(heading_deg=10, truth=[], estimate=[])
+    way = [(0, 0), (5, 0), (12, 12), (22, 12), (24, 6), (26, 3), (34, 3), (37, 0), (39, 0)]
+    for i in range(391):
+        t = i / 10
+        (t0, x0), (t1, x1) = next((a, b) for a, b in itertools.pairwise(way) if t <= b[0])
+        speed = (x1 - x0) / (t1 - t0)
+        place = [1 + x0 + speed * (t - t0), 2, 0.2 + min(t, 3)]
+        data['truth'].append({'t': t, 'p': place, 'v': [speed, 0, 0]})
+        data['estimate'].append({'t': t, 'heading': 10 if t < 14 else 100})
+    return data
+
+
+@pytest.mark.parametrize(
+    'failure, stream, t, change',
+    [
+        (None, 'truth', 0, {}),
+        ('leg_peak_m_s', 'truth', 8, {'v': [2.41, 0, 0]}),
+        ('leg_line_m', 'truth', 8, {'p': [6, 2.5, 3.2]}),
+        ('leg_arrival_m', 'truth', 12.5, {'p': [12.5, 2, 3.2]}),
+        ('leg_heading_deg', 'estimate', 8, {'heading': 17}),
+        ('turn_arrival_m', 'truth', 16.5, {'p': [13, 2.5, 3.2]}),
+        ('turned_heading_deg', 'estimate', 30, {'heading': 93}),
+        ('hold_drift_m', 'truth', 19, {'p': [13, 2.5, 3.2]}),
+        ('stop_m', 'truth', 28, {'p': [1.9, 2, 3.2]}),
+        ('last_arrival_m', 'truth', 37.5, {'p': [1.5, 2, 3.2]}),
+    ],
+)
+def test_the_tour_judges_the_whole_way(failure, stream, t, change):
+    from flight_trial import judge_tour
+
+    data = tour()
+    data[stream][round(t * 10)].update(change)
+    if failure is None:
+        judge_tour(data)
+        return
+    with pytest.raises(RuntimeError, match=f'outside the limits: {failure}$'):
+        judge_tour(data)
+
+
+@pytest.mark.parametrize('stream, change', [('truth', {'p': [6, 2, math.nan]}), ('estimate', {'heading': math.nan})])
+def test_a_tour_with_a_number_missing_is_no_recording(stream, change):
+    from flight_trial import judge_tour
+
+    data = tour()
+    data[stream][80].update(change)
+    with pytest.raises(ValueError, match='not JSON compliant'):
+        judge_tour(data)

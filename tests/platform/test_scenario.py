@@ -548,6 +548,8 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
     context = LaunchContext()
     context.launch_configurations.update({'use_sim_time': 'false', 'landing_timeout_s': '150'})
     app._launch_nodes(context)
+    hear = app.get_ros_node.return_value.create_subscription.call_args.args[2]
+    hear(app.VehicleState(phase=app.VehicleState.PHASE_IDLE))
     shutdown_targets = []
     for call in app.OnProcessExit.call_args_list:
         try:

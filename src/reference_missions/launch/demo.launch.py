@@ -3,6 +3,7 @@
 import atexit
 import contextlib
 import json
+import math
 import os
 import tempfile
 import time
@@ -22,13 +23,11 @@ from rclpy.parameter_client import AsyncParameterClient
 from launch import LaunchDescription
 from px4_flight_adapter.vehicle import flight_parameters, mission_parameters
 
-IN_FLIGHT = {
-    VehicleState.PHASE_TAKING_OFF,
-    VehicleState.PHASE_MOVING,
-    VehicleState.PHASE_HOLDING,
-    VehicleState.PHASE_HOVERING,
-    VehicleState.PHASE_LANDING,
-}
+# No mission of the flight node, or a pilot or PX4 flies.
+OVER = (VehicleState.PHASE_IDLE, VehicleState.PHASE_HANDED_OVER)
+ASK_AGAIN_S = 1.0
+# For the first state. The flight node sends 5 a second, also without PX4.
+FIRST_STATE_S = 5.0
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -114,32 +113,32 @@ class _Ending:
     """Ends everything when a program that the flight needs has exited, but lets the flight node land first."""
 
     def __init__(self, context):
-        self.phase = VehicleState.PHASE_IDLE
+        self.state = None
+        self.asked = -math.inf
         self.limit = float(LaunchConfiguration('landing_timeout_s').perform(context))
         node = get_ros_node(context)
         node.create_subscription(VehicleState, 'flight/state', self._hear, 10)
         self.land_now = node.create_client(LandNow, 'flight/land_now')
 
     def _hear(self, state):
-        self.phase = state.phase
+        self.state = state
 
     def at_once(self, context, name):
         # Only an exception gives the launch an error exit code. When somebody stops it, the programs exit as well.
         if not context.is_shutdown:
             raise RuntimeError(f'{name} has exited, and the flight needs it')
 
-    def after_landing(self, context, name):
-        if self._must_land(context):
+    def after_landing(self, context, name, since=None):
+        now, state = time.monotonic(), self.state
+        since = now if since is None else since
+        over = state is not None and state.phase in OVER
+        if over or context.is_shutdown or now - since > (self.limit if state else FIRST_STATE_S):
+            return self.at_once(context, name)
+        # A request can get lost. Repeating it does no harm, and the flight node refuses it when a pilot flies.
+        if not (state and state.mission_ending) and now - self.asked >= ASK_AGAIN_S:
+            self.asked = now
             self.land_now.call_async(LandNow.Request(reason=f'{name} has exited'))
-        return self._wait(context, name, time.monotonic() + self.limit)
-
-    def _must_land(self, context):
-        return self.phase in IN_FLIGHT and not context.is_shutdown
-
-    def _wait(self, context, name, until):
-        if self._must_land(context) and time.monotonic() < until:
-            return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self._wait, args=[name, until])])]
-        return self.at_once(context, name)
+        return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.after_landing, args=[name, since])])]
 
 
 class _ReadBack:
@@ -162,7 +161,8 @@ class _ReadBack:
         missing = [name for name in self.given if name not in self.answers]
         if not missing:
             return self._compare()
-        if time.monotonic() > self.until and self.ending.phase not in IN_FLIGHT:
+        state = self.ending.state
+        if time.monotonic() > self.until and (state is None or state.phase in OVER):
             raise RuntimeError(f'{" and ".join(missing)} did not say which numbers it has')
         return [TimerAction(period=0.5, actions=[OpaqueFunction(function=self.ask)])]
 

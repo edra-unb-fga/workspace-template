@@ -9,6 +9,7 @@ The report judges its own trials, see ROUTES there. The others are judged here:
 - killed: the node is killed in the air. Start the demo again afterwards.
 """
 
+import json
 import math
 import os
 import signal
@@ -23,16 +24,22 @@ from rclpy.action import ActionClient
 
 from failsafe import adapter_pid
 from flight_report import (
+    ARRIVAL,
     BRAKING_LIMIT,
     CANCEL_SPEED,
     CANCEL_VERTICAL,
     CANCELLED,
     HOLD_M,
+    LEVEL_LEG_M,
     REQUESTED_HEADING,
+    SETTLE,
     STOP_DISTANCE,
     TEST_LEG_PEAK,
+    from_line,
+    hold_error,
     speed_now,
     trial_route,
+    window,
 )
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
@@ -175,45 +182,61 @@ def tour(trial):
     data['takeoff'] = now()
     trial.complete(trial.send(Takeoff, height=3.0))
     data['goto'] = now()
-    before = data['estimate'][-1]['heading']
+    before = data['heading_deg'] = data['estimate'][-1]['heading']
     trial.complete(trial.go_to(12.0, 0.0, 3.0, max_horizontal_speed=2.0))
     data['turn'] = now()
-    turned = before + 90.0
-    trial.complete(trial.go_to(12.0, 0.0, 3.0, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=math.radians(turned)))
-    off = math.remainder(data['estimate'][-1]['heading'] - turned, 360)
+    turned = math.radians(before + 90.0)
+    trial.complete(trial.go_to(12.0, 0.0, 3.0, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=turned))
     data['hold'] = now()
-    first = trial.truth()['p']
     trial.complete(trial.send(Hold, duration=5.0))
-    drift = math.dist(first, trial.truth()['p'])
     data['second'] = now()
     sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=CANCEL_LIMIT)
     data['cancel'] = trial.cancel_at_speed(sent)
-    at = min(trial.data['truth'], key=lambda row: abs(row['t'] - data['cancel']))
     trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
-    stop = math.dist(at['p'][:2], trial.truth()['p'][:2])
     data['third'] = now()
     trial.complete(trial.go_to(0.0, 0.0, 3.0))
     data['land'] = now()
     trial.complete(trial.send(Land))
+    judge_tour(data)
+
+
+def judge_tour(data):
+    json.dumps(data, allow_nan=False)  # max() can pass over a value that is not a number. This cannot
+    truth, estimate = data['truth'], data['estimate']
+    before, turned = data['heading_deg'], data['heading_deg'] + 90.0
+    start = next(row['p'] for row in reversed(truth) if row['t'] <= data['takeoff'])
+    leg = window(truth, data['goto'], data['turn'])
+    cancelled = min(truth, key=lambda row: abs(row['t'] - data['cancel']))['p']
+
+    def off(heading, first, last):
+        return max(abs(math.remainder(row['heading'] - heading, 360)) for row in window(estimate, first, last))
+
+    def goal(x):
+        return start[0] + x, start[1], start[2] + 3.0
+
+    def missed(x, end):
+        """The furthest from the goal in the last second before the node said that the drone has arrived."""
+        return max(math.dist(row['p'], goal(x)) for row in window(truth, end - SETTLE, end))
+
     # The drone faces along the first leg, but across the others.
-    kept = max(
-        abs(math.remainder(row['heading'] - (before if row['t'] <= data['turn'] else turned), 360))
-        for row in data['estimate']
-        if data['goto'] <= row['t'] <= data['turn'] or data['hold'] <= row['t'] <= data['land']
-    )
-    peak = max(
-        math.hypot(*row['v'][:2]) for row in data['truth'] if row['v'] and data['goto'] <= row['t'] <= data['turn']
-    )
     numbers = {
-        'leg_peak_m_s': peak,
-        'kept_heading_deg': kept,
-        'turn_error_deg': off,
-        'hold_drift_m': drift,
-        'stop_m': stop,
+        'leg_peak_m_s': (max(math.hypot(*row['v'][:2]) for row in leg), TEST_LEG_PEAK),
+        'leg_line_m': (max(from_line(row['p'], leg[0]['p'], goal(12.0)) for row in leg), LEVEL_LEG_M),
+        'leg_arrival_m': (missed(12.0, data['turn']), ARRIVAL),
+        'leg_heading_deg': (off(before, data['goto'], data['turn']), REQUESTED_HEADING),
+        'turn_arrival_m': (missed(12.0, data['hold']), ARRIVAL),
+        'turned_heading_deg': (off(turned, data['hold'], data['land']), REQUESTED_HEADING),
+        'hold_drift_m': (hold_error(window(truth, data['hold'], data['second'])), HOLD_M),
+        'stop_m': (
+            max(math.dist(cancelled[:2], row['p'][:2]) for row in window(truth, data['cancel'], data['third'])),
+            STOP_DISTANCE,
+        ),
+        'last_arrival_m': (missed(0.0, data['land']), ARRIVAL),
     }
-    print(' '.join(f'{name}={value:.3f}' for name, value in numbers.items()))
-    if max(kept, abs(off)) > REQUESTED_HEADING or drift > HOLD_M or stop > STOP_DISTANCE or peak > TEST_LEG_PEAK:
-        raise RuntimeError('outside the limits')
+    print(' '.join(f'{name}={value:.3f}' for name, (value, _) in numbers.items()))
+    outside = [name for name, (value, limit) in numbers.items() if not value <= limit]
+    if outside:
+        raise RuntimeError(f'outside the limits: {", ".join(outside)}')
 
 
 def replace(trial):
@@ -230,15 +253,10 @@ def replace(trial):
     trial.complete(second)
     data['land'] = now()
     end = trial.truth()['p']
-    way = [b - a for a, b in zip(turned, end, strict=True)]
-
-    def away(row):
-        gap = [b - a for a, b in zip(turned, row['p'], strict=True)]
-        along = min(1.0, max(0.0, sum(a * b for a, b in zip(gap, way, strict=True)) / math.hypot(*way) ** 2))
-        return math.dist(gap, [along * part for part in way])
-
-    data['away'] = max(away(row) for row in data['truth'] if data['replaced'] <= row['t'] <= data['land'])
-    print(f'after {math.hypot(*way):.1f} m, at most {data["away"]:.2f} m from the line between the two places')
+    data['away'] = max(
+        from_line(row['p'], turned, end) for row in window(data['truth'], data['replaced'], data['land'])
+    )
+    print(f'after {math.dist(turned, end):.1f} m, at most {data["away"]:.2f} m from the line between the two places')
     trial.complete(trial.send(Land))
 
 

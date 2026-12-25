@@ -198,12 +198,12 @@ def read_back(monkeypatch):
     app = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(app)
 
-    def start(nodes, phase=app.VehicleState.PHASE_IDLE):
+    def start(nodes, phase=None):
         monkeypatch.setattr(app, 'get_ros_node', Mock())
         monkeypatch.setattr(app, 'AsyncParameterClient', nodes)
         monkeypatch.setattr(app.time, 'monotonic', lambda: start.now)
         given = {'flight_node': {'max_radius': 50.0, 'supervisor': 'nobody'}, 'program': {'silence_s': 3.0}}
-        return app._ReadBack(None, Mock(phase=phase), 'mine', given)
+        return app._ReadBack(None, Mock(state=phase and Mock(phase=phase)), 'mine', given)
 
     start.now, start.app = 0.0, app
     return start

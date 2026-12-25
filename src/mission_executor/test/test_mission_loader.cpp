@@ -377,7 +377,8 @@ TEST_F(MissionLoaderTest, OurOwnNodesNeedTheirValues)
       loadPatrol("<TimeLimit seconds=\"" + value + "\"><AlwaysSuccess/></TimeLimit>");
     EXPECT_EQ(limit.rfind("team/trees/patrol.xml:", 0), 0u) << value << ": " << limit;
   }
-  EXPECT_EQ(loadPatrol(R"(<Wait seconds="3 s"/>)"), line + "Wait needs a number for seconds, not 3 s");
+  EXPECT_EQ(
+    loadPatrol(R"(<Wait seconds="3 s"/>)"), line + "Wait needs a number for seconds, not 3 s");
   // Numbers that a node can do without are read as well.
   EXPECT_EQ(
     loadPatrol(R"(<GoTo x="1" y="2" z="3" frame="mission" tolerance="0,5"/>)"),
