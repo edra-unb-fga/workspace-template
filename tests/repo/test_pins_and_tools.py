@@ -243,3 +243,15 @@ def test_installer_verifies_before_extraction_and_ignores_unexpected_paths(tmp_p
     assert (tmp_path / 'LICENSE.txt').read_bytes() == b'test'
     assert 'https://github.com/koalaman/shellcheck/tree/v0.11.0' in (tmp_path / 'NOTICE.txt').read_text()
     assert not (tmp_path / 'escape').exists()
+
+
+def test_messages_name_sections_that_the_guides_have():
+    named = {
+        link
+        for path in (ROOT / 'tools').glob('*.py')
+        for link in re.findall(r'(docs/[\w-]+\.md)#([\w-]+)', path.read_text(encoding='utf-8'))
+    }
+    assert named
+    for guide, section in named:
+        headings = re.findall(r'^#+ (.*)$', (ROOT / guide).read_text(encoding='utf-8'), re.M)
+        assert section in [heading.lower().replace(' ', '-') for heading in headings], (guide, section)

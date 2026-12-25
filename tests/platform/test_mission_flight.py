@@ -18,6 +18,7 @@ from flight_stand_in import StandIn, ft
 from rclpy.action import ActionClient
 
 import edra_pytest
+import scenario as scenarios
 from yamlio import load_unique
 
 MISSIONS = {
@@ -27,14 +28,14 @@ MISSIONS = {
     'multi_flight': ('reference_missions', None),
     'inspection': ('downstream_example', None),
 }
-BEGIN = '<BeginMission service_name="flight/begin_mission"/>'
-TAKEOFF = '<Takeoff action_name="flight/takeoff" height="2"/>'
-HOVER = '<Hold action_name="flight/hold" until_replaced="true"/>'
-LAND = '<Land action_name="flight/land"/>'
+BEGIN = '<BeginMission/>'
+TAKEOFF = '<Takeoff height="2"/>'
+HOVER = '<Hold until_replaced="true"/>'
+LAND = '<Land/>'
 
 
 def go_to(x, y, z, frame='mission', more=''):
-    return f'<GoTo action_name="flight/go_to" frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
+    return f'<GoTo frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
 
 
 def launch_parameters(mission):
@@ -97,16 +98,17 @@ demo.Path = lambda _: Path({scenario!r})
 {change}
 generate_launch_description = demo.generate_launch_description
 """
-CAMERA = {'kind': 'mono', 'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
+CAMERA = {'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
 
 
 class Demo(Program):
     """demo.launch.py with all its programs, as the core container runs it."""
 
-    def __init__(self, world, mission, folder, *arguments, change=''):
+    def __init__(self, world, mission, vehicle, folder, *arguments, change=''):
         self.world, self.tree = world, mission['tree']
         scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
-        scenario.write_text(json.dumps({'mission': mission, 'camera': CAMERA, 'perception': {'kind': 'none'}}))
+        vehicle = scenarios.load_vehicle('x500') | {'cameras': {'camera': CAMERA}} | vehicle
+        scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'perception': {'kind': 'none'}}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
         self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])
@@ -138,7 +140,7 @@ def program(world, monkeypatch, tmp_path):
     monkeypatch.setenv('ROS_DOMAIN_ID', '172')
     programs = []
 
-    def start(mission, launched=None, change=''):
+    def start(mission, launched=None, change='', **vehicle):
         if isinstance(mission, str):
             # A package of its own, with nothing but this tree.
             (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
@@ -151,7 +153,7 @@ def program(world, monkeypatch, tmp_path):
             limits = {'mission_timeout_s': 300.0, 'recovery_timeout_s': 15.0}
             mission = {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
         if launched is not None:  # the arguments of the launch file, which starts the flight node as well
-            programs.append(Demo(world, mission, tmp_path, *launched, change=change))
+            programs.append(Demo(world, mission, vehicle, tmp_path, *launched, change=change))
             return programs[-1]
         world.start()
         programs.append(Program(world, mission))
@@ -232,6 +234,70 @@ def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, 
     world.run(60.0, until=world.phase('IDLE'))
     assert world.state.last_mission_code == ft.Code.MISSION_ENDED
     assert running.process.wait(timeout=10) == 0
+
+
+def test_the_vehicle_file_decides_what_the_demo_may_fly(world, program, monkeypatch, tmp_path):
+    monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path / 'log'))
+    x500 = scenarios.load_vehicle('x500')
+
+    def refused(goal):
+        return f'<Fallback>{goal}<ScriptCondition code="code == 105"/></Fallback>'  # OUTSIDE_LIMITS
+
+    # The normal x500 accepts all three.
+    too_far, too_fast, too_loose = (
+        go_to(*goal, more=f'code="{{code}}" timeout="1" {more}')
+        for goal, more in (
+            ((12, 0, 2), ''),
+            ((4, 0, 2), 'max_horizontal_speed="1.5"'),
+            ((4, 0, 2), 'tolerance="0.6"'),
+        )
+    )
+    demo = program(
+        f'<Sequence>{BEGIN}{TAKEOFF}{refused(too_far)}{refused(too_fast)}{refused(too_loose)}'
+        f'{go_to(4, 0, 2)}{LAND}</Sequence>',
+        launched=[],
+        limits=x500['limits'] | {'sideways_speed_m_s': 1.0},
+        allowed_space=x500['allowed_space'] | {'radius_m': 10.0},
+        flight=x500['flight'] | {'max_tolerance_m': 0.5, 'adapter_silence_s': 4.5},
+    )
+    start, speeds = tuple(world.px4.place), []
+    world.on_step = lambda: speeds.append(math.hypot(*world.px4.velocity[:2]))
+    demo.start_mission()
+    demo.ends(GoalStatus.STATUS_SUCCEEDED)
+    assert math.dist(world.px4.place[:2], (start[0] + 4.0, start[1])) < 0.6
+    assert 0.8 < max(speeds) < 1.2
+    said = ''.join(path.read_text() for path in (tmp_path / 'log').rglob('*.log'))
+    assert 'max_radius 10, ' in said and '[mission_executor]: runs with: adapter_silence_s 4.5' in said
+    assert 'the flight node has all 42 numbers of the vehicle x500' in said
+
+
+# The flight node is started without one of its numbers, so it uses its own default.
+LOSES_A_NUMBER = """
+real_node = demo.Node
+def node(**kwargs):
+    if kwargs['executable'] == 'flight_node':
+        del kwargs['parameters'][0]['max_radius']
+    return real_node(**kwargs)
+demo.Node = node
+"""
+
+
+def test_no_mission_can_start_when_a_number_did_not_arrive(world, program, monkeypatch, tmp_path):
+    monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path / 'log'))
+    space = scenarios.load_vehicle('x500')['allowed_space'] | {'radius_m': 10.0}
+    demo = program(f'<Sequence>{BEGIN}{LAND}</Sequence>', launched=[], change=LOSES_A_NUMBER, allowed_space=space)
+    offered = []
+    world.on_step = lambda: demo.client.server_is_ready() and offered.append(True)
+    world.run(30.0, until=demo.ended)
+    assert demo.process.returncode == 1 and not offered
+    said = ''.join(path.read_text() for path in (tmp_path / 'log').rglob('*.log'))
+    assert 'does not have the numbers of the vehicle x500: max_radius 50.0, not 10.0' in said
+
+
+def test_the_mission_program_refuses_a_parameter_it_does_not_know():
+    command = [get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner', '--check', '--ros-args']
+    result = subprocess.run([*command, '-p', 'adapter_silense_s:=4.0'], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and 'unknown parameter: adapter_silense_s' in result.stderr
 
 
 LEG = f'<Sequence>{BEGIN}{TAKEOFF}{go_to(20, 0, 2)}{HOVER}</Sequence>'

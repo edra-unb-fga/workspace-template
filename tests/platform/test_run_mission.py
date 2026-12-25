@@ -996,7 +996,11 @@ def test_standard_mission_retains_success_output_without_verification(verify_exe
 def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch, ground_only):
     import verify
 
-    data = {'camera': {'kind': 'none'}, 'mission': {'parameters': {'mission_timeout_s': 60}}, 'max_rtf': 0.5}
+    data = {
+        'vehicle': {'cameras': {}},
+        'mission': {'parameters': {'mission_timeout_s': 60}},
+        'max_rtf': 0.5,
+    }
     if ground_only:
         data['verification'] = {'expect_flight': False, 'reason': 'ground-only diagnostic'}
     run = Mock(
@@ -1019,7 +1023,7 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
     import verify
 
     data = {
-        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'vehicle': {'cameras': {'front': {'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'}}},
         'mission': {'parameters': {'mission_timeout_s': 60}},
     }
     timeout = subprocess.TimeoutExpired('mission', 60)
@@ -1048,6 +1052,49 @@ def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeyp
         probe.wait.assert_called_with()
     else:
         probe.kill.assert_not_called()
+
+
+@pytest.mark.parametrize('failing', [None, 'camera', 'front'])
+def test_verify_core_probes_every_camera_and_each_must_pass(monkeypatch, failing):
+    import verify
+
+    cameras = {
+        name: {'image_topic': f'/{name}/image', 'info_topic': f'/{name}/info', 'expected_frame': f'{name}_frame'}
+        for name in ('camera', 'front')
+    }
+    cameras['camera']['depth_topic'] = '/camera/depth'
+    data = {'vehicle': {'cameras': cameras}, 'mission': {'parameters': {'mission_timeout_s': 60}}, 'max_rtf': 1.0}
+    topics = ['/clock', '/camera/image', '/camera/info', '/camera/depth', '/front/image', '/front/info']
+    listed = iter([topics[:-1], topics])  # the last camera appears late
+
+    def run(command, **_):
+        if command[:3] == ['ros2', 'action', 'list']:
+            return SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n')
+        if command[:3] == ['ros2', 'topic', 'list']:
+            return SimpleNamespace(stdout='\n'.join(next(listed)))
+        return SimpleNamespace(returncode=0)
+
+    probes = []
+
+    def probe(command):
+        probes.append(command)
+        code = int(command[command.index('--camera') + 1] == failing)
+        return Mock(**{'wait.return_value': code, 'poll.return_value': code})
+
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    monkeypatch.setattr(verify.subprocess, 'Popen', probe)
+    monkeypatch.setattr(verify.time, 'sleep', lambda _: None)
+    if failing:
+        with pytest.raises(SystemExit):
+            verify.verify_core(data, verify.time.monotonic() + 5)
+    else:
+        verify.verify_core(data, verify.time.monotonic() + 5)
+    assert next(listed, None) is None
+    start = ['ros2', 'run', 'camera_tools', 'camera_probe', '--camera']
+    assert probes == [
+        [*start, 'camera', '--frame', 'camera_frame', '--seconds', '30', '--depth'],
+        [*start, 'front', '--frame', 'front_frame', '--seconds', '30'],
+    ]
 
 
 def test_interrupt_waits_for_recovery_and_reports_outcome(monkeypatch, terminal, capsys):
@@ -1153,7 +1200,7 @@ def test_interrupted_verify_stops_without_waiting_for_the_camera(monkeypatch, di
     import verify
 
     data = {
-        'camera': {'kind': 'rgb', 'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'},
+        'vehicle': {'cameras': {'front': {'image_topic': '/rgb', 'info_topic': '/info', 'expected_frame': 'optical'}}},
         'mission': {'parameters': {'mission_timeout_s': 60}},
     }
     run = Mock(
@@ -1190,7 +1237,7 @@ def test_verify_flies_every_flight_trial_and_stops_at_the_first_that_fails(monke
     listed = [SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n/clock\n')] * 2
     monkeypatch.setattr(verify.subprocess, 'run', Mock(side_effect=listed))
     monkeypatch.setattr(verify.subprocess, 'Popen', start)
-    data = {'name': 'flight_report', 'camera': {'kind': 'none'}}
+    data = {'name': 'flight_report', 'vehicle': {'cameras': {}}}
     if broken is None:
         verify.verify_core(data, verify.time.monotonic() + 2)
         assert started == ['tour', 'leg', 'cancel']

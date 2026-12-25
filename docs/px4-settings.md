@@ -9,9 +9,12 @@ are in the [flight behaviour](flight-behaviour.md) contract.
 
 | What | Where |
 | --- | --- |
-| Speeds, accelerations, jerk, tilt and turning, in m/s, m/s² and degrees, and who can take over | [`vehicles/x500.yaml`](../vehicles/x500.yaml). All four simulated models are this airframe |
+| Speeds, accelerations, jerk, tilt and turning, in m/s, m/s² and degrees, and who can take over | `limits` and `supervisor` of the [vehicle file](vehicles.md). All shipped vehicles share those of [`vehicles/x500.yaml`](../vehicles/x500.yaml) |
 | Failsafes, the same for every vehicle: [section 5](flight-behaviour.md#5-px4-settings-this-depends-on) of the contract | [`tools/px4_settings.py`](../tools/px4_settings.py) |
 | PX4's names and units for all of them | only `tools/px4_settings.py` |
+
+`UXRCE_DDS_SYNCT` 0 is one of them and is needed on every drone. With PX4's default, 1, PX4 mixes a guess of our
+computer's clock into its time stamps, and the [flight node](flight-node.md#time) never becomes ready.
 
 In simulation only, startup also writes `SENS_GPS0_DELAY` 0: PX4 expects GPS to be 110 ms late, but
 Gazebo's arrives without delay, so PX4's speed would read too high at the end of speeding up and too
@@ -22,9 +25,10 @@ other value is refused.
 
 ## Change a value
 
-1. Edit `vehicles/x500.yaml`. A missing, misspelled or zero value is refused, by name, before a
-   running session is touched.
-2. Start again with `tools/demo up <scenario> --dev --restart`, or rebuild the `sim` image. The
+1. Edit the vehicle's file. A missing, misspelled or zero value is refused, by name, before a
+   running session is touched. So is a new limit without new
+   [braking numbers](vehicles.md#braking-numbers).
+2. Start again with `tools/demo up <scenario> --dev --restart`, or rebuild both images. The
    [build guide](building.md#incremental-source-development) explains `--dev`.
 
 Startup drops `PX4_PARAM_*` variables that are already in the container's environment, and names

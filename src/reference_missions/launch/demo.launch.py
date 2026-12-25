@@ -17,14 +17,18 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.ros_adapters import get_ros_node
+from rclpy.parameter import parameter_value_to_python
+from rclpy.parameter_client import AsyncParameterClient
 
 from launch import LaunchDescription
+from px4_flight_adapter.vehicle import flight_parameters, mission_parameters
 
 # No mission of the flight node, or a pilot or PX4 flies.
 OVER = (VehicleState.PHASE_IDLE, VehicleState.PHASE_HANDED_OVER)
 ASK_AGAIN_S = 1.0
 # For the first state. The flight node sends 5 a second, also without PX4.
 FIRST_STATE_S = 5.0
+READ_BACK_S = 60.0
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -138,6 +142,49 @@ class _Ending:
         return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.after_landing, args=[name, since])])]
 
 
+class _ReadBack:
+    """Asks the flight node which numbers it has, and starts the mission program only when all are right."""
+
+    def __init__(self, context, vehicle, given, then):
+        node = get_ros_node(context)
+        self.log, self.vehicle, self.given, self.then = node.get_logger(), vehicle, given, then
+        self.client = AsyncParameterClient(node, 'flight_node')
+        self.problem = None  # until it has answered
+        self.until = time.monotonic() + READ_BACK_S
+
+    def ask(self, _context):
+        if self.problem is None and time.monotonic() > self.until:
+            self.problem = 'the flight node did not say which numbers it has'
+        if self.problem:
+            raise RuntimeError(self.problem)
+        if self.problem == '':
+            return self.then
+        if self.client.services_are_ready():
+            # An answer to a request right after the start can get lost, so a silent node is asked again.
+            self.client.get_parameters(list(self.given), self._hear)
+        return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.ask)])]
+
+    def _hear(self, future):
+        if self.problem is not None:  # a second answer
+            return
+        # When the node does not know one of the names, it may leave all values out.
+        values = [parameter_value_to_python(value) for value in future.result().values]
+        has = dict(zip(self.given, values, strict=False))
+        text = ', '.join(
+            f'{key} {value:g}' if isinstance(value, float) else f'{key} {value}' for key, value in has.items()
+        )
+        self.log.info(f'flight_node runs with: {text}')
+        wrong = [f'{key} {has.get(key)}, not {value}' for key, value in self.given.items() if has.get(key) != value]
+        if wrong:
+            self.problem = (
+                f'the flight node does not have the numbers of the vehicle {self.vehicle}: {"; ".join(wrong)}'
+            )
+            self.log.error(self.problem)  # At once: a launch that somebody stops does not ask again.
+        else:
+            self.log.info(f'the flight node has all {len(self.given)} numbers of the vehicle {self.vehicle}')
+            self.problem = ''
+
+
 def generate_launch_description():
     return LaunchDescription(
         [
@@ -162,7 +209,11 @@ def _launch_nodes(context):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
     mission = scenario['mission']
-    executor_params_file = _write_executor_params_file(_executor_parameters(mission, use_sim_time))
+    vehicle = scenario['vehicle']
+    numbers = flight_parameters(vehicle)
+    executor_params_file = _write_executor_params_file(
+        _executor_parameters(mission, use_sim_time) | mission_parameters(vehicle)
+    )
     atexit.register(_cleanup_file, executor_params_file)
     mission_runner = Node(
         package='mission_executor',
@@ -175,30 +226,36 @@ def _launch_nodes(context):
         package='px4_flight_adapter',
         executable='flight_node',
         output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
+        parameters=[numbers | {'use_sim_time': use_sim_time}],
     )
     critical_nodes = {'flight_node': flight_node, 'mission_runner': mission_runner}
-    camera = scenario['camera']
+    cameras = vehicle['cameras']
     perception_nodes = []
-    if camera['kind'] != 'none':
-        camera_params = {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
-        critical_nodes['camera_frames'] = Node(
+    for name, camera in cameras.items():
+        critical_nodes[f'{name}_frames'] = Node(
             package='camera_tools',
             executable='camera_frames',
+            name=f'{name}_frames',
             output='screen',
-            parameters=[camera['extrinsics'] | camera_params],
+            parameters=[
+                camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
+            ],
         )
-        for node in scenario['perception'].get('nodes', []):
-            perception_nodes.append(
-                Node(
-                    package=node['package'],
-                    executable=node['executable'],
-                    output='screen',
-                    parameters=[node.get('parameters', {}) | camera_params],
-                    respawn=True,
-                    respawn_delay=2.0,
-                )
+    # The topics in camera_tools.topics belong to the camera called `camera`, so perception gets its frame.
+    perception_params = {'use_sim_time': use_sim_time}
+    if 'camera' in cameras:
+        perception_params['optical_frame'] = cameras['camera']['expected_frame']
+    for node in scenario['perception'].get('nodes', []):
+        perception_nodes.append(
+            Node(
+                package=node['package'],
+                executable=node['executable'],
+                output='screen',
+                parameters=[node.get('parameters', {}) | perception_params],
+                respawn=True,
+                respawn_delay=2.0,
             )
+        )
     handlers = [
         RegisterEventHandler(
             OnProcessExit(
@@ -220,4 +277,6 @@ def _launch_nodes(context):
             )
         )
     )
-    return handlers + list(critical_nodes.values()) + perception_nodes
+    read_back = OpaqueFunction(function=_ReadBack(context, vehicle['name'], numbers, [mission_runner]).ask)
+    at_once = [node for node in critical_nodes.values() if node is not mission_runner]
+    return handlers + at_once + perception_nodes + [read_back]

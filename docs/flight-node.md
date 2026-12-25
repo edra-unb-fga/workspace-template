@@ -49,7 +49,7 @@ Those 0.1 ms are for two crystals that are each wrong by 50 millionths, in oppos
 
 Nothing that sets the wall clock matters, not a step and not a slow correction. Linux's usual steady clock would follow a slow correction, by up to 8 % with chrony.
 
-**PX4 must send its own clock as it is: `UXRCE_DDS_SYNCT=0`.** The simulator has that already. PX4's default is 1, and a change needs a restart of PX4. With 1, PX4 mixes its guess of our wall clock into every stamp. The node sees such stamps, never becomes ready, and names the setting as the reason.
+**PX4 must send its own clock as it is: `UXRCE_DDS_SYNCT=0`.** In simulation, startup [sets it](px4-settings.md). PX4's default is 1, and a change needs a restart of PX4. With 1, PX4 mixes its guess of our wall clock into every stamp. The node sees such stamps, never becomes ready, and names the setting as the reason.
 
 What we send to PX4 has the timestamp 0. PX4 then puts in the moment of arrival. That holds for all four messages, because PX4 reads every message with the same template. PX4 therefore cannot see how old our messages are: if the line to it is slow, it notices our silence later by that much. A program that sends PX4 something with a time of measurement, such as a position from a camera, must convert that time to PX4's clock itself.
 
@@ -97,7 +97,9 @@ An exception in any callback is logged and ends the process at once, without tid
 
 ## Numbers of a vehicle
 
-Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. Pass only what differs. For `mission_dead_after` and `hover_limit`, 0 turns the limit off. A number that is negative or not finite is refused, and so is a speed of 0: the node ends at once and names it. `use_sim_time` is fixed at the start, too.
+Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. In the demo they come from the [vehicle file](vehicles.md#numbers-for-flying): `flight_parameters()` in [`vehicle.py`](../src/px4_flight_adapter/px4_flight_adapter/vehicle.py) makes the parameters from it and has the table of the names. The node uses SI units, so degrees become radians there. A launch file of your own can call the same function.
+
+Without a vehicle, the node has the numbers of the x500, so pass only what differs. An unknown name is refused. For `mission_dead_after` and `hover_limit`, 0 turns the limit off. A number that is negative or not finite is refused, and so is a speed of 0, or a `tolerance` above `max_tolerance`: the node ends at once and names it. `use_sim_time` is fixed at the start, too.
 
 ## Where was the drone when this image was taken?
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from rclpy.parameter import Parameter
 
 import edra_pytest
 import yamlio
@@ -30,7 +31,7 @@ def _variant(tmp_path, base='x500_down', **fields):
 def test_stock_scenarios(name):
     data = scenario.load_scenario(name)
     assert data['schema'] == 2
-    assert data['vehicle'] in scenario.VEHICLES
+    assert data['vehicle']['name'] == name
 
 
 @pytest.mark.parametrize(
@@ -113,6 +114,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     app = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(app)
     data = scenario.load_scenario('aruco_inspection')
+    data['vehicle']['cameras']['camera']['extrinsics'] = {'translation': [0.0, 0.0, -0.1]}
     scenario_file = Mock()
     scenario_file.read_text.return_value = json.dumps(data)
     monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
@@ -134,16 +136,132 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     if override is not None:
         context.launch_configurations['use_sim_time'] = override
     for action in app.generate_launch_description().entities:
-        action.execute(context)
+        started = action.execute(context)
+    # The mission program waits for the numbers of the flight node.
+    names = [action.node_executable for action in started if isinstance(action, real_node)]
+    assert sorted(names) == ['aruco_node', 'camera_frames', 'flight_node']
     assert params == dict.fromkeys(['flight_node', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
+
+
+@pytest.mark.parametrize('main', ['camera', 'belly'])
+def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch, main):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+    data = scenario.load_scenario('aruco_inspection')
+    data['vehicle']['cameras'] = {
+        name: {'expected_frame': f'{name}_optical_frame', 'extrinsics': {'translation': [x, 0.0, 0.0]}}
+        for name, x in (('a_first', 0.1), (main, 0.2))
+    }
+    monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
+    monkeypatch.setattr(app, '_write_executor_params_file', lambda _: '/nowhere')
+    monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
+    context = LaunchContext()
+    for action in app.generate_launch_description().entities:
+        action.execute(context)
+    calls = [call.kwargs for call in app.Node.call_args_list]
+    frames = {
+        call['name']: (call['parameters'][0]['optical_frame'], call['parameters'][0]['translation'])
+        for call in calls
+        if call['executable'] == 'camera_frames'
+    }
+    assert frames == {
+        'a_first_frames': ('a_first_optical_frame', [0.1, 0.0, 0.0]),
+        f'{main}_frames': (f'{main}_optical_frame', [0.2, 0.0, 0.0]),
+    }
+    (perception,) = [call['parameters'][0] for call in calls if call['executable'] == 'aruco_node']
+    # Perception listens to the topics of `camera`. Without one it must not get the frame of another camera.
+    assert perception.get('optical_frame') == ('camera_optical_frame' if main == 'camera' else None)
+
+
+class FakeNode:
+    """Stands in for AsyncParameterClient. Without numbers it never answers."""
+
+    def __init__(self, has):
+        self.has, self.asked = has, 0
+
+    def services_are_ready(self):
+        return True
+
+    def get_parameters(self, names, callback):
+        self.asked += 1
+        if self.has is not None:
+            values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has.items()]
+            callback(Mock(**{'result.return_value.values': values if self.has.keys() == set(names) else []}))
+
+
+RIGHT = {'max_radius': 50.0, 'supervisor': 'nobody'}
+
+
+@pytest.fixture
+def read_back(monkeypatch):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+
+    def start(node):
+        monkeypatch.setattr(app, 'get_ros_node', Mock())
+        monkeypatch.setattr(app, 'AsyncParameterClient', lambda *_: node)
+        monkeypatch.setattr(app.time, 'monotonic', lambda: start.now)
+        return app._ReadBack(None, 'mine', RIGHT, ['the mission program'])
+
+    start.now = 0.0
+    return start
+
+
+def test_the_mission_program_starts_once_the_numbers_are_right(read_back):
+    node = FakeNode(None)
+    check = read_back(node)
+    for _ in range(2):  # an answer got lost, so it is asked again
+        (later,) = check.ask(None)
+        assert later != 'the mission program'
+    node.has = RIGHT
+    check.ask(None)
+    assert node.asked == 3 and check.ask(None) == ['the mission program']
+    assert [call.args[0] for call in check.log.info.call_args_list] == [
+        'flight_node runs with: max_radius 50, supervisor nobody',
+        'the flight node has all 2 numbers of the vehicle mine',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('has', 'wrong'),
+    [
+        ({'max_radius': 5.0, 'supervisor': 'nobody'}, 'max_radius 5.0, not 50.0'),
+        ({'supervisor': 'nobody'}, 'max_radius None, not 50.0; supervisor None, not nobody'),
+    ],
+)
+def test_startup_ends_when_a_number_did_not_arrive(read_back, has, wrong):
+    check = read_back(FakeNode(has))
+    check.ask(None)
+    # Said at once, because nobody asks again when the launch is stopped now.
+    message = f'the flight node does not have the numbers of the vehicle mine: {wrong}'
+    check.log.error.assert_called_once_with(message)
+    with pytest.raises(RuntimeError) as error:
+        check.ask(None)
+    assert str(error.value) == message
+
+
+def test_startup_does_not_wait_for_ever_for_the_numbers(read_back):
+    check = read_back(FakeNode(None))
+    read_back.now = 59.0
+    assert check.ask(None)
+    read_back.now = 61.0
+    with pytest.raises(RuntimeError, match='the flight node did not say which numbers it has'):
+        check.ask(None)
 
 
 @pytest.mark.parametrize(
     'name,vehicle,expected_target,expected_distractor_count',
     [
-        ('aruco_inspection', 'gz_x500_mono_cam_down', 7, 1),
-        ('aruco_front_inspection', 'gz_x500_mono_cam', 7, 1),
-        ('aruco_poses', 'gz_x500_mono_cam_down', 7, 1),
+        ('aruco_inspection', 'x500_down', 7, 1),
+        ('aruco_front_inspection', 'x500_front', 7, 1),
+        ('aruco_poses', 'x500_down', 7, 1),
     ],
 )
 def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
@@ -151,9 +269,9 @@ def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
 ):
     data = scenario.load_scenario(name, camera_resolution='360p')
     assert data['schema'] == 2
-    assert data['vehicle'] == vehicle
+    assert data['vehicle']['name'] == vehicle
     assert data['world'] == 'marker'
-    assert data['camera']['kind'] == 'mono'
+    assert list(data['vehicle']['cameras']) == ['camera'] and 'depth_topic' not in data['vehicle']['cameras']['camera']
     assert data['graphics']['camera_resolution'] == '360p'
     assert data['evaluation']['ground_truth'] is True
     assert data['perception']['kind'] == 'aruco'
@@ -165,7 +283,7 @@ def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
 def test_aruco_absent_scenario_and_distractor_collision_rejection(tmp_path):
     data = scenario.load_scenario('aruco_absent', camera_resolution='360p')
     assert data['schema'] == 2
-    assert data['vehicle'] == 'gz_x500_mono_cam_down'
+    assert data['vehicle']['name'] == 'x500_down'
     assert data['world'] == 'default'
     assert data['world_package'] is None
     assert data['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}

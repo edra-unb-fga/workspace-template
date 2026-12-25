@@ -19,6 +19,13 @@ namespace
 
 using mission_executor::FlightNode;
 
+// The port with the adapter's own name for the server. A tree can still give another one.
+BT::PortsList server(const char * port, const char * name, BT::PortsList ports = {})
+{
+  ports.insert(BT::InputPort<std::string>(port, name, "Name of the server"));
+  return ports;
+}
+
 BT::PortsList numbers(BT::PortsList ports, std::initializer_list<const char *> optional)
 {
   for (const auto * name : optional) {
@@ -37,8 +44,10 @@ public:
   static BT::PortsList providedPorts()
   {
     return providedBasicPorts(numbers(
-      {BT::InputPort<double>("min_height", "Together with max_height. Without: the vehicle's"),
-       BT::InputPort<double>("max_height", "Together with min_height. Without: the vehicle's")},
+      server(
+        "service_name", "flight/begin_mission",
+        {BT::InputPort<double>("min_height", "Together with max_height. Without: the vehicle's"),
+         BT::InputPort<double>("max_height", "Together with min_height. Without: the vehicle's")}),
       {"max_horizontal_speed", "max_climb_speed", "max_descent_speed", "max_yaw_rate",
        "max_radius"}));
   }
@@ -84,8 +93,9 @@ public:
   using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
   {
-    return providedBasicPorts(
-      numbers({BT::InputPort<double>("height")}, {"max_climb_speed", "timeout"}));
+    return providedBasicPorts(numbers(
+      server("action_name", "flight/takeoff", {BT::InputPort<double>("height")}),
+      {"max_climb_speed", "timeout"}));
   }
   bool setGoal(Goal & goal) override
   {
@@ -102,13 +112,15 @@ public:
   static BT::PortsList providedPorts()
   {
     return providedBasicPorts(numbers(
-      {BT::InputPort<double>("x"), BT::InputPort<double>("y"), BT::InputPort<double>("z"),
-       BT::InputPort<std::string>("frame", "mission, takeoff or body_level"),
-       BT::InputPort<std::string>("heading_mode", "keep", "keep, angle, face_point or face_path"),
-       BT::InputPort<double>("heading", "rad, for the mode angle"),
-       BT::InputPort<double>("face_x", "for the mode face_point"),
-       BT::InputPort<double>("face_y", "for the mode face_point"),
-       BT::InputPort<std::string>("face_frame", "for the mode face_point")},
+      server(
+        "action_name", "flight/go_to",
+        {BT::InputPort<double>("x"), BT::InputPort<double>("y"), BT::InputPort<double>("z"),
+         BT::InputPort<std::string>("frame", "mission, takeoff or body_level"),
+         BT::InputPort<std::string>("heading_mode", "keep", "keep, angle, face_point or face_path"),
+         BT::InputPort<double>("heading", "rad, for the mode angle"),
+         BT::InputPort<double>("face_x", "for the mode face_point"),
+         BT::InputPort<double>("face_y", "for the mode face_point"),
+         BT::InputPort<std::string>("face_frame", "for the mode face_point")}),
       {"max_horizontal_speed", "max_vertical_speed", "max_yaw_rate", "tolerance", "settle_time",
        "timeout"}));
   }
@@ -176,9 +188,10 @@ public:
   static BT::PortsList providedPorts()
   {
     // Exactly one of the two. The adapter refuses neither and both.
-    return providedBasicPorts(
+    return providedBasicPorts(server(
+      "action_name", "flight/hold",
       {BT::InputPort<double>("duration", 0.0, "s"),
-       BT::InputPort<bool>("until_replaced", false, "Hold without a time limit")});
+       BT::InputPort<bool>("until_replaced", false, "Hold without a time limit")}));
   }
   bool setGoal(Goal & goal) override
   {
@@ -191,6 +204,10 @@ class LandNode : public FlightNode<flight_interfaces::action::Land>
 {
 public:
   using FlightNode::FlightNode;
+  static BT::PortsList providedPorts()
+  {
+    return providedBasicPorts(server("action_name", "flight/land"));
+  }
   bool setGoal(Goal &) override { return true; }
 };
 

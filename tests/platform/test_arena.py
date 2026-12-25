@@ -16,15 +16,8 @@ spec.loader.exec_module(scenario)
 SCENARIO = {
     'schema': 2,
     'name': 'find',
-    'vehicle': 'gz_x500_mono_cam_down',
+    'vehicle': 'x500_down',
     'arena': 'field',
-    'camera': {
-        'kind': 'mono',
-        'gazebo_rgb_sensor': 'camera',
-        'expected_frame': 'camera_optical_frame',
-        'image_topic': '/camera/image_raw',
-        'info_topic': '/camera/camera_info',
-    },
     'mission': {'name': 'hover', 'package': 'reference_missions'},
 }
 ARENA = {
@@ -194,6 +187,7 @@ def test_landing_time_counts_the_height_of_the_takeoff_point(resolve):
     [
         ({'objekts': []}, 'objekts: unknown field (did you mean objects?)'),
         ({'schema': 2}, 'schema: must be 1'),
+        ({'schema': True}, 'schema: must be 1'),
         ({'name': 'other'}, 'name: must be field'),
         ({'world': None}, 'world: unknown world None'),
         ({'world': []}, 'world: unknown world []'),

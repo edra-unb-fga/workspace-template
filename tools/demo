@@ -389,25 +389,50 @@ _require_running_stack() {
   fi
   for service in sim core; do
     if ! grep -Fxq "$service" <<< "$running"; then
+      if [[ "$service" == core ]]; then _core_log | sed -n 's/^.*Caught exception in launch[^:]*: //p' >&2; fi
       echo "$service is not running. Inspect tools/demo logs, then retry with --restart." >&2
       exit 2
     fi
   done
 }
 
-# The simulator's container and when it last started. Empty without a container.
-_sim_start() {
+# What core has said since it last started.
+_core_log() {
   local cid started
-  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 0
+  read -r cid started <<< "$(_last_start core)"
+  if [[ -n "$cid" ]]; then docker logs --since "$started" "$cid" 2>&1; fi
+}
+
+# The mission program starts once the flight node has the vehicle's numbers. The flight node may take a minute to say so.
+_wait_for_numbers() {
+  python3 -c '
+import json, sys
+launch = json.load(open(".runtime/scenario.json")).get("launch")
+sys.exit(launch != {"package": "reference_missions", "file": "demo.launch.py"})' || return 0
+  local end=$((SECONDS + 90)) log
+  while ((SECONDS < end)); do
+    log=$(_core_log)
+    if [[ "$log" == *'the flight node has all '* ]]; then return 0; fi
+    _require_running_stack
+    sleep 0.5
+  done
+  echo 'The flight node did not get the numbers of the vehicle. Inspect tools/demo logs.' >&2
+  exit 2
+}
+
+# The container of a service and when it last started. Empty without a container.
+_last_start() {
+  local cid started
+  cid=$("${compose[@]}" ps -a -q "$1") && [[ -n "$cid" ]] || return 0
   started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 0
   echo "$cid $started"
 }
 
 # Print why the simulator refused to start. The container may hold logs of earlier starts.
-# $1 is _sim_start from before. The same again means that it did not get to start this time.
+# $1 is _last_start from before. The same again means that it did not get to start this time.
 _startup_reason() {
   local now cid started
-  now=$(_sim_start)
+  now=$(_last_start sim)
   [[ -n "$now" && "$now" != "$1" ]] || return 1
   read -r cid started <<< "$now"
   docker logs --since "$started" "$cid" 2>&1 | sed -n 's/^edra-startup-error: //p' | grep . >&2
@@ -519,9 +544,12 @@ case "$action" in
     fi
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
     scenario_mount=()
-    if ((consumer)) && [[ -d scenarios ]]; then
-      scenario_mount=(-v "$PROJECT_ROOT/scenarios:/workspace/scenarios:ro")
-      export REFERENCE_SCENARIO_PATH=/opt/reference/scenarios:/workspace/scenarios
+    if ((consumer)); then
+      for folder in scenarios vehicles; do
+        [[ -d "$folder" ]] || continue
+        scenario_mount+=(-v "$PROJECT_ROOT/$folder:/workspace/$folder:ro")
+        export REFERENCE_SCENARIO_PATH=/opt/reference/scenarios:/workspace/scenarios
+      done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
     REFERENCE_DRI_DIR="${REFERENCE_DRI_DIR:-/dev/dri}"
@@ -616,7 +644,7 @@ import json, sys
 from pathlib import Path
 
 path = Path('.runtime/scenario.json.tmp')
-required = ('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')
+required = ('schema', 'name', 'vehicle', 'world', 'mission', 'graphics')
 try:
     # Overlay setup files may print to the same stream; the resolved scenario is the last line.
     *other, resolved = path.read_text().splitlines() or ['']
@@ -632,21 +660,26 @@ PY
     then
       exit 2
     fi
-    marker_record=$("${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp)
-    # The sim preflight reports where the world's marker really is; keep that in the run record.
+    sim_record=$("${compose[@]}" run --rm -T --no-deps --entrypoint bash sim "$root/tools/inside.sh" python3 "$root/tools/prepare_sim.py" --check /run/reference/scenario.json.tmp)
+    # Only the sim container can read the world and the vehicle's model. Its record also says where the marker
+    # and the cameras really are.
     # Overlay setup files may print to the same stream, so only the labelled line is read.
-    python3 - "$marker_record" <<'PY' || exit 2
+    python3 - "$sim_record" <<'PY' || exit 2
 import json, sys
 from pathlib import Path
 path = Path('.runtime/scenario.json.tmp')
+found = False
 for line in sys.argv[1].splitlines():
-    other, label, pose = line.partition('edra-marker-pose: ')
+    other, label, record = line.partition('edra-record: ')
     if other:
         print(other, file=sys.stderr)
     if label:
-        scenario = json.loads(path.read_text())
-        scenario['marker']['world_pose_enu'] = json.loads(pose)
-        path.write_text(json.dumps(scenario, sort_keys=True) + '\n')
+        json.loads(record)
+        path.write_text(record + '\n')
+        found = True
+if not found:
+    sys.exit('The simulator image is older than tools/demo: its check returned no edra-record. '
+             'Run tools/demo build --sim, or use the image of this release.')
 PY
     _check_foreign_edra_instances
     if ((restart)); then
@@ -711,7 +744,7 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
-    sim_start_before=$(_sim_start)
+    sim_start_before=$(_last_start sim)
     if ! "${compose[@]}" up -d --no-build sim core; then
       _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
@@ -719,6 +752,7 @@ PY
     # Detached Compose returns before core has even loaded its entrypoint.
     sleep 2
     _require_running_stack
+    _wait_for_numbers
     ;;
   check)
     mode=ro
@@ -1068,10 +1102,17 @@ PY
     ;;
   camera)
     _verify_project_ownership camera
-    kind=$(python3 -c 'import json;print(json.load(open(".runtime/scenario.json"))["camera"]["kind"])')
-    if [[ "$kind" == none ]]; then echo 'selected vehicle has no camera'; exit 0; fi
-    extra=(); if [[ "$kind" == depth ]]; then extra+=(--depth); fi
-    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" ros2 run camera_tools camera_probe "${extra[@]}" "$@"
+    cameras=$(python3 -c '
+import json
+for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["cameras"].items():
+    print("--camera", name, *["--depth"] * ("depth_topic" in camera))')
+    if [[ -z "$cameras" ]]; then echo 'selected vehicle has no camera'; exit 0; fi
+    failed=0
+    while read -ra camera; do
+      echo "camera ${camera[1]}:"
+      "${compose[@]}" exec -T core bash "$root/tools/inside.sh" ros2 run camera_tools camera_probe "${camera[@]}" "$@" </dev/null || failed=1
+    done <<< "$cameras"
+    exit "$failed"
     ;;
   test)
     run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; platform_only=0; seen_dd=0
@@ -1582,6 +1623,7 @@ PY
       exit 2
     fi
     "${compose[@]}" restart --no-deps core
+    _wait_for_numbers
     ;;
   down)
     for arg in "$@"; do

@@ -336,15 +336,14 @@ struct ExecutorHarness
   }
 };
 
-const std::string kBegin = R"(<BeginMission service_name="flight/begin_mission"/>)";
-const std::string kTakeoff = R"(<Takeoff action_name="flight/takeoff" height="2"/>)";
-const std::string kHold = R"(<Hold action_name="flight/hold" duration="5"/>)";
-const std::string kLand = R"(<Land action_name="flight/land"/>)";
+const std::string kBegin = R"(<BeginMission/>)";
+const std::string kTakeoff = R"(<Takeoff height="2"/>)";
+const std::string kHold = R"(<Hold duration="5"/>)";
+const std::string kLand = R"(<Land/>)";
 const std::string kSleep = R"(<Sleep msec="60000"/>)";
 std::string goTo(int x)
 {
-  return "<GoTo action_name=\"flight/go_to\" frame=\"mission\" y=\"0\" z=\"2\" x=\"" +
-         std::to_string(x) + "\"/>";
+  return "<GoTo frame=\"mission\" y=\"0\" z=\"2\" x=\"" + std::to_string(x) + "\"/>";
 }
 std::string sequence(const std::vector<std::string> & nodes)
 {
@@ -1049,6 +1048,22 @@ TEST(MissionExecutorFlightTest, AdapterThatDisappearsEndsTheMission)
   EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
     << result->result->return_message;
   EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+}
+
+TEST(MissionExecutorFlightTest, TheVehicleSaysHowLongTheAdapterMayBeSilent)
+{
+  ExecutorHarness h(
+    sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 0.5}, {"adapter_silence_s", 0.8}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  h.adapter.reset();
+  EXPECT_TRUE(h.waitForState("recovering", 2s));  // with the default 3 s it would still fly
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
+    << result->result->return_message;
 }
 
 TEST(MissionExecutorFlightTest, AdapterThatStartsAgainDoesNotKnowTheMission)

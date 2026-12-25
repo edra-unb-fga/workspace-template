@@ -1,0 +1,7 @@
+schema: 1
+name: x500_down
+based_on: x500
+model: x500_mono_cam_down
+cameras:
+  camera: # topics /camera/..., frame camera_optical_frame
+    image_sensor: camera # the sensor's name in the model

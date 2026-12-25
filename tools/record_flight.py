@@ -1,4 +1,4 @@
-"""Record an isolated x500 trial on the simulator clock and judge it."""
+"""Record an isolated trial on the simulator clock and judge it."""
 
 import argparse
 import json
@@ -28,7 +28,7 @@ def wait_until(now, spin, predicate, seconds):
             raise RuntimeError('trial timeout')
 
 
-def record(node, data):
+def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
     from rclpy.qos import qos_profile_sensor_data
@@ -44,7 +44,7 @@ def record(node, data):
         t = stamp.sec + stamp.nanosec / 1e9
         p, q = msg.pose.position, msg.pose.orientation
         attitude = [q.x, q.y, q.z, q.w]
-        xyz = body_position([p.x, p.y, p.z], attitude)
+        xyz = body_position([p.x, p.y, p.z], attitude, body_height)
         rows = data['truth']
         if rows:
             dt = t - rows[-1]['t']
@@ -128,14 +128,15 @@ def main():
     parser.add_argument('case', nargs='?', default='leg', choices=(*ROUTES, *OWN_CASES))
     case = parser.parse_args().case
     path = Path(f'/artifacts/flight-{case}.json')
-    if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
+    scenario = json.loads(Path('/run/reference/scenario.json').read_text())
+    if not scenario['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
     data = {k: [] for k in GAPS}
     data.update(case=case, commands=[])
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
-        record(node, data)
+        record(node, data, scenario['vehicle']['shape']['body_height_m'])
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

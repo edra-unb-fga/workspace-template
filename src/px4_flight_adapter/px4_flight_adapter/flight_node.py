@@ -61,7 +61,6 @@ TICK = 0.05  # s
 LATE = 0.2  # s. A tick that waited longer than this sends no heartbeat
 GOALS_AT_ONCE = 50  # new ones between two ticks. One costs about 1 ms, so all of them are done well before LATE
 STATE_EVERY = 0.15  # s, also when nothing changed. The contract asks for 5 a second at least
-CAN_BE_OFF = ('mission_dead_after', 'hover_limit')
 STOP = (signal.SIGINT, signal.SIGTERM)
 
 # For everything that can end a mission, land or cancel. Only the computer's memory bounds this queue. It grows only
@@ -178,9 +177,12 @@ class FlightNode(Node):
             f.name: self.declare_parameter(f.name, f.default, ParameterDescriptor(read_only=True)).value
             for f in fields(ft.Numbers)
         }
-        for name in CAN_BE_OFF:
-            values[name] = values[name] or None  # a ROS parameter cannot be empty: 0 turns the limit off
-        return ft.Numbers(**values)
+        # ROS says nothing about a parameter that nobody declares. Its own ones are declared by now.
+        given = self._parameter_overrides
+        unknown = [name for name in given if not self.has_parameter(name) and not name.startswith('qos_overrides.')]
+        if unknown:
+            raise ValueError(f'unknown parameters: {", ".join(sorted(unknown))}')
+        return ft.Numbers.of(values)
 
     # ---- the core ----
     def _or_silence(self, callback):

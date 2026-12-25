@@ -1,6 +1,6 @@
 # Mission composition and execution
 
-A scenario selects vehicle, world, camera mapping, a ROS launch resource, and an installed
+A scenario selects vehicle, world, a ROS launch resource, and an installed
 mission configuration. `reference_missions/config` supplies YAML parameters; its `trees`
 directory supplies BT XML. ROS launch owns the persistent node graph. The tree coordinates
 tasks; the Python adapter alone owns PX4 messages and recovery. Perception publishes observations.
@@ -30,9 +30,10 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   never began has nothing to end.
 - **The adapter can end the mission too**, for example when a pilot takes over. The program sees
   that in `/flight/state` and stops the tree, whatever it was doing. It does the same when the
-  adapter is silent for 3 s, or has started again and no longer knows the mission.
+  adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, or has started
+  again and no longer knows the mission.
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
-  and after 5 s the adapter lands the drone.
+  and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
   `EndMission`: an error that the tree threw, or the first failure of a flight node with its code,
   such as `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
@@ -50,7 +51,8 @@ tree or vision node sends stabilization or rate commands.
 ## Flight nodes
 
 Ports have the names of the [message fields](../src/flight_interfaces/action). A number that is left
-out is the adapter's business: it uses its default, or works it out.
+out is the adapter's business: it uses its default, or works it out. Each node knows the name of its server, such as
+`flight/go_to`. Only a tree for another server gives one, in `action_name`, or in `service_name` for `BeginMission`.
 
 | Node | Ports | Optional |
 |---|---|---|
@@ -67,7 +69,7 @@ fields of the goal: `heading` counts only with `heading_mode = Goal::HEADING_ANG
 warns you without it.
 
 ```xml
-<GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
+<GoTo frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
 ```
 
 Every flight node succeeds with the code `OK` and fails with any other. The output port `code` has
@@ -75,10 +77,10 @@ it, or -1 when the adapter did not answer. Decide by the code, never by the text
 
 ```xml
 <Fallback>
-  <GoTo action_name="flight/go_to" frame="mission" x="60" y="0" z="2" code="{code}"/>
+  <GoTo frame="mission" x="60" y="0" z="2" code="{code}"/>
   <Sequence>
     <ScriptCondition code="code == 105"/>  <!-- OUTSIDE_LIMITS -->
-    <GoTo action_name="flight/go_to" frame="mission" x="40" y="0" z="2"/>
+    <GoTo frame="mission" x="40" y="0" z="2"/>
   </Sequence>
 </Fallback>
 ```
@@ -95,6 +97,10 @@ real-time factor of 0.25, one simulated second takes about four wall seconds. Th
 |---|---|---|
 | `Wait` | `seconds` | Succeeds when the time has passed |
 | `TimeLimit` | `seconds` | Stops its child and fails when the time has passed |
+
+Both need their `seconds`, as `Takeoff` needs `height` and `GoTo` needs a place and a frame. Without it, or with
+something that is no number, such as `3 s` or `0,5`, the mission is refused before the flight. What a node or a script
+of the tree writes is known only in flight.
 
 `TimeLimit` and `mission_timeout_s` look at the time before they tick, so nothing new starts
 once the time is over. A child that would finish in the first tick after the limit is too late.
@@ -319,7 +325,10 @@ public:
   using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
   {
-    return providedBasicPorts({BT::InputPort<double>("minutes")});
+    // Without the first one, every tree has to give action_name.
+    return providedBasicPorts(
+      {BT::InputPort<std::string>("action_name", "flight/hold", "Name of the server"),
+       BT::InputPort<double>("minutes")});
   }
   bool setGoal(Goal & goal) override
   {
@@ -348,15 +357,11 @@ BT_REGISTER_ROS_NODES(factory, params)
 ```
 
 ```xml
-<HoldMinutes action_name="flight/hold" minutes="2"/>
+<HoldMinutes minutes="2"/>
 <OnGround topic_name="flight/state" max_age_s="2"/>
 ```
 
-A service node names its server in the port `service_name`:
-
-```xml
-<BeginMission service_name="flight/begin_mission"/>
-```
+In a node for a service, the port with the name of the server is `service_name`.
 
 In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
 [the example](../src/downstream_example/CMakeLists.txt) does.

@@ -56,8 +56,14 @@ elif 'colcon' in args:
             (checkout / f'build-{service}/{name}').mkdir(parents=True, exist_ok=True)
             (checkout / f'build-{service}/{name}/colcon_build.rc').write_text('0\n')
     sys.exit(int(os.environ.get('STUB_COLCON_RC', '0')))
+elif args[-4:] == ['ps', '-a', '-q', 'core'] or '{{.State.StartedAt}}' in args:
+    print('core-now')
+elif args[0] == 'logs':
+    print('the flight node has all 42 numbers of the vehicle x500')
 elif 'ps' in args and '--services' in args:
     print('core', 'sim', sep='\n')  # what the launcher started keeps running
+elif '--check' in args:
+    print('edra-record: ' + (checkout / '.runtime/scenario.json.tmp').read_text())
 elif any(arg.endswith('/tools/scenario.py') for arg in args):
     script = next(arg for arg in args if arg.endswith('/tools/scenario.py'))
     root = checkout if script.startswith('/workspace/') else images / 'core/opt/reference'

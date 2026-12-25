@@ -120,7 +120,9 @@ def test_interruption(stream):
 
 def test_tilt_about_body_does_not_move_body():
     q = [0, math.sin(0.2), 0, math.cos(0.2)]
-    assert body_position([-0.24 * math.sin(0.4), 0, -0.24 * math.cos(0.4)], q) == pytest.approx([0, 0, 0])
+    for height in (0.24, 1.0):
+        origin = [-height * math.sin(0.4), 0, -height * math.cos(0.4)]
+        assert body_position(origin, q, height) == pytest.approx([0, 0, 0])
 
 
 def test_only_the_moment_of_arrival_has_to_be_slow():
@@ -498,7 +500,7 @@ def test_the_recorder_wants_every_speed_to_be_valid(monkeypatch):
     node = SimpleNamespace(create_subscription=lambda kind, topic, callback, qos: heard.update({kind: callback}))
     monkeypatch.setitem(sys.modules, 'flight_trial', SimpleNamespace(fly=lambda *args: None))
     node.get_clock = lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
-    record_flight.record(node, data)
+    record_flight.record(node, data, 0.24)
     names = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
     for wrong in (None, *names):
         heard[VehicleLocalPosition](VehicleLocalPosition(**{name: name != wrong for name in names}))
@@ -560,7 +562,7 @@ def test_report_command_subscriptions(monkeypatch):
     node = Mock()
     node.get_clock.return_value.now.return_value.nanoseconds = 1
     monkeypatch.setattr(flight_trial, 'fly', Mock())
-    record_flight.record(node, {})
+    record_flight.record(node, {}, 0.24)
     subscribed = {call.args[1] for call in node.create_subscription.call_args_list}
     assert {
         topics.GOTO_SETPOINT_TOPIC,

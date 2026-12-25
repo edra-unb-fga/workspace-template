@@ -87,9 +87,6 @@ public:
   // Stays below tools/scenario.py's MISSION_GOAL_ACCEPT_TIMEOUT_S (10s) so
   // onGoalReceived never outlives client acceptance or starves serialized cancel.
   static constexpr double kMaxReadyWaitS = 5.0;
-  // Without a state for this long, on the wall clock, the adapter counts as gone and the mission
-  // ends. The contract asks for 5 states a second.
-  static constexpr std::chrono::seconds kAdapterSilence{3};
   // A program that is asked to stop still tells the adapter, for this long. One try gets kLastTry.
   static constexpr std::chrono::milliseconds kLastWord{500};
   static constexpr std::chrono::milliseconds kLastTry{200};
@@ -108,6 +105,12 @@ public:
     ready_wait_s_ = node->declare_parameter<double>("ready_wait_s", 4.5);
     if (!std::isfinite(ready_wait_s_) || ready_wait_s_ < 0.0 || ready_wait_s_ > kMaxReadyWaitS) {
       throw std::invalid_argument("ready_wait_s must be finite and within [0, 5]");
+    }
+
+    // The contract asks for 5 states a second.
+    adapter_silence_s_ = node->declare_parameter<double>("adapter_silence_s", 3.0);
+    if (!std::isfinite(adapter_silence_s_) || adapter_silence_s_ <= 0.0) {
+      throw std::invalid_argument("adapter_silence_s must be finite and above 0");
     }
 
     loadTypedParameters<double>(
@@ -166,6 +169,13 @@ public:
     if (!unchecked.empty()) {
       throw mission_executor::MissionError(unchecked);
     }
+    // ROS says nothing about a parameter that nobody declares, such as a misspelled number.
+    for (const auto & given : node()->get_node_parameters_interface()->get_parameter_overrides()) {
+      if (!node()->has_parameter(given.first) && given.first.rfind("qos_overrides.", 0) != 0) {
+        throw mission_executor::MissionError("unknown parameter: " + given.first);
+      }
+    }
+    RCLCPP_INFO(node()->get_logger(), "runs with: adapter_silence_s %g", adapter_silence_s_);
     on_set_parameters_ = node()->add_on_set_parameters_callback([](const auto & parameters) {
       rcl_interfaces::msg::SetParametersResult result;
       result.reason = refusal(parameters);
@@ -559,7 +569,7 @@ private:
   bool isFreshLocked(std::chrono::steady_clock::time_point now) const
   {
     return state_at_ != std::chrono::steady_clock::time_point{} &&
-           now - state_at_ <= kAdapterSilence;
+           now - state_at_ <= std::chrono::duration<double>(adapter_silence_s_);
   }
 
   /// Enough to ask for a mission. If the drone is still not ready, the adapter's answer to
@@ -605,6 +615,7 @@ private:
   std::unique_ptr<mission_executor::MissionLoader> loader_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_parameters_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
+  double adapter_silence_s_{3.0};  ///< wall time without a state after which the adapter is gone
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;

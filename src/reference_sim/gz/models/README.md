@@ -1,1 +1,1 @@
-Project-owned models belong here. The four stock vehicle models and the ArUco marker are loaded from the pinned PX4 Gazebo asset submodule in the Docker build.
+Project-owned models belong here. `x500_depth_down` is a short variant of PX4's x500; see [vehicles](../../../../docs/vehicles.md). The other vehicle models come from the pinned PX4 Gazebo assets in the Docker build.

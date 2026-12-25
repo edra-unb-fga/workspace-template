@@ -275,6 +275,10 @@ class FlightCore:
         for name in DIVIDED_BY:
             if not getattr(self.numbers, name):
                 raise ValueError(f'{name} is 0: the drone could not work out how long a goal takes, or where it stops')
+        for name, limit in (('tolerance', 'max_tolerance'), ('hover_warning', 'hover_limit')):
+            value, highest = getattr(self.numbers, name), getattr(self.numbers, limit)
+            if highest is not None and value > highest:
+                raise ValueError(f'{name} is {value:g}: it must not be above {limit}, which is {highest:g}')
         self.state = HandedOver(self.numbers.quiet_after_start)
         self.entered_at = 0.0  # when this phase or goal began
         self.mission = None
@@ -877,6 +881,9 @@ class FlightCore:
         target, turn = self._place(goal.target)
         self._check_space(target)
         x, y, z = sub(target, here)
+        if above(goal.tolerance, n.max_tolerance):
+            text = f'a tolerance of {goal.tolerance:g} m is above the limit of {n.max_tolerance:g} m'
+            raise Refused(Code.OUTSIDE_LIMITS, text)
         tolerance = goal.tolerance or n.tolerance
         vertical_limit = self._vertical_limit(z)
         if abs(z) <= tolerance:  # level: a hair of noise must not decide which limit counts
@@ -938,7 +945,8 @@ class FlightCore:
         elif frame == 'body_level':
             age = math.nan if point.stamp is None else self.now - point.stamp
             if not 0 <= age < self.numbers.body_level_max_age:
-                raise Refused(Code.UNKNOWN_FRAME, 'body_level needs a time stamp less than 0.5 s old')
+                text = f'body_level needs a time stamp less than {self.numbers.body_level_max_age:g} s old'
+                raise Refused(Code.UNKNOWN_FRAME, text)
             origin, turn = self._here(), self.position.heading
         else:
             raise Refused(Code.UNKNOWN_FRAME, f'unknown frame {frame!r}: use mission, takeoff or body_level')

@@ -6,6 +6,7 @@
 """
 
 import argparse
+import json
 import math
 import re
 import subprocess
@@ -13,12 +14,6 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
-import yamlio
-
-# Every simulated model is this airframe, with or without a camera.
-VEHICLE = Path(__file__).resolve().parents[1] / 'vehicles/x500.yaml'
 PX4_BIN = Path('/opt/px4/build/px4_sitl_default/bin')
 # tools/demo shows the lines with this label when startup fails.
 ERROR_LABEL = 'edra-startup-error: '
@@ -52,34 +47,6 @@ class Setting(NamedTuple):
     meaning: str  # a unit, or what the number stands for
 
 
-def load_vehicle(path=VEHICLE):
-    label = f'vehicles/{path.name}'
-    try:
-        vehicle = yamlio.load_unique(path.read_text())
-    except (OSError, yaml.YAMLError) as exc:
-        raise SettingsError(f'{label}: cannot read it: {" ".join(str(exc).split())}') from exc
-
-    def same_fields(mapping, fields, where=''):
-        if not isinstance(mapping, dict):
-            raise SettingsError(f'{label}: {where or "the file"} must be a mapping')
-        for field in [*fields, *mapping]:
-            if field not in mapping or field not in fields:
-                raise SettingsError(f'{label}: {where}{field}: {"missing" if field in fields else "unknown field"}')
-
-    same_fields(vehicle, ('schema', 'name', 'supervisor', 'limits'))
-    if vehicle['schema'] != 1 or vehicle['name'] != path.stem:
-        raise SettingsError(f'{label}: schema must be 1 and name must be {path.stem}')
-    if vehicle['supervisor'] != 'nobody':
-        raise SettingsError(
-            f'{label}: supervisor: {vehicle["supervisor"]} cannot take over yet. Only nobody is supported'
-        )
-    same_fields(vehicle['limits'], LIMITS, 'limits.')
-    for field, value in vehicle['limits'].items():
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise SettingsError(f'{label}: limits.{field} must be a number above 0, not {value!r}')
-    return vehicle
-
-
 def px4_settings(vehicle):
     """Translate a vehicle. The limits are its own; the failsafes are the same rules for every vehicle."""
     supervisor = vehicle['supervisor']
@@ -96,6 +63,10 @@ def px4_settings(vehicle):
         Setting('COM_DISARM_LAND', 2.0, 'time from landing to disarming', 's'),
         Setting('COM_DISARM_PRFLT', 10.0, 'time armed without taking off', 's'),
         Setting('COM_ARM_WO_GPS', 1, 'arming without GPS', 'allowed'),
+        # The flight node measures every age with PX4's own clock. With PX4's default, 1, PX4 mixes its guess of our
+        # wall clock into its stamps, and the node never becomes ready. In simulation, Gazebo's clock is also the
+        # common one, so there is nothing to correct.
+        Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),
         Setting(
             'NAV_DLL_ACT', ground_station, 'reaction to losing the ground station', 'Land' if ground_station else 'none'
         ),
@@ -111,8 +82,6 @@ def px4_settings(vehicle):
 
 
 SIMULATION = (
-    # Gazebo's clock is the common one, so the ROS link must not correct PX4's time.
-    Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
@@ -194,9 +163,11 @@ def read_settled(settings, timeout=SETTLE_TIMEOUT_S):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=('env', 'check'))
+    parser.add_argument('scenario_json', type=Path, help='the run record, which holds the vehicle')
     args = parser.parse_args(argv)
     try:
-        settings = [*px4_settings(load_vehicle()), *SIMULATION]
+        vehicle = json.loads(args.scenario_json.read_text())['vehicle']
+        settings = [*px4_settings(vehicle), *SIMULATION]
         if args.command == 'env':
             print(*(f'PX4_PARAM_{setting.name}={setting.value}' for setting in settings), sep='\n')
         else:

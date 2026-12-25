@@ -305,3 +305,42 @@ def test_probe_defers_camera_info_subscriptions_until_requested(monkeypatch):
         '/camera/depth/camera_info',
     ]
     assert all(call.args[3] is CAMERA_INFO_QOS for call in node.create_subscription.call_args_list)
+
+    front = probe.Probe('front_optical_frame', camera='front')
+    front.create_subscription = Mock()
+    front.subscribe_calibration()
+    assert front.create_subscription.call_args.args[1] == '/front/camera_info'
+
+
+def test_the_probe_listens_only_to_the_camera_it_is_asked_for(monkeypatch):
+    from unittest.mock import Mock
+
+    from camera_tools import probe
+
+    now, frames, topics = [0.0], [], []
+    monkeypatch.setattr(probe, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    for name in ('init', 'ok', 'try_shutdown'):
+        monkeypatch.setattr(probe.rclpy, name, Mock(return_value=True))
+
+    def spin(node, timeout_sec):
+        now[0] += timeout_sec
+        frames.append(node.frame)
+        node.calibrations.append((1_000_000_000, 640, 480))
+        node.depth_calibrations.append((1_000_000_000, 320, 240))
+
+    monkeypatch.setattr(probe.rclpy, 'spin_once', spin)
+    monkeypatch.setattr(probe.Node, '__init__', lambda self, name: None)
+    monkeypatch.setattr(probe.Node, 'get_publishers_info_by_topic', lambda self, topic: ['publisher'])
+    monkeypatch.setattr(probe.Node, 'create_subscription', lambda self, kind, topic, *_: topics.append(topic))
+    for name in ('destroy_subscription', 'destroy_node'):
+        monkeypatch.setattr(probe.Node, name, lambda self, *_: None)
+    monkeypatch.setattr('sys.argv', ['camera_probe', '--camera', 'front', '--depth', '--seconds', '0.1'])
+    with pytest.raises(SystemExit):
+        probe.main()
+    assert set(frames) == {'front_optical_frame'}
+    assert sorted(topics) == [
+        '/front/camera_info',
+        '/front/depth/camera_info',
+        '/front/depth/image_raw',
+        '/front/image_raw',
+    ]

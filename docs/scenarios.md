@@ -1,13 +1,14 @@
 # Scenario contract
 
-`scenarios/*.yaml` use schema version `2` and bind a stock PX4 Gazebo vehicle, world,
-camera contract, launch resource, perception choice and mission configuration. Schema 1
+`scenarios/*.yaml` use schema version `2` and bind a [vehicle](vehicles.md), world,
+launch resource, perception choice and mission configuration. Schema 1
 is accepted with a migration warning. The Docker backed launcher validates the file and
 optional `--vehicle`, `--world`, `--arena`, `--mission` and graphics overrides before starting a simulator.
-Vehicle overrides must retain the same camera contract.
+Any vehicle fits any scenario, but a scenario with perception needs a vehicle with a camera, and
+ArUco needs one called `camera`.
 
 A mistake stops startup before a running session is touched, with one line that names the
-file and field, for example `scenarios/foo.yaml: camera.extrinsics: unknown field`. Every
+file and field, for example `scenarios/foo.yaml: marker.size: unknown field`. Every
 mapping the platform reads accepts only the fields described here (a perception node's
 `parameters` are its own, and each mission declares its own parameters). `launch.package`
 and `launch.file` are looked up and loaded the way `ros2 launch` does in the `core`
@@ -22,14 +23,14 @@ simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s a
 
 `tools/demo up` and `tools/demo gui` also accept a runtime-only `--max-rtf` value from 0.25 to 1.0. The selected cap is recorded in `.runtime/scenario.json` and applied through Gazebo's physics service after startup; it does not alter the versioned YAML mission or asset contract. GPU selection is also a runtime choice; see [graphics setup](graphics.md) and [performance](performance.md).
 
-| Scenario | PX4 model | Expected sensor |
+| Scenario | Vehicle | Expected sensor |
 | --- | --- | --- |
-| `x500` | `gz_x500` | no camera |
-| `flight_report` | `gz_x500` | no camera, evaluation pose for the [flight report](verification.md#flight-behaviour-report) |
-| `x500_front` | `gz_x500_mono_cam` | forward RGB |
-| `x500_down` | `gz_x500_mono_cam_down` | downward RGB |
-| `x500_depth` | `gz_x500_depth` | forward RGB and depth |
-| `landing_flat_pad`, `landing_raised_pad` | `gz_x500_mono_cam_down` | downward RGB, in the arena `pads` |
+| `x500` | `x500` | no camera |
+| `flight_report` | `x500` | no camera, evaluation pose for the [flight report](verification.md#flight-behaviour-report) |
+| `x500_front` | `x500_front` | forward RGB |
+| `x500_down` | `x500_down` | downward RGB |
+| `x500_depth` | `x500_depth` | forward RGB and depth |
+| `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
 
 ## Arenas
 
@@ -70,7 +71,8 @@ objects:
   overlap. A pad narrower than about 0.4 m, the width of the x500's feet, is an obstacle and not a
   place to land; startup does not check that.
 - **To start on a pad**, give the takeoff point the pad's `height_m` and keep it 0.2 m or more inside
-  the edge. To start on the ground, keep it 0.4 m or more away from every pad. Startup refuses a start
+  the edge. To start on the ground, keep it 0.4 m or more away from every pad. The two lengths are `feet_m` and
+  `radius_m` in the vehicle's [`shape`](vehicles.md#the-file). Startup refuses a start
   inside a pad, over its edge or in the air. In a world of your own, which can have higher ground, a
   start in the air is not noticed.
 - **Several objects may carry the same marker.** Only names are unique, also against the world's
@@ -144,7 +146,7 @@ world ENU. `aruco_front_inspection` demonstrates a nonzero spawn and front-camer
 Startup generates run-local assets under `/tmp/reference-assets` and saves
 their resolved configuration there. It does not edit the pinned stock assets.
 
-Each camera scenario names its Gazebo RGB sensor and, for depth, the Gazebo depth topic. `tools/bridge.py` discovers the full model-scoped paths from `gz topic -l` after the selected vehicle spawns, then writes explicit `GZ_TO_ROS` mappings. This avoids assuming identical Gazebo topic paths across stock models. The stable ROS contract is `/camera/image_raw`, `/camera/camera_info`, and, for depth, `/camera/depth/image_raw` plus `/camera/depth/camera_info`. Topic presence alone is insufficient; `camera_tools` verifies actual nonempty frames, calibration, frame IDs, and advancing timestamps. Scene content depends on pose and clipping; see the [camera guide](camera.md#what-should-be-visible).
+The cameras come from the [vehicle](vehicles.md#cameras). `tools/prepare_sim.py` works out from the model where Gazebo publishes each of them, and `tools/bridge.py` waits for exactly those topics and maps them to ROS. For the camera called `camera` these are `/camera/image_raw`, `/camera/camera_info`, and, for depth, `/camera/depth/image_raw` plus `/camera/depth/camera_info`. Topic presence alone is insufficient; `camera_tools` verifies actual nonempty frames, calibration, frame IDs, and advancing timestamps. Scene content depends on pose and clipping; see the [camera guide](camera.md#what-should-be-visible).
 
 ## Graphics profiles and observations
 
