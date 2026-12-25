@@ -557,14 +557,17 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
 
     monkeypatch.setattr(app, 'Node', record_node)
     monkeypatch.setattr(app, 'OnProcessExit', Mock(wraps=app.OnProcessExit))
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
     context = LaunchContext()
-    context.launch_configurations['use_sim_time'] = 'false'
+    context.launch_configurations.update({'use_sim_time': 'false', 'landing_timeout_s': '150'})
     app._launch_nodes(context)
-    shutdown_targets = [
-        call.kwargs['target_action']
-        for call in app.OnProcessExit.call_args_list
-        if any(isinstance(action, app.EmitEvent) for action in call.kwargs['on_exit'])
-    ]
+    shutdown_targets = []
+    for call in app.OnProcessExit.call_args_list:
+        try:
+            for action in call.kwargs['on_exit']:
+                action.execute(context)
+        except RuntimeError:  # ends the launch with an error exit code
+            shutdown_targets.append(call.kwargs['target_action'])
     assert set(shutdown_targets) == {nodes[name][0] for name in critical}
     for observer in observers:
         node, kwargs = nodes[observer['executable']]

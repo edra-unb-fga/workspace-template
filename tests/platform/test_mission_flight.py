@@ -1,6 +1,7 @@
 """The mission program and the flight node, each as a program of its own, flying the stand-in for PX4."""
 
 import importlib.util
+import json
 import math
 import signal
 import subprocess
@@ -84,6 +85,40 @@ class Program:
             self.process.wait()
 
 
+# demo.launch.py with another scenario file
+DEMO = """
+import importlib.util
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location('demo_launch', {launch!r})
+demo = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(demo)
+demo.Path = lambda _: Path({scenario!r})
+generate_launch_description = demo.generate_launch_description
+"""
+CAMERA = {'kind': 'mono', 'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
+
+
+class Demo(Program):
+    """demo.launch.py with all its programs, as the core container runs it."""
+
+    def __init__(self, world, mission, folder, *arguments):
+        self.world, self.tree = world, mission['tree']
+        scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
+        scenario.write_text(json.dumps({'mission': mission, 'camera': CAMERA, 'perception': {'kind': 'none'}}))
+        real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
+        launch.write_text(DEMO.format(launch=real, scenario=str(scenario)))
+        self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])
+        self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
+        world.run(60.0, until=lambda: world.seen.states)
+
+    def kill(self, name, how=signal.SIGKILL):
+        subprocess.run(['pkill', f'-{how:d}', '-P', str(self.process.pid), '-f', f'/{name} '], check=True)
+
+    def ended(self):
+        return self.process.poll() is not None
+
+
 ready = VehicleState.GROUND_CAN_BE_PREPARED
 
 
@@ -102,7 +137,7 @@ def program(world, monkeypatch, tmp_path):
     monkeypatch.setenv('ROS_DOMAIN_ID', '172')
     programs = []
 
-    def start(mission):
+    def start(mission, launched=None):
         if isinstance(mission, str):
             # A package of its own, with nothing but this tree.
             (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
@@ -114,6 +149,9 @@ def program(world, monkeypatch, tmp_path):
             monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
             limits = {'mission_timeout_s': 300.0, 'recovery_timeout_s': 15.0}
             mission = {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
+        if launched is not None:  # the arguments of the launch file, which starts the flight node as well
+            programs.append(Demo(world, mission, tmp_path, *launched))
+            return programs[-1]
         world.start()
         programs.append(Program(world, mission))
         return programs[-1]
@@ -193,6 +231,64 @@ def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, 
     world.run(60.0, until=world.phase('IDLE'))
     assert world.state.last_mission_code == ft.Code.MISSION_ENDED
     assert running.process.wait(timeout=10) == 0
+
+
+LEG = f'<Sequence>{BEGIN}{TAKEOFF}{go_to(20, 0, 2)}{HOVER}</Sequence>'
+
+
+@pytest.mark.parametrize('name', ['mission_runner', 'camera_frames'])
+def test_the_flight_node_lands_when_another_program_of_the_demo_dies(world, program, name):
+    demo = program(LEG, launched=[])
+    demo.start_mission()
+    start, failsafes = world.px4.place[0], []
+    world.on_step = lambda: failsafes.append(world.px4.failsafe)
+    world.run(60.0, until=lambda: world.px4.place[0] - start > 5.0)
+    demo.kill(name)
+    world.run(90.0, until=demo.ended)
+    assert not world.px4.armed and not any(failsafes)
+    assert world.phase('IDLE')() and world.state.last_mission_code == ft.Code.LAND_NOW
+    assert demo.process.returncode == 1
+
+
+def test_the_demo_does_not_wait_for_a_landing_without_end(world, program):
+    demo = program(LEG, launched=['landing_timeout_s:=2'])
+    demo.start_mission()
+    world.run(60.0, until=world.phase('MOVING'))
+    demo.kill('flight_node', signal.SIGSTOP)
+    demo.kill('mission_runner')
+    killed = time.monotonic()
+    world.run(90.0, until=lambda: time.monotonic() - killed > 1.5)
+    assert not demo.ended()
+    world.run(90.0, until=demo.ended)
+    assert demo.process.returncode == 1
+
+
+@pytest.mark.parametrize('name', ['mission_runner', 'camera_frames', 'flight_node'])
+def test_the_demo_ends_at_once_on_the_ground(world, program, name):
+    demo = program(LEG, launched=[])
+    world.run(60.0, until=lambda: demo.client.server_is_ready() and world.state.ground == ready)
+    demo.kill(name)
+    killed = time.monotonic()
+    world.run(60.0, until=demo.ended)
+    assert time.monotonic() - killed < 5.0 and demo.process.returncode == 1
+
+
+@pytest.mark.parametrize('name', [None, 'flight_node'])
+def test_the_demo_ends_at_once_in_flight(world, program, name):
+    """When somebody stops it, also while it waits for a landing, and when the flight node itself dies."""
+    demo = program(LEG, launched=[])
+    demo.start_mission()
+    world.run(60.0, until=world.phase('MOVING'))
+    if name:
+        demo.kill(name)
+    else:
+        demo.kill('camera_frames')
+        world.run(60.0, until=world.phase('LANDING'))
+        demo.process.send_signal(signal.SIGINT)
+    killed = time.monotonic()
+    world.run(60.0, until=demo.ended)
+    assert time.monotonic() - killed < 8.0 and world.px4.armed
+    assert demo.process.returncode == (1 if name else 0)
 
 
 def test_a_program_can_be_stopped_while_it_starts():

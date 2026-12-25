@@ -5,16 +5,27 @@ import contextlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
-from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
+from flight_interfaces.msg import VehicleState
+from flight_interfaces.srv import LandNow
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler, TimerAction
 from launch.event_handlers import OnProcessExit
-from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.ros_adapters import get_ros_node
 
 from launch import LaunchDescription
+
+IN_FLIGHT = {
+    VehicleState.PHASE_TAKING_OFF,
+    VehicleState.PHASE_MOVING,
+    VehicleState.PHASE_HOLDING,
+    VehicleState.PHASE_HOVERING,
+    VehicleState.PHASE_LANDING,
+}
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -96,6 +107,38 @@ def _cleanup_file(path):
         os.unlink(path)
 
 
+class _Ending:
+    """Ends everything when a program that the flight needs has exited, but lets the flight node land first."""
+
+    def __init__(self, context):
+        self.phase = VehicleState.PHASE_IDLE
+        self.limit = float(LaunchConfiguration('landing_timeout_s').perform(context))
+        node = get_ros_node(context)
+        node.create_subscription(VehicleState, 'flight/state', self._hear, 10)
+        self.land_now = node.create_client(LandNow, 'flight/land_now')
+
+    def _hear(self, state):
+        self.phase = state.phase
+
+    def at_once(self, context, name):
+        # Only an exception gives the launch an error exit code. When somebody stops it, the programs exit as well.
+        if not context.is_shutdown:
+            raise RuntimeError(f'{name} has exited, and the flight needs it')
+
+    def after_landing(self, context, name):
+        if self._must_land(context):
+            self.land_now.call_async(LandNow.Request(reason=f'{name} has exited'))
+        return self._wait(context, name, time.monotonic() + self.limit)
+
+    def _must_land(self, context):
+        return self.phase in IN_FLIGHT and not context.is_shutdown
+
+    def _wait(self, context, name, until):
+        if self._must_land(context) and time.monotonic() < until:
+            return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self._wait, args=[name, until])])]
+        return self.at_once(context, name)
+
+
 def generate_launch_description():
     return LaunchDescription(
         [
@@ -104,6 +147,12 @@ def generate_launch_description():
                 default_value='true',
                 choices=['true', 'false'],
                 description='Use an externally supplied ROS /clock',
+            ),
+            DeclareLaunchArgument(
+                'landing_timeout_s',
+                # Braking (10 s) and landing from 20 m (25 s), in a simulator at a quarter of real time, and some more.
+                default_value='150',
+                description='After another program has exited in flight: how long the flight node has to land (wall time)',
             ),
             OpaqueFunction(function=_launch_nodes),
         ]
@@ -122,26 +171,23 @@ def _launch_nodes(context):
         output='screen',
         parameters=[executor_params_file],
     )
-    critical_nodes = [
-        Node(
-            package='px4_flight_adapter',
-            executable='flight_node',
-            output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
-        ),
-        mission_runner,
-    ]
+    ending = _Ending(context)
+    flight_node = Node(
+        package='px4_flight_adapter',
+        executable='flight_node',
+        output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+    )
+    critical_nodes = {'flight_node': flight_node, 'mission_runner': mission_runner}
     camera = scenario['camera']
     perception_nodes = []
     if camera['kind'] != 'none':
         camera_params = {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
-        critical_nodes.append(
-            Node(
-                package='camera_tools',
-                executable='camera_frames',
-                output='screen',
-                parameters=[camera['extrinsics'] | camera_params],
-            )
+        critical_nodes['camera_frames'] = Node(
+            package='camera_tools',
+            executable='camera_frames',
+            output='screen',
+            parameters=[camera['extrinsics'] | camera_params],
         )
         for node in scenario['perception'].get('nodes', []):
             perception_nodes.append(
@@ -157,10 +203,15 @@ def _launch_nodes(context):
     handlers = [
         RegisterEventHandler(
             OnProcessExit(
-                target_action=node, on_exit=[EmitEvent(event=Shutdown(reason='Flight-critical ROS component exited'))]
+                target_action=node,
+                on_exit=[
+                    OpaqueFunction(
+                        function=ending.at_once if node is flight_node else ending.after_landing, args=[name]
+                    )
+                ],
             )
         )
-        for node in critical_nodes
+        for name, node in critical_nodes.items()
     ]
     handlers.append(
         RegisterEventHandler(
@@ -170,4 +221,4 @@ def _launch_nodes(context):
             )
         )
     )
-    return handlers + critical_nodes + perception_nodes
+    return handlers + list(critical_nodes.values()) + perception_nodes

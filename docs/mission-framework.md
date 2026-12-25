@@ -112,7 +112,11 @@ between ticks. It cannot interrupt a blocked tick. Keep synchronous plugins brie
 tick or callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).
 
 The launch graph treats `camera_frames` as flight-critical alongside the adapter
-and mission runner. Each has a targeted exit handler that shuts down the graph.
+and mission runner. Each has a targeted exit handler that shuts down the graph,
+with an error exit code. When the mission runner or `camera_frames` exits in flight,
+the handler first asks the adapter to land now. The graph then stays up until the
+drone is landed and disarmed or somebody else flies it, but at most for
+`landing_timeout_s` (launch argument, 150 s of wall time).
 Perception observers respawn independently after two seconds. Keep observers
 outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fault-isolation)).
 

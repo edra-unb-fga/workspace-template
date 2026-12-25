@@ -129,6 +129,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
         return real_node(**kwargs)
 
     monkeypatch.setattr(app, 'Node', record_node)
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
     context = LaunchContext()
     if override is not None:
         context.launch_configurations['use_sim_time'] = override
