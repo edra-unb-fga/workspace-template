@@ -21,7 +21,7 @@ def interrupted(token):
 
 def verify_sim(data, deadline):
     topics = ''
-    model = data['vehicle'].removeprefix('gz_')
+    model = data['vehicle']['model']
     model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
     while time.monotonic() < deadline:
         with contextlib.suppress(subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -34,24 +34,21 @@ def verify_sim(data, deadline):
             break
         time.sleep(2)
     else:
-        raise SystemExit(f'project world {data["world"]} or stock vehicle {model} is not ready')
+        raise SystemExit(f'project world {data["world"]} or vehicle {model} is not ready')
     print(f'world {data["world"]} and vehicle {model} ready', flush=True)
-    if data['camera']['kind'] == 'none' and any(
+    if not data['vehicle']['cameras'] and any(
         model_path.search(topic) and '/sensor/' in topic and '/image' in topic for topic in topics.splitlines()
     ):
-        raise SystemExit('base x500 unexpectedly exposes a camera image')
+        raise SystemExit(f'model {model} publishes camera images, but its vehicle file has no cameras')
 
 
 def verify_core(data, deadline, token=None):
-    camera = data['camera']
-    probe = None
+    cameras = data['vehicle']['cameras']
+    probes = []
     required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
     required_topics = {'/clock'}
-    if camera['kind'] != 'none':
-        required_topics.update((camera['image_topic'], camera['info_topic']))
-        if camera['kind'] == 'depth':
-            required_topics.add(camera['depth_topic'])
-            required_topics.add(camera['depth_info_topic'])
+    for camera in cameras.values():
+        required_topics.update(value for field, value in camera.items() if field.endswith('_topic'))
     while time.monotonic() < deadline:
         if interrupted(token):
             raise SystemExit('Interrupted before dispatch. Mission not sent.')
@@ -90,20 +87,12 @@ def verify_core(data, deadline, token=None):
     else:
         print(f'ground-only verification: {verification["reason"]}', flush=True)
     try:
-        if camera['kind'] != 'none':
-            args = [
-                'ros2',
-                'run',
-                'camera_tools',
-                'camera_probe',
-                '--frame',
-                camera['expected_frame'],
-                '--seconds',
-                '30',
-            ]
-            if camera['kind'] == 'depth':
+        for name, camera in cameras.items():
+            args = ['ros2', 'run', 'camera_tools', 'camera_probe', '--camera', name]
+            args += ['--frame', camera['expected_frame'], '--seconds', '30']
+            if 'depth_topic' in camera:
                 args.append('--depth')
-            probe = subprocess.Popen(args)
+            probes.append(subprocess.Popen(args))
         mission = subprocess.run(
             command,
             timeout=verify_mission_timeout_s(data['mission']['parameters']),
@@ -111,16 +100,17 @@ def verify_core(data, deadline, token=None):
         )
         if interrupted(token):
             raise SystemExit(130)
-        camera_code = probe.wait(timeout=45) if probe is not None else 0
+        camera_codes = [probe.wait(timeout=45) for probe in probes]
     finally:
-        if probe is not None and probe.poll() is None:
-            probe.terminate()
-            try:
-                probe.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                probe.kill()
-                probe.wait()
-    if mission.returncode != 0 or camera_code != 0:
+        for probe in probes:
+            if probe.poll() is None:
+                probe.terminate()
+                try:
+                    probe.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    probe.kill()
+                    probe.wait()
+    if mission.returncode != 0 or any(camera_codes):
         raise SystemExit(1)
 
 

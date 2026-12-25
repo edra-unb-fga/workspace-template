@@ -278,7 +278,7 @@ def test_unique_frame_matching_gives_zero_duplicate_credit():
 def test_visibility_projection_geometry_and_airborne_correlation():
     import numpy as np
 
-    # Stock downward camera extrinsics from cameras.yaml.
+    # Stock downward camera, as the run record has it.
     down_extrinsics = {
         'translation': [0.0, 0.0, -0.14],
         'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
@@ -438,7 +438,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'world': 'marker',
         'evaluation': {'ground_truth': True, 'expect_target': True},
         'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
-        'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'},
+        'vehicle': {'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}}},
         'spawn_pose_enu': [0.0, 0.0, 0.0],
         'marker': {'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0, 'size_m': 0.5},
     }
@@ -484,7 +484,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'evaluation': {'ground_truth': True, 'expect_target': False},
         'perception': {'kind': 'aruco', 'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5},
         'distractors': [{'id': 8, 'dictionary': 'DICT_4X4_50'}],
-        'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'},
+        'vehicle': {'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}}},
         'spawn_pose_enu': [0.0, 0.0, 0.0],
     }
 
@@ -675,7 +675,7 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     scenario = {
         'evaluation': {'ground_truth': True},
         'perception': {'kind': 'custom', 'target_id': 7},
-        'camera': camera,
+        'vehicle': {'cameras': {'camera': camera} if camera else {}},
         'spawn_pose_enu': [0, 0, 0],
         'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
     }
@@ -795,6 +795,7 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     scenario = {
         'perception': {'kind': 'custom'},
         'evaluation': {'ground_truth': True},
+        'vehicle': {'cameras': {}},
         'spawn_pose_enu': [0, 0, 0],
         'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
     }
@@ -858,10 +859,14 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         'world': 'yard',
         'evaluation': {'ground_truth': True},
         'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
-        'camera': {
-            'extrinsics': {
-                'translation': [0.0, 0.0, -0.14],
-                'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
+        'vehicle': {
+            'cameras': {
+                'camera': {
+                    'extrinsics': {
+                        'translation': [0.0, 0.0, -0.14],
+                        'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
+                    }
+                }
             }
         },
         # The drone's takeoff point is nowhere near the world's marker.

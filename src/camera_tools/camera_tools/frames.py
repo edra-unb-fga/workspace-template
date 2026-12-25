@@ -1,4 +1,4 @@
-"""Publish audited stock sensor-origin optical frames."""
+"""Publish where one camera sits on the vehicle, as its optical frame."""
 
 import rclpy
 from geometry_msgs.msg import TransformStamped

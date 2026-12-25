@@ -34,6 +34,7 @@ def _sim_scenario(name, camera_resolution=None):
     # The sim image has no core mission resources. Supply the resolved fields
     # used by these fixtures without loading the mission or camera packages.
     data['world_package'] = 'reference_sim'
+    data['vehicle'] = _module('scenario').load_vehicle(data['vehicle'])
     data['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
     data['evaluation'] = _module('scenario').resolve_evaluation(data['evaluation'], aruco=True)
     if camera_resolution is not None:
@@ -102,6 +103,7 @@ def test_negative_control_rejects_reference_marker_and_target_distractor_collisi
     # Absent scenario uses stock marker-free default world with only distractor ID 8.
     absent = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
     absent['world_package'] = None
+    absent['vehicle'] = _module('scenario').load_vehicle(absent['vehicle'])
     absent['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
     absent['evaluation'] = _module('scenario').resolve_evaluation(absent['evaluation'], aruco=True)
     world = sim.prepare(absent, tmp_path / 'absent_ok')
@@ -112,6 +114,7 @@ def test_negative_control_rejects_reference_marker_and_target_distractor_collisi
     # Distractor colliding with perception (dictionary, target_id) must be rejected.
     colliding = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
     colliding['world_package'] = None
+    colliding['vehicle'] = absent['vehicle']
     colliding['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
     colliding['evaluation'] = _module('scenario').resolve_evaluation(colliding['evaluation'], aruco=True)
     colliding['distractors'][0]['id'] = colliding['perception']['target_id']
@@ -335,22 +338,22 @@ def test_configured_marker_needs_a_world_that_places_one(custom_aruco_scene, tmp
     del data['marker']['required']
     scenario.write_text(json.dumps(data))
     sim.main(['--check', str(scenario)])
-    assert capsys.readouterr().out == ''
+    prefix, _, record = capsys.readouterr().out.partition(' ')
+    assert prefix == 'edra-record:' and 'world_pose_enu' not in json.loads(record)['marker']
 
     _place_marker(share, '<pose>6 3 1.5 0 0 0</pose>')
     sim.main(['--check', str(scenario)])
-    prefix, _, record = capsys.readouterr().out.partition(' ')
-    assert prefix == 'edra-marker-pose:'
-    assert json.loads(record) == {'translation': [6, 3, 1.5], 'rotation_xyzw': [0, 0, 0, 1]}
+    record = json.loads(capsys.readouterr().out.partition(' ')[2])
+    assert record['marker'].pop('world_pose_enu') == {'translation': [6, 3, 1.5], 'rotation_xyzw': [0, 0, 0, 1]}
+    assert record['marker'] == data['marker']
 
 
 def _arena_scenario(*objects, world='default', package=None):
     return {
         'name': 'find',
-        'vehicle': 'gz_x500',
+        'vehicle': _module('scenario').load_vehicle('x500'),
         'world': world,
         'world_package': package,
-        'camera': {'kind': 'none'},
         'rviz_config': {'package': 'reference_bringup', 'name': 'camera'},
         'evaluation': {'ground_truth': True, 'expect_target': False, 'targets': []},
         'graphics': {},

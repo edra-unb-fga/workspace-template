@@ -2,7 +2,6 @@
 
 import ast
 import re
-import shlex
 
 from edra_lint.files import argument, literal
 
@@ -15,12 +14,9 @@ FIELDS = {
     'depth_info_topic': 'DEPTH_INFO_TOPIC',
     'expected_frame': 'OPTICAL_FRAME',
 }
-BRIDGE = {'rgb': 'image_topic', 'info': 'info_topic', 'depth': 'depth_topic', 'depth_info': 'depth_info_topic'}
 MIRRORS = {
-    'tools/bridge.py': set(FIELDS),
     'tools/scenario.py': set(FIELDS),
     'tools/benchmark_sim_sample.py': {'image_topic'},
-    'docker/entrypoint-sim.sh': set(FIELDS),
 }
 
 
@@ -31,20 +27,6 @@ def _python_mirrors(source):
                 for key, value in zip(node.value.keys, node.value.values, strict=True):
                     if literal(key) in FIELDS:
                         yield literal(key), value
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Subscript)
-                    and source.symbol(target.value) == 'camera'
-                    and literal(target.slice) in FIELDS
-                ):
-                    yield literal(target.slice), node.value
-        elif source.name == 'tools/bridge.py':
-            if isinstance(node, ast.Tuple) and len(node.elts) >= 2:
-                stream, topic = node.elts[:2]
-                if isinstance(stream, ast.Subscript) and source.symbol(stream.value) in BRIDGE:
-                    yield BRIDGE[source.symbol(stream.value)], topic
-            if isinstance(node, ast.Call) and node.args and literal(node.args[0]) == '--frame':
-                yield 'expected_frame', argument(node, 1, 'default')
         elif (
             source.name == 'tools/benchmark_sim_sample.py'
             and isinstance(node, ast.Compare)
@@ -54,16 +36,6 @@ def _python_mirrors(source):
             and isinstance(node.ops[0], ast.Eq)
         ):
             yield 'image_topic', node.comparators[0]
-
-
-def _shell_mirrors(source):
-    pairs = iter([('image_topic', 'info_topic'), ('depth_topic', 'depth_info_topic')])
-    for number, line in enumerate(source.text.splitlines(), 1):
-        if match := re.search(r'^\s*required_topics\+=\((.*)\)', line):
-            for field, value in zip(next(pairs, ()), shlex.split(match[1]), strict=False):
-                yield field, value, (number, 1)
-        if match := re.search(r'^\s*bridge_args=\(.*?--frame\s+(\S+)', line):
-            yield 'expected_frame', match[1].strip('"\''), (number, 1)
 
 
 def _camera_constants(files, report):
@@ -79,7 +51,7 @@ def _camera_constants(files, report):
 
 
 def topics(files, report):
-    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario, simulator, bridge and RViz field aligned with its camera constant."""
+    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario, benchmark and RViz field aligned with its camera constant."""
     constants = _camera_constants(files, report)
 
     def check(source, field, value, pos):
@@ -88,37 +60,17 @@ def topics(files, report):
             report(source, pos, f'{field} must match {symbol} ({constants.get(symbol)!r})')
 
     for source in files.values():
-        if source.path.parent.as_posix() == 'scenarios' and source.suffix == '.yaml':
-            for doc in source.documents:
-                camera = doc.get('camera') if isinstance(doc, dict) else None
-                if not isinstance(camera, dict):
-                    continue
-                for field in FIELDS:
-                    required = camera.get('kind') == 'depth' or (
-                        camera.get('kind') == 'mono' and not field.startswith('depth_')
-                    )
-                    if required or field in camera:
-                        offset = source.text.find(field + ':')
-                        check(source, field, camera.get(field), source.location(max(0, offset)))
-            continue
-        if not source.name.startswith(('src/', 'tools/')) and source.name not in MIRRORS:
+        if not source.name.startswith(('src/', 'tools/')):
             continue
         permitted = set()
         if source.name in MIRRORS:
             missing = MIRRORS[source.name].copy()
-            if source.suffix == '.py':
-                for field, expr in _python_mirrors(source):
-                    missing.discard(field)
-                    check(source, field, literal(expr), expr or (1, 1))
-                    permitted.add(expr)
-            else:
-                for field, value, pos in _shell_mirrors(source):
-                    missing.discard(field)
-                    check(source, field, value, pos)
+            for field, expr in _python_mirrors(source):
+                missing.discard(field)
+                check(source, field, literal(expr), expr or (1, 1))
+                permitted.add(expr)
             for field in sorted(missing):
                 report(source, (1, 1), f'Missing simulator mirror for {field}')
-            if source.suffix != '.py':
-                continue
         if source.suffix == '.py':
             for node in source.nodes:
                 if (

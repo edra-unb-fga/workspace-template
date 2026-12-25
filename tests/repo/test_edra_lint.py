@@ -352,20 +352,14 @@ rclcpp::spin_until_future_complete(node, future);
     ('path', 'old', 'new'),
     [
         (CAMERA, '/camera/image_raw', '/camera/camera_info'),
-        ('scenarios/x500_down.yaml', '/camera/image_raw', '/camera/camera_info'),
-        ('scenarios/x500_depth.yaml', '/camera/depth/image_raw', '/camera/depth/camera_info'),
         ('tools/scenario.py', 'camera_optical_frame', 'wrong_frame'),
         ('tools/scenario.py', '/camera/image_raw', '/camera/camera_info'),
         ('tools/scenario.py', '/camera/depth/camera_info', '/camera/depth/image_raw'),
-        ('tools/bridge.py', '/camera/image_raw', '/camera/camera_info'),
-        ('tools/bridge.py', '/camera/depth/image_raw', '/camera/depth/camera_info'),
         ('tools/benchmark_sim_sample.py', '/camera/image_raw', '/camera/camera_info'),
-        ('docker/entrypoint-sim.sh', '/camera/image_raw', '/camera/camera_info'),
-        ('docker/entrypoint-sim.sh', 'camera_optical_frame', 'wrong_frame'),
     ],
 )
 def test_exact_topic_mirrors_reject_swaps(tmp_path, path, old, new):
-    for name in {path, CAMERA, 'scenarios/x500_down.yaml'}:
+    for name in {path, CAMERA, 'tools/scenario.py'}:
         write(tmp_path, name, (ROOT / name).read_text())
     assert lint(tmp_path, {'EDRA005'}) == ([], 0)
     original = (tmp_path / path).read_text()

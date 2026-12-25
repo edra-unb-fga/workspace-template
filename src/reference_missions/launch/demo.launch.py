@@ -131,29 +131,35 @@ def _launch_nodes(context):
         Node(package='px4_flight_adapter', executable='flight_adapter', output='screen', parameters=[adapter_params]),
         mission_runner,
     ]
-    camera = scenario['camera']
+    cameras = scenario['vehicle']['cameras']
     perception_nodes = []
-    if camera['kind'] != 'none':
-        camera_params = {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
+    for name, camera in cameras.items():
         critical_nodes.append(
             Node(
                 package='camera_tools',
                 executable='camera_frames',
+                name=f'{name}_frames',
                 output='screen',
-                parameters=[camera['extrinsics'] | camera_params],
+                parameters=[
+                    camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
+                ],
             )
         )
-        for node in scenario['perception'].get('nodes', []):
-            perception_nodes.append(
-                Node(
-                    package=node['package'],
-                    executable=node['executable'],
-                    output='screen',
-                    parameters=[node.get('parameters', {}) | camera_params],
-                    respawn=True,
-                    respawn_delay=2.0,
-                )
+    # The topics in camera_tools.topics belong to the camera called `camera`, so perception gets its frame.
+    perception_params = {'use_sim_time': use_sim_time}
+    if 'camera' in cameras:
+        perception_params['optical_frame'] = cameras['camera']['expected_frame']
+    for node in scenario['perception'].get('nodes', []):
+        perception_nodes.append(
+            Node(
+                package=node['package'],
+                executable=node['executable'],
+                output='screen',
+                parameters=[node.get('parameters', {}) | perception_params],
+                respawn=True,
+                respawn_delay=2.0,
             )
+        )
     handlers = [
         RegisterEventHandler(
             OnProcessExit(

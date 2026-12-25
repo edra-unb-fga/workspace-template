@@ -1,9 +1,7 @@
 schema: 2
 name: flight_report
-vehicle: gz_x500
+vehicle: x500
 world: default
-camera:
-  kind: none
 mission:
   name: hover
   package: reference_missions

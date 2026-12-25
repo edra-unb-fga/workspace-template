@@ -30,37 +30,35 @@ readarray -t settings < <(python3 - "$scenario_file" <<'PY'
 import json, sys
 from ament_index_python.packages import get_package_share_directory
 d = json.load(open(sys.argv[1]))
-for key in ('vehicle', 'world'):
-    print(d[key])
-print(d['camera']['kind'])
-print(d['camera'].get('gazebo_rgb_sensor', ''))
-print(d['camera'].get('gazebo_depth_topic', ''))
+vehicle = d['vehicle']
+print(vehicle['model'])
+print(vehicle['airframe'])
+print(d['world'])
 print(d.get('max_rtf', 1.0))
 print(bool(d.get('evaluation', {}).get('ground_truth', False)))
 print(bool(d['graphics']['rviz']))
-print(d['camera'].get('gazebo_depth_info_topic', '/camera_info'))
 print(get_package_share_directory('reference_sim'))
+# Every ROS topic of the vehicle's cameras.
+print(*(value for camera in vehicle['cameras'].values() for key, value in camera.items() if key.endswith('_topic')))
 PY
 )
-export PX4_SIM_MODEL="${settings[0]}"
-export PX4_GZ_WORLD="${settings[1]}"
-export PX4_SYS_AUTOSTART=4001
+export PX4_SIM_MODEL="gz_${settings[0]}"
+export PX4_SYS_AUTOSTART="${settings[1]}"
+export PX4_GZ_WORLD="${settings[2]}"
+max_rtf="${settings[3]}" ground_truth="${settings[4]}" rviz="${settings[5]}" reference_sim="${settings[6]}"
+read -ra camera_topics <<< "${settings[7]}"
 # PX4's startup script writes PX4_PARAM_* before it starts any flight code. Ours are checked later, others would not be.
 if [[ -n "${!PX4_PARAM_*}" ]]; then
   echo "Ignored PX4 settings from the environment: ${!PX4_PARAM_*}"
   unset "${!PX4_PARAM_@}"
 fi
-px4_settings=$(python3 "$root/tools/px4_settings.py" env)
+px4_settings=$(python3 "$root/tools/px4_settings.py" env "$scenario_file")
 while read -r setting; do export "${setting?}"; done <<< "$px4_settings"
 # PX4's startup script also takes its ROS domain from here.
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
-case "$PX4_SIM_MODEL" in
-  gz_x500_depth) export PX4_SYS_AUTOSTART=4002;;
-  gz_x500_mono_cam|gz_x500_mono_cam_down) export PX4_SYS_AUTOSTART=4001;;
-esac
-export GZ_SIM_RESOURCE_PATH="${settings[9]}/gz/worlds:${settings[9]}/gz/models:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
+export GZ_SIM_RESOURCE_PATH="$reference_sim/gz/worlds:$reference_sim/gz/models:/opt/px4/Tools/simulation/gz/models:/opt/px4/Tools/simulation/gz/worlds:${GZ_SIM_RESOURCE_PATH:-}"
 # Start Gazebo ourselves using the configured assets; PX4 attaches through its
-# supported standalone simulator mode and still spawns the stock vehicle.
+# supported standalone simulator mode and still spawns the vehicle.
 export PX4_GZ_STANDALONE=1
 export GZ_SIM_SERVER_CONFIG_PATH=/opt/px4/Tools/simulation/gz/server.config
 export GZ_SIM_SYSTEM_PLUGIN_PATH="/opt/px4/build/px4_sitl_default/src/modules/simulation/gz_plugins:${GZ_SIM_SYSTEM_PLUGIN_PATH:-}"
@@ -158,42 +156,32 @@ px4_connected() {
   "$_gz_bin_dir/gz-env" "$px4_bin/px4-uxrce_dds_client" status 2>/dev/null | grep -q 'Running, connected'
 }
 wait_for px4_started 'PX4 did not finish its startup script'
-"$_gz_bin_dir/gz-env" python3 "$root/tools/px4_settings.py" check
+"$_gz_bin_dir/gz-env" python3 "$root/tools/px4_settings.py" check "$scenario_file"
 # ROS reaches PX4 only from here on, so nothing can fly on settings that were not checked.
 MicroXRCEAgent udp4 -p 8888 & started 'The link between PX4 and ROS (MicroXRCEAgent)'
 wait_for px4_connected 'PX4 did not connect to ROS (MicroXRCEAgent)'
-if [[ "${settings[5]}" != 1.0 ]]; then
+if [[ "$max_rtf" != 1.0 ]]; then
   physics_result=$(gz service -s "/world/$PX4_GZ_WORLD/set_physics" \
     --reqtype gz.msgs.Physics --reptype gz.msgs.Boolean --timeout 5000 \
-    --req "real_time_factor: ${settings[5]}")
+    --req "real_time_factor: $max_rtf")
   if [[ "$physics_result" != *'data: true'* ]]; then
-    fail "Gazebo rejected real-time-factor cap ${settings[5]}: $physics_result"
+    fail "Gazebo rejected real-time-factor cap $max_rtf: $physics_result"
   fi
-  echo "Gazebo real-time-factor cap: ${settings[5]}"
+  echo "Gazebo real-time-factor cap: $max_rtf"
 fi
 # The simulator sidecar owns Gazebo bridges and RViz; core owns the ROS application graph.
 ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' & started 'The clock bridge'
-if [[ "${settings[2]}" != none ]]; then
-  bridge_args=(--frame camera_optical_frame --vehicle "$PX4_SIM_MODEL" --kind "${settings[2]}" --rgb-sensor "${settings[3]}")
-  if [[ "${settings[2]}" == depth ]]; then
-    bridge_args+=(--depth-topic "${settings[4]}" --depth-info-topic "${settings[8]}")
-  fi
-  python3 "$root/tools/bridge.py" "${bridge_args[@]}" & started 'The camera bridge'
+if ((${#camera_topics[@]})); then
+  python3 "$root/tools/bridge.py" /tmp/reference-assets/resolved.json & started 'The camera bridge'
 fi
-if [[ "${settings[6]}" == True ]]; then
+if [[ "$ground_truth" == True ]]; then
   ros2 run ros_gz_bridge parameter_bridge '/evaluation/vehicle_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose' & started 'The ground truth bridge'
 fi
-if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "${settings[7]}" == True ]]; then
+if [[ "${REFERENCE_HEADLESS:-1}" == 0 && "$rviz" == True ]]; then
   ros2 launch reference_bringup inspect.launch.py & started RViz
 fi
-required_topics=('/clock')
-if [[ "${settings[2]}" != none ]]; then
-  required_topics+=('/camera/image_raw' '/camera/camera_info')
-  if [[ "${settings[2]}" == depth ]]; then
-    required_topics+=('/camera/depth/image_raw' '/camera/depth/camera_info')
-  fi
-fi
-if [[ "${settings[6]}" == True ]]; then
+required_topics=('/clock' "${camera_topics[@]}")
+if [[ "$ground_truth" == True ]]; then
   required_topics+=('/evaluation/vehicle_pose')
 fi
 bridge_ready=0
@@ -201,7 +189,7 @@ missing_topics=("${required_topics[@]}")
 bridge_deadline=$((SECONDS + 90))
 while (( SECONDS < bridge_deadline )); do
   if part=$(stopped_part); then fail "$part"; fi
-  if [[ "${settings[2]}" == none || -s /tmp/reference-bridge.yaml ]]; then
+  if (( ! ${#camera_topics[@]} )) || [[ -s /tmp/reference-bridge.yaml ]]; then
     if active_topics=$(timeout 10 ros2 topic list --no-daemon --spin-time 0.5 2>/dev/null); then
       missing_topics=()
       for topic in "${required_topics[@]}"; do

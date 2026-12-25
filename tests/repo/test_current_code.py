@@ -58,6 +58,8 @@ elif 'colcon' in args:
     sys.exit(int(os.environ.get('STUB_COLCON_RC', '0')))
 elif 'ps' in args and '--services' in args:
     print('core', 'sim', sep='\n')  # what the launcher started keeps running
+elif '--check' in args:
+    print('edra-record: ' + (checkout / '.runtime/scenario.json.tmp').read_text())
 elif any(arg.endswith('/tools/scenario.py') for arg in args):
     script = next(arg for arg in args if arg.endswith('/tools/scenario.py'))
     root = checkout if script.startswith('/workspace/') else images / 'core/opt/reference'

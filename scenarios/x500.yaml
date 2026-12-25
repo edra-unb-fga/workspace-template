@@ -1,9 +1,7 @@
 schema: 2
 name: x500
-vehicle: gz_x500
+vehicle: x500
 world: marker
-camera:
-  kind: none
 mission:
   name: waypoint
   package: reference_missions
