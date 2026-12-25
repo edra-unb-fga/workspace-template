@@ -19,6 +19,7 @@ pytestmark = pytest.mark.sim
 ROOT = edra_pytest.repo_root()
 
 FAILSAFES = {
+    'UXRCE_DDS_SYNCT': 0,
     'COM_OBL_RC_ACT': 4,
     'COM_OF_LOSS_T': 1,
     'COM_LOW_BAT_ACT': 2,
@@ -141,7 +142,6 @@ def test_startup_writes_every_setting_it_checks(running, capsys, record):
     px4_settings.main(['env', record])
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
     assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
-        'UXRCE_DDS_SYNCT': 0,
         'SENS_GPS0_DELAY': 0,
     }
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'

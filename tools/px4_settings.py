@@ -63,6 +63,10 @@ def px4_settings(vehicle):
         Setting('COM_DISARM_LAND', 2.0, 'time from landing to disarming', 's'),
         Setting('COM_DISARM_PRFLT', 10.0, 'time armed without taking off', 's'),
         Setting('COM_ARM_WO_GPS', 1, 'arming without GPS', 'allowed'),
+        # The flight node measures every age with PX4's own clock. With PX4's default, 1, PX4 mixes its guess of our
+        # wall clock into its stamps, and the node never becomes ready. In simulation, Gazebo's clock is also the
+        # common one, so there is nothing to correct.
+        Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),
         Setting(
             'NAV_DLL_ACT', ground_station, 'reaction to losing the ground station', 'Land' if ground_station else 'none'
         ),
@@ -78,8 +82,6 @@ def px4_settings(vehicle):
 
 
 SIMULATION = (
-    # Gazebo's clock is the common one, so the ROS link must not correct PX4's time.
-    Setting('UXRCE_DDS_SYNCT', 0, 'clock correction by the ROS link', 'off'),
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
