@@ -55,6 +55,7 @@ class Flight:
         self.node = node
         self.mission, self.goals, self.phase, self.epoch = 'm1', 0, VehicleState.PHASE_HOLDING, 1
         self.sees = True
+        self.off = ()  # by how much the times of further images are wrong, in seconds
         self.dead_reckoning = self.ending = False
         self.silent = False
         self.list = None
@@ -93,6 +94,8 @@ class Flight:
         state.dead_reckoning, state.mission_ending = self.dead_reckoning, self.ending
         state.header.stamp = time_msg(t)
         self.states.publish(state)
+        for off in self.off:
+            self.seen.publish(detections(t + off, (PAD, SEEN)))
         self.seen.publish(detections(t, *([(PAD, SEEN)] if self.sees else [])))
 
 
@@ -215,3 +218,34 @@ def test_a_map_that_hears_nothing_from_the_drone_is_not_usable(flight):
     flight.silent = True
     quiet = flight.until(lambda m: not m.usable, timeout=3.0)
     assert quiet.reason == map_core.SILENT
+
+
+@pytest.mark.parametrize('off', [30.0, -30.0])
+def test_images_of_another_clock_are_named_and_block_nothing(flight, off):
+    flight.until(lambda m: m.targets)
+    flight.off = (off,)
+    skewed = flight.until(lambda m: not m.usable, timeout=3.0)
+    assert skewed.reason == map_core.SKEWED
+    flight.off = ()
+    flight.until(lambda m: m.usable and m.targets[0].may_land, timeout=4.0)
+
+
+def test_nobody_is_told_at_takeoff_that_no_image_arrives():
+    rclpy.init(domain_id=177)
+    try:
+        node = TargetMapNode()
+        said = []
+        node.get_logger().warning = lambda text, **_: said.append(text)
+        state = VehicleState(mission_id='m1', position_valid=True, phase=VehicleState.PHASE_WAITING)
+        node.on_state(state)
+        node.take_images()
+        state.phase = VehicleState.PHASE_HOLDING
+        node.on_state(state)
+        node.take_images()
+        assert not said
+        node.answered -= 10  # ten seconds in the air without an answer
+        node.take_images()
+        assert len(said) == 1 and 'nothing arrives' in said[0]
+        node.destroy_node()
+    finally:
+        rclpy.shutdown()

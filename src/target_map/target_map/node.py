@@ -11,6 +11,7 @@ from collections import deque
 import numpy as np
 import rclpy
 from flight_interfaces.msg import VehicleState
+from geometry_msgs.msg import TransformStamped
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -20,6 +21,7 @@ from target_interfaces.srv import MarkTarget
 from tf2_ros import TransformException
 from vision_msgs.msg import Detection3DArray
 
+from camera_tools.detections import in_frame
 from px4_flight_adapter.image_pose import ImagePose, NoPose
 
 from . import map_core, settings
@@ -28,6 +30,7 @@ AIRBORNE = (VehicleState.PHASE_MOVING, VehicleState.PHASE_HOLDING, VehicleState.
 CLOSED = (VehicleState.PHASE_IDLE, VehicleState.PHASE_HANDED_OVER)
 WAIT_FOR_POSE_S = 1.5  # an image whose pose is still unknown after this is dropped
 NO_IMAGES_S = 5.0  # in the air without a single answer of the detector, the log says so
+LATE_S = 5.0  # an image from longer ago than this was stamped by another clock
 
 
 def seconds(stamp):
@@ -53,35 +56,22 @@ def drone(msg):
     )
 
 
-def rotation(q):
-    x, y, z, w = q.x, q.y, q.z, q.w
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
 def image(msg, transform):
     """The detections of one image in the mission frame. transform: from the camera to mission at its time."""
-    turn = rotation(transform.rotation)
-    at = np.array((transform.translation.x, transform.translation.y, transform.translation.z))
+    pose = TransformStamped(transform=transform)
+    at = (transform.translation.x, transform.translation.y, transform.translation.z)
     found = []
     for detection in msg.detections:
         if not detection.results:
             continue
-        result = detection.results[0]
+        result = in_frame(detection, pose, msg.header).results[0]
         p = result.pose.pose.position
-        place = turn @ (p.x, p.y, p.z) + at
-        covariance = turn @ np.asarray(result.pose.covariance).reshape(6, 6)[:3, :3] @ turn.T
+        place = (p.x, p.y, p.z)
+        covariance = np.asarray(result.pose.covariance).reshape(6, 6)[:3, :3]
         if not (np.isfinite(place).all() and np.isfinite(covariance).all()):
             continue
         side = (float(covariance[0, 0]), float(covariance[0, 1]), float(covariance[1, 1]))
-        found.append(
-            map_core.Detection(result.hypothesis.class_id, tuple(map(float, place)), side, float(covariance[2, 2]))
-        )
+        found.append(map_core.Detection(result.hypothesis.class_id, place, side, float(covariance[2, 2])))
     return map_core.Image(seconds(msg.header.stamp), tuple(map(float, at)), tuple(found))
 
 
@@ -138,8 +128,20 @@ class TargetMapNode(Node):
         self.pending.append(msg)
 
     def take_images(self):
+        if not self.map.flying:
+            self.answered = self.now()  # silence counts from when the drone is in the air
         while self.pending:
             msg = self.pending[0]
+            off = seconds(msg.header.stamp) - self.now()
+            if not -LATE_S <= off <= map_core.AHEAD:
+                self.pending.popleft()  # waiting for its pose would hold up every image behind it
+                self.map.clocks_differ(self.now())
+                self.get_logger().warning(
+                    f'image not used: it is stamped {abs(off):.1f} s {"after" if off > 0 else "before"} the clock here. '
+                    'Do the camera and this computer have the same clock?',
+                    throttle_duration_sec=5.0,
+                )
+                continue
             try:
                 pose = self.poses.look_up('mission', msg.header.frame_id, msg.header.stamp)
             except NoPose as why:
