@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import math
+import os
+import re
 import signal
 import subprocess
 import sys
@@ -604,12 +606,12 @@ def test_tree_typo_and_broken_ports_are_refused_before_arming(tmp_path, monkeypa
         ),
         (
             f'<Sequence>{BEGIN}{TAKEOFF}{go_to(60, 0, 2)}{LAND}</Sequence>',
-            ('outside flight limits', 'max_radius is 50 m', '(code 105)'),
+            ('max_radius is 50 m', '(code 105)'),
             False,
         ),
         (
             f'<Sequence>{BEGIN}{TAKEOFF}<TargetVisible topic_name="/detections"/>{LAND}</Sequence>',
-            ('TargetVisible', 'no detections arrived on /detections'),
+            ('the tree failed; last condition not met:', 'TargetVisible', 'no detections arrived on /detections'),
             False,
         ),
         (
@@ -640,7 +642,7 @@ def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, bo
             cli.wait()
     assert cli.returncode == 1
     assert out == ''
-    assert err.startswith('Mission failed: '), err
+    assert re.match(r'^Mission failed \(run-[0-9a-f-]{36}\): ', err), err
     for snippet in expected_in_err:
         assert snippet in err, err
     if never_armed:
@@ -713,3 +715,167 @@ def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(wo
     assert 'unresolved mission execution' not in err
     world.run(90.0, until=demo.ended)
     assert demo.process.returncode == 1
+
+
+def test_loader_port_checks_match_flight_core(tmp_path, monkeypatch):
+    """Keep static port validation in mission_loader.cpp in step with FlightCore's request checks."""
+    from px4_flight_adapter import flight_core as fc, flight_types as ft
+
+    def core_accepts(kind, **kwargs):
+        core = fc.FlightCore()
+        core.flight = fc.Ours(0.0, 0, 0)
+        core.now = 10.0
+        core.real = 10.0
+        core.real_when_moved = 10.0
+        core.battery = ft.Battery(10.0, ft.BatteryLevel.OK, 0.8)
+        core.position = ft.Position(
+            10.0, (0.0, 0.0, 2.0), (0.0, 0.0, 0.0), 0.0, True, True, False, 0, (0.0, 0.0), 0, 0.0, 0
+        )
+        core.status = ft.Status(10.0, True, fc.Nav.OFFBOARD, fc.Nav.OFFBOARD, False, False, True, 0, 0, 0, 0, 0)
+        core.landed = ft.Landed(10.0, False)
+        limits = ft.Limits(
+            core.numbers.max_horizontal_speed,
+            core.numbers.max_climb_speed,
+            core.numbers.max_descent_speed,
+            core.numbers.max_yaw_rate,
+            core.numbers.max_radius,
+            True,
+            core.numbers.min_height,
+            core.numbers.max_height,
+        )
+        core.mission = fc.Mission('m1', limits, (0.0, 0.0, 0.0), 0.0, 10.0)
+        try:
+            if kind == 'begin':
+                core.mission = None
+                core.flight = fc.Nobody()
+                core.state = fc.Idle()
+                core.status = ft.Status(10.0, False, fc.Nav.LAND, fc.Nav.LAND, False, False, True, 0, 0, 0, 0, 0)
+                core.landed = ft.Landed(10.0, True)
+                core._begin(ft.BeginMission('m2', ft.Limits(**kwargs)))
+            elif kind == 'takeoff':
+                core.state = fc.Waiting()
+                core.status = ft.Status(10.0, False, fc.Nav.LAND, fc.Nav.LAND, False, False, True, 0, 0, 0, 0, 0)
+                core.landed = ft.Landed(10.0, True)
+                core.position = ft.Position(
+                    10.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, True, True, False, 0, (0.0, 0.0), 0, 0.0, 0
+                )
+                core._plan_takeoff(ft.Takeoff('m1', 1, **kwargs))
+            elif kind == 'goto':
+                core.state = fc.Hovering(fc.Stop((0.0, 0.0, 2.0), 0.0), 10.0)
+                core._plan_goto(ft.GoTo('m1', 1, **kwargs))
+            elif kind == 'hold':
+                core.state = fc.Hovering(fc.Stop((0.0, 0.0, 2.0), 0.0), 10.0)
+                core._plan_hold(ft.Hold('m1', 1, **kwargs))
+            return True
+        except fc.Refused as refused:
+            return refused.code not in (fc.Code.INVALID_REQUEST, fc.Code.UNKNOWN_FRAME)
+
+    pkg = tmp_path / 'share/parity_trees'
+    trees = pkg / 'trees'
+    trees.mkdir(parents=True)
+    (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
+    (tmp_path / 'share/ament_index/resource_index/packages/parity_trees').write_text('')
+    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}:{os.environ.get("AMENT_PREFIX_PATH", "")}')
+    mission = {'package': 'parity_trees', 'tree': 'Parity', 'parameters': {'mission_timeout_s': 60.0}}
+
+    def loader_accepts(xml_body):
+        (trees / 'p.xml').write_text(
+            f'<root BTCPP_format="4"><BehaviorTree ID="Parity">{xml_body}</BehaviorTree></root>\n'
+        )
+        cmd = mission_runner(mission)
+        return (
+            subprocess.run([cmd[0], '--check', *cmd[1:]], capture_output=True, text=True, check=False).returncode == 0
+        )
+
+    pt = ft.Point('mission', 1.0, 0.0, 2.0)
+    cases = [
+        ('hold-valid-dur', '<Hold duration="3"/>', ('hold', {'duration': 3.0, 'until_replaced': False})),
+        ('hold-valid-until', '<Hold until_replaced="true"/>', ('hold', {'duration': 0.0, 'until_replaced': True})),
+        ('hold-neither', '<Hold/>', ('hold', {'duration': 0.0, 'until_replaced': False})),
+        (
+            'hold-both',
+            '<Hold duration="3" until_replaced="true"/>',
+            ('hold', {'duration': 3.0, 'until_replaced': True}),
+        ),
+        ('hold-neg', '<Hold duration="-1"/>', ('hold', {'duration': -1.0, 'until_replaced': False})),
+        (
+            'takeoff-valid',
+            '<Takeoff height="2"/>',
+            ('takeoff', {'height': 2.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
+        ),
+        (
+            'takeoff-neg-h',
+            '<Takeoff height="-2"/>',
+            ('takeoff', {'height': -2.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
+        ),
+        (
+            'takeoff-zero-h',
+            '<Takeoff height="0"/>',
+            ('takeoff', {'height': 0.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
+        ),
+        (
+            'takeoff-neg-spd',
+            '<Takeoff height="2" max_climb_speed="-1"/>',
+            ('takeoff', {'height': 2.0, 'max_climb_speed': -1.0, 'timeout': 0.0}),
+        ),
+        (
+            'takeoff-neg-to',
+            '<Takeoff height="2" timeout="-1"/>',
+            ('takeoff', {'height': 2.0, 'max_climb_speed': 0.0, 'timeout': -1.0}),
+        ),
+        ('goto-valid', '<GoTo x="1" y="0" z="2" frame="mission"/>', ('goto', {'target': pt})),
+        (
+            'goto-bad-frame',
+            '<GoTo x="1" y="0" z="2" frame="enu"/>',
+            ('goto', {'target': ft.Point('enu', 1.0, 0.0, 2.0)}),
+        ),
+        (
+            'goto-bad-mode',
+            '<GoTo x="1" y="0" z="2" frame="mission" heading_mode="north"/>',
+            ('goto', {'target': pt, 'heading_mode': 99}),
+        ),
+        (
+            'goto-neg-hspd',
+            '<GoTo x="1" y="0" z="2" frame="mission" max_horizontal_speed="-1"/>',
+            ('goto', {'target': pt, 'max_horizontal_speed': -1.0}),
+        ),
+        (
+            'goto-neg-vspd',
+            '<GoTo x="1" y="0" z="2" frame="mission" max_vertical_speed="-1"/>',
+            ('goto', {'target': pt, 'max_vertical_speed': -1.0}),
+        ),
+        (
+            'goto-neg-yaw',
+            '<GoTo x="1" y="0" z="2" frame="mission" max_yaw_rate="-1"/>',
+            ('goto', {'target': pt, 'max_yaw_rate': -1.0}),
+        ),
+        (
+            'goto-neg-tol',
+            '<GoTo x="1" y="0" z="2" frame="mission" tolerance="-0.1"/>',
+            ('goto', {'target': pt, 'tolerance': -0.1}),
+        ),
+        (
+            'goto-neg-settle',
+            '<GoTo x="1" y="0" z="2" frame="mission" settle_time="-0.1"/>',
+            ('goto', {'target': pt, 'settle_time': -0.1}),
+        ),
+        (
+            'goto-neg-to',
+            '<GoTo x="1" y="0" z="2" frame="mission" timeout="-1"/>',
+            ('goto', {'target': pt, 'timeout': -1.0}),
+        ),
+        (
+            'begin-valid',
+            '<BeginMission min_height="1" max_height="5"/>',
+            ('begin', {'set_heights': True, 'min_height': 1.0, 'max_height': 5.0}),
+        ),
+        (
+            'begin-swapped',
+            '<BeginMission min_height="5" max_height="1"/>',
+            ('begin', {'set_heights': True, 'min_height': 5.0, 'max_height': 1.0}),
+        ),
+        ('begin-neg-rad', '<BeginMission max_radius="-5"/>', ('begin', {'max_radius': -5.0})),
+        ('begin-neg-spd', '<BeginMission max_horizontal_speed="-1"/>', ('begin', {'max_horizontal_speed': -1.0})),
+    ]
+    for label, xml_body, (kind, kwargs) in cases:
+        assert loader_accepts(xml_body) == core_accepts(kind, **kwargs), f'mismatch on {label}'

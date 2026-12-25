@@ -673,6 +673,16 @@ void MissionLoader::check(
         return f == "mission" || f == "takeoff" || f == "body_level";
       };
       const auto & reg = self.registrationName();
+      const auto require_non_negative = [&](const std::string & port) {
+        if (const auto v = static_number(port); v && std::isfinite(*v) && *v < 0.0) {
+          problems.insert(where({scope, node, ""}) + ": " + reg + " needs a non-negative " + port);
+        }
+      };
+      const auto require_positive = [&](const std::string & port) {
+        if (const auto v = static_number(port); v && std::isfinite(*v) && *v <= 0.0) {
+          problems.insert(where({scope, node, ""}) + ": " + reg + " needs a positive " + port);
+        }
+      };
       if (reg == "Hold") {
         const auto dur = static_number("duration");
         std::optional<bool> until;
@@ -705,7 +715,16 @@ void MissionLoader::check(
               ": Hold needs either a positive duration or until_replaced=\"true\"");
           }
         }
+      } else if (reg == "Takeoff") {
+        require_positive("height");
+        require_non_negative("max_climb_speed");
+        require_non_negative("timeout");
       } else if (reg == "GoTo") {
+        for (const char * p :
+             {"max_horizontal_speed", "max_vertical_speed", "max_yaw_rate", "tolerance",
+              "settle_time", "timeout"}) {
+          require_non_negative(p);
+        }
         if (const auto frame = static_port("frame");
             frame && !frame->empty() && !valid_frame(*frame)) {
           problems.insert(
@@ -754,6 +773,11 @@ void MissionLoader::check(
           }
         }
       } else if (reg == "BeginMission") {
+        for (const char * p :
+             {"max_horizontal_speed", "max_climb_speed", "max_descent_speed", "max_yaw_rate",
+              "max_radius", "min_height", "max_height"}) {
+          require_non_negative(p);
+        }
         if (given.count("min_height") != given.count("max_height")) {
           problems.insert(
             where({scope, node, ""}) +
@@ -763,6 +787,12 @@ void MissionLoader::check(
           problems.insert(
             where({scope, node, ""}) + ": BeginMission min_height must not be above max_height");
         }
+      } else if (reg == "TimeLimit") {
+        require_positive("seconds");
+      } else if (reg == "Wait") {
+        require_non_negative("seconds");
+      } else if (reg == "TargetVisible") {
+        require_non_negative("max_age_s");
       }
       // Not from the node itself: a subtree has no pointer to its manifest.
       const auto manifest = factory.manifests().find(self.registrationName());

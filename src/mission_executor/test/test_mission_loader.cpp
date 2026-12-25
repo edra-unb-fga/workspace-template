@@ -603,4 +603,51 @@ TEST_F(MissionLoaderTest, InvalidFlightPortCombinationsAreRefusedBeforeArming)
     loadPatrol(R"(<BeginMission min_height="5" max_height="2"/>)"),
     line + "BeginMission min_height must not be above max_height");
   EXPECT_EQ(loadPatrol(R"(<BeginMission min_height="1" max_height="5"/>)"), "");
+
+  // Negative heights, speeds, timeouts, and durations are refused before arming.
+  EXPECT_EQ(loadPatrol(R"(<Takeoff height="-2"/>)"), line + "Takeoff needs a positive height");
+  EXPECT_EQ(loadPatrol(R"(<Takeoff height="0"/>)"), line + "Takeoff needs a positive height");
+  EXPECT_EQ(
+    loadPatrol(R"(<Takeoff height="2" max_climb_speed="-1"/>)"),
+    line + "Takeoff needs a non-negative max_climb_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<Takeoff height="2" timeout="-1"/>)"),
+    line + "Takeoff needs a non-negative timeout");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_horizontal_speed="-1"/>)"),
+    line + "GoTo needs a non-negative max_horizontal_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_vertical_speed="-1"/>)"),
+    line + "GoTo needs a non-negative max_vertical_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_yaw_rate="-0.5"/>)"),
+    line + "GoTo needs a non-negative max_yaw_rate");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" tolerance="-0.1"/>)"),
+    line + "GoTo needs a non-negative tolerance");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" settle_time="-0.5"/>)"),
+    line + "GoTo needs a non-negative settle_time");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" timeout="-1"/>)"),
+    line + "GoTo needs a non-negative timeout");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission max_radius="-5"/>)"),
+    line + "BeginMission needs a non-negative max_radius");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission max_horizontal_speed="-1"/>)"),
+    line + "BeginMission needs a non-negative max_horizontal_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="-1" max_height="5"/>)"),
+    line + "BeginMission needs a non-negative min_height");
+  EXPECT_EQ(
+    loadPatrol(R"(<TimeLimit seconds="-1"><Hold duration="1"/></TimeLimit>)"),
+    line + "TimeLimit needs a positive seconds");
+  EXPECT_EQ(
+    loadPatrol(R"(<TimeLimit seconds="0"><Hold duration="1"/></TimeLimit>)"),
+    line + "TimeLimit needs a positive seconds");
+  EXPECT_EQ(loadPatrol(R"(<Wait seconds="-1"/>)"), line + "Wait needs a non-negative seconds");
+  EXPECT_EQ(
+    loadPatrol(R"(<TargetVisible topic_name="/detections" max_age_s="-0.5"/>)"),
+    line + "TargetVisible needs a non-negative max_age_s");
 }
