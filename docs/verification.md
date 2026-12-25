@@ -139,6 +139,8 @@ For an intentionally ground-only scenario, declare
 Only the flight evidence check is optional. The reason must be a non-empty
 string. `tools/demo mission` retains its normal action status and exit code.
 
+When the selected vehicle sets `localization: vision` (such as [`x500_vision`](localization.md#flying-without-gps-in-the-simulator-x500_vision)), `tools/demo verify` and `tools/demo flight-report` also check PX4's own ROS telemetry (`/fmu/out/estimator_status_flags`, `/fmu/out/vehicle_local_position`, and `/fmu/out/failsafe_flags`) to prove that PX4 fused external vision throughout the flight with no GPS and no global position.
+
 ### Camera association on software rendering
 
 The hosted `mission_multi_flight` failure on 2026-12-20 reported 152 images,

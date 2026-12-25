@@ -13,6 +13,7 @@ tools/demo up x500_down --vehicle x500_depth_down
 | `x500_down` | PX4's `x500_mono_cam_down` | downward RGB |
 | `x500_depth` | PX4's `x500_depth` | forward RGB and depth |
 | `x500_depth_down` | [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf), PX4's x500 with its depth camera turned down | downward RGB and depth |
+| `x500_vision` | PX4's `x500_vision` (GPS off, Gazebo vision odometry fused in PX4) | none |
 
 ## The file
 
@@ -36,6 +37,7 @@ cameras:
 | `model` | The Gazebo model: a name for PX4's models and those in `reference_sim`, or `{package, name}` for one in a ROS package of your own |
 | `airframe` | The number of PX4's startup settings for this drone, such as motors and controller gains: 4001 for the x500, 4002 for PX4's x500 with a depth camera |
 | `supervisor` | Who can take over from the mission. Only `nobody` exists |
+| `localization` | Which position source PX4 fuses: `gps` (default in `x500.yaml`) or `vision` (GPS off, external vision fused; see [localization](localization.md)) |
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
 | `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
@@ -181,6 +183,7 @@ Each stops the start with one line that names the file.
 | No `shape` and no `based_on` | `shape: missing` |
 | `tolerance_m` above `max_tolerance_m` | `vehicle: vehicles/mine.yaml: the flight node refuses it: tolerance is 1.2: it must not be above max_tolerance, which is 1` |
 | `supervisor: radio` | `supervisor: radio cannot take over yet. Only nobody is supported` |
+| `localization: lidar` | `localization: must be gps or vision, not 'lidar'` |
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
 | A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |
 | Two cameras with the same sensor name | `cameras.front.image_sensor: two_eyes has several sensors camera of type camera; use one of: ...` |
