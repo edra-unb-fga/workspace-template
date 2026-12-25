@@ -69,6 +69,9 @@ class Program:
     def ends(self, status, seconds=120.0):
         answer = self.world.answer(self.result, seconds)
         assert answer.status == status, answer
+        # rclpy hands over an action's result before a message that arrived earlier. So take that in as well.
+        self.world.step()
+        self.world.step()
         return answer.result.return_message
 
     def stop(self, how=signal.SIGINT):
@@ -273,6 +276,7 @@ def test_demo_land_says_that_a_pilot_flies_or_that_nobody_answers(world, program
     running.start_mission()
     world.run(60.0, until=world.phase('HOLDING'))
     world.px4.pilot_takes()
+    world.px4.pilot_since = math.inf  # and flies on, however long the script takes to start
     world.run(60.0, until=world.phase('HANDED_OVER'))
     code, said = demo_land(world)
     assert code == 1 and said.startswith('land now refused (code 107): '), said
