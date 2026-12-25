@@ -52,6 +52,9 @@ def px4_settings(vehicle):
     supervisor = vehicle['supervisor']
     if supervisor not in ('nobody', 'radio', 'ground_station'):
         raise SettingsError(f'no PX4 settings are agreed for {supervisor} as the one who can take over')
+    localization = vehicle.get('localization', 'gps')
+    if localization not in ('gps', 'vision'):
+        raise SettingsError(f'no PX4 settings are agreed for localization {localization}')
     settings = [
         Setting(name, float(vehicle['limits'][field]), what, unit) for field, (name, what, unit) in LIMITS.items()
     ]
@@ -78,6 +81,18 @@ def px4_settings(vehicle):
         settings.append(Setting('COM_RCL_EXCEPT', 0, 'modes that ignore losing the radio', 'none'))
     else:
         settings.append(Setting('COM_DLL_EXCEPT', 0, 'modes that ignore losing the ground station', 'none'))
+    if localization == 'vision':
+        settings += [
+            # No GPS on this vehicle: stop the sensors hub from accepting GPS data and disable GNSS aiding in EKF2.
+            Setting('SYS_HAS_GPS', 0, 'GPS receiver', 'none'),
+            Setting('EKF2_GPS_CTRL', 0, 'GPS fusion in EKF2', 'off'),
+            # Fuse horizontal position (1), vertical position (2), 3D velocity (4) and yaw (8) from external vision.
+            Setting('EKF2_EV_CTRL', 15, 'external vision fusion in EKF2', 'position, height, velocity and yaw'),
+            # Use external vision as the height reference instead of GPS (PX4 default 1).
+            Setting('EKF2_HGT_REF', 3, 'height reference in EKF2', 'vision'),
+            # Turn off magnetometer fusion so compass heading does not fight external vision yaw.
+            Setting('EKF2_MAG_TYPE', 5, 'magnetometer fusion in EKF2', 'off'),
+        ]
     return settings
 
 
@@ -85,6 +100,19 @@ SIMULATION = (
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
+SIMULATION_VISION = (
+    # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
+    Setting('SIM_GZ_EN_GPS', 0, 'simulated GPS bridge', 'off'),
+    Setting('SIM_GZ_EN_ODOM', 1, 'simulated odometry bridge', 'on'),
+)
+
+VISION_REQUIRED_ESTIMATOR = ('cs_ev_pos', 'cs_ev_hgt', 'cs_ev_vel', 'cs_ev_yaw')
+VISION_FORBIDDEN_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel', 'cs_gps_hgt', 'cs_gnss_yaw', 'cs_aux_gpos')
+VISION_REQUIRED_LOCAL = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
+
+
+def simulation_settings(vehicle):
+    return SIMULATION_VISION if vehicle.get('localization', 'gps') == 'vision' else SIMULATION
 
 
 def check(settings, reported):
@@ -160,6 +188,98 @@ def read_settled(settings, timeout=SETTLE_TIMEOUT_S):
             raise SettingsError(f'PX4 still changes its settings after {timeout:g} s')
 
 
+def parse_listener(topic, answer):
+    """Parse key: value lines from `px4-listener <topic> -n 1`. Returns None if the topic was never published."""
+    if 'never published' in answer.lower():
+        return None
+    fields = {}
+    for line in answer.splitlines():
+        match = re.match(r'^\s*([a-z0-9_]+):\s*(.+?)\s*$', line)
+        if not match:
+            continue
+        key, raw = match[1], match[2]
+        fields[key] = True if raw == 'True' else False if raw == 'False' else raw
+    if not fields:
+        raise SettingsError(f'cannot read {topic} from PX4: {answer.strip()!r}')
+    return fields
+
+
+def listen(topic):
+    code, answer = px4('listener', topic, '-n', '1')
+    if 'never published' in answer.lower():
+        return None
+    if code:
+        raise SettingsError(f'cannot read {topic} from PX4: {answer.strip()!r}')
+    return parse_listener(topic, answer)
+
+
+def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
+    """Verify from PX4's own uORB reports that vision is fused, GPS is absent, and there is no global position."""
+    deadline = time.monotonic() + timeout
+    waiting = []
+    while True:
+        est = listen('estimator_status_flags')
+        local = listen('vehicle_local_position')
+        failsafe = listen('failsafe_flags')
+        for gps_topic in ('sensor_gps', 'vehicle_gps_position'):
+            if listen(gps_topic) is not None:
+                raise SettingsError(f'PX4 published {gps_topic}, but this vehicle must have no GPS')
+        gpos = listen('vehicle_global_position')
+        if gpos is not None and (gpos.get('lat_lon_valid') is True or gpos.get('alt_valid') is True):
+            raise SettingsError('PX4 reports a valid vehicle_global_position, but this vehicle must have no GPS')
+        if est is not None:
+            forbidden = [flag for flag in VISION_FORBIDDEN_ESTIMATOR if est.get(flag) is True]
+            if forbidden:
+                raise SettingsError(
+                    f'PX4 is fusing GPS or global position ({", ".join(forbidden)}), not vision without GPS'
+                )
+        if local is not None and (local.get('xy_global') is True or local.get('z_global') is True):
+            raise SettingsError('PX4 reports a global local-position reference (xy_global/z_global)')
+        if failsafe is not None and (
+            failsafe.get('global_position_invalid') is False or failsafe.get('global_position_invalid_relaxed') is False
+        ):
+            raise SettingsError('PX4 failsafe_flags reports a valid global position, but this vehicle must have no GPS')
+
+        waiting = []
+        if est is None:
+            waiting.append('estimator_status_flags not yet published')
+        else:
+            missing = [flag for flag in VISION_REQUIRED_ESTIMATOR if est.get(flag) is not True]
+            if missing:
+                waiting.append(f'vision aiding not active ({", ".join(missing)})')
+            unknown = [flag for flag in VISION_FORBIDDEN_ESTIMATOR if est.get(flag) is not False]
+            if unknown:
+                waiting.append(f'GNSS flags missing or not False ({", ".join(unknown)})')
+        if local is None:
+            waiting.append('vehicle_local_position not yet published')
+        else:
+            missing = [flag for flag in VISION_REQUIRED_LOCAL if local.get(flag) is not True]
+            if missing:
+                waiting.append(f'local position not valid ({", ".join(missing)})')
+            if local.get('xy_global') is not False or local.get('z_global') is not False:
+                waiting.append('xy_global/z_global missing or not False')
+        if failsafe is None:
+            waiting.append('failsafe_flags not yet published')
+        elif (
+            failsafe.get('global_position_invalid') is not True
+            or failsafe.get('global_position_invalid_relaxed') is not True
+        ):
+            waiting.append('failsafe_flags.global_position_invalid(_relaxed) not True')
+        elif any(
+            failsafe.get(flag) is not False
+            for flag in ('local_position_invalid', 'local_altitude_invalid', 'local_velocity_invalid')
+        ):
+            waiting.append('failsafe_flags still reports invalid local position/altitude/velocity')
+
+        if not waiting:
+            return
+        if time.monotonic() > deadline:
+            raise SettingsError(
+                f'PX4 did not report vision aiding without GPS within {timeout:g} s: {"; ".join(waiting)}'
+            )
+        time.sleep(0.2)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=('env', 'check'))
@@ -167,12 +287,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         vehicle = json.loads(args.scenario_json.read_text())['vehicle']
-        settings = [*px4_settings(vehicle), *SIMULATION]
+        settings = [*px4_settings(vehicle), *simulation_settings(vehicle)]
         if args.command == 'env':
             print(*(f'PX4_PARAM_{setting.name}={setting.value}' for setting in settings), sep='\n')
         else:
             check(settings, read_settled(settings))
             print(f'PX4 has all {len(settings)} agreed settings')
+            if vehicle.get('localization', 'gps') == 'vision':
+                check_vision_aiding()
+                print('PX4 reports vision aiding active, no GPS and no global position')
     except SettingsError as exc:
         parser.exit(1, ''.join(f'{ERROR_LABEL}{line}\n' for line in str(exc).splitlines()))
 
