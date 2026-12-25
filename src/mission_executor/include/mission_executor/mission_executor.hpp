@@ -228,24 +228,18 @@ protected:
         ready_timer_->cancel();
       }
     }
-    auto now = std::chrono::steady_clock::now();
     using namespace std::chrono_literals;
-    if (
-      trees_loaded_ && rclcpp::ok() && !shutting_down_.load() && !busy_ &&
-      !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
-      const auto deadline = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                    std::chrono::duration<double>(ready_wait_s_));
-      while (rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
-             !isFlightBlockedLocked(now) && now < deadline) {
-        const auto slice_end = std::min(deadline, now + 50ms);
-        cv_.wait_until(lock, slice_end, [this] {
-          const auto t = std::chrono::steady_clock::now();
-          return !rclcpp::ok() || shutting_down_.load() || busy_ || isFlightReadyLocked(t) ||
-                 isFlightBlockedLocked(t);
-        });
-        now = std::chrono::steady_clock::now();
-      }
+    const auto decided = [this] {
+      const auto t = std::chrono::steady_clock::now();
+      return !trees_loaded_ || !rclcpp::ok() || shutting_down_.load() || busy_ ||
+             isReadyToAskLocked(t) || isFlightBlockedLocked(t);
+    };
+    const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::duration<double>(ready_wait_s_);
+    while (!decided() && std::chrono::steady_clock::now() < deadline) {
+      cv_.wait_for(lock, 50ms, decided);
     }
+    const auto now = std::chrono::steady_clock::now();
     if (
       !trees_loaded_ || !rclcpp::ok() || shutting_down_.load() || busy_ ||
       !isLandedAndIdleLocked(now)) {
@@ -556,7 +550,7 @@ private:
   {
     if (
       trees_loaded_ && !shutting_down_.load() && !busy_ && !ever_admitted_ && !ready_announced_ &&
-      (isFlightReadyLocked(now) || isWaitingUselessLocked(now))) {
+      isReadyToAskLocked(now)) {
       ready_announced_ = true;
       publish("ready", "ready for mission");
     }
@@ -576,17 +570,14 @@ private:
            state_.ground != VehicleState::GROUND_UNKNOWN;
   }
 
-  bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const
+  /// The drone can be prepared, or waiting for that is useless: nothing is missing that comes by
+  /// itself. Then the adapter must be asked, because that is what clears an old arm command.
+  /// tools/run_mission.py has the same rule.
+  bool isReadyToAskLocked(std::chrono::steady_clock::time_point now) const
   {
-    return isLandedAndIdleLocked(now) && state_.ground == VehicleState::GROUND_CAN_BE_PREPARED;
-  }
-
-  /// Not ready, although nothing is missing that comes by itself. The adapter must be asked: that
-  /// is what clears an old arm command. tools/run_mission.py has the same rule.
-  bool isWaitingUselessLocked(std::chrono::steady_clock::time_point now) const
-  {
-    return isLandedAndIdleLocked(now) && state_.ground == VehicleState::GROUND_SAFE &&
-           state_.px4_connected && state_.position_valid && state_.heading_valid;
+    return isLandedAndIdleLocked(now) &&
+           (state_.ground == VehicleState::GROUND_CAN_BE_PREPARED ||
+            (state_.px4_connected && state_.position_valid && state_.heading_valid));
   }
 
   bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const

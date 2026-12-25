@@ -594,6 +594,19 @@ TEST(MissionExecutorLifecycleTest, ReadyWhenWaitingForTheDroneIsUseless)
   EXPECT_TRUE(h.waitForState("ready"));
 }
 
+TEST(MissionExecutorLifecycleTest, StartsAtOnceWhenWaitingForTheDroneIsUseless)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {{"ready_wait_s", 3.0}});
+  h.adapter->change([](VehicleState & s) {
+    s.ground = s.GROUND_SAFE;
+    s.px4_connected = s.position_valid = s.heading_valid = true;
+  });
+  ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_NE(h.sendGoal(), nullptr);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+}
+
 // ---- The end of a mission ----
 
 TEST(MissionExecutorLifecycleTest, SuccessEndsTheMissionOnce)
