@@ -984,3 +984,15 @@ def test_overridden_world_is_still_checked(tmp_path):
     _write_scenario(tmp_path, data)
     with pytest.raises(scenario.ScenarioError, match=r'world\.path: unknown field'):
         scenario.load_scenario(data['name'], world='marker', root=tmp_path)
+
+
+def test_critical_exit_message_names_restart_command():
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+    context = LaunchContext()
+    ending = object.__new__(app._Ending)
+    with pytest.raises(RuntimeError, match=r'mission_runner has exited.*tools/demo restart-core'):
+        ending.at_once(context, 'mission_runner')

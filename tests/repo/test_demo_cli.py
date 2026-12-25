@@ -57,13 +57,14 @@ sim}";;
   *" compose "*" ps "*) echo "${STUB_PS-running}";;
   *" ps "*reference.stack=edra-reference*) echo "${STUB_DOCKER_PS_STACK:-${STUB_DOCKER_PS:-}}";;
   *" ps "*com.docker.compose.service=reference*) echo "${STUB_DOCKER_PS_LEGACY:-${STUB_DOCKER_PS:-}}";;
+  *" ps "*id=legacy-ref*) echo "${STUB_DOCKER_PS_LEGACY:-}";;
   *" ps "*) echo "${STUB_DOCKER_PS:-}";;
   *"{{.State.StartedAt}}"*) if [[ -e sim_started ]]; then echo 2026-01-02T03:04:05Z; else echo 2025-01-01T00:00:00Z; fi;;
   *" inspect "*)
-    if [[ "${STUB_INSPECT_RC:-0}" != "0" ]]; then
+    if [[ "${STUB_INSPECT_RC:-0}" != "0" && ( -z "${STUB_DOCKER_PS_LEGACY:-}" || "$*" == *" legacy-"* ) ]]; then
       exit "$STUB_INSPECT_RC"
     fi
-    if [[ -n "${STUB_INSPECT_SET:-}" ]]; then
+    if [[ -n "${STUB_INSPECT_SET:-}" && ( -z "${STUB_DOCKER_PS_STACK:-}${STUB_DOCKER_PS_LEGACY:-}" || "$*" == *" foreign-"* || "$*" == *" legacy-"* ) ]]; then
       printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
     else
       printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME:-}" "$(pwd -P)"
@@ -387,24 +388,29 @@ def test_missing_dev_build_precedes_both_preflight_phases(launch, tmp_path, miss
     )
 
 
-def test_foreign_edra_guard_scopes_to_edra_and_blocks_restart_before_teardown(launch, tmp_path):
+def test_foreign_edra_guard_scopes_to_edra_warns_on_restart_and_blocks_project_collision(launch, tmp_path):
     result = launch(
         vendors=('0x10de',),
         docker_ps_stack='foreign-sim\nforeign-core',
         docker_inspect='edra-ref-other|/other/same/repository',
     )
-    assert result.returncode == 2
-    assert 'Another reference simulator is running' in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert (
+        'Another checkout runs reference containers (simulator, tests or build) from /other/same/repository; both share this computer.'
+        in result.stderr
+    )
     calls = (tmp_path / 'calls').read_text()
     assert 'label=reference.stack=edra-reference' in calls
     assert 'label=com.docker.compose.service=reference --filter label=reference.trial_id' in calls
     assert 'label=com.docker.compose.service=sim' not in calls
     assert 'label=com.docker.compose.service=core' not in calls
-    assert '--cancel' not in calls
-    assert ' down ' not in calls
+    assert '--cancel' in calls
+    assert ' down ' in calls
+    assert 'up -d --no-build sim core' in calls
 
     # Colliding COMPOSE_PROJECT_NAME from a different working directory also blocks restart before teardown.
     (tmp_path / 'calls').unlink()
+    (tmp_path / '.runtime/scenario.json').write_text('unchanged')
     result_proj = launch(
         vendors=('0x10de',),
         docker_inspect='edra-reference|colliding|core|/other/same/repository',
@@ -1764,7 +1770,11 @@ def test_benchmark_ignores_stale_launch_json_and_compose_ps_requires_arg(tmp_pat
     (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.platform-dev.yaml']}))
     # Stub benchmark.py so tools/demo benchmark only exercises launch.json handling.
     (tools / 'benchmark.py').write_text('import sys; print("BENCH_OK"); sys.exit(0)\n')
-    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True)
+    docker = tools / 'docker'  # says that no other simulator runs, whatever runs on this computer
+    docker.write_text('#!/bin/sh\nexit 0\n')
+    docker.chmod(0o755)
+    env = os.environ | {'PATH': f'{tools}:{os.environ["PATH"]}'}
+    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True, env=env)
     assert bench.returncode == 0 and bench.stdout.strip() == 'BENCH_OK', bench.stderr
     bad_ps = subprocess.run([tools / 'demo', '_compose-ps'], capture_output=True, text=True)
     assert bad_ps.returncode == 2 and 'unbound variable' not in bad_ps.stderr
@@ -1953,3 +1963,422 @@ def test_cancel_does_not_need_a_launcher_token(saved_stack, tmp_path):
         runtime.chmod(0o700)
     assert result.returncode == 0, result.stderr
     assert 'run_mission.py --cancel' in calls and '--launcher-token' not in calls
+
+
+def test_up_and_gui_warn_instead_of_refusing_foreign_split_stack(launch, tmp_path, monkeypatch):
+    result = launch(
+        vendors=('0x10de',),
+        docker_ps_stack='foreign-sim\nforeign-core',
+        docker_inspect='edra-ref-other|/other/same/repository',
+    )
+    assert result.returncode == 0, result.stderr
+    warnings = [line for line in result.stderr.splitlines() if 'Another checkout runs reference containers' in line]
+    assert warnings == [
+        'Another checkout runs reference containers (simulator, tests or build) from /other/same/repository; both share this computer.'
+    ]
+    assert 'up -d --no-build sim core' in (tmp_path / 'calls').read_text()
+
+    tools = tmp_path / 'tools'
+    xauth = tools / 'xauth'
+    xauth.write_text('#!/usr/bin/env bash\nexit 0\n')
+    xauth.chmod(0o755)
+    monkeypatch.setenv('DISPLAY', ':99')
+    (tmp_path / 'calls').unlink()
+    gui_res = subprocess.run(
+        [tools / 'demo', 'gui', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'PREFLIGHT': VALID,
+            'PREFLIGHT_RC': '0',
+            'STUB_PS': '',
+            'STUB_PS_ALL': '',
+            'STUB_DOCKER_PS_STACK': 'foreign-sim\nforeign-core',
+            'STUB_INSPECT_SET': '1',
+            'STUB_DOCKER_INSPECT': 'edra-ref-other|/other/gui-checkout',
+        },
+    )
+    assert gui_res.returncode == 0, gui_res.stderr
+    gui_warnings = [
+        line for line in gui_res.stderr.splitlines() if 'Another checkout runs reference containers' in line
+    ]
+    assert gui_warnings == [
+        'Another checkout runs reference containers (simulator, tests or build) from /other/gui-checkout; both share this computer.'
+    ]
+    assert 'up -d --no-build sim core' in (tmp_path / 'calls').read_text()
+
+
+def test_legacy_reference_container_still_refused(launch, tmp_path):
+    result = launch(
+        vendors=('0x10de',),
+        docker_ps_legacy='legacy-ref',
+        docker_inspect='edra-legacy|/other/old-checkout',
+    )
+    assert result.returncode == 2
+    assert 'one-container' in result.stderr and 'cannot run beside another simulator' in result.stderr
+    assert '/other/old-checkout' in result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls
+    assert ' down ' not in calls
+    assert ' up ' not in calls
+
+    (tmp_path / 'calls').unlink()
+    tools = tmp_path / 'tools'
+    rc_res = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'STUB_PS_ALL': 'cid-core',
+            'STUB_PS': 'cid-core',
+            'STUB_DOCKER_PS_LEGACY': 'legacy-ref',
+            'STUB_INSPECT_SET': '1',
+            'STUB_DOCKER_INSPECT': 'edra-legacy|/other/old-checkout',
+        },
+    )
+    assert rc_res.returncode == 2
+    assert 'one-container' in rc_res.stderr and 'cannot run beside another simulator' in rc_res.stderr
+    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
+
+    # Failed inspect on a running legacy container still reports the legacy refusal.
+    (tmp_path / 'calls').unlink()
+    fail_inspect = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'STUB_PS_ALL': 'cid-core',
+            'STUB_PS': 'cid-core',
+            'STUB_DOCKER_PS_LEGACY': 'legacy-ref',
+            'STUB_INSPECT_RC': '1',
+        },
+    )
+    assert fail_inspect.returncode == 2
+    assert 'one-container' in fail_inspect.stderr and 'legacy-ref' in fail_inspect.stderr
+    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
+
+
+def test_restart_core_warns_when_foreign_split_stack_runs(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "cid-core";;
+  *" compose "*" ps -a -q core"*) echo "cid-core";;
+  *" ps "*reference.stack=edra-reference*) echo "foreign-sim";;
+  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout";;
+  *" inspect "*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    (tmp_path / '.runtime').mkdir()
+    res = subprocess.run([tools / 'demo', 'restart-core'], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert (
+        'Another checkout runs reference containers (simulator, tests or build) from /other/checkout; both share this computer.'
+        in res.stderr
+    )
+    assert 'restart --no-deps core' in (tmp_path / 'calls').read_text()
+
+
+def test_benchmark_and_measure_refuse_foreign_split_stack(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
+    (tools / 'benchmark.py').write_text('import sys; print("BENCH_RAN"); sys.exit(0)\n')
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env bash
+if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "own-cid";;
+  *" compose "*" ps -q sim core"*) echo "";;
+  *" compose "*" ps -q sim"*) echo "own-sim";;
+  *" compose "*" ps -q core"*) echo "own-core";;
+  *" ps "*reference.stack=edra-reference*) echo "foreign-sim";;
+  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout";;
+  *" inspect "*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
+  *" run "*) echo -n "$PREFLIGHT"; exit 0;;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    monkeypatch.setenv('REFERENCE_DRI_DIR', str(tmp_path / 'dri'))
+    monkeypatch.setenv('REFERENCE_DRM_SYSFS_DIR', str(tmp_path / 'drm'))
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
+    env = os.environ | {'PREFLIGHT': VALID}
+
+    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True, env=env)
+    assert bench.returncode == 2
+    assert 'BENCH_RAN' not in bench.stdout
+    assert '/other/checkout' in bench.stderr and 'numbers would be wrong' in bench.stderr
+
+    # benchmark --help works even while another checkout's container runs.
+    bench_help = subprocess.run([tools / 'demo', 'benchmark', '--help'], capture_output=True, text=True, env=env)
+    assert bench_help.returncode == 0 and 'BENCH_RAN' in bench_help.stdout
+
+    # Both ordinary and --restart benchmark startups refuse when another checkout runs.
+    for flags in (['up', '--software'], ['up', '--restart', '--software']):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        bench_up = subprocess.run(
+            [tools / 'demo', *flags],
+            capture_output=True,
+            text=True,
+            env=env | {'REFERENCE_TRIAL_ID': 'trial-1'},
+        )
+        assert bench_up.returncode == 2
+        assert '/other/checkout' in bench_up.stderr and 'numbers would be wrong' in bench_up.stderr
+        assert ' up ' not in (tmp_path / 'calls').read_text()
+
+    for cmd in ([tools / 'demo', 'measure'], ['bash', tools / 'measure.sh']):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        meas = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env)
+        assert meas.returncode == 2
+        assert '/other/checkout' in meas.stderr and 'numbers would be wrong' in meas.stderr
+        recorded = (tmp_path / 'calls').read_text()
+        assert not any(line.startswith('stats ') for line in recorded.splitlines())
+        assert ' exec ' not in recorded
+
+
+def test_preflight_explains_exhausted_docker_network_address_pool(launch, tmp_path):
+    tools = tmp_path / 'tools'
+    docker = tools / 'docker'
+    docker.write_text(
+        docker.read_text().replace(
+            '  *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;',
+            '  *" run "*) echo "$PREFLIGHT" >&2; exit "$PREFLIGHT_RC";;',
+        )
+    )
+    result = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'PREFLIGHT': 'Error response from daemon: all predefined address pools have been fully subnetted',
+            'PREFLIGHT_RC': '1',
+            'STUB_PS': '',
+            'STUB_PS_ALL': '',
+        },
+    )
+    assert result.returncode == 1
+    assert 'all predefined address pools have been fully subnetted' in result.stderr
+    assert 'docker network ls --filter "name=edra-ref-"' in result.stderr
+    assert 'docker network rm' in result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert 'up -d --no-build sim core' not in calls
+    assert 'network rm' not in calls and 'network prune' not in calls
+
+    # A plain stderr message from preflight still passes through without the pool hint.
+    (tmp_path / 'calls').unlink()
+    plain = subprocess.run(
+        [tools / 'demo', 'up', '--software'],
+        capture_output=True,
+        text=True,
+        env=os.environ | {'PREFLIGHT': 'boom', 'PREFLIGHT_RC': '37', 'STUB_PS': '', 'STUB_PS_ALL': ''},
+    )
+    assert plain.returncode == 37
+    assert 'boom' in plain.stderr
+    assert 'docker network ls' not in plain.stderr
+
+
+def test_preflight_messages_show_while_it_runs(launch, tmp_path):
+    tools = tmp_path / 'tools'
+    docker = tools / 'docker'
+    docker.write_text(
+        docker.read_text().replace(
+            '  *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;',
+            '  *" run "*) echo Pulling >&2; for i in {1..100}; do [[ -e seen ]] && exit 37; sleep 0.1; done; exit 1;;',
+        )
+    )
+    process = subprocess.Popen(
+        [tools / 'demo', 'up', '--software'],
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ | {'STUB_PS': '', 'STUB_PS_ALL': ''},
+    )
+    for line in process.stderr:
+        if 'Pulling' in line:
+            (tmp_path / 'seen').touch()  # only now may the check end
+            break
+    process.stderr.read()
+    assert process.wait(timeout=30) == 37
+    assert not list((tmp_path / '.runtime').glob('*.tmp'))
+
+
+def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path):
+    tools = tmp_path / 'tools'
+    own_dir = os.path.realpath(tmp_path)
+    result = launch(
+        docker_ps_stack='foreign-sim',
+        docker_inspect=f'other-proj|{own_dir}|',
+    )
+    assert result.returncode == 2
+    assert 'This checkout already runs containers as Compose project other-proj' in result.stderr
+    assert 'COMPOSE_PROJECT_NAME=other-proj tools/demo down' in result.stderr
+    calls = (tmp_path / 'calls').read_text()
+    assert '--cancel' not in calls and ' down ' not in calls and ' up ' not in calls
+
+    (tmp_path / 'calls').unlink()
+    rc_res = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'STUB_PS_ALL': 'cid-core',
+            'STUB_PS': 'cid-core',
+            'STUB_DOCKER_PS_STACK': 'foreign-sim',
+            'STUB_INSPECT_SET': '1',
+            'STUB_DOCKER_INSPECT': f'other-proj|{own_dir}|',
+        },
+    )
+    assert rc_res.returncode == 2
+    assert 'COMPOSE_PROJECT_NAME=other-proj tools/demo down' in rc_res.stderr
+    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
+
+
+def test_up_and_restart_core_refuse_beside_running_benchmark(launch, tmp_path):
+    tools = tmp_path / 'tools'
+    for flags in (['--software'], ['--restart', '--software']):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        (tmp_path / '.runtime/scenario.json').write_text('unchanged')
+        res = subprocess.run(
+            [tools / 'demo', 'up', *flags],
+            capture_output=True,
+            text=True,
+            env=os.environ
+            | {
+                'PREFLIGHT': VALID,
+                'PREFLIGHT_RC': '0',
+                'STUB_PS': '' if '--restart' not in flags else 'running',
+                'STUB_PS_ALL': '' if '--restart' not in flags else 'running',
+                'STUB_DOCKER_PS_STACK': 'foreign-trial',
+                'STUB_INSPECT_SET': '1',
+                'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
+            },
+        )
+        assert res.returncode == 2, res.stderr
+        assert 'A benchmark is running from /other/bench-checkout' in res.stderr
+        assert 'COMPOSE_PROJECT_NAME=edra-ref-bench tools/demo down' in res.stderr
+        calls = (tmp_path / 'calls').read_text()
+        assert '--cancel' not in calls and ' down ' not in calls and ' up ' not in calls
+
+    (tmp_path / 'calls').unlink(missing_ok=True)
+    rc_res = subprocess.run(
+        [tools / 'demo', 'restart-core'],
+        capture_output=True,
+        text=True,
+        env=os.environ
+        | {
+            'STUB_PS_ALL': 'cid-core',
+            'STUB_PS': 'cid-core',
+            'STUB_DOCKER_PS_STACK': 'foreign-trial',
+            'STUB_INSPECT_SET': '1',
+            'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
+        },
+    )
+    assert rc_res.returncode == 2
+    assert 'A benchmark is running from /other/bench-checkout' in rc_res.stderr
+    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
+
+
+def test_measure_allows_own_containers_and_rechecks_after_sampling(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env bash
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "own-sim own-core";;
+  *" compose "*" ps -q sim"*) echo "own-sim";;
+  *" compose "*" ps -q core"*) echo "own-core";;
+  *" ps "*reference.stack=edra-reference*)
+    if [[ "${APPEAR_DURING_SAMPLE:-0}" == "1" && -e sampled ]]; then
+      echo "own-sim own-core foreign-sim"
+    else
+      echo "own-sim own-core"
+    fi
+    ;;
+  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout|";;
+  *" inspect "*reference.stack*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+  *" inspect "*) printf '%s|%s|\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+  *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.0";;
+  *" stats "*) echo "name=own cpu=10% mem=1GiB";;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
+    env = os.environ | {'COMPOSE_PROJECT_NAME': 'own-proj'}
+
+    # Own running containers in docker ps do not block measure.
+    ok = subprocess.run([tools / 'demo', 'measure'], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert ok.returncode == 0, ok.stderr
+    assert 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt' in ok.stdout
+
+    # Another checkout starting during sampling fails measure.
+    (tmp_path / 'sampled').unlink(missing_ok=True)
+    spoiled = subprocess.run(
+        [tools / 'demo', 'measure'],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=env | {'APPEAR_DURING_SAMPLE': '1'},
+    )
+    assert spoiled.returncode == 2
+    assert 'Wrote artifacts/' not in spoiled.stdout
+    assert 'during sampling' in spoiled.stderr
+    assert not list((tmp_path / 'artifacts').glob('*-stats.txt'))
+
+
+def test_foreign_check_refuses_on_docker_ps_and_inspect_failure(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    shutil.copy2(ROOT / 'tools/measure.sh', tools)
+    docker = tools / 'docker'
+    docker.write_text("""#!/usr/bin/env bash
+if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
+echo "$*" >> calls
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "own-cid";;
+  *" compose "*" ps -a -q core"*) echo "own-core";;
+  *" compose "*" ps -q sim"*) echo "own-sim";;
+  *" compose "*" ps -q core"*) echo "own-core";;
+  *" ps "*reference.stack=edra-reference*)
+    if [[ "${PS_FAIL:-0}" == "1" ]]; then exit 1; fi
+    echo "foreign-sim"
+    ;;
+  *" ps "*label=reference.trial_id*) exit "${LEGACY_PS_FAIL:-0}";;
+  *" ps "*id=foreign-sim*) echo "foreign-sim";;
+  *" inspect "*" foreign-sim"*) exit "${INSPECT_FAIL:-0}";;
+  *" inspect "*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    (tmp_path / '.runtime').mkdir()
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
+    env = os.environ | {'COMPOSE_PROJECT_NAME': 'own-proj'}
+
+    for cmd in ([tools / 'demo', 'restart-core'], [tools / 'demo', 'measure'], [tools / 'demo', 'benchmark']):
+        res_ps = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'PS_FAIL': '1'})
+        assert res_ps.returncode == 2 and 'Failed to list running reference' in res_ps.stderr, f'{cmd}: {res_ps.stderr}'
+        res_old = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'LEGACY_PS_FAIL': '1'})
+        assert res_old.returncode == 2 and 'legacy' in res_old.stderr, f'{cmd}: {res_old.stderr}'
+        res_ins = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'INSPECT_FAIL': '1'})
+        assert res_ins.returncode == 2 and 'Failed to verify running' in res_ins.stderr, f'{cmd}: {res_ins.stderr}'

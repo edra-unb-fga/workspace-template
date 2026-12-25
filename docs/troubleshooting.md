@@ -1,5 +1,22 @@
 # Troubleshooting
 
+## When a program stops or dies
+
+| What stops | What the drone does | What you do next |
+| --- | --- | --- |
+| The mission program (`mission_runner`) dies, or `camera_frames` | The flight node lands it. After that `core` ends with an error; the simulator keeps running | `tools/demo restart-core`, then `tools/demo mission` |
+| The mission program hangs | The flight node waits 5 s for a sign of life, then lands it. `core` keeps running | `tools/demo restart-core`, then `tools/demo mission` |
+| `flight_node`, or the whole `core` container | PX4 lands it by itself, about 1 s after the last command. `core` ends | `tools/demo restart-core`, then `tools/demo mission` |
+| A program that looks for something in images, such as `aruco_node` | It flies on. The program starts again after 2 s | Nothing, unless `tools/demo logs core` shows that it keeps dying |
+| Ctrl-C in `tools/demo mission`, or `tools/demo mission --cancel` | The mission is cancelled and the drone lands | `tools/demo mission` |
+| A part of the simulator: PX4, Gazebo, its link to ROS or a camera bridge | Nothing, the simulation has ended | `tools/demo logs sim` for the reason, then `tools/demo up ...` |
+| `tools/demo down` | Nothing, the simulation has ended. Nobody lands the drone | `tools/demo up ...` |
+
+If the mission program hangs and you do not want to wait, `tools/demo land` lands the drone at once. `service "core" is not
+running` means that `core` has ended: `tools/demo logs core` has the reason near its end.
+
+## Common checks
+
 - **PX4 never connects:** inspect the XRCE Agent process and `/fmu/out/vehicle_status_v4`; both PX4 and ROS use `ROS_DOMAIN_ID=0` by default in the container. PX4 v1.18 SITL starts its XRCE client from its init script. The pinned PX4 build publishes versioned status (`_v4`) and position (`_v1`) topics. The Agent (`2.4.x`) is built with its bundled FastDDS 2.x into `/opt/microxrce-install` (wrapped at `/usr/local/bin/MicroXRCEAgent`) with its optional logger disabled so it never shadows Lyrical's FastDDS 3.x; use `gz-env /opt/px4/build/px4_sitl_default/bin/px4-uxrce_dds_client status` in `tools/demo shell sim` and `ros2 topic info -v /fmu/out/vehicle_status_v4` in `tools/demo shell` to check the link and DDS publisher.
 - **Startup stops with `PX4 does not have the agreed settings`:** the message names each setting, what was asked and what PX4 has. See [PX4 settings](px4-settings.md#when-startup-stops).
 - **The drone does not take off:** `not_ready_reason` in `/flight/state` says what is missing, and the result of the takeoff has PX4's reason.

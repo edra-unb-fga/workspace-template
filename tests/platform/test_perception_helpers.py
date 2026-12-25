@@ -1,6 +1,7 @@
 """Camera observer contracts independent of executors and live camera streams."""
 
 import math
+import signal
 import sys
 import threading
 from dataclasses import FrozenInstanceError
@@ -1015,3 +1016,40 @@ def test_reported_uncertainty_is_compared_with_the_true_error():
     assert summary['distance 2-4 m']['position_within_95'] == 0.5
     assert summary['angle 0-15 deg']['orientation_within_95'] == 0.5
     assert 'distance 4-6 m' not in summary
+
+
+@pytest.mark.parametrize('target', ['frames', 'detector'])
+def test_frames_and_detector_exit_cleanly_on_keyboard_interrupt(monkeypatch, target):
+    from unittest.mock import Mock
+
+    import camera_tools.detector as detector_mod
+    import camera_tools.frames as frames_mod
+
+    fake_rclpy = Mock()
+    fake_rclpy.spin.side_effect = KeyboardInterrupt
+    node = Mock()
+    ignored = []
+    node.destroy_node.side_effect = lambda: ignored.append(signal.getsignal(signal.SIGINT) is signal.SIG_IGN)
+    before = signal.getsignal(signal.SIGINT)
+    if target == 'frames':
+        from types import SimpleNamespace
+
+        from builtin_interfaces.msg import Time
+
+        node.declare_parameter.side_effect = lambda _name, default: SimpleNamespace(value=default)
+        node.get_clock.return_value.now.return_value.to_msg.return_value = Time()
+        monkeypatch.setattr(frames_mod, 'rclpy', fake_rclpy)
+        monkeypatch.setattr(frames_mod, 'Node', Mock(return_value=node))
+        monkeypatch.setattr(frames_mod, 'StaticTransformBroadcaster', Mock())
+        run = frames_mod.main
+    else:
+        monkeypatch.setattr(detector_mod, 'rclpy', fake_rclpy)
+        run = partial(detector_mod.run, Mock(return_value=node))
+    try:
+        run()
+    except KeyboardInterrupt:
+        pytest.fail('Ctrl-C came through')  # Uncaught, it would end all of pytest.
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert ignored == [True], 'a second Ctrl-C would break the clean-up'
+    fake_rclpy.try_shutdown.assert_called_once()
