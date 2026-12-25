@@ -70,7 +70,7 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
   - facing as before.
 - **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
 - **A new goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
-- **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking while climbing or descending is not measured yet.
+- **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking out of a climb or a descent took about as long: 3.7 and 3.4 m. In wind (steady 5 m/s, gusts of 2 to 8 m/s) it took 3.5 to 3.6 m, with up to 20° of tilt and up to 0.6 m off the line.
 - **Braking ends** the first moment the drone is slow, or after 10 s. Then it holds where it is, or the adapter asks PX4 to land if it was braking to land. Strong wind can delay that request but never prevent it.
 - **`Takeoff` needs a height of at least 1 m**, above the ground at this takeoff.
 - **`Hold` needs either a duration or `until_replaced`.** With neither or both it is refused, so a forgotten field never becomes an endless hover.
@@ -228,6 +228,8 @@ PX4 sometimes corrects its own estimate in one step and reports by how much. The
 - **A second jump during this** starts it again from step 1. A braking limit that is already running is not extended.
 - **If position messages stop in the middle of this**, the normal limits for lost data still count, on their own clock: silence after 0.5 s, and PX4 lands about 1 s later. Until then the drone goes on with its last command.
 - **What is left, measured while hovering in simulation:** the drone moved at most 0.02 m along the jump, for 0.8 m sideways and for 0.4 m in height. A jump of 0.8 m together with a 10° heading correction turned it by about 1°, or up to 2° when the first message was left out. In the middle of a leg that also moved it about 0.25 m sideways. Reacting 0.1 s late cost up to 0.1 m.
+- **In the other phases, also in simulation,** with jumps of 0.9 m and 1.5 m sideways: while holding, climbing, descending or turning the drone moved at most 0.06 m sideways. A large jump during a climb took it up to 0.5 m higher while it braked. During braking a jump added up to 0.4 m to the stopping distance.
+- **Known limit: while PX4 is landing the drone, it follows the jump.** PX4 keeps flying to its old numbers, and the adapter does not step in. From 2.1 m above the ground a jump of 0.9 m moved the drone 0.8 m, and 1.5 m moved it 1.3 m. The goal still ends with `OK`. At 0.6 m above the ground it hardly moved but tilted up to 16°, and touched down with up to 0.43 m/s sideways instead of at most 0.3. A mission that needs an exact landing therefore corrects its descent by sight and sends `Land` only for the last part.
 
 ### Position from our own localization
 
@@ -268,7 +270,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 - **A pilot who arms at the very moment a new mission clears an old arm command** can be switched off once, on the ground.
 - **If somebody arms and disarms while no report reaches us,** we can miss it when PX4 gives the same reasons as the time before.
 - **The heading is only as good as PX4's estimate.** In simulation that was already about 6° away from the true heading.
-- **Everything measured so far is simulation without wind.** Real position corrections from GPS or a camera, jumps while braking, climbing, turning or touching the ground, and braking while climbing or descending are not tested yet. Issues #87 and #89 must do that before the switch-over.
+- **Everything measured is simulation.** The wind there pushes on the rotors only, not on the body. Position jumps were made with a simulated vision position and GPS off. Jumps while flying with GPS, corrections from a real camera, and a jump in a takeoff just after leaving the ground are not tested. The jump during a landing must be tested with GPS before the first real flight.
 - **PX4 does not send its settings to ROS.** In simulation they are checked once at the start. On a real drone they are checked before the flight.
 
 ## 5. PX4 settings this depends on
