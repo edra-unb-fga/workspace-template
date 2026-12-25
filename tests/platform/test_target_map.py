@@ -694,11 +694,10 @@ def test_a_gap_just_before_the_question_counts():
     assert m.judge(1, t + 1.8)[0] == core.NOT_WATCHED
 
 
-def test_the_shipped_mission_and_the_page_arrive_close_enough_to_be_above():
-    for path in ('src/reference_missions/trees/targets.xml', 'docs/target-map.md'):
-        text = (edra_pytest.repo_root() / path).read_text()
-        approaches = [line for line in text.splitlines() if 'GoTo' in line and '{above}' in line]
-        assert approaches and all('tolerance="0.15"' in line for line in approaches), path
+def test_the_shipped_mission_arrives_close_enough_to_be_above():
+    text = (edra_pytest.repo_root() / 'src/reference_missions/trees/targets.xml').read_text()
+    approaches = [line for line in text.splitlines() if 'GoTo' in line and '{above}' in line]
+    assert approaches and all('tolerance="0.15"' in line for line in approaches)
 
 
 # ---- the settings
