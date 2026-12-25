@@ -126,6 +126,7 @@ somebody else flies it, but at most for `landing_timeout_s` (launch argument, 15
 of wall time), or 5 s if the adapter has not said anything yet.
 Perception observers respawn independently after two seconds. Keep observers
 outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fault-isolation)).
+See [troubleshooting](troubleshooting.md#when-a-program-stops-or-dies) for what happens and what to run when each program dies.
 
 ## Official BT integration
 
