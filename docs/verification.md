@@ -31,18 +31,29 @@ loss of control fails even if the adapter stays silent. After an observed
 takeover, either a later command stamp or a later receipt counts against
 silence. Older recordings have only source stamps. The first PX4 Land command
 after takeoff must be the final output. ROS can deliver different topics in
-either order on the same clock tick, so only a repeated Land counts against
-silence on that tick. The observer cannot know when the adapter processed
+either order on the same clock tick, so a heartbeat or a goal may still be
+seen up to 0.05 s after Land. Commands share one topic with Land, so no
+command at all may follow it. The observer cannot know when the adapter processed
 a status or detect every DDS loss.
 
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
 east at a nominal 2 m/s. The current action cannot express speed or heading,
 so these are test expectations. Heading error uses PX4's estimate relative
-to east during the final settle second. Cancellation triggers at 3 m/s
-horizontal speed. Its time is the later of the simulation clock and the
+to east during the final settle second. The distance to the target counts for
+that whole second, and so does PX4's estimate of the speed, sideways and
+vertical together. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
+horizontal speed. The report says whether the drone flew at steady speed then
+or was still speeding up. It believes the second only if the speed grew by more
+than 0.3 m/s² over the last 0.4 s, by the medians of the two halves: one odd or
+missing sample proves nothing. The speed at the cancel is the median of the last
+five samples. The speed may then rise by 0.6 m/s after the
+cancel, otherwise by 0.2 m/s. The 5 m to stop count always. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
-requiring 1.25 m/s vertically on the line. The report checks the direction
+requiring 1.25 m/s vertically on the line. The vertical speed may be a fifth
+above the one that the trial asks for: 1.4 m/s when it is cancelled, otherwise
+1 m/s. Height and target must be the ones of the trial. With `--next`, a leg that will be
+cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.
 
@@ -51,8 +62,9 @@ Landing in response to cancellation fails.
 These checks supplement the contract. They are grouped in `tools/flight_report.py`.
 
 - At takeoff allow 0.4 m of sideways drift. A height error over 1 m at
-  handoff flags a gross error. Measure the 0.4 m route corridor from the
-  actual position at GoTo to the requested target.
+  handoff flags a gross error. Measure the distance from the line, 0.4 m for a
+  level leg and 0.5 m for a sloped one, from the actual position at GoTo to
+  the requested target.
 - During braking allow 6° from the heading estimate at cancel. This is
   independent of the contract's 6° tolerance for a requested heading.
 - From the first speed below 0.3 m/s until the trial requests Land, stay

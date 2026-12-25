@@ -8,7 +8,7 @@ from flight_interfaces.srv import BeginExecution, FinishExecution
 from geometry_msgs.msg import Point
 from rclpy.action import ActionClient
 
-from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, trial_route
+from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, speed_now, trial_route
 from run_mission import released_by
 
 
@@ -73,7 +73,7 @@ def fly(node, data, now, wait, ready):
             complete(handle)
             complete(send(land, Land.Goal(**args), 'land'))
         else:
-            wait(lambda: data['estimate'][-1]['speed'] >= CANCEL_SPEED, 20)
+            wait(lambda: speed_now(data['estimate']) >= CANCEL_SPEED, 20)
             data['cancel'] = cancel_time(now(), data['estimate'][-1])
             if not answer(handle.cancel_goal_async()).goals_canceling:
                 raise RuntimeError('cancel rejected')

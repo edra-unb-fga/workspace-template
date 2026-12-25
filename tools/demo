@@ -167,7 +167,7 @@ import packages
 
 try:
     found = packages.discover('.') if Path('src').exists() else []
-    owned = {'flight_interfaces', 'px4_flight_adapter', 'mission_executor', 'camera_tools', 'px4_msgs'}
+    owned = {'flight_interfaces', 'flight_interfaces_next', 'px4_flight_adapter', 'mission_executor', 'camera_tools', 'px4_msgs'}
     collisions = owned.intersection(pkg.name for pkg in found)
     if Path('src/px4_msgs/package.xml').exists():
         collisions.add('px4_msgs')

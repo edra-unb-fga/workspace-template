@@ -1,0 +1,9 @@
+# Cannot be cancelled by the mission. Succeeds when landed and disarmed.
+string mission_id
+uint32 sequence
+---
+uint16 code                     # FlightCode
+string message
+---
+float32 height                  # m above the start point
+float32 descent_speed           # m/s

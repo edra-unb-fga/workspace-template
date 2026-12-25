@@ -1,6 +1,6 @@
 # Flight message definitions
 
-> **Agreed, not built yet.** These belong to the [flight behaviour](flight-behaviour.md) contract and replace today's `flight_interfaces` at the switch-over in issue #92. From then on the package is the source, and this page goes away.
+> **Agreed, not in use yet.** The package `flight_interfaces_next` has them, and a test compares it with this page. They belong to the [flight behaviour](flight-behaviour.md) contract and replace today's `flight_interfaces` at the switch-over in issue #92. From then on the package is the source, and this page and the test go away.
 
 ## Actions
 
@@ -124,6 +124,8 @@ string message
 ```text
 # What the drone is doing, who controls it, and what is known.
 # Published on every change and at least 5 times a second.
+# header.stamp: when PX4 measured the newest position in here, the same as in flight/odometry. 0 without a position.
+# It is not the time of publication, and stays the same while no new position comes.
 std_msgs/Header header
 string mission_id               # empty when there is no mission
 string last_mission_id          # the last one released

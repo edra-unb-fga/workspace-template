@@ -1,0 +1,9 @@
+# Answers at once. Watch VehicleState for the landing. Safe to repeat.
+string mission_id
+bool completed                  # false: cancelled or failed
+string reason
+---
+bool accepted
+bool on_ground                  # false: the drone is now braking to land, or is handed over
+uint16 code                     # FlightCode
+string message

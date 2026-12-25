@@ -4,38 +4,70 @@ import argparse
 import itertools
 import json
 import math
+import statistics
 from pathlib import Path
 
 # Flight behaviour §§3, 7. All durations except the clock watchdog are simulated.
 TEST_LEG_PEAK = 2.4
 TEST_LEG_TILT = 20
+# What each trial asks for. As sideways, where 2.4 is the limit for 2 m/s, it may be a fifth faster now and then.
+DEFAULT_VERTICAL, CANCEL_VERTICAL, FASTER = 1.0, 1.4, 1.2
 ARRIVAL = 0.4
 SLOW = 0.3
 SETTLE = 1.0
 REQUESTED_HEADING = 6
 CANCEL_SPEED = 3.0
 STOP_DISTANCE = 5
-SPEED_RISE = 0.2
+SPEED_RISE = 0.2  # For a cancel at steady speed.
+LEVEL_LEG_M = 0.4
+SLOPED_LEG_M = 0.5  # A leg that climbs or descends on its way.
 BRAKING_LIMIT = 10
 TOUCHDOWN_DOWN = 1
 TOUCHDOWN_SIDEWAYS = 0.3
 CLOCK_STOPPED = 10
 
 # Proposed report tolerances, pending approval. These are not contract limits.
-ROUTE_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
+TAKEOFF_DRIFT_M = HOLD_M = LEVEL_HEIGHT_M = LANDING_M = 0.4
 TAKEOFF_HEIGHT_M = 1.0
 VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
+HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
+
+# Still speeding up: in the last 0.4 s before the cancel, PX4's estimated speed grew by more than 0.3 m/s². The two
+# halves of that time are compared by their medians, 0.2 s apart, so one odd sample proves nothing.
+SPEEDING_UP = 0.06
+SPEEDING_UP_RISE = 0.6  # PX4 needs a moment to stop that. Twice what was measured at 3 m/s
+LOOK_BACK = 0.4
+SAMPLES = 5
 
 GAPS = {'truth': TRUTH_GAP, 'estimate': 0.5, 'status': 2.5, 'landed': 3.5}
 
 
-def trial_route(case):
-    # 5 m over 12 m at 3 m/s needs 1.25 m/s up or down.
-    return (8.0 if case == 'descend' else 3.0), [12.0, 0.0, 8.0 if case == 'climb' else 3.0]
+# The height of the takeoff, how far to go, and at what height to end. The last four fly to the end, at default speeds.
+# 5 m over 12 m at 3 m/s needs 1.25 m/s up or down.
+ROUTES = {
+    'leg': (3.0, 12.0, 3.0),
+    'cancel': (3.0, 12.0, 3.0),
+    'climb': (3.0, 12.0, 8.0),
+    'descend': (8.0, 12.0, 3.0),
+    'up': (3.0, 12.0, 8.0),
+    'down': (8.0, 12.0, 3.0),
+    'flat': (3.0, 40.0, 8.0),
+    'steep': (3.0, 4.0, 11.0),
+}
+CANCELLED = ('cancel', 'climb', 'descend')
+
+
+def trial_route(case, long=False):
+    """long: twice as far with the same slope, for a cancel that waits until the speed is steady."""
+    height, distance, end = ROUTES[case]
+    if long and case in CANCELLED:
+        low = min(height, end)
+        height, distance, end = 2 * height - low, 2 * distance, 2 * end - low
+    return height, [distance, 0.0, end]
 
 
 def body_position(p, q):
@@ -62,6 +94,18 @@ def streams_ready(data, now):
         )
         and data['estimate'][-1]['valid']
     )
+
+
+def speed_now(estimate):
+    """The median of the last few samples, about 0.1 s of them: one odd sample must not decide."""
+    return statistics.median(r['speed'] for r in estimate[-SAMPLES:])
+
+
+def was_speeding_up(estimate, at):
+    """Whether the samples prove it. Without enough of them the answer is no."""
+    speeds = [r['speed'] for r in estimate if at - LOOK_BACK <= r['t'] <= at]
+    half = len(speeds) // 2
+    return len(speeds) >= SAMPLES and statistics.median(speeds[-half:]) - statistics.median(speeds[:half]) > SPEEDING_UP
 
 
 def tilt(row):
@@ -112,13 +156,16 @@ def check_control(data, check, failures):
     else:
         # Cross-topic callback order says nothing about sends on the same tick.
         deadline = land.get('seen', math.inf) + LAND_RECEIPT_GRACE
+        # Land and all other commands share one topic, so there the order is known and nothing may follow.
+        at = next(i for i, c in enumerate(data['commands']) if c is land)
         late = sum(
-            c['t'] > sent
-            or (c['t'] == sent and c['kind'] == 'command' and c.get('code') == 21)
+            c['t'] > sent + (HEARTBEAT if c.get('on_arrival') and c['kind'] != 'command' else 0)
+            or (c['t'] == sent and i > at and c['kind'] == 'command')
             or c.get('seen', 0) > deadline
-            for c in data['commands']
+            for i, c in enumerate(data['commands'])
+            if c is not land
         )
-        check('commands_after_land', late - 1, 0)  # Exclude the first Land itself.
+        check('commands_after_land', late, 0)
     until = min(sent, takeover, end)
     beats = sorted(c['t'] for c in commands if c['kind'] == 'heartbeat' and c['t'] <= until)
     if not beats:
@@ -138,9 +185,11 @@ def judge(data):
 
     start, go, end = data['takeoff'], data['goto'], data['end']
     case = data['case']
-    cancel = case != 'leg'
+    if case not in ROUTES:
+        raise ValueError('invalid trial')
+    cancel = case in CANCELLED
     cut = data['cancel'] if cancel else data['land']
-    if not start < go < cut < end or case not in ('leg', 'cancel', 'climb', 'descend'):
+    if not start < go < cut < end:
         raise ValueError('invalid trial')
     for name, gap in GAPS.items():
         rows = data[name]
@@ -159,7 +208,10 @@ def judge(data):
             raise ValueError(f'missing or interrupted {name}')
     truth = data['truth']
     estimate = data['estimate']
-    if not all(r['valid'] for r in window(estimate, go, data.get('land', end))):
+    if not all(
+        r['valid'] and math.isfinite(r['speed']) and math.isfinite(r['vz'])
+        for r in window(estimate, go, data.get('land', end))
+    ):
         raise ValueError('invalid estimate')
     for r in window(truth, start, end):
         if (
@@ -170,12 +222,13 @@ def judge(data):
         ):
             raise ValueError('invalid pose')
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
-    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), ROUTE_M)
+    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), TAKEOFF_DRIFT_M)
     leg = window(truth, go, cut)
     x, y, z = origin
     dx, dy, dz = data['target']
-    if (dx, dy) != (12, 0) or data['heading_deg'] != 0:
-        raise ValueError('expected 12 m east trial')
+    routes = [trial_route(case, long) for long in (False, True)]
+    if (data['height'], [dx, dy, dz]) not in routes or data['heading_deg'] != 0:
+        raise ValueError("not this trial's route")
 
     departure = next(r['p'] for r in reversed(truth) if r['t'] <= go)
     check('takeoff_height_m', abs(departure[2] - z - data['height']), TAKEOFF_HEIGHT_M)
@@ -193,7 +246,12 @@ def judge(data):
 
     metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
     metrics['tilt_deg'] = max(map(tilt, leg))
-    check('route_m', max(map(route_error, leg)), ROUTE_M)
+    height, _, end_height = ROUTES[case]
+    sloped = height != end_height
+    name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
+    check(name, max(map(route_error, leg)), limit)
+    vertical = max(abs(v) for v in (*(r['v'][2] for r in leg), *(r['vz'] for r in window(estimate, go, cut))))
+    check('vertical_m_s', vertical, (CANCEL_VERTICAL if cancel and sloped else DEFAULT_VERTICAL) * FASTER)
     if not cancel:
         if cut - go < SETTLE:
             raise ValueError('short leg')
@@ -201,7 +259,10 @@ def judge(data):
         check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
         settled = window(leg, cut - SETTLE, cut)
         check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
-        check('settle_m_s', max(math.hypot(*r['v']) for r in settled), math.nextafter(SLOW, 0))
+        # Slow at the moment it says so. PX4's own estimate was below the limit for the whole second.
+        check('settle_m_s', math.hypot(*settled[-1]['v']), math.nextafter(SLOW, 0))
+        thought = max(math.hypot(r['speed'], r['vz']) for r in window(estimate, cut - SETTLE, cut))
+        check('settle_estimate_m_s', thought, math.nextafter(SLOW, 0))
         check(
             'heading_deg',
             max(
@@ -223,7 +284,7 @@ def judge(data):
         else:
             metrics['slow_s'] = slow - cut
             hold = window(truth, slow, data.get('land', end))
-            check('hold_m', hold_error(hold, before['p'][2] if case in ('climb', 'descend') else None), HOLD_M)
+            check('hold_m', hold_error(hold, before['p'][2] if sloped else None), HOLD_M)
         check('stop_m', max(math.dist(before['p'][:2], r['p'][:2]) for r in brake), STOP_DISTANCE)
         check(
             'height_excursion_m',
@@ -238,11 +299,15 @@ def judge(data):
             ),
             BRAKE_HEADING,
         )
-        speed = at_cancel['speed']
+        speed = speed_now(window(estimate, go, cut))
         metrics['cancel_m_s'] = speed
         if speed < CANCEL_SPEED:
             failures.append('cancel at speed')
-        check('rise_m_s', max(r['speed'] for r in window(estimate, cut, brake_end)) - speed, SPEED_RISE)
+        rise = max(r['speed'] for r in window(estimate, cut, brake_end)) - speed
+        if was_speeding_up(estimate, cut):
+            check('speeding_up_rise_m_s', rise, SPEEDING_UP_RISE)
+        else:
+            check('rise_m_s', rise, SPEED_RISE)
         if (
             'land' not in data
             or any(r['value'] for r in window(data['landed'], cut, brake_end))
@@ -284,6 +349,10 @@ def report(data):
         print('FAIL recording:', exc)
         return 1
     print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))
+    if 'rise_m_s' in metrics:
+        print('cancelled at steady speed')
+    if 'speeding_up_rise_m_s' in metrics:
+        print(f'cancelled while still speeding up: the speed may rise by {SPEEDING_UP_RISE} m/s')
     print('FAIL' if failures else 'PASS', *failures)
     return int(bool(failures))
 

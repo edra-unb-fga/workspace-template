@@ -10,7 +10,21 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
-from flight_world import COMMAND, DT, KILL, LAND, LANDING, OFFBOARD, POSITION_MODE, RADIO, STICK, UNUSED, Rig, ft
+from flight_world import (
+    COMMAND,
+    DT,
+    KILL,
+    LAND,
+    LANDING,
+    OFFBOARD,
+    POSITION_MODE,
+    RADIO,
+    STICK,
+    UNUSED,
+    Rig,
+    flight_core,
+    ft,
+)
 
 Phase, Code, Ground = ft.Phase, ft.Code, ft.Ground
 
@@ -166,6 +180,17 @@ def test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds():
     assert r.phase == Phase.HANDED_OVER
     r.run(1.0)
     assert r.phase == Phase.IDLE and not r.sent()
+
+
+def test_the_five_quiet_seconds_are_real_ones():
+    """The first status can come late. When a faster message shows that, flight time moves forward at once."""
+    r = Rig()
+    r.run(1.0)
+    r.px4.time += 1.9
+    r.run(3.7)
+    assert r.phase == Phase.HANDED_OVER
+    r.run(0.8)
+    assert r.phase == Phase.IDLE
 
 
 @pytest.mark.parametrize('reason', [RADIO, COMMAND])  # COMMAND: a ground station. Nothing of ours is open
@@ -1076,6 +1101,34 @@ def test_bad_gotos(changes):
     assert (r.code(goal), r.phase) == (Code.INVALID_REQUEST, Phase.HOVERING)
 
 
+NUMBERS = [f.name for f in fields(ft.Numbers) if f.name != 'supervisor']
+
+
+@pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf, -1.0])
+@pytest.mark.parametrize('name', NUMBERS)
+def test_a_vehicle_with_a_number_that_is_none_does_not_start(name, value):
+    with pytest.raises(ValueError, match=f'{name} is {value}: it must be a finite number'):
+        Rig(ft.Numbers(**{name: value}))
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'brake_divisor',
+        'default_horizontal_speed',
+        'default_vertical_speed',
+        'default_yaw_rate',
+        'max_horizontal_speed',
+        'max_climb_speed',
+        'max_descent_speed',
+        'max_yaw_rate',
+    ],
+)
+def test_a_vehicle_that_cannot_work_out_a_time_or_a_stop_does_not_start(name):
+    with pytest.raises(ValueError, match=f'{name} is 0'):
+        Rig(ft.Numbers(**{name: 0.0}))
+
+
 @pytest.mark.parametrize('supervisor', ['radio', 'ground_station', ''])
 def test_a_vehicle_with_another_supervisor_does_not_start(supervisor):
     with pytest.raises(ValueError, match='not built'):
@@ -1247,13 +1300,132 @@ def test_the_missions_limits_are_stricter_and_never_quietly_lowered():
 
 def test_default_speeds_and_the_limits_themselves():
     r = Rig().to(Phase.HOVERING)
-    r.goto(10.0, 0.0, 5.0)
+    r.goto(10.0, 0.0, 10.0)  # 5 s for both
     r.run(0.1)
     goal = r.sent(ft.GotoSetpoint)[-1]
     speeds = (goal.max_horizontal_speed, goal.max_vertical_speed, goal.max_yaw_rate)
-    assert speeds == (2.0, 1.0, pytest.approx(math.radians(45)))
+    assert speeds == pytest.approx((2.0, 1.0, math.radians(45)), rel=0.01)
     r.goto(50.0, 0.0, 20.0, max_horizontal_speed=5.0, max_vertical_speed=2.0)
     assert r.code() is None
+
+
+def fly_slope(x, z, height=6.0, before=None, **fields):
+    """From above the start to x, and z higher. Returns the rig, the goals sent, and how far it was from the line."""
+    r = Rig()
+    r.run(6.0)
+    assert r.begin().accepted
+    r.takeoff(height)
+    r.run(30.0, until=lambda: r.code() == Code.OK)
+    r.run(1.0)
+    if before:
+        before(r)
+    start, since, away = r.here, r.mark(), []
+    r.goto(x, 0.0, start[2] + z, **fields)
+    way, length = (x - start[0], 0.0, z), math.hypot(x - start[0], z) or 1.0
+
+    def look():
+        gap = [a - b for a, b in zip(r.here, start, strict=True)]
+        along = max(0.0, min(length, sum(a * b for a, b in zip(gap, way, strict=True)) / length))
+        away.append(math.dist(gap, [along * part / length for part in way]))
+        return r.code() is not None
+
+    began = r.now
+    r.run(90.0, until=look)
+    assert r.code() == Code.OK
+    goals = [goal for goal in r.sent(ft.GotoSetpoint, since=since) if goal.max_horizontal_speed is not None]
+    return r, goals, max(away), r.now - began
+
+
+@pytest.mark.parametrize(
+    'x, z, fields, fastest',
+    [
+        (12.0, 5.0, {}, (2.0, 0.83)),
+        (12.0, -4.0, {}, (2.0, 0.67)),
+        (40.0, 5.0, {}, (2.0, 0.25)),
+        (4.0, 8.0, {}, (0.5, 1.0)),
+        (12.0, 5.0, {'max_horizontal_speed': 3.0, 'max_vertical_speed': 0.5}, (1.2, 0.5)),
+        (12.0, 5.0, {'max_horizontal_speed': 5.0, 'max_vertical_speed': 2.0}, (4.8, 2.0)),
+    ],
+    ids=['up', 'down', 'long and flat', 'steep', 'slow climb asked for', 'fast'],
+)
+def test_on_a_sloped_leg_both_movements_end_together(x, z, fields, fastest):
+    _, goals, away, _ = fly_slope(x, z, **fields)
+    first = goals[0]
+    assert (first.max_horizontal_speed, first.max_vertical_speed) == pytest.approx(fastest, abs=0.02)
+    limits = fields.get('max_horizontal_speed', 2.0), fields.get('max_vertical_speed', 1.0)
+    assert all(0 < goal.max_horizontal_speed <= limits[0] for goal in goals)
+    assert all(0 < goal.max_vertical_speed <= limits[1] for goal in goals)
+    # At high speeds the simulated drone here speeds up at another rate in each direction. PX4 does not.
+    assert away < (0.35 if fastest[0] < 3.0 else 0.8)
+
+
+@pytest.mark.parametrize('x, z', [(20.0, 0.0), (20.0, 0.005), (0.0, 6.0), (0.05, 6.0), (0.0, 0.0)])
+def test_a_leg_that_is_almost_level_or_almost_vertical_never_gets_a_speed_of_zero(x, z):
+    _, goals, away, _ = fly_slope(x, z)
+    assert all(goal.max_horizontal_speed >= 0.02 and goal.max_vertical_speed >= 0.02 for goal in goals)
+    assert away < 0.2
+
+
+def test_a_drone_that_sinks_away_from_a_level_leg_gets_the_speed_to_come_back():
+    """It falls when the goal comes, so soon there is height left to go that nobody knew of at first."""
+
+    def falls(r):
+        r.goto(0.0, 0.0, 1.5, max_vertical_speed=1.5)
+        r.run(20.0, until=lambda: r.px4.velocity[2] < -1.4)
+
+    for x in (12.0, 2.0):
+        r, _, _, took = fly_slope(x, 0.0, height=10.0, before=falls)
+        assert took < x / 2.0 + 5.0 and r.here[2] > 1.0
+
+
+@pytest.mark.parametrize('kind', ['goto', 'takeoff'])
+@pytest.mark.parametrize('own', [1.5, 0.5])
+def test_a_climb_that_went_too_far_comes_back_with_the_limit_for_descending(kind, own):
+    r = Rig().to(Phase.WAITING)
+    r.ask(ft.EndMission('m1', True, ''))
+    r.run(1.0)
+    assert r.begin('m2', max_descent_speed=own).accepted
+    r.takeoff(**({'max_climb_speed': 2.0} if kind == 'takeoff' else {}))
+    if kind == 'goto':
+        r.run(30.0, until=lambda: r.code() == Code.OK)
+        r.goto(0.0, 0.0, 9.0, max_vertical_speed=2.0)
+    r.run(30.0, until=lambda: r.here[2] > 3.0 and r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 2.0)
+    r.px4.place[2] = 12.0  # a gust
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == own
+
+
+def test_a_descent_that_went_too_far_comes_back_with_the_limit_for_climbing():
+    r = Rig().to(Phase.WAITING)
+    r.ask(ft.EndMission('m1', True, ''))
+    r.run(1.0)
+    assert r.begin('m2', max_climb_speed=0.5).accepted
+    r.takeoff()
+    r.run(40.0, until=lambda: r.code() == Code.OK)
+    r.goto(0.0, 0.0, 3.0, max_vertical_speed=1.5)
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 1.5
+    r.px4.place[2] = 2.0
+    r.run(0.1)
+    assert r.sent(ft.GotoSetpoint)[-1].max_vertical_speed == 0.5
+
+
+def test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(30.0, 0.0, 5.0)
+    r.run(5.0)
+    x, _, z = r.here
+    r.goto(x + 10.0, 0.0, z + 8.0)
+    r.run(0.05)
+    goal = r.sent(ft.GotoSetpoint)[-1]
+    assert (goal.max_horizontal_speed, goal.max_vertical_speed) == pytest.approx((1.25, 1.0), abs=0.03)
+    r.px4.place[0] -= 4.0  # wind
+    r.px4.jump(height=0.2)
+    r.run(0.5)
+    goal, here = r.sent(ft.GotoSetpoint)[-1], r.core._here()
+    left = max((x + 10.0 - here[0]) / 2.0, z + 8.0 - here[2])
+    assert goal.max_horizontal_speed == pytest.approx((x + 10.0 - here[0]) / left, abs=0.05)
+    assert goal.max_vertical_speed == pytest.approx((z + 8.0 - here[2]) / left, abs=0.05)
 
 
 @pytest.mark.parametrize('off', [-0.39, -0.0004, 0.0, 0.0004, 0.39])
@@ -1423,7 +1595,7 @@ def test_a_frozen_tree_does_not_look_alive():
 # ---- braking and Hold ----
 def test_the_stopping_point():
     r = Rig().to(Phase.HOVERING)
-    r.goto(40.0, 0.0, 15.0, max_horizontal_speed=3.0, max_vertical_speed=1.5)
+    r.goto(20.0, 0.0, 15.0, max_horizontal_speed=3.0, max_vertical_speed=1.5)
     r.run(5.0)
     (x, y, z), (vx, _, vz) = r.here, r.px4.velocity
     assert vx > 2.5 and vz > 1.0
@@ -1431,7 +1603,7 @@ def test_the_stopping_point():
     r.run(0.05)
     goal = r.sent(ft.GotoSetpoint)[-1]
     speed = math.hypot(vx, r.px4.velocity[1])
-    assert near(r.aimed_at(), (x + vx * (speed / 6 + 0.4), y, z), 0.05)
+    assert near(r.aimed_at(), (x + vx * (speed / 6 + 0.6), y, z), 0.05)
     assert (goal.max_horizontal_speed, goal.max_vertical_speed) == (None, None)
     first = r.aimed_at()
     r.run(0.3)
@@ -1886,7 +2058,7 @@ def test_a_jump_while_climbing(size, code):
     r.run(30.0, until=lambda: r.code() is not None)
     assert r.code() == code
     r.run(5.0)
-    assert math.hypot(*r.here[:2]) < 0.2
+    assert math.hypot(*r.here[:2]) < 0.25  # it had begun to move sideways, and brakes from that
     assert code != Code.OK or abs(r.here[2] - 15.0) < 0.1
 
 
@@ -2022,10 +2194,43 @@ def test_a_restart_of_px4_ends_the_mission(phase, mode_since):
     r.give(r.status())
     assert r.core.vehicle_state().estimate_epoch > epoch
     r.run(6.0, until=lambda: r.phase == Phase.IDLE)
-    asking = phase == Phase.TAKING_OFF  # that arm command stays open, and is the last thing to tell
-    assert r.core.vehicle_state().last_mission_code == (Code.ARM_NOT_ANSWERED if asking else Code.MAP_LOST)
-    assert phase == Phase.WAITING or r.code() == (Code.MAP_LOST if asking else r.code())
+    asking = phase == Phase.TAKING_OFF  # that arm command stays open. Nothing is known about the drone, so silence
+    assert r.core.vehicle_state().last_mission_code == (Code.PX4_DATA_LOST if asking else Code.MAP_LOST)
+    assert r.code() == {Phase.PREPARING: Code.PREPARATION_FAILED, Phase.TAKING_OFF: Code.PX4_DATA_LOST}.get(phase)
     assert r.ask(ft.BeginMission('m2')).accepted != asking
+
+
+def test_nothing_the_old_px4_said_counts_for_the_new_one():
+    """Each report was fresh when PX4 started again, so only its age would not tell."""
+    r = Rig().to(Phase.IDLE)
+    r.hear(r.position(), r.landed(True), r.battery(ft.BatteryLevel.LOW))
+    r.hear(r.status(boot=1))
+    state = r.core.vehicle_state()
+    assert not state.position_valid and state.ground == Ground.UNKNOWN and state.battery == ft.BatteryLevel.UNKNOWN
+    refused = r.ask(ft.BeginMission('m1'))
+    assert not refused.accepted and 'no new position' in refused.message
+    r.hear(r.position())
+    refused = r.ask(ft.BeginMission('m2'))
+    assert not refused.accepted and 'no new landed report' in refused.message
+    r.hear(r.landed(True))
+    assert r.ask(ft.BeginMission('m3')).accepted
+
+
+@pytest.mark.parametrize('older', [0.0, 0.1])
+def test_the_status_that_shows_a_restart_counts_whatever_its_stamp(older):
+    r = Rig().to(Phase.HOVERING)
+    last = r.status()
+    r.hear(last, replace(last, stamp=last.stamp - older, armed=False, arm_reason=0, boot=1))
+    assert r.core.status.boot == 1 and r.core.position is None and r.phase == Phase.HANDED_OVER
+
+
+def test_a_disarm_that_the_old_px4_accepted_does_not_settle_the_arm_command():
+    r = asked()
+    r.up.waiting.clear()
+    r.run(20.0, until=lambda: r.sent(ft.Disarm))
+    r.give(r.ack('DISARM'))
+    r.hear(r.status(boot=1), r.landed(True), r.status(boot=1), r.landed(True))
+    assert isinstance(r.core.flight, flight_core.Asked)
 
 
 def test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost():

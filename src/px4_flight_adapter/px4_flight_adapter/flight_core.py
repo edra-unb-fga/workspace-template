@@ -145,7 +145,7 @@ class Moving:
     target: tuple
     angle: float | None  # to face, in mission
     face: tuple | None  # point to face, in mission
-    speeds: tuple  # sideways, vertical, turning
+    speeds: tuple  # the highest: sideways, vertical, turning
     tolerance: float
     settle_time: float
     give_up_at: float = math.inf
@@ -183,7 +183,7 @@ class HandedOver:
     phase = Phase.HANDED_OVER
     quiet_for: float  # how long PX4 must have reported landed and disarmed
     code: int = Code.OK  # why
-    down_since: float | None = None
+    down_since: tuple | None = None  # in flight time and in real time
 
 
 @dataclass
@@ -249,11 +249,32 @@ class Refused(Exception):
         self.code = code
 
 
+SLOWEST = 0.02  # m/s, for the speeds of a sloped leg: PX4 divides by them
+
+DIVIDED_BY = (
+    'default_horizontal_speed',
+    'default_vertical_speed',
+    'default_yaw_rate',
+    'max_horizontal_speed',
+    'max_climb_speed',
+    'max_descent_speed',
+    'max_yaw_rate',
+    'brake_divisor',
+)
+
+
 class FlightCore:
     def __init__(self, numbers=None):
         self.numbers = numbers or Numbers()
         if self.numbers.supervisor != 'nobody':
             raise ValueError(f"supervisor {self.numbers.supervisor!r} is not built yet: only 'nobody' is")
+        for name, value in vars(self.numbers).items():
+            # No comparison with NaN is ever true, so it would turn its limit off.
+            if isinstance(value, int | float) and not (math.isfinite(value) and value >= 0):
+                raise ValueError(f'{name} is {value}: it must be a finite number and not negative')
+        for name in DIVIDED_BY:
+            if not getattr(self.numbers, name):
+                raise ValueError(f'{name} is 0: the drone could not work out how long a goal takes, or where it stops')
         self.state = HandedOver(self.numbers.quiet_after_start)
         self.entered_at = 0.0  # when this phase or goal began
         self.mission = None
@@ -271,6 +292,7 @@ class FlightCore:
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
+        self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
 
@@ -320,7 +342,7 @@ class FlightCore:
                 self._forget_disarm()
         if self.now is None or clock.now != self.now:
             self.real_when_moved = clock.real
-        self.now, self.real = clock.now, clock.real
+        self.now, self.real, self.unreadable = clock.now, clock.real, clock.unreadable
 
     def _watch_link(self):
         """A gap in PX4's reports, however short: an answered disarm proves nothing any more."""
@@ -339,7 +361,7 @@ class FlightCore:
             return False
         new_position = False
         match item:
-            case Status() if self._is_new(self.status, item):
+            case Status() if self._is_new(self.status, item) or item.boot != self.status.boot:
                 self._see_what_was_missed(item)
                 self.status = item
                 self._see_owner(item)
@@ -374,8 +396,10 @@ class FlightCore:
         before = (old.arm_reason, old.disarm_reason)
         if new.boot != old.boot:
             # PX4 started again. Its map is a new one, as after a missed jump, and it has forgotten the reasons.
+            # Nothing that the old one said is true of the new one.
             self.epoch, self.last_jump, self.jump = self.epoch + 1, new.stamp, 'missed'
             before = (0, 0)
+            self.landed = self.position = self.battery = self.resets = None
         # An arming reason of 0 only says that PX4 has not armed since it started.
         changed = (new.arm_reason, new.disarm_reason) != before and new.arm_reason != 0
         flight = self.flight
@@ -616,6 +640,8 @@ class FlightCore:
         n = self.numbers
         if self._clock_stopped():
             return 'the flight clock has stopped'
+        if self.unreadable:
+            return self.unreadable
         if self._age(self.position) > n.position_max_age:
             return 'no new position from PX4'
         if self._age(self.status) > n.status_max_age:
@@ -645,8 +671,8 @@ class FlightCore:
             if not safe:
                 state.down_since = None
             elif state.down_since is None or self.stepped_in:
-                state.down_since = self.now
-            return safe and self.now - state.down_since >= state.quiet_for
+                state.down_since = self.now, self.real  # both, because "now" can move forward at once
+            return safe and min(self.now - state.down_since[0], self.real - state.down_since[1]) >= state.quiet_for
         if isinstance(state, TakingOff):
             return safe and isinstance(self.flight, Over)  # before that, "disarmed" is old news
         if isinstance(state, Landing):
@@ -852,7 +878,7 @@ class FlightCore:
         self._check_space(target)
         x, y, z = sub(target, here)
         tolerance = goal.tolerance or n.tolerance
-        vertical_limit = limits.max_climb_speed if z >= 0 else limits.max_descent_speed
+        vertical_limit = self._vertical_limit(z)
         if abs(z) <= tolerance:  # level: a hair of noise must not decide which limit counts
             vertical_limit = min(limits.max_climb_speed, limits.max_descent_speed)
         speeds = (
@@ -1146,11 +1172,30 @@ class FlightCore:
                 on_ground = self._touches_ground()
                 heading = None if on_ground else self._heading_to_command()
                 target = state.target if self._is_ours() else state.ground
-                self._send_goto(target, heading, max_vertical_speed=state.climb_speed)
+                speed = min(state.climb_speed, self._vertical_limit(target[2] - self._here()[2]))
+                self._send_goto(target, heading, max_vertical_speed=speed)
             case Moving():
-                self._send_goto(state.target, self._heading_to_command(), *state.speeds)
+                speeds = *self._fitted_speeds(state), state.speeds[2]
+                self._send_goto(state.target, self._heading_to_command(), *speeds)
             case _:
                 self._send_goto(state.stop.point, self._heading_to_command())
+
+    def _vertical_limit(self, way):
+        """way: the height that is left, up or down. A drone that has passed its target has to turn round."""
+        limits = self.mission.limits
+        return limits.max_climb_speed if way >= 0 else limits.max_descent_speed
+
+    def _fitted_speeds(self, state):
+        """The movement that would end first, sideways or vertical, gets a lower speed, so that both end together.
+
+        PX4 keeps two speeds and no line. This looks at what is left from here, each time, so a drone that was
+        pushed away, was still moving when the goal came, or whose map has jumped, flies straight from there.
+        """
+        x, y, z = sub(state.target, self._here())
+        gaps, highest = (math.hypot(x, y), abs(z)), (state.speeds[0], min(state.speeds[1], self._vertical_limit(z)))
+        left = max(gap / speed for gap, speed in zip(gaps, highest, strict=True))
+        fitted = (gap / left if left else 0.0 for gap in gaps)
+        return [min(top, max(speed, SLOWEST)) for speed, top in zip(fitted, highest, strict=True)]
 
     def _send_goto(self, point, heading=None, *speeds, max_vertical_speed=None):
         limits = speeds or (None, max_vertical_speed, None if heading is None else self.mission.limits.max_yaw_rate)
