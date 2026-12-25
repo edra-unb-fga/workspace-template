@@ -83,7 +83,10 @@ def test_two_things_in_one_image_are_never_the_same_target():
     m = begin()
     see(m, 1.1, (0, 0))
     see(m, 1.2, (0.1, 0), (-0.1, 0))
-    assert len(m.targets) == 1 and m.find(1).x > 0  # only the nearest counted, not both
+    one = begin()
+    see(one, 1.1, (0, 0))
+    see(one, 1.2, (0.1, 0))
+    assert len(m.targets) == 1 and m.find(1).x == one.find(1).x  # only the nearest counted, not both
 
 
 def test_a_visited_target_takes_only_sightings_within_1_m():
