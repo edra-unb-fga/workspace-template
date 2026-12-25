@@ -599,7 +599,10 @@ exit 1
 
 def test_cpp_warnings_are_private_to_owned_targets_and_werror_is_opt_in():
     for package, targets in (
-        ('mission_executor', ('mission_runner', 'flight_nodes', 'mission_nodes', 'test_mission_executor')),
+        (
+            'mission_executor',
+            ('mission_runner', 'flight_nodes', 'mission_nodes', 'target_nodes', 'test_mission_executor'),
+        ),
         ('downstream_example', ('example_nodes',)),
     ):
         cmake = (ROOT / 'src' / package / 'CMakeLists.txt').read_text()

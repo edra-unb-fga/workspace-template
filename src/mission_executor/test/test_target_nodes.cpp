@@ -1,0 +1,314 @@
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <behaviortree_ros2/plugins.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <target_interfaces/msg/target_list.hpp>
+#include <target_interfaces/srv/mark_target.hpp>
+
+#include "mission_executor/flight_node.hpp"
+#include "test_support.hpp"
+
+using namespace std::chrono_literals;
+using flight_interfaces::msg::VehicleState;
+using mission_executor::FlightMission;
+using target_interfaces::msg::Target;
+using target_interfaces::msg::TargetList;
+using target_interfaces::srv::MarkTarget;
+
+namespace
+{
+
+Target pad(uint32_t id, double x)
+{
+  Target target;
+  target.id = id;
+  target.place.x = x;
+  target.place.y = 2;
+  target.place.z = 0.5;
+  target.may_land = true;
+  return target;
+}
+
+/// A target map and a drone in the air, sent 20 times a second. A test changes what they say.
+class World
+{
+public:
+  struct Say
+  {
+    TargetList list;
+    VehicleState drone;
+    bool map_sends{true};
+    bool drone_sends{true};
+    double seen_ago{0};  // s, since each target was last seen
+  };
+
+  World() : node_(std::make_shared<rclcpp::Node>("world"))
+  {
+    say_.list.mission_id = say_.drone.mission_id = "test";
+    say_.list.usable = true;
+    say_.list.estimate_epoch = say_.drone.estimate_epoch = 1;
+    say_.list.targets = {pad(1, 3), pad(2, 7)};
+    say_.drone.phase = VehicleState::PHASE_HOLDING;
+    say_.drone.position_valid = true;
+    lists_ = node_->create_publisher<TargetList>("targets", 10);
+    states_ = node_->create_publisher<VehicleState>("flight/state", 10);
+    marks_ = node_->create_service<MarkTarget>(
+      "targets/mark",
+      [this](MarkTarget::Request::SharedPtr request, MarkTarget::Response::SharedPtr reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requests.push_back(*request);
+        reply->accepted = refusal.empty();
+        reply->message = refusal;
+        reply->revision = reply->accepted ? static_cast<uint32_t>(requests.size()) : 0;
+      });
+    timer_ = node_->create_wall_timer(50ms, [this] { send(); });
+    executor_.add_node(node_);
+    thread_ = std::thread([this] { executor_.spin(); });
+    eventually([this] { return executor_.is_spinning(); });
+  }
+  ~World()
+  {
+    executor_.cancel();
+    thread_.join();
+  }
+
+  void change(const std::function<void(Say &)> & how)
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    how(say_);
+  }
+
+  std::vector<MarkTarget::Request> requests;  // read them only while no mark is on its way
+  std::string refusal;
+
+private:
+  void send()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (say_.map_sends) {
+      auto list = say_.list;
+      const auto now = rclcpp::Clock().now();
+      const auto seen = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+      for (auto & target : list.targets) {
+        target.last_seen = seen;
+        target.may_land_until = seen + rclcpp::Duration::from_seconds(1);
+      }
+      lists_->publish(list);
+    }
+    if (say_.drone_sends) {
+      states_->publish(say_.drone);
+    }
+  }
+
+  std::mutex mutex_;
+  Say say_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<TargetList>::SharedPtr lists_;
+  rclcpp::Publisher<VehicleState>::SharedPtr states_;
+  rclcpp::Service<MarkTarget>::SharedPtr marks_;
+  rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::executors::SingleThreadedExecutor executor_;
+  std::thread thread_;
+};
+
+/// A tree of one mission with the shipped nodes, ticked by the test.
+class Tree
+{
+public:
+  explicit Tree(const std::string & body)
+  {
+    static int count = 0;
+    node_ = std::make_shared<rclcpp::Node>("targets_mission_" + std::to_string(count++));
+    BT::RosNodeParams params(node_);
+    params.server_timeout = params.wait_for_server_timeout = 2s;
+    RegisterRosNode(factory_, TARGET_PLUGIN, params);
+    factory_.registerBehaviorTreeFromText(
+      R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
+    board = BT::Blackboard::create();
+    mission = std::make_shared<FlightMission>("test");
+    FlightMission::share(mission, *board);
+    tree_ = factory_.createTree("Test", BT::Blackboard::create(board));
+    executor_.add_node(node_);
+    thread_ = std::thread([this] { executor_.spin(); });
+    eventually([this] { return executor_.is_spinning(); });
+  }
+  ~Tree()
+  {
+    tree_ = {};
+    executor_.cancel();
+    thread_.join();
+  }
+
+  BT::NodeStatus tick() { return tree_.tickExactlyOnce(); }
+  BT::NodeStatus run()
+  {
+    auto status = BT::NodeStatus::RUNNING;
+    eventually([&] { return (status = tick()) != BT::NodeStatus::RUNNING; });
+    return status;
+  }
+  std::string why() const { return mission->cause ? mission->cause->text : ""; }
+
+  BT::Blackboard::Ptr board;
+  std::shared_ptr<FlightMission> mission;
+
+private:
+  rclcpp::Node::SharedPtr node_;
+  BT::BehaviorTreeFactory factory_;
+  BT::Tree tree_;
+  rclcpp::executors::SingleThreadedExecutor executor_;
+  std::thread thread_;
+};
+
+// Both subscriptions have their first message by now.
+void settle() { std::this_thread::sleep_for(500ms); }
+
+const std::string kPlace =
+  R"(<TargetPlace target="1" place="{@place}" x="{@x}" y="{@y}" z="{@z}" age="{@age}"/>)";
+
+TEST(TargetPlaceTest, GivesThePlaceWhileALandingMayBegin)
+{
+  World world;
+  Tree tree(kPlace);
+  settle();
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(tree.board->get<double>("x"), 3);
+  EXPECT_EQ(tree.board->get<double>("y"), 2);
+  EXPECT_EQ(tree.board->get<double>("z"), 0.5);
+  EXPECT_LT(tree.board->get<double>("age"), 0.5);
+}
+
+TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
+{
+  World world;
+  Tree tree(kPlace);
+  settle();
+  const std::vector<std::pair<std::string, std::function<void(World::Say &)>>> cases = {
+    {"not usable: the map says so",
+     [](auto & s) { s.list.usable = false, s.list.reason = "the map says so"; }},
+    {"the map's own words",
+     [](auto & s) {
+       s.list.targets[0].may_land = false, s.list.targets[0].reason = "the map's own words";
+     }},
+    {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
+    {"the mission is over", [](auto & s) { s.drone.mission_ending = true; }},
+    {"not flying", [](auto & s) { s.drone.phase = VehicleState::PHASE_LANDING; }},
+    {"not flying", [](auto & s) { s.drone.phase = VehicleState::PHASE_IDLE; }},
+    {"position well enough", [](auto & s) { s.drone.position_valid = false; }},
+    {"position well enough", [](auto & s) { s.drone.dead_reckoning = true; }},
+    {"the position has jumped", [](auto & s) { s.drone.estimate_epoch = 2; }},
+    {"flight/state", [](auto & s) { s.drone_sends = false; }},
+    {"sent nothing", [](auto & s) { s.map_sends = false; }},
+    {"no target 1", [](auto & s) { s.list.targets.erase(s.list.targets.begin()); }},
+  };
+  World::Say good;
+  world.change([&](auto & s) { good = s; });
+  for (const auto & [words, spoil] : cases) {
+    world.change(spoil);
+    // Long enough for silence to count.
+    std::this_thread::sleep_for(1200ms);
+    tree.mission->cause.reset();
+    EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE) << words;
+    EXPECT_NE(tree.why().find(words), std::string::npos) << words << " is not in: " << tree.why();
+    world.change([&](auto & s) { s = good; });
+    settle();
+    ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << words << ": " << tree.why();
+  }
+}
+
+TEST(TargetPlaceTest, RemembersAPlaceThatIsNoPermission)
+{
+  World world;
+  world.change([](auto & s) {
+    s.seen_ago = 20;
+    s.list.usable = false;
+    s.list.targets[0].may_land = false;
+    s.drone.phase = VehicleState::PHASE_LANDING;
+  });
+  Tree tree(R"(<TargetPlace target="1" remembered="true" x="{@x}" age="{@age}"/>)");
+  settle();
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(tree.board->get<double>("x"), 3);
+  EXPECT_NEAR(tree.board->get<double>("age"), 20, 1);
+}
+
+TEST(TargetPlaceTest, AMapThatSendsNothingNamesTheScenarioBlock)
+{
+  Tree tree(kPlace);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("`target_map:`"), std::string::npos) << tree.why();
+}
+
+TEST(NextTargetTest, TakesTheNearestWithoutAMarkThatIsNotLeftOut)
+{
+  World world;
+  world.change([](auto & s) {
+    s.list.targets = {pad(4, 1), pad(2, 3), pad(3, 5), pad(5, 7)};
+    s.list.targets[0].mark = Target::MARK_VISITED;
+    s.list.targets[1].earlier_ids = {1};  // the same as target 1
+  });
+  Tree tree(R"(<NextTarget target="{@next}" leave_out="1;3"/>)");
+  settle();
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(tree.board->get<int>("next"), 5);
+
+  world.change([](auto & s) { s.list.targets[3].mark = Target::MARK_SKIPPED; });
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("no target is left"), std::string::npos) << tree.why();
+}
+
+TEST(MarkTargetTest, TheMarkGoesOutAndTheNextQuestionWaitsForIt)
+{
+  World world;
+  Tree tree(
+    R"(<Sequence><MarkTarget target="1" mark="visited"/><NextTarget target="{@next}"/></Sequence>)");
+  settle();
+  // The list does not have the mark yet, so the answer of NextTarget has to wait.
+  EXPECT_FALSE(eventually([&] { return tree.tick() != BT::NodeStatus::RUNNING; }, 500ms));
+  ASSERT_EQ(world.requests.size(), 1u);
+  EXPECT_EQ(world.requests[0].mission_id, "test");
+  EXPECT_EQ(world.requests[0].id, 1u);
+  EXPECT_EQ(world.requests[0].mark, Target::MARK_VISITED);
+  world.change([](auto & s) {
+    s.list.revision = 1;
+    s.list.targets[0].mark = Target::MARK_VISITED;
+  });
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(tree.board->get<int>("next"), 2);
+}
+
+TEST(MarkTargetTest, ARefusalFailsWithTheMapsWords)
+{
+  World world;
+  world.refusal = "a visit cannot be taken back";
+  Tree tree(R"(<MarkTarget target="1" mark="none"/>)");
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("a visit cannot be taken back"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.mission->mark_revision, 0u);
+  ASSERT_EQ(world.requests.size(), 1u);
+  EXPECT_EQ(world.requests[0].mark, Target::MARK_NONE);
+}
+
+TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
+{
+  World world;
+  Tree tree("<TargetMapUsable/>");
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  world.change([](auto & s) { s.list.usable = false, s.list.reason = "started too late"; });
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("started too late"), std::string::npos) << tree.why();
+}
+
+}  // namespace

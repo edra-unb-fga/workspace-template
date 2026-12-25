@@ -85,6 +85,7 @@ struct FlightMission
   Begin begin{Begin::kNotSent};
   uint32_t last_sequence{0};      ///< of the goals that were sent
   uint32_t cancelled_through{0};  ///< goals up to this number are cancelled
+  uint32_t mark_revision{0};      ///< of the target list that has the last mark
   std::optional<Cause> cause;     ///< why the mission fails, if it does
 
 private:
