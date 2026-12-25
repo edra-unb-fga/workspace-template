@@ -542,3 +542,174 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
     if comes_back:
         assert not world.px4.armed
         running.start_mission()  # the next one can fly
+
+
+def _start_run_mission(scenario_path, *args):
+    """Run tools/run_mission.py against a test scenario file, capturing stdout and stderr."""
+    code = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(edra_pytest.repo_root() / 'tools')!r})
+import run_mission
+real_path = Path
+run_mission.Path = lambda p: real_path({str(scenario_path)!r}) if p == '/run/reference/scenario.json' else real_path(p)
+sys.argv = ['run_mission.py', *{list(args)!r}]
+try:
+    raise SystemExit(run_mission.main())
+except (RuntimeError, TimeoutError) as error:
+    print(str(error), file=sys.stderr)
+    raise SystemExit(1)
+"""
+    return subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _write_scenario(tmp_path, mission):
+    path = tmp_path / 'cli-scenario.json'
+    path.write_text(json.dumps({'mission': mission, 'max_rtf': 1.0}))
+    return path
+
+
+def test_tree_typo_and_broken_ports_are_refused_before_arming(tmp_path, monkeypatch):
+    (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
+    (tmp_path / 'share/ament_index/resource_index/packages/bad_pkg').touch()
+    trees = tmp_path / 'share/bad_pkg/trees'
+    trees.mkdir(parents=True)
+    monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
+    mission = {'package': 'bad_pkg', 'tree': 'Bad', 'parameters': {'mission_timeout_s': 60.0}}
+    cases = [
+        ('<Takeof height="2"/>', 'node Takeof is in no package'),
+        ('<Takeoff hieght="2"/>', 'hieght'),
+        ('<Hold/>', 'Hold needs either a positive duration or until_replaced'),
+        ('<Hold duration="5" until_replaced="true"/>', 'Hold cannot use both duration and until_replaced'),
+        ('<GoTo x="1" y="0" z="2" frame="enu"/>', "unknown frame 'enu'"),
+        ('<GoTo x="1" y="0" z="2" frame="mission" heading_mode="north"/>', "unknown heading_mode 'north'"),
+        ('<GoTo x="1" y="0" z="2" frame="mission" heading="1.0"/>', 'does not use heading'),
+        ('<BeginMission min_height="1"/>', 'both min_height and max_height'),
+    ]
+    for body, expected in cases:
+        (trees / 'bad.xml').write_text(f'<root BTCPP_format="4"><BehaviorTree ID="Bad">{body}</BehaviorTree></root>\n')
+        cmd = mission_runner(mission)
+        result = subprocess.run([cmd[0], '--check', *cmd[1:]], capture_output=True, text=True, check=False)
+        assert result.returncode == 1, body
+        assert expected in result.stderr, (body, result.stderr)
+
+
+@pytest.mark.parametrize(
+    ('body', 'expected_in_err', 'never_armed'),
+    [
+        (
+            f'<Sequence>{BEGIN}{TAKEOFF}<GoTo action_name="flight/typo" frame="mission" x="1" y="0" z="2"/>{LAND}</Sequence>',
+            ('missing server before takeoff', 'flight/typo', 'the mission had not begun'),
+            True,
+        ),
+        (
+            f'<Sequence>{BEGIN}{TAKEOFF}{go_to(60, 0, 2)}{LAND}</Sequence>',
+            ('outside flight limits', 'max_radius is 50 m', '(code 105)'),
+            False,
+        ),
+        (
+            f'<Sequence>{BEGIN}{TAKEOFF}<TargetVisible topic_name="/detections"/>{LAND}</Sequence>',
+            ('TargetVisible', 'no detections arrived on /detections'),
+            False,
+        ),
+        (
+            f'<Sequence>{BEGIN}{TAKEOFF}<TimeLimit seconds="1">{HOVER}</TimeLimit>{LAND}</Sequence>',
+            ('TimeLimit timed out after 1 s',),
+            False,
+        ),
+    ],
+)
+def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, body, expected_in_err, never_armed):
+    program(body)
+    mission = {
+        'package': 'test_trees',
+        'tree': 'Test',
+        'parameters': {'mission_timeout_s': 30.0, 'recovery_timeout_s': 15.0},
+    }
+    scen = _write_scenario(tmp_path, mission)
+    armed_ever = []
+    world.on_step = lambda: world.px4.armed and armed_ever.append(True)
+    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+    cli = _start_run_mission(scen)
+    try:
+        world.run(60.0, until=lambda: cli.poll() is not None)
+        out, err = cli.communicate(timeout=5)
+    finally:
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+    assert cli.returncode == 1
+    assert out == ''
+    assert err.startswith('Mission failed: '), err
+    for snippet in expected_in_err:
+        assert snippet in err, err
+    if never_armed:
+        assert not armed_ever
+        assert 'restart' not in err.lower()
+
+
+def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp_path):
+    program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    mission = {
+        'package': 'test_trees',
+        'tree': 'Test',
+        'parameters': {'mission_timeout_s': 60.0, 'recovery_timeout_s': 15.0},
+    }
+    scen = _write_scenario(tmp_path, mission)
+    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+
+    # 1. Pilot takeover
+    cli = _start_run_mission(scen)
+    try:
+        world.run(60.0, until=world.phase('HOLDING'))
+        world.px4.pilot_takes()
+        world.run(60.0, until=lambda: cli.poll() is not None)
+        out, err = cli.communicate(timeout=5)
+    finally:
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+    assert cli.returncode == 1
+    assert 'a pilot took over' in err and '(code 300)' in err, (out, err)
+
+    # 2. Cancel via CLI --cancel
+    world.run(60.0, until=lambda: world.state.ground == ready)
+    cli = _start_run_mission(scen)
+    try:
+        world.run(60.0, until=world.phase('HOLDING'))
+        canceller = _start_run_mission(scen, '--cancel')
+        world.run(30.0, until=lambda: canceller.poll() is not None)
+        c_out, c_err = canceller.communicate(timeout=5)
+        assert canceller.returncode == 0, (c_out, c_err)
+        assert 'mission cancel accepted' in c_out and '(code 0)' in c_out
+        world.run(60.0, until=lambda: cli.poll() is not None)
+        out, err = cli.communicate(timeout=5)
+    finally:
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+    assert cli.returncode == 1
+    assert 'mission cancelled' in out and 'landed and disarmed confirmed' in out, (out, err)
+
+
+def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(world, program, tmp_path):
+    demo = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>', launched=[])
+    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+    cli = _start_run_mission(tmp_path / 'scenario.json')
+    try:
+        world.run(60.0, until=world.phase('HOLDING'))
+        killed_at = time.monotonic()
+        demo.kill('mission_runner')
+        world.run(30.0, until=lambda: cli.poll() is not None)
+        elapsed = time.monotonic() - killed_at
+        out, err = cli.communicate(timeout=5)
+    finally:
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
+    assert cli.returncode == 1
+    assert elapsed < 10.0, f'CLI took too long after kill: {elapsed:.1f}s'
+    assert 'mission_runner has exited' in err, (out, err)
+    assert 'unresolved mission execution' not in err
+    world.run(90.0, until=demo.ended)
+    assert demo.process.returncode == 1

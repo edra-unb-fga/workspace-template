@@ -446,7 +446,7 @@ _run_flying_client() {
   local script="$1"; shift
   exec python3 - "${compose[@]}" exec -T core \
     bash "$root/tools/inside.sh" python3 "$root/tools/$script" "$@" <<'PY'
-import contextlib, os, signal, subprocess, sys, threading, uuid
+import contextlib, os, re, signal, subprocess, sys, threading, uuid
 from pathlib import Path
 
 token = Path('.runtime') / f'mission-{uuid.uuid4().hex}'
@@ -458,9 +458,37 @@ def write(target, data):
         while data:
             data = data[os.write(target, data):]
 
-def relay(source, target):
+def relay(source, target, seen):
     while data := source.read(65536):
+        seen.append(data)
         write(target, data)
+
+def core_exit_reason(cmd):
+    if 'exec' not in cmd:
+        return ''
+    base = cmd[:cmd.index('exec')]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        cid = subprocess.check_output([*base, 'ps', '-a', '-q', 'core'], text=True, stderr=subprocess.DEVNULL).strip()
+        if not cid:
+            return ''
+        meta = subprocess.check_output(
+            ['docker', 'inspect', '--format', '{{.State.Running}}|{{.State.StartedAt}}', cid],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        running, _, started = meta.partition('|')
+        if running != 'false' or not started:
+            return ''
+        logs = subprocess.check_output(
+            ['docker', 'logs', '--since', started, cid], text=True, stderr=subprocess.STDOUT
+        )
+        reasons = [
+            match.group(1).strip()
+            for line in logs.splitlines()
+            if (match := re.search(r'Caught exception in launch[^:]*:\s*(.+)', line))
+        ]
+        return reasons[-1] if reasons else ''
+    return ''
 
 def stop(signum, frame):
     global interrupted
@@ -475,6 +503,7 @@ for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
     # Closing the terminal stops the mission too, unless started with nohup.
     if signal.getsignal(signum) is not signal.SIG_IGN:
         signal.signal(signum, stop)
+seen = []
 try:
     token.touch(mode=0o600)
     if interrupted:
@@ -488,12 +517,17 @@ try:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    relays = [threading.Thread(target=relay, args=pair) for pair in ((client.stdout, 1), (client.stderr, 2))]
+    relays = [threading.Thread(target=relay, args=(stream, fd, seen)) for stream, fd in ((client.stdout, 1), (client.stderr, 2))]
     for thread in relays:
         thread.start()
     result = client.wait()
     for thread in relays:
         thread.join()
+    if not interrupted and result != 0:
+        reason = core_exit_reason(sys.argv[1:])
+        output = b''.join(seen).decode(errors='replace')
+        if reason and reason not in output:
+            write(2, f'{reason}\n'.encode())
 finally:
     token.unlink(missing_ok=True)
 sys.exit(128 + interrupted if interrupted else result)

@@ -1953,3 +1953,25 @@ def test_cancel_does_not_need_a_launcher_token(saved_stack, tmp_path):
         runtime.chmod(0o700)
     assert result.returncode == 0, result.stderr
     assert 'run_mission.py --cancel' in calls and '--launcher-token' not in calls
+
+
+def test_mission_shows_core_launch_exit_reason_when_core_stops(saved_stack, tmp_path):
+    _, _ = saved_stack
+    docker = tmp_path / 'tools/docker'
+    docker.write_text("""#!/usr/bin/env bash
+case " $* " in
+  *" compose "*" ps -a -q sim core"*) echo "core-cid";;
+  *" compose "*" ps -a -q core"*) echo "core-cid";;
+  *" inspect "*"{{.State.Running}}"*) echo "false|2026-01-02T03:04:05Z";;
+  *" inspect "*) printf 'edra-reference|%s|core|%s\\n' "${COMPOSE_PROJECT_NAME:-}" "$(pwd -P)";;
+  *" logs --since "*)
+    echo "INFO noise"
+    echo "[ERROR] [launch]: Caught exception in launch (see debug for traceback): mission_runner has exited, and the flight needs it"
+    ;;
+  *" exec "*) echo 'service "core" is not running' >&2; exit 1;;
+esac
+""")
+    docker.chmod(0o755)
+    res = subprocess.run([tmp_path / 'tools/demo', 'mission'], capture_output=True, text=True)
+    assert res.returncode == 1
+    assert 'mission_runner has exited, and the flight needs it' in res.stderr

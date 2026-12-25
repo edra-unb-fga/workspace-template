@@ -43,6 +43,93 @@ SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
+SERVER_GONE_GRACE_S = 0.5
+SERVER_GONE_DETAIL_WAIT_S = 1.5
+MISSION_DEAD_WATCH_S = 2.0
+
+CANCEL_RESPONSE_TEXT = {
+    CancelGoal.Response.ERROR_NONE: 'mission cancel accepted',
+    CancelGoal.Response.ERROR_REJECTED: 'mission cancel refused',
+    CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID: 'no running mission to cancel',
+    CancelGoal.Response.ERROR_GOAL_TERMINATED: 'the mission has already ended',
+}
+
+
+def _flight_code_words(code):
+    for name in dir(FlightCode):
+        if name.isupper() and getattr(FlightCode, name) == code:
+            return name.lower().replace('_', ' ')
+    return ''
+
+
+class MissionProgramStopped(RuntimeError):
+    """The mission program exited while a mission was running."""
+
+
+def _flight_ending_state(flight, active_mission_id):
+    if flight is None:
+        return False
+    return (
+        (bool(flight.mission_ending) and (not active_mission_id or flight.mission_id == active_mission_id))
+        or released_by(flight, active_mission_id)
+        or flight.phase == VehicleState.PHASE_HANDED_OVER
+    )
+
+
+def _mission_stopped_reason(flight, active_mission_id):
+    if flight is not None and _flight_ending_state(flight, active_mission_id) and flight.detail:
+        if released_by(flight, active_mission_id):
+            return f'The mission program stopped unexpectedly ({flight.detail}); landed and disarmed confirmed.'
+        if flight.phase == VehicleState.PHASE_HANDED_OVER:
+            return f'The mission program stopped unexpectedly ({flight.detail}); another controller has the drone.'
+        return f'The mission program stopped unexpectedly ({flight.detail}); the flight adapter is landing the drone.'
+    return 'The mission program stopped unexpectedly while the mission was running; inspect tools/demo logs.'
+
+
+def wait_for_result(node, client, future, seconds, state, launcher_token=None):
+    end = time.monotonic() + seconds
+    active_mission_id = None
+    server_gone_since = None
+    ending_unnoticed_since = None
+    while rclpy.ok() and not future.done() and time.monotonic() < end:
+        check_interrupt(launcher_token, dispatched=True)
+        rclpy.spin_once(node, timeout_sec=0.1)
+        if future.done():
+            break
+        now = time.monotonic()
+        flight = state.get('msg')
+        if flight is not None and flight.mission_id:
+            active_mission_id = flight.mission_id
+        flight_ending = _flight_ending_state(flight, active_mission_id)
+        server_ready = getattr(client, 'server_is_ready', None)
+        if callable(server_ready) and server_ready() is False:
+            if server_gone_since is None:
+                server_gone_since = now
+            else:
+                elapsed = now - server_gone_since
+                if elapsed >= SERVER_GONE_GRACE_S and (flight_ending or elapsed >= SERVER_GONE_DETAIL_WAIT_S):
+                    raise MissionProgramStopped(_mission_stopped_reason(flight, active_mission_id))
+        else:
+            server_gone_since = None
+        mstate = (state.get('mission_state') or {}).get('msg')
+        if flight is not None and mstate is not None:
+            runner_reacting = mstate.state in (
+                'recovering',
+                'succeeded',
+                'failed',
+                'cancelled',
+                'recovery_unconfirmed',
+            ) and (not active_mission_id or mstate.mission_id == active_mission_id)
+            if flight_ending and not runner_reacting:
+                if ending_unnoticed_since is None:
+                    ending_unnoticed_since = now
+                elif now - ending_unnoticed_since >= MISSION_DEAD_WATCH_S:
+                    raise MissionProgramStopped(_mission_stopped_reason(flight, active_mission_id))
+            else:
+                ending_unnoticed_since = None
+    if not future.done():
+        raise TimeoutError('ROS request timed out')
+    return future.result()
 
 
 def check_interrupt(token, *, dispatched=False):
@@ -221,7 +308,9 @@ class FlightEvidence:
             ):
                 code = state['msg'].last_mission_code
                 if code != FlightCode.OK:
-                    raise RuntimeError(f'{run_id}: the mission ended with code {code}')
+                    words = state['msg'].detail or _flight_code_words(code)
+                    suffix = f' ({words})' if words else ''
+                    raise RuntimeError(f'{run_id}: the mission ended with code {code}{suffix}')
                 print(
                     f'{run_id}: airborne for {self.longest_s:.1f} s above {self.threshold_m:g} m, safe release confirmed',
                     flush=True,
@@ -251,8 +340,8 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     mission_id, detail = execution_result(reply)
     if not mission_id:
         return False
-    if detail == 'the mission had not begun':
-        if reply.status != GoalStatus.STATUS_CANCELED:
+    if detail == 'the mission had not begun' or detail.endswith('; the mission had not begun'):
+        if reply.status not in (GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED):
             return False
         print(f'{mission_id}: {detail}', file=sys.stderr, flush=True)
         return True
@@ -309,7 +398,14 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
         send_future = client.send_goal_async(goal, goal_uuid=goal_uuid)
         handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S, token)
         if handle.accepted:
-            return wait(node, handle.get_result_async(), mission_result_timeout_s(params, max_rtf), token)
+            result_future = handle.get_result_async()
+            if state.get('watch_runner'):
+                return wait_for_result(
+                    node, client, result_future, mission_result_timeout_s(params, max_rtf), state, token
+                )
+            return wait(node, result_future, mission_result_timeout_s(params, max_rtf), token)
+    except MissionProgramStopped:
+        raise
     except (TimeoutError, KeyboardInterrupt, RuntimeError):
         seconds = recovery_timeout_s(params)
         with contextlib.suppress(OSError):  # Losing the output must not skip the cancellation.
@@ -353,12 +449,13 @@ def main():
             if not client.wait_for_service(timeout_sec=SERVICE_WAIT_TIMEOUT_S):
                 raise RuntimeError('mission cancellation service unavailable')
             response = wait(node, client.call_async(CancelGoal.Request()), 5)
-            print(f'cancel response={response.return_code}')
-            return 0 if response.return_code == 0 else 1
+            words = CANCEL_RESPONSE_TEXT.get(response.return_code, 'unexpected cancel response')
+            print(f'{words} (code {response.return_code})')
+            return 0 if response.return_code == CancelGoal.Response.ERROR_NONE else 1
         target_tree = data['mission']['tree']
         params = data['mission']['parameters']
-        state = {'msg': None, 'seq': 0, 'launcher_token': token}
         mission_state = {'msg': None}
+        state = {'msg': None, 'seq': 0, 'launcher_token': token, 'mission_state': mission_state, 'watch_runner': True}
         # Discover all three endpoints in parallel within one readiness budget.
         node.create_subscription(
             VehicleState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
@@ -392,13 +489,18 @@ def main():
                 break
         why = flight.not_ready_reason if flight is not None else ''
         if not on_ground:
-            raise RuntimeError(f'flight adapter not ready: {why or "inspect /flight/state or restart"}')
+            detail = (
+                why
+                or (flight.detail if flight is not None and flight.detail else '')
+                or 'no state on /flight/state; inspect tools/demo logs'
+            )
+            raise RuntimeError(f'flight adapter not ready: {detail}')
         if not server_ready:
             raise RuntimeError('mission executor unavailable')
         if not mission_ready:
             # After a start it says "ready" only once the drone is ready too.
             raise RuntimeError(
-                f'mission executor not ready for flight state: {why or "inspect /mission/state or restart"}'
+                f'mission executor not ready for flight state: {why or "wait a moment or inspect /mission/state"}'
             )
         goal = ExecuteTree.Goal()
         goal.target_tree = target_tree
@@ -414,6 +516,10 @@ def main():
                 raise RuntimeError('missing fresh grounded /flight/state after server discovery')
             state['evidence'] = FlightEvidence(state, params)
         result = execute_mission(node, client, goal, params, state, max_rtf=data.get('max_rtf', 1.0))
+        _, detail = execution_result(result)
+        if result.status == GoalStatus.STATUS_ABORTED and detail:
+            print(f'Mission failed: {detail}', file=sys.stderr, flush=True)
+            return 1
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         if result.status != GoalStatus.STATUS_SUCCEEDED:
             return 1
