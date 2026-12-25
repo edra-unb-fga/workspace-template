@@ -259,6 +259,15 @@ def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
     running.ends(GoalStatus.STATUS_ABORTED)
 
 
+def test_demo_land_says_that_no_mission_is_running(world, monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', '172')
+    world.start()
+    world.run(60.0, until=world.phase('IDLE'))
+    world.run(1.0)
+    code, said = demo_land(world)
+    assert (code, said) == (0, 'land now accepted (code 0): no mission is running, so there is nothing to land\n')
+
+
 def test_demo_land_says_that_a_pilot_flies_or_that_nobody_answers(world, program):
     running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
     running.start_mission()

@@ -14,7 +14,7 @@ What the drone does in every situation is the [agreed flight behaviour](flight-b
 | Who | How | When it works |
 |---|---|---|
 | The mission program | `flight/end_mission` with its own ID | While it runs. If it hangs, the drone lands after 5 s without a sign of life |
-| Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies |
+| Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies. Without a mission it only says so |
 | `tools/demo mission --cancel`, or Ctrl-C in `tools/demo mission` | Cancels the mission at the mission program | While the mission program runs |
 
 ## The mission client
