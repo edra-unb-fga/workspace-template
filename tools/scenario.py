@@ -323,7 +323,6 @@ def resolve_target_map(data, definition, mission_label):
             raise ScenarioError('target_map: the package target_map is not installed') from exc
     try:
         own = settings.check_block(definition.get('target_map'), f'{mission_label}: target_map')
-        given = settings.check_block(data.get('target_map'))
         if 'target_map' not in data:
             print(
                 f'WARNING: {mission_label}: target_map has numbers, but the scenario has no target_map block, '
@@ -331,7 +330,7 @@ def resolve_target_map(data, definition, mission_label):
                 file=sys.stderr,
             )
             return
-        data['target_map'] = settings.complete(own, given)  # the scenario wins
+        data['target_map'] = settings.complete(own, data['target_map'])  # the scenario wins
     except ValueError as exc:
         raise ScenarioError(str(exc)) from exc
     for line in settings.warnings(settings.parse(data['target_map'])):

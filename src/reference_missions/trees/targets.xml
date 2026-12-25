@@ -14,7 +14,7 @@
           <NextTarget target="{pad}"/>
           <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
           <Script code="above := z + 2"/>
-          <GoTo frame="mission" x="{x}" y="{y}" z="{above}"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
           <Hold duration="{watch_s}"/>
           <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
           <MarkTarget target="{pad}" mark="visited"/>

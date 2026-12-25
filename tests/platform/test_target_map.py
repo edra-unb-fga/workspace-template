@@ -270,6 +270,7 @@ def test_what_is_joined_to_a_visited_one_leaves_it_where_it_is_and_visited():
 
 def test_of_two_things_in_one_image_the_nearer_one_is_the_target():
     m = begin()
+    see(m, 1.05)  # so that the speed of the drone is known
     see(m, 1.1, (0, 0))
     see(m, 1.2, (0.8, 0), (0.1, 0))  # the farther one first
     assert m.find(1).x < 0.03 and len(m.targets) == 1
@@ -491,6 +492,160 @@ def test_a_visit_without_a_jump_in_the_landing_is_verified():
     assert m.find(1).verified
 
 
+# ---- clocks that are set back, or that differ
+@pytest.mark.parametrize(
+    'map_by, drone_by',  # by how much each clock is set back. The camera stamps with the drone's
+    [(400, 400), (400, 0), (0, 400)],
+)
+def test_a_clock_set_back_ends_every_permission(map_by, drone_by):
+    m = begin()
+    state(m, 500.0)
+    t = watch(m, 500.1, (0, 0))
+    assert m.judge(1, t)[0] == core.OK
+    now, stamp = t + 0.1 - map_by, t + 0.1 - drone_by
+    m.state(now, core.Drone('one', airborne=True, stamp=stamp, epoch=1))
+    assert m.epoch == 1  # news after the step counts, a jump too
+    if map_by == drone_by:
+        assert abs(now - m.find(1).t) <= 0.2  # about as old as it was, not from a time still to come
+    assert m.judge(1, now)[0] == core.NOT_WATCHED
+    for i in range(1, 70):
+        m.state(now + i / 10, core.Drone('one', airborne=True, stamp=stamp + i / 10, epoch=1))
+        see(m, stamp + i / 10, (0, 0))
+    # One computer: all is well again. Two that now differ: never a landing.
+    assert (m.judge(1, now + 6.9)[0] == core.OK) == (map_by == drone_by)
+
+
+def test_a_time_still_to_come_is_no_permission():
+    m, t = ready()
+    assert m.judge(1, t - 0.1)[0] == core.OK  # the ordinary difference between two clocks
+    assert m.judge(1, t - 1.0)[0] != core.OK
+    assert m.usable(t - 1.0) == core.SILENT  # news from a time still to come
+    see(m, t + 5, (0, 0))
+    assert m.judge(1, t)[0] != core.OK
+
+
+def test_images_from_the_future_are_named_as_the_reason():
+    m, t = ready()
+    m.clocks_differ(t)
+    assert m.usable(t) == core.SKEWED and m.judge(1, t)[0] == core.NOT_USABLE
+    state(m, t + 1.5)
+    assert m.usable(t + 1.5) == ''
+
+
+# ---- how often a visible target is found: 0
+@pytest.mark.parametrize('rate, every, first', [(10, 2, 1), (30, 6, 1)])
+def test_looks_that_show_it_count_on_their_own(rate, every, first):
+    m = begin(found_share=0.0)
+    for i in range(8 * rate):
+        t = 1.1 + i / rate
+        state(m, t)
+        see(m, t, *([(0, 0)] if i % every == first else []))
+        if t > 7:
+            assert m.judge(1, t)[0] == core.OK, (i, why(m, 1, t))
+
+
+# ---- the error of what is seen in passing
+def test_a_speed_that_nobody_knows_is_not_zero():
+    m = begin()
+    see(m, 1.1, (0, 0))  # the first image in the air: nothing to measure a speed with
+    assert m.errors(m.find(1), 1.1)[0] > 0.5
+    see(m, 10.0, (8, 0), at=(8, 0, 3))  # and after a long gap
+    assert m.errors(m.find(2), 10.0)[0] > 0.5
+
+
+def test_a_slow_detector_still_gives_a_speed():
+    m = begin()
+    see(m, 1.1, at=(0, 0, 3))
+    see(m, 1.9, (1.6, 0), at=(1.6, 0, 3))  # 0.8 s later, 2 m/s
+    fast = m.errors(m.find(1), 1.9)[0]
+    still = begin()
+    see(still, 1.1, at=(1.6, 0, 3))
+    see(still, 1.9, (1.6, 0), at=(1.6, 0, 3))
+    assert fast > 0.5 > still.errors(still.find(1), 1.9)[0]
+
+
+def one_sighting(errors, place=(0, 0), at=((0, 0, 3), (0, 0, 3))):
+    m = core.TargetMap(settings.Settings('', settings.Errors(**errors), settings.Kind(), {}))
+    begin(m=m)
+    see(m, 1.1, at=at[0])
+    see(m, 1.2, place, at=at[1])
+    return m.errors(m.find(1), 1.2)
+
+
+def test_the_tilt_counts_sideways_with_the_height_of_the_drone():
+    believe = {'tilt_deg': 3.0, 'heading_deg': 0.0, 'delay_s': 0.0}
+    low, high = (one_sighting(believe, at=((0, 0, z), (0, 0, z)))[0] for z in (2, 5))
+    assert high > low + 0.2
+
+
+def test_a_climbing_drone_is_less_sure_of_the_height():
+    level = one_sighting({})[1]
+    climbing = one_sighting({}, at=((0, 0, 2.9), (0, 0, 3)))[1]  # 1 m/s
+    assert climbing > level + 0.15
+
+
+def test_nothing_of_one_mission_tells_the_speed_in_the_next():
+    m = begin()
+    see(m, 10.0, at=(50, 0, 3))
+    state(m, 10.05, mission='two', phase='waiting', first=True)
+    state(m, 10.2, mission='two')
+    see(m, 10.3, (0, 0))  # 50 m in 0.3 s would make this far too vague to use
+    assert len(m.targets) == 1
+
+
+# ---- a jump and the landing before or after it
+def test_a_jump_in_the_next_takeoff_does_not_count_for_the_landing_before():
+    m, t = ready()
+    state(m, t + 0.1, phase='landing')
+    state(m, t + 5.0, phase='waiting')
+    state(m, t + 6.0, phase='taking off', epoch=1)
+    m.mark('one', 1, core.MARK_VISITED)
+    assert m.find(1).verified
+
+
+def test_the_jump_of_a_landing_is_not_that_of_a_later_target():
+    m, t = ready((0, 0), (3, 0))
+    state(m, t + 0.1, phase='landing')
+    state(m, t + 0.2, phase='landing', epoch=1)
+    state(m, t + 5.0, phase='waiting', epoch=1)
+    m.mark('one', 1, core.MARK_VISITED)
+    state(m, t + 8.0, epoch=1)
+    m.mark('one', 2, core.MARK_VISITED)
+    assert not m.find(1).verified and m.find(2).verified
+
+
+def test_what_was_watched_before_a_landing_does_not_count_after_it():
+    m, t = ready(watch_gap_s=100.0)
+    state(m, t + 0.1, phase='landing')
+    state(m, t + 1.0)
+    see(m, t + 1.1, (0, 0))
+    assert m.judge(1, t + 1.1)[0] == core.NOT_WATCHED
+
+
+# ---- what is old
+def test_the_range_is_from_where_the_drone_is_now():
+    m, t = ready()
+    for i in range(1, 9):
+        state(m, t + i / 10)
+        see(m, t + i / 10, at=(0, 0, 3 + i * 0.75))
+    assert m.judge(1, t + 0.8)[0] == core.OUT_OF_RANGE
+
+
+def test_a_gap_just_before_the_question_counts():
+    m, t = ready(last_seen_s=2.0)
+    state(m, t + 1.0)
+    assert m.judge(1, t + 1.0)[0] == core.OK
+    state(m, t + 1.8)
+    assert m.judge(1, t + 1.8)[0] == core.NOT_WATCHED
+
+
+def test_the_shipped_mission_and_the_page_arrive_close_enough_to_be_above():
+    for path in ('src/reference_missions/trees/targets.xml', 'docs/target-map.md'):
+        text = (edra_pytest.repo_root() / path).read_text()
+        approaches = [line for line in text.splitlines() if 'GoTo' in line and '{above}' in line]
+        assert approaches and all('tolerance="0.15"' in line for line in approaches), path
+
+
 # ---- the settings
 def test_the_approved_numbers_are_the_defaults():
     kind = settings.Kind()
@@ -582,5 +737,12 @@ def test_every_number_that_makes_a_landing_easier_is_a_warning():
     assert 'target_map.targets.B.watch_looks is 8, looser than the default 10' in lines
     assert not any('watch_s ' in line for line in lines)  # stricter is no warning
     assert len(lines) == 4  # B has the sideways limit of default too
-    easier = {'apart_m': 0.1, 'confirm_looks': 1, 'confirm_within_s': 60, 'look_apart_s': 0.01, 'sighting_max_m': 3}
+    easier = {
+        'apart_m': 0.1,
+        'confirm_looks': 1,
+        'confirm_within_s': 60,
+        'look_apart_s': 0.01,
+        'sighting_max_m': 3,
+        'visited_gate_m': 3,
+    }
     assert len(settings.warnings(settings.parse({'targets': {'default': easier}}))) == len(easier)

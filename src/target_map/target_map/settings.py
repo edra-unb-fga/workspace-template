@@ -5,7 +5,7 @@ and the node gets exactly that. docs/target-map.md explains every number.
 """
 
 import difflib
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,7 @@ LOOSER = {
     'sideways_m': 1,
     'height_m': 1,
     'doubt_share': -1,
+    'visited_gate_m': 1,
     'tilt_deg': -1,
     'heading_deg': -1,
     'delay_s': -1,
@@ -125,57 +126,49 @@ def _consistent(kind, path):
 
 
 def check_block(block, path=BLOCK):
-    """One `target_map` block as somebody wrote it, in a mission file or a scenario. Raises ValueError."""
+    """One `target_map` block as somebody wrote it, with its numbers as the map uses them. Raises ValueError."""
     if block is None:
         return {}
     _known(block, FIELDS, path)
+    out = dict(block)
     if 'detections' in block and (not isinstance(block['detections'], str) or not block['detections']):
         raise ValueError(f'{path}.detections: must be the name of a topic, such as {TOPIC}')
-    _values(block.get('position_errors', {}), Errors, f'{path}.position_errors')
+    if 'position_errors' in block:
+        out['position_errors'] = _values(block['position_errors'], Errors, f'{path}.position_errors')
     targets = block.get('targets', {})
     if not isinstance(targets, dict):
         raise ValueError(f'{path}.targets: must be a mapping from a class, or {DEFAULT}, to its settings')
+    out['targets'] = {}
     for name, values in targets.items():
         if not isinstance(name, str) or not name:
             raise ValueError(f'{path}.targets: a class is a text, such as "DICT_4X4_50:7", not {name!r}')
-        _values(values, Kind, f'{path}.targets.{name}')
-    return block
-
-
-def complete(*blocks):
-    """The full block, with every number, from several partial ones. A later one wins, and a class wins over `default`."""
-    for block in blocks:
-        check_block(block)
-    blocks = [block or {} for block in blocks]
-    detections, errors, default, classes = TOPIC, asdict(Errors()), asdict(Kind()), {}
-    for block in blocks:
-        detections = block.get('detections', detections)
-        errors |= _values(block.get('position_errors', {}), Errors, BLOCK)
-        default |= _values(block.get('targets', {}).get(DEFAULT, {}), Kind, BLOCK)
-    for name in dict.fromkeys(name for block in blocks for name in block.get('targets', {}) if name != DEFAULT):
-        classes[name] = dict(default)
-        for block in blocks:
-            classes[name] |= _values(block.get('targets', {}).get(name, {}), Kind, BLOCK)
-    full = {'detections': detections, 'position_errors': errors, 'targets': {DEFAULT: default, **classes}}
-    parse(full)
-    return full
+        out['targets'][name] = _values(values, Kind, f'{path}.targets.{name}')
+    return out
 
 
 def parse(block):
     """From a block, complete or not, to what the map uses."""
-    check_block(block)
-    block = block or {}
+    block = check_block(block)
     targets = block.get('targets', {})
-    default = Kind(**_values(targets.get(DEFAULT, {}), Kind, BLOCK))
-    classes = {
-        name: Kind(**(asdict(default) | _values(values, Kind, BLOCK)))
-        for name, values in targets.items()
-        if name != DEFAULT
-    }
+    default = Kind(**targets.get(DEFAULT, {}))
+    classes = {name: replace(default, **values) for name, values in targets.items() if name != DEFAULT}
     for name, kind in {DEFAULT: default, **classes}.items():
         _consistent(kind, f'{BLOCK}.targets.{name}')
-    errors = Errors(**_values(block.get('position_errors', {}), Errors, BLOCK))
+    errors = Errors(**block.get('position_errors', {}))
     return Settings(block.get('detections', TOPIC), errors, default, classes)
+
+
+def complete(*blocks):
+    """The full block, with every number, from several partial ones. A later one wins, and a class wins over `default`."""
+    merged = {'position_errors': {}, 'targets': {}}
+    for block in map(check_block, blocks):
+        merged['detections'] = block.get('detections', merged.get('detections', TOPIC))
+        merged['position_errors'] |= block.get('position_errors', {})
+        for name, values in block.get('targets', {}).items():
+            merged['targets'][name] = merged['targets'].get(name, {}) | values
+    full = parse(merged)
+    targets = {name: asdict(kind) for name, kind in {DEFAULT: full.default, **full.classes}.items()}
+    return {'detections': full.detections, 'position_errors': asdict(full.errors), 'targets': targets}
 
 
 def warnings(settings):
