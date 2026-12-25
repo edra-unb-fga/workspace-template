@@ -1844,6 +1844,10 @@ def flying_client(saved_stack, tmp_path):
     docker.write_text("""#!/usr/bin/env python3
 import os, pathlib, sys, time
 name = os.environ['CLIENT']
+if 'ps' in sys.argv and '--services' in sys.argv:
+    print('sim')
+    print('core')
+    sys.exit()
 if 'exec' not in sys.argv:
     sys.exit()
 if 'sim' in sys.argv:
@@ -1970,8 +1974,10 @@ def test_mission_shows_core_launch_exit_reason_when_core_stops(saved_stack, tmp_
     docker = tmp_path / 'tools/docker'
     docker.write_text("""#!/usr/bin/env bash
 case " $* " in
+  *" compose "*" ps --services --status running sim core"*) echo "sim";;
   *" compose "*" ps -a -q sim core"*) echo "core-cid";;
   *" compose "*" ps -a -q core"*) echo "core-cid";;
+  *" inspect "*"{{.State.StartedAt}}"*) echo "2026-01-02T03:04:05Z";;
   *" inspect "*"{{.State.Running}}"*) echo "false|2026-01-02T03:04:05Z";;
   *" inspect "*) printf 'edra-reference|%s|core|%s\\n' "${COMPOSE_PROJECT_NAME:-}" "$(pwd -P)";;
   *" logs --since "*)
@@ -1983,8 +1989,9 @@ esac
 """)
     docker.chmod(0o755)
     res = subprocess.run([tmp_path / 'tools/demo', 'mission'], capture_output=True, text=True)
-    assert res.returncode == 1
+    assert res.returncode == 2
     assert 'mission_runner has exited, and the flight needs it' in res.stderr
+    assert 'tools/demo restart-core' in res.stderr
 
 
 def test_up_and_gui_warn_instead_of_refusing_foreign_split_stack(launch, tmp_path, monkeypatch):

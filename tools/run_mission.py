@@ -45,6 +45,7 @@ STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
 SERVER_GONE_GRACE_S = 0.5
 SERVER_GONE_DETAIL_WAIT_S = 1.5
+SERVER_GONE_CANCEL_TIMEOUT_S = 0.5
 MISSION_DEAD_WATCH_S = 2.0
 
 CANCEL_RESPONSE_TEXT = {
@@ -53,13 +54,6 @@ CANCEL_RESPONSE_TEXT = {
     CancelGoal.Response.ERROR_UNKNOWN_GOAL_ID: 'no running mission to cancel',
     CancelGoal.Response.ERROR_GOAL_TERMINATED: 'the mission has already ended',
 }
-
-
-def _flight_code_words(code):
-    for name in dir(FlightCode):
-        if name.isupper() and getattr(FlightCode, name) == code:
-            return name.lower().replace('_', ' ')
-    return ''
 
 
 class MissionProgramStopped(RuntimeError):
@@ -101,8 +95,14 @@ def wait_for_result(node, client, future, seconds, state, launcher_token=None):
         if flight is not None and flight.mission_id:
             active_mission_id = flight.mission_id
         flight_ending = _flight_ending_state(flight, active_mission_id)
-        server_ready = getattr(client, 'server_is_ready', None)
-        if callable(server_ready) and server_ready() is False:
+        flight_fresh = flight is not None and 0 <= now - state.get('at', -math.inf) <= FLIGHT_READY_MAX_AGE_S
+        mission_running = bool(
+            flight_fresh
+            and flight.mission_id
+            and (not active_mission_id or flight.mission_id == active_mission_id)
+            and not flight_ending
+        )
+        if not client.server_is_ready() and not mission_running:
             if server_gone_since is None:
                 server_gone_since = now
             else:
@@ -308,8 +308,8 @@ class FlightEvidence:
             ):
                 code = state['msg'].last_mission_code
                 if code != FlightCode.OK:
-                    words = state['msg'].detail or _flight_code_words(code)
-                    suffix = f' ({words})' if words else ''
+                    detail = state['msg'].detail
+                    suffix = f' ({detail})' if detail else ''
                     raise RuntimeError(f'{run_id}: the mission ended with code {code}{suffix}')
                 print(
                     f'{run_id}: airborne for {self.longest_s:.1f} s above {self.threshold_m:g} m, safe release confirmed',
@@ -399,12 +399,10 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
         handle = wait(node, send_future, MISSION_GOAL_ACCEPT_TIMEOUT_S, token)
         if handle.accepted:
             result_future = handle.get_result_async()
-            if state.get('watch_runner'):
-                return wait_for_result(
-                    node, client, result_future, mission_result_timeout_s(params, max_rtf), state, token
-                )
-            return wait(node, result_future, mission_result_timeout_s(params, max_rtf), token)
+            return wait_for_result(node, client, result_future, mission_result_timeout_s(params, max_rtf), state, token)
     except MissionProgramStopped:
+        with contextlib.suppress(Exception):
+            wait(node, handle.cancel_goal_async(), SERVER_GONE_CANCEL_TIMEOUT_S)
         raise
     except (TimeoutError, KeyboardInterrupt, RuntimeError):
         seconds = recovery_timeout_s(params)
@@ -455,7 +453,7 @@ def main():
         target_tree = data['mission']['tree']
         params = data['mission']['parameters']
         mission_state = {'msg': None}
-        state = {'msg': None, 'seq': 0, 'launcher_token': token, 'mission_state': mission_state, 'watch_runner': True}
+        state = {'msg': None, 'seq': 0, 'launcher_token': token, 'mission_state': mission_state}
         # Discover all three endpoints in parallel within one readiness budget.
         node.create_subscription(
             VehicleState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
@@ -516,9 +514,9 @@ def main():
                 raise RuntimeError('missing fresh grounded /flight/state after server discovery')
             state['evidence'] = FlightEvidence(state, params)
         result = execute_mission(node, client, goal, params, state, max_rtf=data.get('max_rtf', 1.0))
-        _, detail = execution_result(result)
+        run_id, detail = execution_result(result)
         if result.status == GoalStatus.STATUS_ABORTED and detail:
-            print(f'Mission failed: {detail}', file=sys.stderr, flush=True)
+            print(f'Mission failed ({run_id}): {detail}', file=sys.stderr, flush=True)
             return 1
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         if result.status != GoalStatus.STATUS_SUCCEEDED:

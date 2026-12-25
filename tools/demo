@@ -407,14 +407,20 @@ _require_current_tests() { # <core|sim> [running container]
 }
 
 _require_running_stack() {
-  local running service
+  local caller="${1:-}" running service
   if ! running="$("${compose[@]}" ps --services --status running sim core)"; then
     echo 'Cannot check running services. Inspect tools/demo logs.' >&2
     exit 2
   fi
   for service in sim core; do
     if ! grep -Fxq "$service" <<< "$running"; then
-      if [[ "$service" == core ]]; then _core_log | sed -n 's/^.*Caught exception in launch[^:]*: //p' >&2; fi
+      if [[ "$service" == core ]]; then
+        _core_log | sed -n 's/^.*Caught exception in launch[^:]*: //p' >&2
+        if [[ "$caller" == mission ]]; then
+          echo 'core is not running. Inspect tools/demo logs, then run tools/demo restart-core.' >&2
+          exit 2
+        fi
+      fi
       echo "$service is not running. Inspect tools/demo logs, then retry with --restart." >&2
       exit 2
     fi
@@ -1160,6 +1166,7 @@ PY
     if [[ " $* " == *' --cancel '* ]]; then
       "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/run_mission.py" "$@"
     else
+      _require_running_stack mission
       _run_flying_client run_mission.py "$@"
     fi
     ;;
