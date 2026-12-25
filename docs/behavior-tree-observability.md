@@ -22,7 +22,7 @@ The transition publisher remains advertised between executions. Delivery is vola
 
 ## Graphical viewer status
 
-Groot2's GUI is not bundled. The upstream execution server creates a Groot2 publisher during execution, but this container does not expose its monitoring ports to the host. [Groot2's free tier](https://www.behaviortree.dev/groot/) currently limits monitoring/replay to 20 nodes and is not FOSS. A future optional GUI integration must explicitly configure its ports and dependencies; flight never depends on a viewer.
+Groot2's GUI is not bundled. The remote viewer port (`groot2_port`) is off (`0`) by default so the execution server opens no Groot2 socket unless a port (`1..49151`) is configured explicitly, and this container does not expose monitoring ports to the host. [Groot2's free tier](https://www.behaviortree.dev/groot/) currently limits monitoring/replay to 20 nodes and is not FOSS. A future optional GUI integration must explicitly configure its ports and dependencies; flight never depends on a viewer.
 
 The older [Groot](https://github.com/BehaviorTree/Groot) targets BT.CPP 3.8 and is unsuitable for the 4.x version used here. [Bosch Research's Apache-2.0 bt_tools](https://github.com/boschresearch/bt_tools) offers `bt_live`, but expects an fbl tree log and `/behavior_tree_log`. Our typed transition topic has a different contract. Compatibility and a translation/logging adapter must be evaluated before offering it as a runnable FOSS viewer. That graphical work is deferred; the ROS text/rosbag inspection above is available now.
 
