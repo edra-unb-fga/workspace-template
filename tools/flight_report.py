@@ -183,6 +183,25 @@ def check_control(data, check, failures):
     return sent
 
 
+def check_localization(data, start, end):
+    """For a vision-only vehicle, verify PX4 reported vision aiding, no GPS and no global position throughout."""
+    if data.get('localization') != 'vision':
+        return []
+    failures = []
+    est = window(data['estimator'], start, end)
+    if not all(r['ev_pos'] and r['ev_hgt'] and r['ev_vel'] and r['ev_yaw'] for r in est):
+        failures.append('vision aiding')
+    if any(r['gnss_pos'] or r['gnss_vel'] or r['gps_hgt'] or r['gnss_yaw'] or r['aux_gpos'] for r in est):
+        failures.append('no GPS')
+    pos = window(data['estimate'], start, end)
+    flags = window(data['failsafe_flags'], start, end)
+    if any(r.get('xy_global', True) or r.get('z_global', True) for r in pos) or not all(
+        r.get('global_position_invalid', False) and r.get('global_position_invalid_relaxed', False) for r in flags
+    ):
+        failures.append('no global position')
+    return failures
+
+
 def judge(data):
     failures = []
     metrics = {}
@@ -320,6 +339,7 @@ def judge(data):
             failures.append('stay airborne')
 
     sent = check_control(data, check, failures)
+    failures.extend(check_localization(data, start, end))
     if (
         data['status'][-1]['armed']
         or not data['landed'][-1]['value']

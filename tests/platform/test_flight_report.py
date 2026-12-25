@@ -637,3 +637,55 @@ def test_a_tour_with_a_number_missing_is_no_recording(stream, change):
     data[stream][80].update(change)
     with pytest.raises(ValueError, match='not JSON compliant'):
         judge_tour(data)
+
+
+def _with_vision(data):
+    data['localization'] = 'vision'
+    for row in data['estimate']:
+        row.update(xy_global=False, z_global=False)
+    times = [row['t'] for row in data['estimate']]
+    data['estimator'] = [
+        {
+            't': t,
+            'ev_pos': True,
+            'ev_hgt': True,
+            'ev_vel': True,
+            'ev_yaw': True,
+            'gnss_pos': False,
+            'gnss_vel': False,
+            'gps_hgt': False,
+            'gnss_yaw': False,
+            'aux_gpos': False,
+        }
+        for t in times
+    ]
+    data['failsafe_flags'] = [
+        {'t': t, 'global_position_invalid': True, 'global_position_invalid_relaxed': True} for t in times
+    ]
+    return data
+
+
+def test_vision_flight_report_passes_and_catches_gps_or_missing_vision():
+    from flight_trial import judge_tour
+
+    good = _with_vision(trial('leg'))
+    assert judge(good)[1] == []
+    judge_tour(_with_vision(tour()))
+
+    for stream, patch, expected in (
+        ('estimator', {'ev_pos': False}, 'vision aiding'),
+        ('estimator', {'gnss_pos': True}, 'no GPS'),
+        ('estimate', {'xy_global': True}, 'no global position'),
+        ('failsafe_flags', {'global_position_invalid': False}, 'no global position'),
+    ):
+        bad = _with_vision(trial('leg'))
+        bad[stream][80].update(patch)
+        assert expected in judge(bad)[1]
+        bad_tour = _with_vision(tour())
+        bad_tour[stream][80].update(patch)
+        with pytest.raises(RuntimeError, match=expected):
+            judge_tour(bad_tour)
+
+    missing = _with_vision(trial('leg'))
+    missing['estimator'] = []
+    assert report(missing) == 1

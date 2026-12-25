@@ -19,7 +19,7 @@ from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_interfaces.msg import FlightCode, MissionState, VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
@@ -43,6 +43,8 @@ SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
+VISION_REQUIRED_ESTIMATOR = ('cs_ev_pos', 'cs_ev_hgt', 'cs_ev_vel', 'cs_ev_yaw')
+VISION_FORBIDDEN_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel', 'cs_gps_hgt', 'cs_gnss_yaw', 'cs_aux_gpos')
 
 
 def check_interrupt(token, *, dispatched=False):
@@ -230,6 +232,63 @@ class FlightEvidence:
         raise RuntimeError(f'{run_id}: missing fresh safe release on /flight/state')
 
 
+class VisionEvidence:
+    """Verify from PX4's own ROS telemetry that the flight used vision, no GPS and no global position."""
+
+    def __init__(self, state):
+        self.state = state
+        self.estimator_airborne = 0
+        self.position_airborne = 0
+        self.failsafe_airborne = 0
+        self.error = None
+
+    def _airborne(self):
+        evidence = self.state.get('evidence')
+        return evidence is not None and evidence.since is not None
+
+    def _fail(self, reason):
+        if self.error is None:
+            self.error = reason
+
+    def observe_estimator(self, msg):
+        forbidden = [flag for flag in VISION_FORBIDDEN_ESTIMATOR if getattr(msg, flag)]
+        if forbidden:
+            self._fail(f'PX4 reported GNSS/global fusion during mission ({", ".join(forbidden)})')
+        missing = [flag for flag in VISION_REQUIRED_ESTIMATOR if not getattr(msg, flag)]
+        if missing:
+            self._fail(f'PX4 did not fuse vision during mission (missing {", ".join(missing)})')
+        if self._airborne():
+            self.estimator_airborne += 1
+
+    def observe_local_position(self, msg):
+        if msg.xy_global or msg.z_global:
+            self._fail('PX4 reported global reference on vehicle_local_position during mission')
+        if self._airborne():
+            self.position_airborne += 1
+
+    def observe_failsafe(self, msg):
+        if not msg.global_position_invalid or not msg.global_position_invalid_relaxed:
+            self._fail('PX4 reported valid global position on failsafe_flags during mission')
+        if self._airborne():
+            self.failsafe_airborne += 1
+
+    def confirm(self, run_id):
+        if self.error:
+            raise RuntimeError(f'{run_id}: {self.error}')
+        if not (self.estimator_airborne and self.position_airborne and self.failsafe_airborne):
+            raise RuntimeError(
+                f'{run_id}: missing airborne PX4 vision telemetry '
+                f'(estimator={self.estimator_airborne}, position={self.position_airborne}, '
+                f'failsafe={self.failsafe_airborne})'
+            )
+        print(
+            f'{run_id}: PX4 reported vision aiding ({self.estimator_airborne} estimator, '
+            f'{self.position_airborne} position, {self.failsafe_airborne} failsafe samples airborne), '
+            'no GPS and no global position',
+            flush=True,
+        )
+
+
 def _unresolved_warning(uuid_hex):
     print(
         f'unresolved mission execution {uuid_hex}; cancellation or safe landing unconfirmed — inspect /flight/state or restart',
@@ -363,8 +422,30 @@ def main():
         node.create_subscription(
             VehicleState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
         )
+        vision_only = data.get('vehicle', {}).get('localization') == 'vision'
         if args.verify_flight:
             node.create_subscription(Odometry, '/flight/odometry', lambda msg: record_height(state, msg), 1)
+            if vision_only:
+                from px4_flight_adapter import topics
+
+                node.create_subscription(
+                    topics.EstimatorStatusFlags,
+                    topics.ESTIMATOR_STATUS_FLAGS_TOPIC,
+                    lambda msg: state['vision'].observe_estimator(msg) if 'vision' in state else None,
+                    qos_profile_sensor_data,
+                )
+                node.create_subscription(
+                    topics.VehicleLocalPosition,
+                    topics.VEHICLE_LOCAL_POSITION_TOPIC,
+                    lambda msg: state['vision'].observe_local_position(msg) if 'vision' in state else None,
+                    qos_profile_sensor_data,
+                )
+                node.create_subscription(
+                    topics.FailsafeFlags,
+                    topics.FAILSAFE_FLAGS_TOPIC,
+                    lambda msg: state['vision'].observe_failsafe(msg) if 'vision' in state else None,
+                    qos_profile_sensor_data,
+                )
         node.create_subscription(
             MissionState, '/mission/state', lambda msg: mission_state.update(msg=msg), MISSION_STATE_QOS
         )
@@ -413,12 +494,17 @@ def main():
             if state_stamp(state['msg']) <= previous_stamp:
                 raise RuntimeError('missing fresh grounded /flight/state after server discovery')
             state['evidence'] = FlightEvidence(state, params)
+            if vision_only:
+                state['vision'] = VisionEvidence(state)
         result = execute_mission(node, client, goal, params, state, max_rtf=data.get('max_rtf', 1.0))
         print(f'mission status={result.status}: {result.result.return_message}', flush=True)
         if result.status != GoalStatus.STATUS_SUCCEEDED:
             return 1
         if args.verify_flight:
+            run_id, _ = execution_result(result)
             state.pop('evidence').confirm(node, state, result)
+            if 'vision' in state:
+                state.pop('vision').confirm(run_id)
         return 0
     finally:
         node.destroy_node()

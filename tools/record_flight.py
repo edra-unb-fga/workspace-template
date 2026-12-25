@@ -63,6 +63,33 @@ def record(node, data, body_height):
                 'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
                 'valid': m.xy_valid and m.z_valid and m.v_xy_valid and m.v_z_valid,
+                'xy_global': bool(m.xy_global),
+                'z_global': bool(m.z_global),
+            }
+        )
+
+    def estimator(m):
+        data['estimator'].append(
+            {
+                't': m.timestamp / 1e6,
+                'ev_pos': bool(m.cs_ev_pos),
+                'ev_hgt': bool(m.cs_ev_hgt),
+                'ev_vel': bool(m.cs_ev_vel),
+                'ev_yaw': bool(m.cs_ev_yaw),
+                'gnss_pos': bool(m.cs_gnss_pos),
+                'gnss_vel': bool(m.cs_gnss_vel),
+                'gps_hgt': bool(m.cs_gps_hgt),
+                'gnss_yaw': bool(m.cs_gnss_yaw),
+                'aux_gpos': bool(m.cs_aux_gpos),
+            }
+        )
+
+    def failsafe_flags(m):
+        data['failsafe_flags'].append(
+            {
+                't': m.timestamp / 1e6,
+                'global_position_invalid': bool(m.global_position_invalid),
+                'global_position_invalid_relaxed': bool(m.global_position_invalid_relaxed),
             }
         )
 
@@ -89,6 +116,10 @@ def record(node, data, body_height):
     node.create_subscription(
         topics.VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, landed, qos_profile_sensor_data
     )
+    node.create_subscription(
+        topics.EstimatorStatusFlags, topics.ESTIMATOR_STATUS_FLAGS_TOPIC, estimator, qos_profile_sensor_data
+    )
+    node.create_subscription(topics.FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, failsafe_flags, qos_profile_sensor_data)
 
     def command(kind):
         def receive(m):
@@ -132,7 +163,13 @@ def main():
     if not scenario['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
     data = {k: [] for k in GAPS}
-    data.update(case=case, commands=[])
+    data.update(
+        case=case,
+        commands=[],
+        localization=scenario['vehicle'].get('localization', 'gps'),
+        estimator=[],
+        failsafe_flags=[],
+    )
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:

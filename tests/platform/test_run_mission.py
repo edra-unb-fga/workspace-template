@@ -1259,3 +1259,62 @@ def test_an_interrupted_flight_trial_ends_with_land_now(monkeypatch):
     assert stopped.value.code == 130
     trial.terminate.assert_called_once()
     assert Path(run.call_args.args[0][-1]).name == 'land_now.py'
+
+
+def _vision_msgs(**overrides):
+    est = SimpleNamespace(
+        cs_ev_pos=True,
+        cs_ev_hgt=True,
+        cs_ev_vel=True,
+        cs_ev_yaw=True,
+        cs_gnss_pos=False,
+        cs_gnss_vel=False,
+        cs_gps_hgt=False,
+        cs_gnss_yaw=False,
+        cs_aux_gpos=False,
+    )
+    pos = SimpleNamespace(xy_global=False, z_global=False)
+    fs = SimpleNamespace(global_position_invalid=True, global_position_invalid_relaxed=True)
+    for key, value in overrides.items():
+        for msg in (est, pos, fs):
+            if hasattr(msg, key):
+                setattr(msg, key, value)
+    return est, pos, fs
+
+
+def test_vision_evidence_confirms_vision_without_gps_during_flight(capsys):
+    state = {'evidence': SimpleNamespace(since=1.0)}
+    vision = run_mission.VisionEvidence(state)
+    est, pos, fs = _vision_msgs()
+    vision.observe_estimator(est)
+    vision.observe_local_position(pos)
+    vision.observe_failsafe(fs)
+    vision.confirm(RUN)
+    assert (
+        'PX4 reported vision aiding (1 estimator, 1 position, 1 failsafe samples airborne)' in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'airborne', 'match'),
+    [
+        ({}, False, 'missing airborne PX4 vision telemetry'),
+        ({'cs_ev_pos': False}, True, 'did not fuse vision'),
+        ({'cs_ev_yaw': False}, True, 'did not fuse vision'),
+        ({'cs_gnss_pos': True}, True, 'reported GNSS/global fusion'),
+        ({'cs_gps_hgt': True}, True, 'reported GNSS/global fusion'),
+        ({'xy_global': True}, True, 'global reference on vehicle_local_position'),
+        ({'z_global': True}, True, 'global reference on vehicle_local_position'),
+        ({'global_position_invalid': False}, True, 'valid global position on failsafe_flags'),
+        ({'global_position_invalid_relaxed': False}, True, 'valid global position on failsafe_flags'),
+    ],
+)
+def test_vision_evidence_rejects_gps_global_or_missing_vision(overrides, airborne, match):
+    state = {'evidence': SimpleNamespace(since=1.0 if airborne else None)}
+    vision = run_mission.VisionEvidence(state)
+    est, pos, fs = _vision_msgs(**overrides)
+    vision.observe_estimator(est)
+    vision.observe_local_position(pos)
+    vision.observe_failsafe(fs)
+    with pytest.raises(RuntimeError, match=match):
+        vision.confirm(RUN)
