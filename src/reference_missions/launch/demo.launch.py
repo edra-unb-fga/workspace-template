@@ -28,6 +28,7 @@ OVER = (VehicleState.PHASE_IDLE, VehicleState.PHASE_HANDED_OVER)
 ASK_AGAIN_S = 1.0
 # For the first state. The flight node sends 5 a second, also without PX4.
 FIRST_STATE_S = 5.0
+READ_BACK_S = 60.0
 
 
 class _QuotedStrDumper(yaml.SafeDumper):
@@ -142,55 +143,46 @@ class _Ending:
 
 
 class _ReadBack:
-    """Asks each node once which numbers it has, because ROS ignores a parameter that no node knows."""
+    """Asks the flight node which numbers it has, and starts the mission program only when all are right."""
 
-    def __init__(self, context, ending, vehicle, given):
+    def __init__(self, context, vehicle, given, then):
         node = get_ros_node(context)
-        self.log, self.ending, self.vehicle, self.given = node.get_logger(), ending, vehicle, given
-        self.clients = {name: AsyncParameterClient(node, name) for name in given}
-        self.answers = {}
-        self.until = time.monotonic() + 60
+        self.log, self.vehicle, self.given, self.then = node.get_logger(), vehicle, given, then
+        self.client = AsyncParameterClient(node, 'flight_node')
+        self.problem = None  # until it has answered
+        self.until = time.monotonic() + READ_BACK_S
 
-    def ask(self, context):
-        if context.is_shutdown:
-            return []
-        for name, client in self.clients.items():
-            if name not in self.answers and client.services_are_ready():
-                # An answer to a request right after the start can get lost, so a silent node is asked again.
-                client.get_parameters(list(self.given[name]), lambda future, name=name: self._hear(name, future))
-        problem = self._problem()
-        if problem == '':
-            self.log.info(
-                f'all {sum(map(len, self.given.values()))} numbers of the vehicle {self.vehicle} have arrived'
-            )
-            return []
-        state = self.ending.state
-        if problem and (state is None or state.phase in OVER):  # else the drone would lose its flight node
-            raise RuntimeError(problem)
-        return [TimerAction(period=0.5, actions=[OpaqueFunction(function=self.ask)])]
+    def ask(self, _context):
+        if self.problem is None and time.monotonic() > self.until:
+            self.problem = 'the flight node did not say which numbers it has'
+        if self.problem:
+            raise RuntimeError(self.problem)
+        if self.problem == '':
+            return self.then
+        if self.client.services_are_ready():
+            # An answer to a request right after the start can get lost, so a silent node is asked again.
+            self.client.get_parameters(list(self.given), self._hear)
+        return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.ask)])]
 
-    def _hear(self, name, future):
-        # A node that does not know one of the names may leave all values out.
+    def _hear(self, future):
+        if self.problem is not None:  # a second answer
+            return
+        # When the node does not know one of the names, it may leave all values out.
         values = [parameter_value_to_python(value) for value in future.result().values]
-        self.answers[name] = has = dict(zip(self.given[name], values, strict=False))
+        has = dict(zip(self.given, values, strict=False))
         text = ', '.join(
             f'{key} {value:g}' if isinstance(value, float) else f'{key} {value}' for key, value in has.items()
         )
-        self.log.info(f'{name} runs with: {text}')
-
-    def _problem(self):
-        """None while an answer may still come."""
-        missing = [name for name in self.given if name not in self.answers]
-        if missing:
-            late = time.monotonic() > self.until
-            return f'{" and ".join(missing)} did not say which numbers it has' if late else None
-        wrong = [
-            f'{name} has {key} {self.answers[name].get(key)}, not {value}'
-            for name, given in self.given.items()
-            for key, value in given.items()
-            if self.answers[name].get(key) != value
-        ]
-        return f'not every number of the vehicle {self.vehicle} has arrived: {"; ".join(wrong)}' if wrong else ''
+        self.log.info(f'flight_node runs with: {text}')
+        wrong = [f'{key} {has.get(key)}, not {value}' for key, value in self.given.items() if has.get(key) != value]
+        if wrong:
+            self.problem = (
+                f'the flight node does not have the numbers of the vehicle {self.vehicle}: {"; ".join(wrong)}'
+            )
+            self.log.error(self.problem)  # At once: a launch that somebody stops does not ask again.
+        else:
+            self.log.info(f'the flight node has all {len(self.given)} numbers of the vehicle {self.vehicle}')
+            self.problem = ''
 
 
 def generate_launch_description():
@@ -218,9 +210,9 @@ def _launch_nodes(context):
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
     mission = scenario['mission']
     vehicle = scenario['vehicle']
-    given = {'flight_node': flight_parameters(vehicle), 'mission_executor': mission_parameters(vehicle)}
+    numbers = flight_parameters(vehicle)
     executor_params_file = _write_executor_params_file(
-        _executor_parameters(mission, use_sim_time) | given['mission_executor']
+        _executor_parameters(mission, use_sim_time) | mission_parameters(vehicle)
     )
     atexit.register(_cleanup_file, executor_params_file)
     mission_runner = Node(
@@ -234,7 +226,7 @@ def _launch_nodes(context):
         package='px4_flight_adapter',
         executable='flight_node',
         output='screen',
-        parameters=[given['flight_node'] | {'use_sim_time': use_sim_time}],
+        parameters=[numbers | {'use_sim_time': use_sim_time}],
     )
     critical_nodes = {'flight_node': flight_node, 'mission_runner': mission_runner}
     cameras = vehicle['cameras']
@@ -285,5 +277,6 @@ def _launch_nodes(context):
             )
         )
     )
-    read_back = OpaqueFunction(function=_ReadBack(context, ending, vehicle['name'], given).ask)
-    return handlers + list(critical_nodes.values()) + perception_nodes + [read_back]
+    read_back = OpaqueFunction(function=_ReadBack(context, vehicle['name'], numbers, [mission_runner]).ask)
+    at_once = [node for node in critical_nodes.values() if node is not mission_runner]
+    return handlers + at_once + perception_nodes + [read_back]

@@ -271,6 +271,30 @@ def test_a_start_that_never_reached_the_simulator_does_not_show_an_old_reason(la
     assert 'from last time' not in result.stderr
 
 
+OURS = json.dumps(json.loads(VALID) | {'launch': {'package': 'reference_missions', 'file': 'demo.launch.py'}})
+
+
+def test_up_waits_until_the_flight_node_has_its_numbers(launch, tmp_path):
+    log = '$([[ -e asked ]] && echo "x: the flight node has all 42 numbers of the vehicle x500"; touch asked)'
+    docker = tmp_path / 'tools/docker'
+    docker.write_text(docker.read_text().replace('echo "$SIM_LOG"', f'echo "{log}"'))
+    result = launch(output=OURS)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'calls').read_text().count('logs --since') == 2
+
+
+def test_up_shows_why_core_has_ended(launch, tmp_path):
+    reason = 'the flight node does not have the numbers of the vehicle x500: max_radius 5.0, not 50.0'
+    log = f'noise\n[ERROR] [launch]: Caught exception in launch (see debug for traceback): {reason}\nmore'
+    env = os.environ | {'PREFLIGHT': OURS, 'PREFLIGHT_RC': '0', 'STUB_SERVICES': 'sim', 'SIM_LOG': log}
+    result = subprocess.run([tmp_path / 'tools/demo', 'up', '--restart'], text=True, capture_output=True, env=env)
+    assert result.returncode == 2
+    assert result.stderr.endswith(
+        f'{reason}\ncore is not running. Inspect tools/demo logs, then retry with --restart.\n'
+    )
+    assert 'noise' not in result.stderr
+
+
 def test_missions_get_the_name_of_the_arena_and_checks_get_its_objects(launch, tmp_path):
     arena = {'name': 'field', 'takeoff': {'position_enu_m': [1, 2]}, 'objects': [{'name': 'pad', 'yaw_rad': 0.5}]}
     truth = tmp_path / '.runtime/evaluation/arena.json'
