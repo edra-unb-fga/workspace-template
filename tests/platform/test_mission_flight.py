@@ -94,6 +94,7 @@ spec = importlib.util.spec_from_file_location('demo_launch', {launch!r})
 demo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(demo)
 demo.Path = lambda _: Path({scenario!r})
+{change}
 generate_launch_description = demo.generate_launch_description
 """
 CAMERA = {'kind': 'mono', 'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
@@ -102,12 +103,12 @@ CAMERA = {'kind': 'mono', 'expected_frame': 'camera_optical_frame', 'extrinsics'
 class Demo(Program):
     """demo.launch.py with all its programs, as the core container runs it."""
 
-    def __init__(self, world, mission, folder, *arguments):
+    def __init__(self, world, mission, folder, *arguments, change=''):
         self.world, self.tree = world, mission['tree']
         scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
         scenario.write_text(json.dumps({'mission': mission, 'camera': CAMERA, 'perception': {'kind': 'none'}}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
-        launch.write_text(DEMO.format(launch=real, scenario=str(scenario)))
+        launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
         self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])
         self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
         world.run(60.0, until=lambda: world.seen.states)
@@ -137,7 +138,7 @@ def program(world, monkeypatch, tmp_path):
     monkeypatch.setenv('ROS_DOMAIN_ID', '172')
     programs = []
 
-    def start(mission, launched=None):
+    def start(mission, launched=None, change=''):
         if isinstance(mission, str):
             # A package of its own, with nothing but this tree.
             (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
@@ -150,7 +151,7 @@ def program(world, monkeypatch, tmp_path):
             limits = {'mission_timeout_s': 300.0, 'recovery_timeout_s': 15.0}
             mission = {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
         if launched is not None:  # the arguments of the launch file, which starts the flight node as well
-            programs.append(Demo(world, mission, tmp_path, *launched))
+            programs.append(Demo(world, mission, tmp_path, *launched, change=change))
             return programs[-1]
         world.start()
         programs.append(Program(world, mission))
@@ -248,6 +249,82 @@ def test_the_flight_node_lands_when_another_program_of_the_demo_dies(world, prog
     assert not world.px4.armed and not any(failsafes)
     assert world.phase('IDLE')() and world.state.last_mission_code == ft.Code.LAND_NOW
     assert demo.process.returncode == 1
+
+
+# The first two requests get lost, and each one is told to the test.
+LOSES_REQUESTS = """
+real_init = demo._Ending.__init__
+def init(self, context):
+    real_init(self, context)
+    real_call, calls = self.land_now.call_async, []
+    def call_async(request):
+        calls.append(request)
+        print('request', len(calls), file=open({log!r}, 'a'))
+        return real_call(request) if len(calls) > 2 else None
+    self.land_now.call_async = call_async
+demo._Ending.__init__ = init
+"""
+
+
+def test_the_demo_asks_for_the_landing_until_it_begins(world, program, tmp_path):
+    log = tmp_path / 'requests'
+    demo = program(LEG, launched=['landing_timeout_s:=30'], change=LOSES_REQUESTS.format(log=str(log)))
+    demo.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    demo.kill('camera_frames')
+    world.run(90.0, until=demo.ended)
+    assert not world.px4.armed and world.state.last_mission_code == ft.Code.LAND_NOW
+    assert len(log.read_text().splitlines()) == 3  # and no more once the mission is ending
+
+
+def test_the_demo_does_not_ask_a_pilot_to_land(world, program, tmp_path):
+    log = tmp_path / 'requests'
+    demo = program(LEG, launched=[], change=LOSES_REQUESTS.format(log=str(log)))
+    demo.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    demo.kill('camera_frames')
+    world.run(60.0, until=log.exists)
+    world.px4.pilot_takes()
+    world.px4.pilot_since = math.inf
+    world.run(60.0, until=demo.ended)
+    assert len(log.read_text().splitlines()) == 1
+    assert world.phase('HANDED_OVER')() and world.px4.armed
+
+
+def test_the_demo_ends_a_mission_that_is_about_to_arm(world, program):
+    demo = program(LEG, launched=[])
+    demo.start_mission()
+    world.run(60.0, until=world.phase('PREPARING'))
+    demo.kill('camera_frames')
+    world.run(60.0, until=demo.ended)
+    assert world.phase('IDLE')() and world.state.last_mission_code == ft.Code.LAND_NOW
+    assert not world.px4.armed
+
+
+@pytest.mark.parametrize('late', [True, False])
+def test_the_demo_does_not_take_silence_for_the_ground(world, program, late):
+    """Until the first state arrives, nobody knows whether the drone flies. If none comes, it does not wait for ever."""
+    change = f"""
+import time
+real_hear, killed = demo._Ending._hear, []
+real_after = demo._Ending.after_landing
+def after_landing(self, *args):
+    killed.append(time.monotonic())
+    return real_after(self, *args)
+def hear(self, state):
+    if {late} and killed and time.monotonic() - killed[0] > 1.0:
+        real_hear(self, state)
+demo._Ending._hear, demo._Ending.after_landing = hear, after_landing
+"""
+    demo = program(LEG, launched=[], change=change)
+    demo.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    demo.kill('camera_frames')
+    killed = time.monotonic()
+    world.run(90.0, until=world.phase('LANDING'))
+    world.run(90.0, until=demo.ended)
+    assert time.monotonic() - killed < 30.0 and demo.process.returncode == 1
+    assert not late or not world.px4.armed
 
 
 def test_the_demo_does_not_wait_for_a_landing_without_end(world, program):
