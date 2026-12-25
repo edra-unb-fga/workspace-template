@@ -240,6 +240,15 @@ def test_startup_ends_when_a_number_did_not_arrive(read_back, has, message):
         check.ask(Mock(is_shutdown=False))
 
 
+def test_a_wrong_number_does_not_end_the_launch_in_flight(read_back):
+    wrong = FakeNodes(flight_node={'max_radius': 5.0, 'supervisor': 'nobody'}, program={'silence_s': 3.0})
+    check = read_back(wrong, read_back.app.VehicleState.PHASE_MOVING)
+    assert len(check.ask(Mock(is_shutdown=False))) == 1
+    check.ending.state.phase = read_back.app.VehicleState.PHASE_IDLE
+    with pytest.raises(RuntimeError, match='flight_node has max_radius'):
+        check.ask(Mock(is_shutdown=False))
+
+
 def test_startup_does_not_wait_for_ever_for_the_numbers(read_back):
     silent = FakeNodes(flight_node=None, program={'silence_s': 3.0})
     on_ground, in_flight = read_back(silent), read_back(silent, read_back.app.VehicleState.PHASE_MOVING)

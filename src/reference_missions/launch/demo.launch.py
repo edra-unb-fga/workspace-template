@@ -158,32 +158,39 @@ class _ReadBack:
             if name not in self.answers and client.services_are_ready():
                 # An answer to a request right after the start can get lost, so a silent node is asked again.
                 client.get_parameters(list(self.given[name]), lambda future, name=name: self._hear(name, future))
-        missing = [name for name in self.given if name not in self.answers]
-        if not missing:
-            return self._compare()
+        problem = self._problem()
+        if problem == '':
+            self.log.info(
+                f'all {sum(map(len, self.given.values()))} numbers of the vehicle {self.vehicle} have arrived'
+            )
+            return []
         state = self.ending.state
-        if time.monotonic() > self.until and (state is None or state.phase in OVER):
-            raise RuntimeError(f'{" and ".join(missing)} did not say which numbers it has')
+        if problem and (state is None or state.phase in OVER):  # else the drone would lose its flight node
+            raise RuntimeError(problem)
         return [TimerAction(period=0.5, actions=[OpaqueFunction(function=self.ask)])]
 
     def _hear(self, name, future):
-        self.answers[name] = [parameter_value_to_python(value) for value in future.result().values]
+        # A node that does not know one of the names may leave all values out.
+        values = [parameter_value_to_python(value) for value in future.result().values]
+        self.answers[name] = has = dict(zip(self.given[name], values, strict=False))
+        text = ', '.join(
+            f'{key} {value:g}' if isinstance(value, float) else f'{key} {value}' for key, value in has.items()
+        )
+        self.log.info(f'{name} runs with: {text}')
 
-    def _compare(self):
-        wrong = []
-        for name, given in self.given.items():
-            # A node that does not know one of the names may leave all values out.
-            has = dict(zip(given, self.answers[name], strict=False))
-            wrong += [
-                f'{name} has {key} {has.get(key)}, not {value}' for key, value in given.items() if has.get(key) != value
-            ]
-            text = ', '.join(
-                f'{key} {value:g}' if isinstance(value, float) else f'{key} {value}' for key, value in has.items()
-            )
-            self.log.info(f'{name} runs with: {text}')
-        if wrong:
-            raise RuntimeError(f'not every number of the vehicle {self.vehicle} has arrived: {"; ".join(wrong)}')
-        self.log.info(f'all {sum(map(len, self.given.values()))} numbers of the vehicle {self.vehicle} have arrived')
+    def _problem(self):
+        """None while an answer may still come."""
+        missing = [name for name in self.given if name not in self.answers]
+        if missing:
+            late = time.monotonic() > self.until
+            return f'{" and ".join(missing)} did not say which numbers it has' if late else None
+        wrong = [
+            f'{name} has {key} {self.answers[name].get(key)}, not {value}'
+            for name, given in self.given.items()
+            for key, value in given.items()
+            if self.answers[name].get(key) != value
+        ]
+        return f'not every number of the vehicle {self.vehicle} has arrived: {"; ".join(wrong)}' if wrong else ''
 
 
 def generate_launch_description():

@@ -48,12 +48,13 @@ These are settings: change the file and start again, nothing is rebuilt in a sou
 
 ## Numbers for flying
 
-A number can be given in three places, and each may only be stricter than the one before:
+A number can be given in three places, and none may go beyond the one before:
 
 1. **The vehicle file** says what the drone can do, and what holds when nobody asks for anything else. All
    safety numbers are here and nowhere else, such as how old a position may be.
 2. **A mission** can fly slower and in a smaller space: `BeginMission` takes stricter limits.
-3. **One goal** can ask for less than that, such as a lower speed.
+3. **One goal** can ask for less than that, such as a lower speed. Its `tolerance` may be looser than the default, up
+   to the vehicle's `max_tolerance_m`. Its `settle_time` and `timeout` have no limit.
 
 `limits`, `braking`, `allowed_space` and `flight` go to the flight node, and `flight.adapter_silence_s` goes to the
 mission program. [`vehicles/x500.yaml`](../vehicles/x500.yaml) lists every entry of `flight` with a short
@@ -65,7 +66,7 @@ explanation. The most useful ones:
 | `tolerance_m`, `settle_time_s` | 0.4, 1 | How close a goal has to be, and for how long, to have arrived |
 | `max_tolerance_m` | 1 | The loosest tolerance that a goal may ask for. One above it is refused |
 | `position_max_age_s` | 0.5 | Without a newer position from PX4 the flight ends |
-| `mission_dead_after_s`, `hover_limit_s` | 5, 30 | The two [waiting limits](flight-behaviour.md#6-waiting-limits). 0 turns one off |
+| `mission_dead_after_s`, `hover_limit_s` | 5, 30 | The two [waiting limits](flight-behaviour.md#6-waiting-limits). 0 turns one off. `hover_warning_s`, 20, must not be above `hover_limit_s` |
 | `adapter_silence_s` | 3 | The mission ends when it hears nothing from the flight node for this long, in real time |
 
 Most of the others belong to the [flight behaviour](flight-behaviour.md#7-numbers) contract. Change one only if you know
