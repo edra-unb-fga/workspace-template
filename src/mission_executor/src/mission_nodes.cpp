@@ -123,9 +123,9 @@ public:
       std::snprintf(limit, sizeof(limit), "%g", seconds_);
       std::string detail = name() + " timed out after " + limit + " s";
       if (const auto mission = mission_executor::FlightMission::of(config())) {
-        const auto soft = mission->softCauseUnder(*child_node_);
-        if (!soft.empty()) {
-          detail += " (" + soft + ")";
+        const auto inner = mission->causeUnder(*child_node_);
+        if (!inner.empty()) {
+          detail += " (" + inner + ")";
         }
       }
       haltChild();

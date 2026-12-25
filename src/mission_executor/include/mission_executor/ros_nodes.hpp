@@ -43,32 +43,14 @@ using FailureReporter = std::function<void(uint16_t, const std::string &, bool)>
 constexpr const char * kFailureReporterKey = "__edra_failure_reporter";
 
 inline void reportFailure(
-  const BT::NodeConfig & config, uint16_t uid, const std::string & text, bool soft = false)
+  const BT::NodeConfig & config, uint16_t uid, const std::string & text, bool condition = false)
 {
   if (!config.blackboard) {
     return;
   }
   FailureReporter report;
   if (config.blackboard->rootBlackboard()->get(kFailureReporterKey, report) && report) {
-    report(uid, text, soft);
-  }
-}
-
-/// Registers a node's required ROS server with the executor before the tree ticks.
-using ServerRegistrar =
-  std::function<void(const std::string &, const std::string &, std::function<bool()>)>;
-constexpr const char * kServerRegistrarKey = "__edra_server_registrar";
-
-inline void registerRequiredServer(
-  const BT::NodeConfig & config, const std::string & node_name, const std::string & server_name,
-  std::function<bool()> ready)
-{
-  if (!config.blackboard) {
-    return;
-  }
-  ServerRegistrar add;
-  if (config.blackboard->rootBlackboard()->get(kServerRegistrarKey, add) && add) {
-    add(node_name, server_name, std::move(ready));
+    report(uid, text, condition);
   }
 }
 
@@ -177,9 +159,6 @@ public:
     // blackboard entry may only be set later.
     if (auto server = this->template getInput<std::string>(LinkT::kNamePort)) {
       connect(server.value());
-      if (link_) {
-        registerRequiredServer(config, name, server_, [link = link_] { return link->ready(); });
-      }
     }
   }
 
