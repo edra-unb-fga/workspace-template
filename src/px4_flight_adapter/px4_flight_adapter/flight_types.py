@@ -37,8 +37,10 @@ class Numbers:
     max_descent_speed: float = 1.5
     max_yaw_rate: float = math.radians(60)  # PX4's default for MPC_YAWRAUTO_MAX
     max_radius: float = 50.0
-    min_height: float = 1.0
+    min_height: float = 0.3
     max_height: float = 20.0
+    low_height: float = 1.0
+    low_sideways: float = 1.0
     min_takeoff_height: float = 1.0
 
     # Arriving.

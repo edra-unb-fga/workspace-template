@@ -542,6 +542,21 @@ BROKEN = {
         'heading = self._heading_to_command()',
         rules.test_a_takeoff_does_not_turn_on_the_ground,
     ),
+    'a low goal ignores the height it starts from': (
+        'if (low_start or low_end) and above(math.hypot(x, y), n.low_sideways):',
+        'if low_end and above(math.hypot(x, y), n.low_sideways):',
+        rules.test_flying_low_allows_short_steps_and_refuses_long_ones,
+    ),
+    'a low goal ignores the height it ends at': (
+        'if (low_start or low_end) and above(math.hypot(x, y), n.low_sideways):',
+        'if low_start and above(math.hypot(x, y), n.low_sideways):',
+        rules.test_flying_low_allows_short_steps_and_refuses_long_ones,
+    ),
+    'a low goal measures sideways from the start of the mission': (
+        'and above(math.hypot(x, y), n.low_sideways):',
+        'and above(math.hypot(target[0], target[1]), n.low_sideways):',
+        rules.test_flying_low_when_replacing_a_goal_in_flight,
+    ),
 }
 
 
@@ -588,13 +603,15 @@ SEEDS = {
     'an order to end during a landing is swallowed': 324,
     'a mission end comes before lost data': 119,
     'a lost position lands instead of going silent': 16,
-    'a jump does not move the origin': 226,
+    'a jump does not move the origin': 230,
     'a jump moves the origin the wrong way': 171,
     'a drone on the ground gets the jump procedure': 171,
     'a cancelled goal starts when it comes late': 0,
     'a clock that runs backwards is not noticed': 22,
     'our arm command explains any end': 86,
     'the quiet time goes on after a flight that no status showed': 30,
+    'a low goal ignores the height it starts from': 275,
+    'a low goal ignores the height it ends at': 4,
 }
 
 

@@ -881,6 +881,14 @@ class FlightCore:
         target, turn = self._place(goal.target)
         self._check_space(target)
         x, y, z = sub(target, here)
+        low_start, low_end = above(n.low_height, here[2]), above(n.low_height, target[2])
+        if (low_start or low_end) and above(math.hypot(x, y), n.low_sideways):
+            advice = 'climb first' if low_start else 'come closer first'
+            text = (
+                f'{math.hypot(x, y):.1f} m sideways below low_height ({n.low_height:g} m), '
+                f'low_sideways is {n.low_sideways:g} m: {advice}'
+            )
+            raise Refused(Code.OUTSIDE_LIMITS, text)
         if above(goal.tolerance, n.max_tolerance):
             text = f'a tolerance of {goal.tolerance:g} m is above the limit of {n.max_tolerance:g} m'
             raise Refused(Code.OUTSIDE_LIMITS, text)

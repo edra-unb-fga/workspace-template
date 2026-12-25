@@ -76,6 +76,9 @@ class Judge:
         self.restarts = 0  # of PX4, before the mission began
         self.arms = {}  # id of an arm command -> its number and the mission
         self.limits, self.start, self.ground, self.map_known = None, None, None, True
+        self.start_heading = 0.0
+        numbers = ft.Numbers()
+        self.low_height, self.low_sideways = numbers.low_height, numbers.low_sideways
         self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
@@ -161,6 +164,8 @@ class Judge:
             new = isinstance(item, ft.Takeoff | ft.GoTo | ft.Hold | ft.Land)
             if new and (item.mission_id, item.sequence) in self.cancelled and id(item) not in self.results:
                 self.fail('a cancelled goal started', item)
+            if isinstance(item, ft.GoTo) and id(item) not in self.results:
+                self._low_step(item)
         self._time(now)
 
     def _hear(self, item, now):
@@ -253,6 +258,7 @@ class Judge:
         self.was_down, self.map_known = True, True
         self.limits, self.mission_id = reply.limits, reply.request.mission_id
         self.start, self.restarts = self._true(ft.Position).place, self._true(ft.Status).restarts
+        self.start_heading = self.told[ft.Position].heading
         self.goal_at = self.progress_at = now
         self.progress = 0
 
@@ -347,6 +353,29 @@ class Judge:
                 self.fail('a takeoff above the limit', item)
         elif math.dist(target, place) > 10.0:  # it is 8.4 m at 6 m/s
             self.fail('a stopping point far away', item)
+
+    def _low_step(self, goal):
+        """A GoTo that begins or ends below low_height may go at most low_sideways sideways."""
+        if not self.map_known or ft.Position not in self.told:
+            return
+        pos = self.told[ft.Position]
+        here = [a - b for a, b in zip(self._true(ft.Position).place, self.start, strict=True)]
+        pt = goal.target
+        if pt.frame == 'mission':
+            target = (pt.x, pt.y, pt.z)
+        elif pt.frame == 'takeoff':
+            c, s = math.cos(self.start_heading), math.sin(self.start_heading)
+            target = (c * pt.x - s * pt.y, s * pt.x + c * pt.y, pt.z)
+        elif pt.frame == 'body_level':
+            c, s = math.cos(pos.heading), math.sin(pos.heading)
+            target = (here[0] + c * pt.x - s * pt.y, here[1] + s * pt.x + c * pt.y, here[2] + pt.z)
+        else:
+            return
+        slack = 1e-3
+        low = here[2] < self.low_height - slack or target[2] < self.low_height - slack
+        sideways = math.hypot(target[0] - here[0], target[1] - here[1])
+        if low and sideways > self.low_sideways + slack:
+            self.fail('a low goal moved too far sideways', goal)
 
     def _succeeded(self, goal):
         """What the core reports as done must be true, whatever happened on the way."""

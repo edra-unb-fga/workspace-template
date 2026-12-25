@@ -1296,7 +1296,7 @@ def test_arriving_means_slow_as_well():
     [
         ((50.1, 0.0, 5.0), {}, 'max_radius'),
         ((0.0, 0.0, 20.1), {}, 'max_height'),
-        ((0.0, 0.0, 0.9), {}, 'min_height'),
+        ((0.0, 0.0, 0.2), {}, 'min_height'),
         ((9.0, 0.0, 5.0), {'max_horizontal_speed': 5.1}, 'sideways'),
         ((0.0, 0.0, 9.0), {'max_vertical_speed': 2.1}, 'vertical'),
         ((0.0, 0.0, 2.0), {'max_vertical_speed': 1.6}, 'vertical'),
@@ -1351,6 +1351,152 @@ def test_default_speeds_and_the_limits_themselves():
     speeds = (goal.max_horizontal_speed, goal.max_vertical_speed, goal.max_yaw_rate)
     assert speeds == pytest.approx((2.0, 1.0, math.radians(45)), rel=0.01)
     r.goto(50.0, 0.0, 20.0, max_horizontal_speed=5.0, max_vertical_speed=2.0)
+    assert r.code() is None
+
+
+def test_flying_low_allows_short_steps_and_refuses_long_ones():
+    r = Rig().to(Phase.HOVERING)  # hovering at (0, 0, 5)
+    # Ends below low_height (1 m): > 1 m sideways is refused with "come closer first", and does not touch the motion.
+    r.goto(1.1, 0.0, 0.5)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'come closer first' in r.answers()[0].message
+    # Straight down to 0.4 m succeeds.
+    r.goto(0.0, 0.0, 0.4, tolerance=0.1)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    assert r.here[2] == pytest.approx(0.4, abs=0.1)
+    # Begins below 1 m: > 1 m sideways is refused with "climb first", whether ending low or high.
+    for target in ((1.2, 0.0, 0.4), (5.0, 0.0, 3.0)):
+        r.goto(*target)
+        assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    # Short step sideways while low (0.8 m) succeeds.
+    r.goto(0.8, 0.0, 0.4, tolerance=0.1)
+    r.run(10.0, until=lambda: r.code() == Code.OK)
+    assert r.here[0] == pytest.approx(0.8, abs=0.1)
+    # Climbing straight up from below 1 m succeeds, and Hold / Land still work low.
+    r.hold(0.5)
+    r.run(5.0, until=lambda: r.code() == Code.OK)
+    r.goto(0.8, 0.0, 2.0)
+    r.run(10.0, until=lambda: r.code() == Code.OK)
+    # Now above 1 m again, long sideways travel is allowed.
+    r.goto(10.0, 0.0, 2.0)
+    assert r.code() is None
+
+
+def test_flying_low_exact_limits_and_takeoff_minimum():
+    r = Rig().to(Phase.WAITING)
+    # Takeoff still needs min_takeoff_height (1 m), even though min_height is 0.3 m.
+    r.takeoff(0.5)
+    assert r.code() == Code.INVALID_REQUEST
+    r.takeoff(1.0)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    # Exactly at low_height (1.0 m): not below it, so flying > 1 m sideways at 1.0 m is allowed.
+    r.px4.place = [0.0, 0.0, 1.0]
+    r.px4.velocity = [0.0, 0.0, 0.0]
+    r.give(r.position())
+    r.goto(5.0, 0.0, 1.0)
+    assert r.code() is None
+    # Descending to exactly min_height (0.3 m) at exactly low_sideways (1.0 m, diagonal 0.6/0.8) is allowed.
+    r.px4.place = [0.0, 0.0, 2.0]
+    r.px4.velocity = [0.0, 0.0, 0.0]
+    r.give(r.position())
+    r.goto(0.6, 0.8, 0.3)
+    assert r.code() is None
+    # A hair past low_sideways is refused, and below min_height (0.3 m) is refused as min_height.
+    r.goto(0.0, 0.0, 0.29)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'min_height' in r.answers()[0].message
+    r.goto(1.01, 0.0, 0.3)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'come closer first' in r.answers()[0].message
+
+
+def test_flying_low_when_replacing_a_goal_in_flight():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(0.0, 0.0, 0.4, tolerance=0.1)
+    # While still descending past 0.7 m, the drone is below 1 m: a 2 m sideways replacement is refused ("climb first").
+    r.run(15.0, until=lambda: r.here[2] < 0.8)
+    first = r.last
+    r.goto(2.0, 0.0, 3.0)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    assert r.code(first) is None  # original descent continues untouched
+    # A replacement within 1 m sideways from here replaces it.
+    r.goto(0.8, 0.0, 0.6, tolerance=0.1)
+    assert r.code(first) == Code.REPLACED and r.code() is None
+    r.run(10.0, until=lambda: r.here[0] > 0.6)
+    # Once closer than 1 m sideways to x=1.5, a replacement to x=1.5 is allowed from where the drone is now.
+    second = r.last
+    r.goto(1.5, 0.0, 0.6, tolerance=0.1)
+    assert r.code(second) == Code.REPLACED and r.code() is None
+
+
+def test_flying_low_with_body_level_targets():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(0.0, 0.0, 2.0, heading_mode=ft.Heading.ANGLE, heading=math.pi / 2, tolerance=0.1)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    # Target ends at 0.5 m: > 1 m forward in body_level is refused ("come closer first").
+    r.goto(1.5, 0.0, -1.5, frame='body_level', stamp=r.now)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'come closer first' in r.answers()[0].message
+    # Exact 1.0 m diagonal in body_level down to 0.5 m is accepted.
+    r.goto(0.6, 0.8, -1.5, frame='body_level', stamp=r.now, tolerance=0.1)
+    assert r.code() is None
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    assert r.here[2] == pytest.approx(0.5, abs=0.1)
+    # Starting at 0.5 m: 1.5 m sideways in body_level climbing to 2.0 m is refused ("climb first").
+    r.goto(1.5, 0.0, 1.5, frame='body_level', stamp=r.now)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    # Straight climb in body_level is accepted.
+    r.goto(0.0, 0.0, 1.5, frame='body_level', stamp=r.now)
+    assert r.code() is None
+
+
+def test_mission_can_raise_min_height_never_lower_it_or_change_low_flight():
+    r = Rig().to(Phase.IDLE)
+    assert r.begin('too_low', set_heights=True, min_height=0.2, max_height=10.0).code == Code.OUTSIDE_LIMITS
+    begun = r.begin('raised', set_heights=True, min_height=0.8, max_height=10.0)
+    assert begun.accepted and begun.limits.min_height == 0.8
+    r.takeoff(2.0)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    r.goto(0.0, 0.0, 0.6)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'min_height' in r.answers()[0].message
+    r.goto(2.0, 0.0, 0.9)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'come closer first' in r.answers()[0].message
+    r.goto(0.5, 0.0, 0.9)
+    assert r.code() is None
+
+
+def test_vehicle_with_min_height_above_low_height_and_low_min_takeoff_height():
+    # min_height (2.0) > low_height (1.0), and min_takeoff_height (1.0) < min_height (2.0).
+    r = Rig(ft.Numbers(min_height=2.0, low_height=1.0, low_sideways=1.0, min_takeoff_height=1.0)).to(Phase.WAITING)
+    r.takeoff(0.8)
+    assert r.code() == Code.INVALID_REQUEST
+    r.takeoff(1.5)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'min_height' in r.answers()[0].message
+    r.takeoff(3.0)
+    r.run(20.0, until=lambda: r.code() == Code.OK)
+    r.goto(10.0, 0.0, 2.0)
+    assert r.code() is None
+    # If pushed below low_height (0.8 m), the low-flight limit still requires climbing first.
+    r.px4.place = [0.0, 0.0, 0.8]
+    r.px4.velocity = [0.0, 0.0, 0.0]
+    r.run(0.1)
+    r.goto(5.0, 0.0, 3.0)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    r.goto(0.0, 0.0, 3.0)
+    assert r.code() is None
+
+
+def test_arrival_tolerance_and_small_height_jump_near_min_height():
+    r = Rig().to(Phase.HOVERING)
+    # Default tolerance (0.4 m) allows a goal at min_height (0.3 m); a small height jump shifts origin and goal
+    # together, so the goal stays flown and arrives at the same true place.
+    r.goto(0.0, 0.0, 0.3, tolerance=0.1)
+    r.run(15.0, until=lambda: r.here[2] < 1.0)
+    r.px4.jump(height=-0.25)
+    r.run(20.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK and r.here[2] == pytest.approx(0.3, abs=0.1)
+    # If pushed below min_height (e.g. 0.2 m), climbing straight up is allowed while going far sideways is refused.
+    r.px4.place[2] = 0.2
+    r.run(0.1)
+    r.goto(3.0, 0.0, 2.0)
+    assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
+    r.goto(0.0, 0.0, 2.0)
     assert r.code() is None
 
 
