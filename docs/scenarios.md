@@ -71,7 +71,8 @@ objects:
   overlap. A pad narrower than about 0.4 m, the width of the x500's feet, is an obstacle and not a
   place to land; startup does not check that.
 - **To start on a pad**, give the takeoff point the pad's `height_m` and keep it 0.2 m or more inside
-  the edge. To start on the ground, keep it 0.4 m or more away from every pad. Startup refuses a start
+  the edge. To start on the ground, keep it 0.4 m or more away from every pad. The two lengths are `feet_m` and
+  `radius_m` in the vehicle's [`shape`](vehicles.md#the-file). Startup refuses a start
   inside a pad, over its edge or in the air. In a world of your own, which can have higher ground, a
   start in the air is not noticed.
 - **Several objects may carry the same marker.** Only names are unique, also against the world's

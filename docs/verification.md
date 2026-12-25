@@ -31,7 +31,7 @@ The recorder waits for a nonzero simulation clock and advancing pose, PX4
 local position, status, land detection and a drone that can be prepared. Only the
 clock watchdog uses wall time. The recording contains ENU positions, xyzw
 attitudes, velocities, estimates, goals, control state, and command source
-and receipt times. The recorder rotates the x500's 0.24 m body offset before
+and receipt times. The recorder rotates the vehicle's `shape.body_height_m` before
 differencing positions so tilt alone adds no speed.
 
 Either `GotoSetpoint` or `TrajectorySetpoint` provides movement evidence.

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from rclpy.parameter import Parameter
 
 import edra_pytest
 import yamlio
@@ -171,6 +172,82 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
     (perception,) = [call['parameters'][0] for call in calls if call['executable'] == 'aruco_node']
     # Perception listens to the topics of `camera`. Without one it must not get the frame of another camera.
     assert perception.get('optical_frame') == ('camera_optical_frame' if main == 'camera' else None)
+
+
+class FakeNodes:
+    """Stands in for AsyncParameterClient. A node that is None never answers."""
+
+    def __init__(self, **has):
+        self.has, self.asked = has, 0
+
+    def __call__(self, _, name):
+        def get_parameters(names, callback):
+            self.asked += 1
+            if self.has[name] is not None:
+                values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has[name].items()]
+                callback(Mock(**{'result.return_value.values': values if self.has[name].keys() == set(names) else []}))
+
+        return Mock(get_parameters=get_parameters)
+
+
+@pytest.fixture
+def read_back(monkeypatch):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+
+    def start(nodes, phase=app.VehicleState.PHASE_IDLE):
+        monkeypatch.setattr(app, 'get_ros_node', Mock())
+        monkeypatch.setattr(app, 'AsyncParameterClient', nodes)
+        monkeypatch.setattr(app.time, 'monotonic', lambda: start.now)
+        given = {'flight_node': {'max_radius': 50.0, 'supervisor': 'nobody'}, 'program': {'silence_s': 3.0}}
+        return app._ReadBack(None, Mock(phase=phase), 'mine', given)
+
+    start.now, start.app = 0.0, app
+    return start
+
+
+def test_startup_shows_the_numbers_that_the_programs_have(read_back):
+    nodes = FakeNodes(flight_node={'max_radius': 50.0, 'supervisor': 'nobody'}, program=None)
+    check = read_back(nodes)
+    context = Mock(is_shutdown=False)
+    assert len(check.ask(context)) == 1  # it comes back later
+    nodes.has['program'] = {'silence_s': 3.0}  # an answer got lost, so it is asked again
+    assert not check.ask(context)
+    assert nodes.asked == 3
+    assert [call.args[0] for call in check.log.info.call_args_list] == [
+        'flight_node runs with: max_radius 50, supervisor nobody',
+        'program runs with: silence_s 3',
+        'all 3 numbers of the vehicle mine have arrived',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('has', 'message'),
+    [
+        (
+            {'max_radius': 5.0, 'supervisor': 'nobody'},
+            r'the vehicle mine has arrived: flight_node has max_radius 5\.0, ',
+        ),
+        ({'supervisor': 'nobody'}, r'flight_node has max_radius None, not 50\.0'),
+    ],
+)
+def test_startup_ends_when_a_number_did_not_arrive(read_back, has, message):
+    check = read_back(FakeNodes(flight_node=has, program={'silence_s': 3.0}))
+    with pytest.raises(RuntimeError, match=message):
+        check.ask(Mock(is_shutdown=False))
+
+
+def test_startup_does_not_wait_for_ever_for_the_numbers(read_back):
+    silent = FakeNodes(flight_node=None, program={'silence_s': 3.0})
+    on_ground, in_flight = read_back(silent), read_back(silent, read_back.app.VehicleState.PHASE_MOVING)
+    read_back.now = 61.0
+    with pytest.raises(RuntimeError, match='flight_node did not say which numbers it has'):
+        on_ground.ask(Mock(is_shutdown=False))
+    assert in_flight.ask(Mock(is_shutdown=False))
+    assert on_ground.ask(Mock(is_shutdown=True)) == []
 
 
 @pytest.mark.parametrize(

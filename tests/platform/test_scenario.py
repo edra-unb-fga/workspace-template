@@ -795,6 +795,16 @@ def test_recovery_timeout_must_leave_time_to_land(tmp_path, monkeypatch, paramet
     assert f'use at least {minimum} s' in str(failure.value)
 
 
+def test_a_vehicle_that_descends_slowly_needs_more_time_to_land(tmp_path, monkeypatch):
+    _declared_recovery(monkeypatch, takeoff_m=12.0)
+    x500 = scenario.load_vehicle('x500_down')
+    slow = x500 | {'limits': x500['limits'] | {'descent_speed_m_s': 0.5}}
+    monkeypatch.setattr(scenario, 'load_vehicle', lambda _: slow)
+    _recovery(tmp_path, 33)  # 5 + (1 + 12 / 0.5 + 1 + 2)
+    with pytest.raises(scenario.ScenarioError, match='32 s is too short to land from 12 m'):
+        _recovery(tmp_path, 32)
+
+
 def test_short_recovery_timeout_in_the_mission_file_names_that_file(tmp_path, monkeypatch):
     _declared_recovery(monkeypatch, recovery_timeout_s=5.0)
     with pytest.raises(scenario.ScenarioError, match=r'reference_missions/config/hover\.yaml: parameters\.recovery'):

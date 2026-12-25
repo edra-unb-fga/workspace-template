@@ -4,6 +4,7 @@ import math
 import sys
 import threading
 from dataclasses import FrozenInstanceError
+from functools import partial
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tools'))
+import evaluate_aruco
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,
@@ -27,7 +29,6 @@ from evaluate_aruco import (
     FRONT_MIN_VISIBLE_RECALL,
     deduplicate_stamps,
     default_min_visible_recall,
-    evaluate_marker_visibility,
     evaluate_report_pass,
     is_airborne_at,
     is_valid_camera_info,
@@ -36,6 +37,8 @@ from evaluate_aruco import (
 )
 
 pytestmark = pytest.mark.core
+SHAPE = {'body_height_m': 0.24}
+evaluate_marker_visibility = partial(evaluate_aruco.evaluate_marker_visibility, **SHAPE)
 
 
 def test_stamp_ns_preserves_subsecond_precision():
@@ -438,7 +441,10 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'world': 'marker',
         'evaluation': {'ground_truth': True, 'expect_target': True},
         'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
-        'vehicle': {'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}}},
+        'vehicle': {
+            'shape': SHAPE,
+            'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}},
+        },
         'spawn_pose_enu': [0.0, 0.0, 0.0],
         'marker': {'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0, 'size_m': 0.5},
     }
@@ -497,7 +503,10 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'evaluation': {'ground_truth': True, 'expect_target': False},
         'perception': {'kind': 'aruco', 'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5},
         'distractors': [{'id': 8, 'dictionary': 'DICT_4X4_50'}],
-        'vehicle': {'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}}},
+        'vehicle': {
+            'shape': SHAPE,
+            'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}},
+        },
         'spawn_pose_enu': [0.0, 0.0, 0.0],
     }
 
@@ -688,7 +697,7 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
     scenario = {
         'evaluation': {'ground_truth': True},
         'perception': {'kind': 'custom', 'target_id': 7},
-        'vehicle': {'cameras': {'camera': camera} if camera else {}},
+        'vehicle': {'shape': SHAPE, 'cameras': {'camera': camera} if camera else {}},
         'spawn_pose_enu': [0, 0, 0],
         'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
     }
@@ -808,7 +817,7 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
     scenario = {
         'perception': {'kind': 'custom'},
         'evaluation': {'ground_truth': True},
-        'vehicle': {'cameras': {}},
+        'vehicle': {'shape': SHAPE, 'cameras': {}},
         'spawn_pose_enu': [0, 0, 0],
         'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
     }
@@ -873,6 +882,7 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         'evaluation': {'ground_truth': True},
         'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
         'vehicle': {
+            'shape': SHAPE,
             'cameras': {
                 'camera': {
                     'extrinsics': {
@@ -880,7 +890,7 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
                         'rotation_xyzw': [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673],
                     }
                 }
-            }
+            },
         },
         # The drone's takeoff point is nowhere near the world's marker.
         'spawn_pose_enu': [10.0, -4.0, 0.5, 0.0, 0.0, 0.0],

@@ -1,5 +1,5 @@
 # PX4's x500 without a camera. The other vehicles are based on it and say only what differs.
-# docs/vehicles.md explains every entry and which of them act today.
+# docs/vehicles.md explains every entry.
 schema: 1
 name: x500
 model: x500 # the Gazebo model
@@ -28,4 +28,46 @@ allowed_space: # where a goal may be, seen from the takeoff point
   radius_m: 50.0
   min_height_m: 1.0
   max_height_m: 20.0
+shape: # seen from the centre of the body
+  radius_m: 0.4 # to the ends of the propellers
+  feet_m: 0.2 # sideways to the ends of the feet
+  body_height_m: 0.24 # base_link above the origin of the model, which is where the drone stands
+flight: # for the flight node and the mission program; read back at every start
+  # The speeds of a goal that names none.
+  default_horizontal_speed_m_s: 2.0
+  default_vertical_speed_m_s: 1.0
+  default_yaw_rate_deg_s: 45.0
+  # Arriving: inside tolerance, slow and in the right direction for settle_time.
+  tolerance_m: 0.4
+  max_tolerance_m: 1.0 # the loosest that a goal may ask for
+  slow_m_s: 0.3
+  settle_time_s: 1.0
+  heading_tolerance_deg: 6.0
+  timeout_factor: 2.0 # a goal without a timeout gets: expected time * factor + extra
+  timeout_extra_s: 10.0
+  min_takeoff_height_m: 1.0
+  face_min_distance_m: 0.5 # closer than this, "face the goal" keeps the heading
+  # Safety: how old PX4's data may be, and how long to wait for something.
+  position_max_age_s: 0.5
+  status_max_age_s: 2.5
+  status_max_age_to_land_s: 1.0
+  landed_max_age_s: 3.5
+  body_level_max_age_s: 0.5
+  clock_stopped_after_s: 10.0
+  stamp_max_lead_s: 0.25
+  small_jump_sideways_m: 1.0 # a bigger jump of the position ends the goal
+  small_jump_height_m: 0.3
+  brake_limit_s: 10.0
+  adapter_silence_s: 3.0 # the mission ends when the flight node is silent for this long
+  mission_dead_after_s: 5.0 # lands when the mission program is silent for this long; 0: never
+  hover_limit_s: 30.0 # lands after hovering for this long without a goal; 0: never
+  hover_warning_s: 20.0
+  # Starting and landing.
+  heartbeat_before_offboard_s: 1.2
+  prepare_limit_s: 10.0
+  command_answer_s: 5.0
+  disarm_every_s: 1.0
+  quiet_after_start_s: 5.0
+  land_mode_limit_s: 3.0
+  land_log_after_s: 60.0
 cameras: {}

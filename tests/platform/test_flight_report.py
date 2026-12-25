@@ -119,7 +119,9 @@ def test_interruption(stream):
 
 def test_tilt_about_body_does_not_move_body():
     q = [0, math.sin(0.2), 0, math.cos(0.2)]
-    assert body_position([-0.24 * math.sin(0.4), 0, -0.24 * math.cos(0.4)], q) == pytest.approx([0, 0, 0])
+    for height in (0.24, 1.0):
+        origin = [-height * math.sin(0.4), 0, -height * math.cos(0.4)]
+        assert body_position(origin, q, height) == pytest.approx([0, 0, 0])
 
 
 def test_only_the_moment_of_arrival_has_to_be_slow():

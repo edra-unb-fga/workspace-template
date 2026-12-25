@@ -10,7 +10,7 @@ coherent simulation timestamps and `camera_optical_frame` (right/down/forward).
 The bridge overrides the stock Gazebo header with this optical frame, and `camera_frames`
 publishes the static transform from body `base_link` (forward/left/up). Startup reads it from
 the [vehicle's](vehicles.md#cameras) model and records it in `.runtime/scenario.json`. It includes
-the sensor's own pose in its part, and `base_link` is 0.24 m above the x500's model origin.
+the sensor's own pose in its part, and `base_link` is `shape.body_height_m` above the model's origin, 0.24 m on the x500.
 Front RGB and downward RGB have different mounting transforms. Depth/RGB use the same
 mounting pose on this stock sensor but have different intrinsics and resolutions.
 
@@ -101,7 +101,7 @@ from the observer.
 For each received camera frame timestamp `t_img` in positive-control mode
 (`evaluation.expect_target: true`), the evaluator associates a valid calibrated
 `CameraInfo` (matching dimensions/frame within 50 ms) and interpolated vehicle truth,
-projects the 4 world-ENU coded square corners through `base_link` (`z = +0.24 m` above the
+projects the 4 world-ENU coded square corners through `base_link` (`shape.body_height_m` above the
 root-model origin) and the camera's recorded `extrinsics` into `camera_optical_frame`, and marks `t_img`
 eligible iff all five conditions hold:
 

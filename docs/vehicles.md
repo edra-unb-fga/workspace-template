@@ -30,19 +30,55 @@ cameras:
     depth_sensor: StereoOV7251
 ```
 
-| Entry | Meaning | Acts today |
-| --- | --- | --- |
-| `based_on` | Another vehicle file. Entries that are missing here come from there. `limits` and `allowed_space` are filled up number by number, every other entry is replaced as a whole | yes |
-| `model` | The Gazebo model: a name for PX4's models and those in `reference_sim`, or `{package, name}` for one in a ROS package of your own | yes |
-| `airframe` | The number of PX4's startup settings for this drone, such as motors and controller gains: 4001 for the x500, 4002 for PX4's x500 with a depth camera | yes |
-| `supervisor` | Who can take over from the mission. Only `nobody` exists | yes |
-| `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md) | yes, for the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to |
-| `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) | **not yet**. The flight adapter does not read it |
-| `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) | **not yet**. The flight adapter does not read it |
-| `cameras` | Each camera's name, and its sensors in the model. `{}` for none | yes |
+| Entry | Meaning |
+| --- | --- |
+| `based_on` | Another vehicle file. Entries that are missing here come from there. `limits`, `allowed_space`, `shape` and `flight` are filled up number by number, every other entry is replaced as a whole |
+| `model` | The Gazebo model: a name for PX4's models and those in `reference_sim`, or `{package, name}` for one in a ROS package of your own |
+| `airframe` | The number of PX4's startup settings for this drone, such as motors and controller gains: 4001 for the x500, 4002 for PX4's x500 with a depth camera |
+| `supervisor` | Who can take over from the mission. Only `nobody` exists |
+| `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
+| `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
+| `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
+| `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
+| `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
+| `cameras` | Each camera's name, and its sensors in the model. `{}` for none |
 
 These are settings: change the file and start again, nothing is rebuilt in a source checkout with
 `--dev`. `.runtime/scenario.json`, the record of the run, holds the complete vehicle that was used.
+
+## Numbers for flying
+
+A number can be given in three places, and each may only be stricter than the one before:
+
+1. **The vehicle file** says what the drone can do, and what holds when nobody asks for anything else. All
+   safety numbers are here and nowhere else, such as how old a position may be.
+2. **A mission** can fly slower and in a smaller space: `BeginMission` takes stricter limits.
+3. **One goal** can ask for less than that, such as a lower speed.
+
+`limits`, `braking`, `allowed_space` and `flight` go to the flight node, and `flight.adapter_silence_s` goes to the
+mission program. [`vehicles/x500.yaml`](../vehicles/x500.yaml) lists every entry of `flight` with a short
+explanation. The most useful ones:
+
+| Entry | x500 | Meaning |
+| --- | --- | --- |
+| `default_horizontal_speed_m_s`, `default_vertical_speed_m_s`, `default_yaw_rate_deg_s` | 2, 1, 45 | The speeds of a goal that names none. If one is above the limit, the limit counts |
+| `tolerance_m`, `settle_time_s` | 0.4, 1 | How close a goal has to be, and for how long, to have arrived |
+| `max_tolerance_m` | 1 | The loosest tolerance that a goal may ask for. One above it is refused |
+| `position_max_age_s` | 0.5 | Without a newer position from PX4 the flight ends |
+| `mission_dead_after_s`, `hover_limit_s` | 5, 30 | The two [waiting limits](flight-behaviour.md#6-waiting-limits). 0 turns one off |
+| `adapter_silence_s` | 3 | The mission ends when it hears nothing from the flight node for this long, in real time |
+
+Most of the others belong to the [flight behaviour](flight-behaviour.md#7-numbers) contract. Change one only if you know
+what it is for. The names are those of the [flight node](flight-node.md#numbers-of-a-vehicle), with the unit added.
+
+**Startup checks that the numbers arrive.** Once both programs run, it asks them which numbers they have, shows them and
+ends if one differs. `tools/demo logs core` has them:
+
+```text
+flight_node runs with: supervisor nobody, max_horizontal_speed 5, ...
+mission_executor runs with: adapter_silence_s 3
+all 43 numbers of the vehicle x500_down have arrived
+```
 
 ## Cameras
 
@@ -94,8 +130,7 @@ A workspace that uses the published images puts the file into its own `vehicles/
 `model: {package: my_robots, name: my_drone}`. The platform's vehicles stay available there. A name
 that both have is refused, and so is a package model with the name of one of PX4's.
 
-Some checks still assume the x500's shape: where its feet and its `base_link` are (`tools/scenario.py`,
-`tools/evaluate_aruco.py`, `tools/flight_report.py`). A drone of another size needs those changed too.
+A drone of another size also needs its own `shape`.
 
 ## Braking numbers
 
@@ -136,6 +171,10 @@ Each stops the start with one line that names the file.
 | `tilt_deg: 30°` | `limits.tilt_deg must be a number above 0, not '30°'` |
 | `sideways_speed_m_s: 8` and nothing else | `braking: no numbers that were measured with this sideways_speed_m_s. Measure where the drone stops from 3 m/s and from its highest speed with these limits, and write divisor_m_s2, lead_s and measured_with into this file (docs/vehicles.md#braking-numbers)` |
 | `min_height_m` above `max_height_m` | `allowed_space.max_height_m: must be above min_height_m` |
+| `tolerance` for `tolerance_m` | `flight.tolerance: unknown field (did you mean tolerance_m?)` |
+| `slow_m_s: 0` | `flight.slow_m_s must be a number above 0, not 0` |
+| No `shape` and no `based_on` | `shape: missing` |
+| `tolerance_m` above `max_tolerance_m` | `vehicle: mine: the flight node refuses it: tolerance is 1.2: it must not be above max_tolerance, which is 1` |
 | `supervisor: radio` | `supervisor: radio cannot take over yet. Only nobody is supported` |
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
 | A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |

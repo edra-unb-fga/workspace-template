@@ -70,11 +70,11 @@ def trial_route(case, long=False):
     return height, [distance, 0.0, end]
 
 
-def body_position(p, q):
-    # x500_base model origin is below base_link. Rotate the offset before differencing.
+def body_position(p, q, height):
+    # The model's origin is below base_link, by the vehicle's body_height_m. Rotate that before differencing.
     x, y, z, w = q
     up = (2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y))
-    return [a + 0.24 * b for a, b in zip(p, up, strict=True)]
+    return [a + height * b for a, b in zip(p, up, strict=True)]
 
 
 def window(rows, start, end):
