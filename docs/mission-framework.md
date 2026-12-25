@@ -129,7 +129,7 @@ outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fau
 
 ## Official BT integration
 
-BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, qualified locally
+BehaviorTree.ROS2 is pinned at `6c6aa078ee7bc52fec98984bed4964556abf5beb`, built
 with Lyrical `ros-lyrical-behaviortree-cpp` (`4.10.*` or `4.11.*`, enforced at build time by `docker/check-bt-version.sh` on both desktop and ARM64 images). A small tracked patch runs the completion hook on exceptions,
 joins `TreeExecutionServer`'s worker thread on destruction, and
 corrects action-handle initialization/assignment. The execution server remains in use; the executor
