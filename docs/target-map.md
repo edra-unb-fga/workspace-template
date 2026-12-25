@@ -33,7 +33,7 @@ target_map: {}   # the default numbers
 
 The whole mission is [`targets.xml`](../src/reference_missions/trees/targets.xml). Run it with `tools/demo up target_map`, then `tools/demo mission`.
 
-**Arrive closely.** `GoTo` is content 0.4 m from its goal unless it says otherwise, and the drone must be within `above_m` (0.5 m) of the target to watch it. A remembered place can be 0.3 m off, so approach it with a `tolerance` of 0.15 m.
+**Arrive closely.** `GoTo` is content 0.4 m from its goal unless it says otherwise, and the drone must be within `above_m` (0.5 m) of the target to watch it. A remembered place can be 0.3 m off, so approach it with a `tolerance` of 0.15 m. With a place more than 0.35 m off, the watch may not count: read the place again after a short hold and go there once more.
 
 Mark a target that was landed on before the next takeoff. A position jump during the landing is noted with such a mark, as not `verified`.
 
@@ -114,6 +114,7 @@ The mission log and the mission's failure reason have the text.
 | the mission is over | Marks and landings end with the mission. The list can still be read |
 | there is no target / no target is left | Fly where it can be seen. It needs 4 looks in 3 s to be listed. Check `target_map.detections` and that the detector runs |
 | not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s` |
+| images arrive … s after they were taken | Use a faster detector or a smaller image, or set the clocks alike |
 | not seen often enough | Look at the camera image: light, size of the marker, something in the way |
 | the drone is … m from it | Watch from between `near_m` and `far_m` |
 | not sure enough where it is | Watch longer or from lower. If it stays, the detector's uncertainty is too large for the limits |

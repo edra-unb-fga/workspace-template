@@ -476,6 +476,15 @@ def test_a_jump_during_the_landing_keeps_the_mark_and_notes_it():
     assert m.judge(1, watch(m, t + 9.1, (0.5, 0), epoch=1))[0] == core.VISITED
 
 
+@pytest.mark.parametrize('before, after', [('moving', 'landing'), ('landing', 'waiting')])
+def test_a_jump_at_either_end_of_a_landing_is_one_of_the_landing(before, after):
+    m, t = ready()
+    state(m, t + 0.1, phase=before)
+    state(m, t + 0.2, phase=after, epoch=1)
+    m.mark('one', 1, core.MARK_VISITED)
+    assert not m.find(1).verified
+
+
 def test_a_jump_in_flight_long_before_a_mark_says_nothing_about_the_landing():
     m, t = ready()
     state(m, t + 0.1, epoch=1)
@@ -493,23 +502,24 @@ def test_a_visit_without_a_jump_in_the_landing_is_verified():
 
 
 # ---- clocks that are set back, or that differ
+@pytest.mark.parametrize('epoch', [0, 1])  # with and without a jump of the position beside it
 @pytest.mark.parametrize(
     'map_by, drone_by',  # by how much each clock is set back. The camera stamps with the drone's
     [(400, 400), (400, 0), (0, 400)],
 )
-def test_a_clock_set_back_ends_every_permission(map_by, drone_by):
+def test_a_clock_set_back_ends_every_permission(map_by, drone_by, epoch):
     m = begin()
     state(m, 500.0)
     t = watch(m, 500.1, (0, 0))
     assert m.judge(1, t)[0] == core.OK
     now, stamp = t + 0.1 - map_by, t + 0.1 - drone_by
-    m.state(now, core.Drone('one', airborne=True, stamp=stamp, epoch=1))
-    assert m.epoch == 1  # news after the step counts, a jump too
+    m.state(now, core.Drone('one', airborne=True, stamp=stamp, epoch=epoch))
+    assert m.epoch == epoch  # news after the step counts, a jump too
     if map_by == drone_by:
         assert abs(now - m.find(1).t) <= 0.2  # about as old as it was, not from a time still to come
     assert m.judge(1, now)[0] == core.NOT_WATCHED
     for i in range(1, 70):
-        m.state(now + i / 10, core.Drone('one', airborne=True, stamp=stamp + i / 10, epoch=1))
+        m.state(now + i / 10, core.Drone('one', airborne=True, stamp=stamp + i / 10, epoch=epoch))
         see(m, stamp + i / 10, (0, 0))
     # One computer: all is well again. Two that now differ: never a landing.
     assert (m.judge(1, now + 6.9)[0] == core.OK) == (map_by == drone_by)
@@ -532,6 +542,50 @@ def test_images_from_the_future_are_named_as_the_reason():
     assert m.usable(t + 1.5) == ''
 
 
+def test_one_step_of_the_clock_is_counted_once():
+    m = begin()
+    state(m, 500.0)
+    t = watch(m, 500.1, (0, 0))
+    # The first news after the step still carries the position from before it.
+    m.state(t - 400 + 0.05, core.Drone('one', airborne=True, stamp=t))
+    assert m.judge(1, t - 400 + 0.05)[0] == core.NOT_WATCHED
+    m.state(t - 400 + 0.1, core.Drone('one', airborne=True, stamp=t - 400 + 0.1))
+    assert abs(t - 400 + 0.1 - m.find(1).t) <= 0.2
+
+
+def test_what_was_watched_before_a_step_of_the_maps_clock_never_comes_back():
+    m, t = ready()
+    m.state(t - 400, core.Drone('one', airborne=True, stamp=t + 0.1))  # only the clock here
+    m.state(t + 0.5, core.Drone('one', airborne=True, stamp=t + 400.5))  # 400 s later it reads the same again
+    assert m.judge(1, t + 0.5)[0] == core.NOT_WATCHED
+
+
+@pytest.mark.parametrize('drone_by', [0, 400])
+def test_an_old_complaint_about_clocks_does_not_outlive_a_step(drone_by):
+    m, t = ready()
+    m.clocks_differ(t)
+    m.state(t - 400, core.Drone('one', airborne=True, stamp=t + 0.1 - drone_by))
+    assert m.usable(t - 400) == ''
+
+
+def test_a_jump_time_from_before_a_clock_step_stops_nothing():
+    m = begin()
+    # flight/state keeps the time of the last jump, stamped by a clock that has since been set back.
+    state(m, 1.5, jumped=500.0)
+    state(m, 2.0, guessing=True, jumped=500.0)
+    state(m, 2.2, jumped=500.0)
+    assert see(m, 2.5, (0, 0))
+
+
+def test_images_that_arrive_late_are_named_as_the_reason():
+    m = begin()
+    for i in range(70):
+        t = 5.0 + i / 10
+        state(m, t)
+        m.image(core.Image(t - 3, (0, 0, 3), (core.Detection('A', (0, 0, 0), (0.001, 0, 0.001), 0.001),), late=3.0))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED and 'images arrive 3.0 s after they were taken' in why(m, 1, t)
+
+
 # ---- how often a visible target is found: 0
 @pytest.mark.parametrize('rate, every, first', [(10, 2, 1), (30, 6, 1)])
 def test_looks_that_show_it_count_on_their_own(rate, every, first):
@@ -548,7 +602,8 @@ def test_looks_that_show_it_count_on_their_own(rate, every, first):
 def test_a_speed_that_nobody_knows_is_not_zero():
     m = begin()
     see(m, 1.1, (0, 0))  # the first image in the air: nothing to measure a speed with
-    assert m.errors(m.find(1), 1.1)[0] > 0.5
+    sideways, height = m.errors(m.find(1), 1.1)
+    assert sideways > 0.5 and height > 0.2
     see(m, 10.0, (8, 0), at=(8, 0, 3))  # and after a long gap
     assert m.errors(m.find(2), 10.0)[0] > 0.5
 

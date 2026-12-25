@@ -56,7 +56,7 @@ def drone(msg):
     )
 
 
-def image(msg, transform):
+def image(msg, transform, late=0.0):
     """The detections of one image in the mission frame. transform: from the camera to mission at its time."""
     pose = TransformStamped(transform=transform)
     at = (transform.translation.x, transform.translation.y, transform.translation.z)
@@ -72,7 +72,7 @@ def image(msg, transform):
             continue
         side = (float(covariance[0, 0]), float(covariance[0, 1]), float(covariance[1, 1]))
         found.append(map_core.Detection(result.hypothesis.class_id, place, side, float(covariance[2, 2])))
-    return map_core.Image(seconds(msg.header.stamp), tuple(map(float, at)), tuple(found))
+    return map_core.Image(seconds(msg.header.stamp), tuple(map(float, at)), tuple(found), late)
 
 
 class TargetMapNode(Node):
@@ -151,7 +151,7 @@ class TargetMapNode(Node):
                 self.get_logger().info(f'image not used: {why}', throttle_duration_sec=5.0)
                 continue
             self.pending.popleft()
-            seen = image(msg, pose.transform)
+            seen = image(msg, pose.transform, -off)
             if self.map.image(seen):
                 self.name_classes()
                 self.publish()

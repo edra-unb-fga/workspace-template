@@ -60,6 +60,7 @@ class Image:
     t: float
     at: tuple  # where the drone was
     detections: tuple = ()
+    late: float = 0.0  # how long after its time it reached the map
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,7 @@ class TargetMap:
         self.stamp = 0.0  # of the newest state
         self.heard = -math.inf
         self.image_t = -math.inf
+        self.late = 0.0  # of the newest image
         self.path = deque()  # (time, position) of the newest images
         self.skewed = -math.inf  # when an image last arrived with a time far from the clock
 
@@ -129,9 +131,16 @@ class TargetMap:
 
     # ---- life cycle, from flight/state
     def state(self, now, drone):
-        by = max(self.heard - now, self.stamp - drone.stamp if drone.stamp else 0.0)
-        if by > AHEAD:
-            self._set_back(by)
+        back = self.stamp - drone.stamp if drone.stamp else 0.0  # by how much the drone's clock was set back
+        if back > AHEAD or self.heard - now > AHEAD:  # either clock: what was watched says nothing any more
+            moved = back if back > AHEAD else 0.0  # what carries the drone's time moves with it: ages stay
+            self.since -= moved
+            self.stamp -= moved
+            self.path.clear()
+            for e in self.targets:
+                e.t -= moved
+                e.seen.clear()
+                e.above.clear()
         if drone.stamp and drone.stamp < self.stamp:
             return  # older news than we have
         self.stamp, self.heard = max(self.stamp, drone.stamp), now
@@ -154,25 +163,14 @@ class TargetMap:
                 e.above.clear()
         jumped = drone.epoch != self.epoch
         if jumped or drone.guessing or self.guessing:  # the last one: it has just recovered
-            self.since = max(self.since, max(t, drone.jumped) + AFTER_JUMP)
+            # Only a new jump has a time to read: after a clock step, that of an old one is from the old clock.
+            self.since = max(self.since, (max(t, drone.jumped) if jumped else t) + AFTER_JUMP)
             self.disturbed = self.disturbed or drone.landing or self.landing
             if jumped or not self.guessing:  # one loss of position counts once
                 for e in self.targets:
                     self._see_again(e)
         self.flying, self.landing = drone.airborne, drone.landing
         self.epoch, self.guessing = drone.epoch, drone.guessing
-
-    def _set_back(self, by):
-        """A clock was set back. Move what is remembered, so that ages stay what they were, and watch everything again."""
-        self.since -= by
-        self.stamp -= by
-        self.heard -= by
-        self.image_t = self.skewed = -math.inf
-        self.path.clear()
-        for e in self.targets:
-            e.t -= by
-            e.seen.clear()
-            e.above.clear()
 
     def clocks_differ(self, now):
         """An image was left out because its time is far from the clock."""
@@ -188,6 +186,7 @@ class TargetMap:
     # ---- one image
     def image(self, img):
         """True if the image was used."""
+        self.late = img.late
         if self.why or not self.flying or self.guessing or img.t <= self.since:
             return False
         self.since = img.t  # so an older one that comes later changes nothing
@@ -314,7 +313,7 @@ class TargetMap:
             return self.why
         if not -AHEAD <= now - self.heard <= STATE_MAX_AGE:
             return SILENT
-        return SKEWED if now - self.skewed <= STATE_MAX_AGE else ''
+        return SKEWED if -AHEAD <= now - self.skewed <= STATE_MAX_AGE else ''
 
     def confirmed(self):
         return [e for e in self.targets if e.confirmed]
@@ -376,6 +375,9 @@ class TargetMap:
         if e.t - now > AHEAD:
             return f'seen {e.t - now:.1f} s after this moment: a clock was set back, or two clocks differ'
         if now - e.t > kind.last_seen_s:
+            if self.late > kind.last_seen_s:
+                slow = 'is the detector that slow, or do the camera and the map have different clocks?'
+                return f'images arrive {self.late:.1f} s after they were taken: {slow}'
             return f'last seen {now - e.t:.1f} s ago: {again}'
         newest = e.above[-1][0] if e.above else now
         if now - newest > kind.watch_gap_s:

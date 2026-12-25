@@ -55,6 +55,7 @@ class Flight:
         self.node = node
         self.mission, self.goals, self.phase, self.epoch = 'm1', 0, VehicleState.PHASE_HOLDING, 1
         self.sees = True
+        self.late = 0.0  # how long after its time each image is sent
         self.off = ()  # by how much the times of further images are wrong, in seconds
         self.dead_reckoning = self.ending = False
         self.silent = False
@@ -96,7 +97,7 @@ class Flight:
         self.states.publish(state)
         for off in self.off:
             self.seen.publish(detections(t + off, (PAD, SEEN)))
-        self.seen.publish(detections(t, *([(PAD, SEEN)] if self.sees else [])))
+        self.seen.publish(detections(t - self.late, *([(PAD, SEEN)] if self.sees else [])))
 
 
 @pytest.fixture
@@ -249,3 +250,10 @@ def test_nobody_is_told_at_takeoff_that_no_image_arrives():
         node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+def test_images_that_arrive_late_are_named_to_the_mission(flight):
+    flight.until(lambda m: m.targets)
+    flight.late = 2.0
+    named = flight.until(lambda m: 'images arrive 2.0 s after they were taken' in m.targets[0].reason).targets[0]
+    assert named.code == Target.CODE_NOT_WATCHED and not named.may_land
