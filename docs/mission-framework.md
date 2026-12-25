@@ -36,16 +36,18 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
   `EndMission`: an error that the tree threw, a missing server checked before takeoff, a `TimeLimit`
-  expiration, a condition such as `TargetVisible` or `TargetDetected` that found nothing, or the
-  first failure of a flight or ROS node with plain words and its code, such as
-  `outside flight limits: GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
-  A failure does not count when a node above it succeeds, such as a `Fallback` that found another
-  way. A hard failure (action, service, `TimeLimit`) takes the place of a condition failure, and
-  one that ends the mission takes the place of an earlier one. A cancelled mission says
-  `mission cancelled` in its detail. A mission that fails prints `Mission failed: <reason>` at the
-  command line; if the mission program dies in flight, `tools/run_mission.py` stops soon after with
-  the reason, and when the launch ends because a critical program died, `tools/demo` prints that
-  reason too.
+  expiration (with the last cause from inside in brackets, if any), or the last failure of a flight
+  or ROS node that led to the end, such as
+  `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)` or
+  `a pilot took over: GoTo (flight/go_to) failed: aborted: PX4 is in mode 4 (code 300)`.
+  A failure is forgotten when a node above it succeeds or a control node above it moves on to another
+  branch (such as a `Fallback` or `IfThenElse`). A mission-ending code (`>= 300`) always wins. When
+  only a condition failure is known, the detail says `the tree failed; last condition not met: ...`.
+  A cancelled mission says `mission cancelled` in its detail. A mission that fails prints
+  `Mission failed (<run-id>): <reason>` at the command line; if the mission program dies in flight,
+  `tools/run_mission.py` sends one cancel and stops soon after with the reason, and when `core` has
+  stopped because a critical program died, `tools/demo mission` prints that reason and suggests
+  `tools/demo restart-core`.
 - **Stopping the program** with SIGINT or SIGTERM ends the mission too. The program asks the adapter
   to end it, again if there is no answer, for up to 500 ms, and does not wait for the landing. If it
   dies without an answer, the adapter misses its sign of life.
@@ -152,9 +154,10 @@ The active scenario permits only its selected tree and an empty payload; it reje
 The launch file sets `ros_plugins_timeout: 5000` (milliseconds) for ROS action and service
 plugins, covering server discovery and request timeouts. Creating the tree alone (as in `--check`)
 does not require servers, but before the first tick of a mission the executor waits up to
-`ros_plugins_timeout` for every statically named action or service server in the tree and refuses
-the mission before arming if one is missing. A mission that never began reports `the mission had not
-begun` and does not ask for a simulator restart.
+`ros_plugins_timeout` (stopping early on cancel) for every action or service server named in the
+finished tree—including names from mission parameters and in branches that may never run—and
+refuses the mission before arming if one is missing. A mission that never began reports `the
+mission had not begun` and does not ask for a simulator restart.
 
 Tree registration is asynchronous. The executor rejects a goal immediately if the selected
 tree has yet to register, so the registration callback can run. Once registered, direct
@@ -271,8 +274,10 @@ runner `mission_packages`: the mission's own package first, then those in `packa
   BehaviorTree.CPP would use the default. Pass that value, or one of your own, explicitly;
 - a plugin library does not load, or a file has another mistake that BehaviorTree.CPP finds;
 - `Hold` gives neither or both of `duration` and `until_replaced="true"` (or a negative duration),
-  `GoTo` uses an unknown `frame` or `heading_mode` or mismatched `heading`/`face_*` ports, or
-  `BeginMission` sets only one of `min_height` and `max_height` (or `min_height > max_height`).
+  `GoTo` uses an unknown `frame` or `heading_mode` or mismatched `heading`/`face_*` ports,
+  `BeginMission` sets only one of `min_height` and `max_height` (or `min_height > max_height`),
+  or a flight/timing node gives a negative height, speed, limit, timeout, or non-positive
+  `Takeoff` height or `TimeLimit` duration.
 
 ```text
 own_missions/config/patrol.yaml: the mission cannot fly
@@ -390,7 +395,9 @@ hovers after a cancel, and a new goal ends the braking.
 **A failure** is logged with its reason, such as `GoTo (flight/go_to) failed: refused`. The
 others are `no server`, `timed out`, `aborted`, `cancelled by the server` and `invalid input`,
 followed by the message of the result if there is one. Override `onFailure(failure)` to go on
-anyway. The timeout covers only the answer to the request. Once a goal is accepted, its result
+anyway; because every server named in the tree is checked before takeoff, `onFailure(Failure::kNoServer)`
+handles a server that disappears later (or whose name is computed during flight), not one that was
+never there. The timeout covers only the answer to the request. Once a goal is accepted, its result
 may take any time, also when the server has died. Put a `TimeLimit` around the node to limit
 that.
 
