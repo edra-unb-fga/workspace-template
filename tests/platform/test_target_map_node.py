@@ -1,0 +1,194 @@
+"""The node ``target_map``: what it makes of the messages. What the map decides is in test_target_map."""
+
+import json
+import math
+import sys
+import time
+
+import pytest
+import rclpy
+from flight_interfaces.msg import VehicleState
+from geometry_msgs.msg import Transform
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from target_interfaces.msg import Target, TargetList
+from target_interfaces.srv import MarkTarget
+from tf2_msgs.msg import TFMessage
+from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
+
+import edra_pytest
+
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/target_map'))
+from px4_flight_adapter.flight_messages import level, time_msg, transform
+from target_map import map_core
+from target_map.node import TargetMapNode, image
+
+PAD = 'DICT_4X4_50:7'
+ORIGIN = (10.0, 5.0, 0.0)  # of the mission, in map
+DRONE = (3.0, 0.0, 2.0)  # in mission, turned to the north
+# The camera sits in the drone's middle and looks down: its x is forward, its y is right.
+SEEN = (0.1, 0.2, 1.5)  # where the camera sees the pad, which is 1.5 m under the drone ...
+PLACE = (3.2, 0.1, 0.5)  # ... and that is here in mission
+QUICK = {'targets': {'default': {'watch_s': 1.0, 'watch_looks': 4, 'watch_looks_found': 3}}}
+
+
+def detections(t, *found):
+    msg = Detection3DArray()
+    msg.header.stamp, msg.header.frame_id = time_msg(t), 'camera'
+    for name, place in found:
+        result = ObjectHypothesisWithPose()
+        result.hypothesis.class_id = name
+        p = result.pose.pose.position
+        p.x, p.y, p.z = place
+        covariance = [0.0] * 36
+        covariance[0], covariance[7], covariance[14] = 0.0009, 0.0001, 0.0025
+        result.pose.covariance = covariance
+        msg.detections.append(Detection3D(results=[result]))
+    return msg
+
+
+class Flight:
+    """What flight_node and a detector send while the drone hovers beside a pad."""
+
+    def __init__(self, node):
+        self.node = node
+        self.mission, self.goals, self.phase, self.epoch = 'm1', 0, VehicleState.PHASE_HOLDING, 1
+        self.sees = True
+        self.silent = False
+        self.list = None
+        self.states = node.create_publisher(VehicleState, 'flight/state', 50)
+        self.tf = node.create_publisher(TFMessage, '/tf', 100)
+        self.fixed = node.create_publisher(
+            TFMessage, '/tf_static', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        )
+        self.seen = node.create_publisher(Detection3DArray, '/perception/aruco/optical', 50)
+        node.create_subscription(TargetList, 'targets', self.on_list, 10)
+        self.marking = node.create_client(MarkTarget, 'targets/mark')
+        camera = transform('camera', 0.0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0))
+        camera.header.frame_id = 'base_link'
+        self.fixed.publish(TFMessage(transforms=[camera]))
+
+    def on_list(self, msg):
+        self.list = msg
+
+    def send(self):
+        if self.silent:
+            return
+        t = time.time()
+        north = level(math.pi / 2)
+        drone = tuple(o + d for o, d in zip(ORIGIN, DRONE, strict=True))
+        self.tf.publish(
+            TFMessage(
+                transforms=[
+                    transform('base_link', t, drone, north),
+                    transform('mission', t, ORIGIN, level(0.0)),
+                    transform('takeoff', t, ORIGIN, north),
+                ]
+            )
+        )
+        state = VehicleState(mission_id=self.mission, last_sequence=self.goals, phase=self.phase, position_valid=True)
+        state.estimate_epoch = self.epoch
+        state.header.stamp = time_msg(t)
+        self.states.publish(state)
+        self.seen.publish(detections(t, *([(PAD, SEEN)] if self.sees else [])))
+
+
+@pytest.fixture
+def flight():
+    # The settings come as one text, as the launch file passes them.
+    rclpy.init(domain_id=177, args=['--ros-args', '-p', f'settings:={json.dumps(json.dumps(QUICK))}'])
+    target_map, node = TargetMapNode(), rclpy.create_node('flight_and_detector')
+    executor = SingleThreadedExecutor()
+    executor.add_node(target_map)
+    executor.add_node(node)
+    flight = Flight(node)
+
+    def until(done, timeout=10.0):
+        """Fly on until ``done`` says so of the newest list."""
+        end, send = time.monotonic() + timeout, 0.0
+        while time.monotonic() < end:
+            if time.monotonic() >= send:
+                flight.send()
+                send = time.monotonic() + 0.05
+            executor.spin_once(timeout_sec=0.01)
+            if flight.list is not None and done(flight.list):
+                return flight.list
+        raise AssertionError(f'not within {timeout} s: {flight.list}')
+
+    def mark(mission, identity, value):
+        future = flight.marking.call_async(MarkTarget.Request(mission_id=mission, id=identity, mark=value))
+        until(lambda _: future.done())
+        return future.result()
+
+    flight.until, flight.mark = until, mark
+    try:
+        yield flight
+    finally:
+        executor.shutdown()
+        target_map.destroy_node()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_the_messages_say_what_the_map_means():
+    assert (Target.MARK_NONE, Target.MARK_VISITED, Target.MARK_SKIPPED) == (
+        map_core.NO_MARK,
+        map_core.MARK_VISITED,
+        map_core.MARK_SKIPPED,
+    )
+    names = ('OK', 'NOT_USABLE', 'VISITED', 'NOT_FLYING', 'MAY_BE_VISITED', 'NOT_WATCHED', 'OUT_OF_RANGE', 'NOT_SURE')
+    assert [getattr(Target, f'CODE_{name}') for name in names] == [getattr(map_core, name) for name in names]
+
+
+def test_a_sighting_is_turned_into_the_mission_with_its_spread():
+    camera = Transform()
+    # A camera that looks down, on a drone that is turned to the north.
+    camera.rotation.x, camera.rotation.y, camera.rotation.w = math.sqrt(0.5), math.sqrt(0.5), 0.0
+    camera.translation.x, camera.translation.y, camera.translation.z = DRONE
+    seen = image(detections(5.0, (PAD, SEEN), (PAD, (math.nan, 0.0, 1.0))), camera)
+    assert seen.t == 5.0 and seen.at == DRONE
+    (one,) = seen.detections  # a number that is none leaves the whole sighting out
+    assert one.place == pytest.approx(PLACE)
+    assert one.side == pytest.approx((0.0001, 0.0, 0.0009), abs=1e-12)
+    assert one.up == pytest.approx(0.0025)
+
+
+def test_a_target_is_listed_watched_and_marked(flight):
+    first = flight.until(lambda m: m.targets)
+    assert first.usable and first.mission_id == 'm1' and first.header.frame_id == 'mission'
+    assert first.targets[0].code == Target.CODE_NOT_WATCHED and not first.targets[0].may_land
+
+    (pad,) = flight.until(lambda m: m.targets and m.targets[0].may_land).targets
+    assert pad.class_id == PAD and pad.code == Target.CODE_OK and pad.mark == Target.MARK_NONE
+    assert (pad.place.x, pad.place.y, pad.place.z) == pytest.approx(PLACE, abs=0.01)
+    assert 0 < pad.sideways_m <= 0.15 and 0 < pad.height_m <= 0.15
+    assert not pad.has_heading and math.isnan(pad.heading)
+    seen, until = (s.sec * 10**9 + s.nanosec for s in (pad.last_seen, pad.may_land_until))
+    assert 0 <= time.time_ns() - seen < 10**9 and until - seen == pytest.approx(10**9, abs=2000)
+
+    refused = flight.mark('another', pad.id, Target.MARK_VISITED)
+    assert not refused.accepted and refused.message
+    accepted = flight.mark('m1', pad.id, Target.MARK_VISITED)
+    assert accepted.accepted and accepted.revision > 0 and not accepted.message
+    marked = flight.until(lambda m: m.revision >= accepted.revision).targets[0]
+    assert marked.mark == Target.MARK_VISITED and marked.verified
+    assert marked.code == Target.CODE_VISITED and marked.reason and not marked.may_land
+
+
+def test_a_jump_and_a_lost_target_end_the_permission(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    flight.epoch += 1
+    jumped = flight.until(lambda m: m.estimate_epoch == 2).targets[0]
+    assert not jumped.may_land and jumped.reason
+    flight.until(lambda m: m.targets[0].may_land)
+    flight.sees = False
+    lost = flight.until(lambda m: not m.targets[0].may_land, timeout=3.0).targets[0]
+    assert lost.code in (Target.CODE_NOT_WATCHED, Target.CODE_NOT_SURE)
+
+
+def test_a_map_that_hears_nothing_from_the_drone_is_not_usable(flight):
+    flight.until(lambda m: m.targets)
+    flight.silent = True
+    quiet = flight.until(lambda m: not m.usable, timeout=3.0)
+    assert quiet.reason == map_core.SILENT
