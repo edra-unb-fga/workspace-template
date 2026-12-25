@@ -1,9 +1,10 @@
-# Goals belong to a mission execution; no implicit global owner.
-string execution_id
-float32 altitude_m
-float32 timeout_s
+string mission_id
+uint32 sequence
+float32 height                  # m above the ground here, at least 1
+float32 max_climb_speed         # m/s, 0 = default
+float32 timeout                 # s, 0 = calculated from the height
 ---
-bool success
+uint16 code                     # FlightCode
 string message
 ---
-float32 altitude_m
+float32 height                  # m above the ground at this takeoff

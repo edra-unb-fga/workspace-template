@@ -50,7 +50,7 @@ BROKEN = {
         rules.test_wind_can_delay_a_landing_but_not_prevent_it,
     ),
     'after a start it does not wait': (
-        'return safe and self.now - state.down_since >= state.quiet_for',
+        'return safe and min(self.now - state.down_since[0], self.real - state.down_since[1]) >= state.quiet_for',
         'return safe',
         rules.test_after_a_start_the_adapter_is_silent_until_five_quiet_seconds,
     ),
@@ -206,6 +206,31 @@ BROKEN = {
         'if new.mode_since < old.mode_since:',
         rules.test_a_restart_of_px4_shows_though_the_last_status_before_it_was_lost,
     ),
+    'the position of the old PX4 counts for the new one': (
+        'self.landed = self.position = self.battery = self.resets = None\n',
+        'self.landed = self.battery = self.resets = None\n',
+        rules.test_nothing_the_old_px4_said_counts_for_the_new_one,
+    ),
+    'the landed report of the old PX4 counts for the new one': (
+        'self.landed = self.position = self.battery = self.resets = None\n',
+        'self.position = self.battery = self.resets = None\n',
+        rules.test_nothing_the_old_px4_said_counts_for_the_new_one,
+    ),
+    'both movements of a sloped leg fly at their limit': (
+        '*self._fitted_speeds(state), state.speeds[2]',
+        'state.speeds',
+        partial(rules.test_on_a_sloped_leg_both_movements_end_together, 12.0, 5.0, {}, (2.0, 0.83)),
+    ),
+    'the speeds are fitted to the way from where the mission began': (
+        'x, y, z = sub(state.target, self._here())',
+        'x, y, z = state.target',
+        rules.test_the_speeds_fit_again_after_a_small_jump_and_when_the_goal_is_replaced,
+    ),
+    'a level leg gets no speed for its height': (
+        'min(top, max(speed, SLOWEST))',
+        'min(top, speed)',
+        partial(rules.test_a_leg_that_is_almost_level_or_almost_vertical_never_gets_a_speed_of_zero, 20.0, 0.005),
+    ),
     'a button on the radio counts as a command': (
         'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL)',
         'COMMANDS = (Why.COMMAND_INTERNAL, Why.COMMAND_EXTERNAL, Why.RC_BUTTON)',
@@ -353,7 +378,7 @@ BROKEN = {
         partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
     ),
     'every takeoff climbs with 2 m/s': (
-        'max_vertical_speed=state.climb_speed',
+        'max_vertical_speed=speed',
         'max_vertical_speed=2.0',
         partial(rules.test_a_takeoff_climbs_at_the_speed_of_its_goal, 0.0, 1.0),
     ),
@@ -533,7 +558,9 @@ def broken_core(right, wrong):
 @pytest.mark.parametrize('name', BROKEN)
 def test_a_broken_core_is_caught(name, monkeypatch):
     right, wrong, notice = BROKEN[name]
-    notice()  # the test passes with the real core
+    # It must pass with an unchanged core that was made in the same way. Otherwise it may notice only that.
+    monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, right))
+    notice()
     monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
     with pytest.raises((AssertionError, StopIteration, pytest.fail.Exception)):
         notice()
@@ -550,9 +577,9 @@ SEEDS = {
     'each request to begin causes a disarm at once': 0,
     'a disarm is sent while an accepted one waits for its reports': 25,
     'a flight that no status showed is overlooked': 15,
-    'a restart of PX4 goes unnoticed': 374,
+    'a restart of PX4 goes unnoticed': 4273,
     'a restart of PX4 is guessed from the time of its mode': 4273,
-    'whoever arms in Offboard, the flight is ours': 129,
+    'whoever arms in Offboard, the flight is ours': 194,
     'a pilot who gives Offboard back between two reports goes unnoticed': 935,
     'a flight goes on after PX4 has disarmed': 3081,
     'it climbs before the drone is ours': 0,
@@ -573,7 +600,7 @@ SEEDS = {
 
 # These only cost the mission something. The drone stays safe.
 LATE_SEEDS = {
-    'an armed status with the stamp of the command is not ours': 120,
+    'an armed status with the stamp of the command is not ours': 480,
     'a refusal with the stamp of the command is ignored': 402,
 }
 

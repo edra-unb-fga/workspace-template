@@ -47,9 +47,7 @@ def _base_scenario(kind='mono', name=None):
             'parameters': {
                 'takeoff_m': 2.0,
                 'waypoint_enu_m': [2.0, 0.0, 2.0],
-                'tolerance_m': 0.35,
                 'hold_s': 2.0,
-                'timeout_s': 90.0,
             },
         },
     }
@@ -160,22 +158,16 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     with pytest.raises(ValueError, match='unknown mission parameters'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_timeout = copy.deepcopy(base)
-    bad_timeout['mission']['parameters']['timeout_s'] = 601.0
-    _write_scenario(tmp_path, bad_timeout)
-    with pytest.raises(ValueError, match='600'):
-        scenario.load_scenario(base['name'], root=tmp_path)
-
     bad_yolo = copy.deepcopy(base)
     bad_yolo['perception'] = {'kind': 'yolo'}
     _write_scenario(tmp_path, bad_yolo)
     with pytest.raises(ValueError, match='unknown perception kind'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
-    bad_exec_id = copy.deepcopy(base)
-    bad_exec_id['mission']['parameters']['execution_id'] = 'forged'
-    _write_scenario(tmp_path, bad_exec_id)
-    with pytest.raises(ValueError, match=r'unknown mission parameters|execution_id'):
+    unknown = copy.deepcopy(base)
+    unknown['mission']['parameters']['mission_id'] = 'forged'
+    _write_scenario(tmp_path, unknown)
+    with pytest.raises(ValueError, match='unknown mission parameters'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
 
@@ -296,8 +288,8 @@ def test_malformed_core_flight_defaults_are_rejected_regardless_of_default_type(
 
 def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
     default_params = {'mission_timeout_s': 120.0}
-    default_result_timeout = scenario.mission_result_timeout_s(default_params)
-    default_verify_timeout = scenario.verify_mission_timeout_s(default_params)
+    default_result_timeout = scenario.mission_result_timeout_s(default_params, 1.0)
+    default_verify_timeout = scenario.verify_mission_timeout_s(default_params, 1.0)
     assert default_result_timeout == 120.0 + 65.0 + scenario.MISSION_RESULT_BUFFER_S
     assert default_verify_timeout > (
         scenario.MISSION_READY_TIMEOUT_S
@@ -308,8 +300,8 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
     )
 
     custom_params = {'mission_timeout_s': 120.0, 'recovery_timeout_s': 180.0}
-    custom_result_timeout = scenario.mission_result_timeout_s(custom_params)
-    custom_verify_timeout = scenario.verify_mission_timeout_s(custom_params)
+    custom_result_timeout = scenario.mission_result_timeout_s(custom_params, 1.0)
+    custom_verify_timeout = scenario.verify_mission_timeout_s(custom_params, 1.0)
     assert custom_result_timeout == 120.0 + 180.0 + scenario.MISSION_RESULT_BUFFER_S
     assert custom_verify_timeout > (
         scenario.MISSION_READY_TIMEOUT_S
@@ -318,6 +310,10 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.MISSION_CANCEL_TIMEOUT_S
         + scenario.recovery_timeout_s(custom_params)
     )
+
+    # A capped simulator needs more wall time for the mission itself, but not for the rest.
+    for budget in (scenario.mission_result_timeout_s, scenario.verify_mission_timeout_s):
+        assert budget(custom_params, 0.25) - budget(custom_params, 1.0) == 120.0 / 0.25 - 120.0
 
 
 def test_package_resources_resolve_without_sim_packages(tmp_path):
@@ -387,7 +383,7 @@ def test_perception_preflight_resolves_installed_executables():
 @pytest.mark.parametrize(
     'package,executable',
     [
-        ('px4_flight_adapter', 'flight_adapter'),
+        ('px4_flight_adapter', 'flight_node'),
         ('mission_executor', 'mission_runner'),
         ('camera_tools', 'camera_frames'),
     ],
@@ -518,17 +514,12 @@ def test_top_level_world_package_rejected(tmp_path):
 
 @pytest.mark.parametrize('kind', ['mono', 'none'])
 def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
-    import json
-    from unittest.mock import Mock
-
-    from launch import LaunchContext
-
     launch_spec = importlib.util.spec_from_file_location(
         'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
     )
     app = importlib.util.module_from_spec(launch_spec)
     launch_spec.loader.exec_module(app)
-    critical = {'flight_adapter', 'mission_runner'}
+    critical = {'flight_node', 'mission_runner'}
     observers = []
     if kind == 'mono':
         critical.add('camera_frames')
@@ -553,14 +544,19 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
 
     monkeypatch.setattr(app, 'Node', record_node)
     monkeypatch.setattr(app, 'OnProcessExit', Mock(wraps=app.OnProcessExit))
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
     context = LaunchContext()
-    context.launch_configurations['use_sim_time'] = 'false'
+    context.launch_configurations.update({'use_sim_time': 'false', 'landing_timeout_s': '150'})
     app._launch_nodes(context)
-    shutdown_targets = [
-        call.kwargs['target_action']
-        for call in app.OnProcessExit.call_args_list
-        if any(isinstance(action, app.EmitEvent) for action in call.kwargs['on_exit'])
-    ]
+    hear = app.get_ros_node.return_value.create_subscription.call_args.args[2]
+    hear(app.VehicleState(phase=app.VehicleState.PHASE_IDLE))
+    shutdown_targets = []
+    for call in app.OnProcessExit.call_args_list:
+        try:
+            for action in call.kwargs['on_exit']:
+                action.execute(context)
+        except RuntimeError:  # ends the launch with an error exit code
+            shutdown_targets.append(call.kwargs['target_action'])
     assert set(shutdown_targets) == {nodes[name][0] for name in critical}
     for observer in observers:
         node, kwargs = nodes[observer['executable']]
@@ -774,11 +770,19 @@ def _recovery(tmp_path, value, **fields):
     return _variant(tmp_path, mission=mission, **fields)
 
 
+@pytest.mark.parametrize('key, port', [('tolerance_m', 'tolerance'), ('timeout_s', 'timeout')])
+def test_a_limit_that_every_goal_now_has_itself_is_refused(tmp_path, monkeypatch, key, port):
+    _declared_recovery(monkeypatch, **{key: 90.0})
+    for parameters in ({key: 80.0}, {}):
+        with pytest.raises(scenario.ScenarioError, match=f'parameter {key} no longer .* port {port} '):
+            _variant(tmp_path, mission={'name': 'hover', 'parameters': parameters})
+
+
 @pytest.mark.parametrize(
     'parameters,max_rtf,minimum',
     [
         ({}, 1.0, 12),  # 5 + (1 start + 2 m / 0.7 + 1 touchdown + 2 disarm) = 11.86
-        ({}, 0.25, 33),
+        ({}, 0.25, 48),  # all of it takes four times as long
         ({'takeoff_m': 12.0}, 1.0, 25),  # 5 + (1 + 10 / 0.7 + 2 / 1.5 + 1 + 2) = 24.62
         ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 17),
         ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 15),
@@ -793,30 +797,20 @@ def test_recovery_timeout_must_leave_time_to_land(tmp_path, monkeypatch, paramet
     assert f'use at least {minimum} s' in str(failure.value)
 
 
+def test_a_vehicle_that_descends_slowly_needs_more_time_to_land(tmp_path, monkeypatch):
+    _declared_recovery(monkeypatch, takeoff_m=12.0)
+    x500 = scenario.load_vehicle('x500_down')
+    slow = x500 | {'limits': x500['limits'] | {'descent_speed_m_s': 0.5}}
+    monkeypatch.setattr(scenario, 'load_vehicle', lambda _: slow)
+    _recovery(tmp_path, 33)  # 5 + (1 + 12 / 0.5 + 1 + 2)
+    with pytest.raises(scenario.ScenarioError, match='32 s is too short to land from 12 m'):
+        _recovery(tmp_path, 32)
+
+
 def test_short_recovery_timeout_in_the_mission_file_names_that_file(tmp_path, monkeypatch):
     _declared_recovery(monkeypatch, recovery_timeout_s=5.0)
     with pytest.raises(scenario.ScenarioError, match=r'reference_missions/config/hover\.yaml: parameters\.recovery'):
         _variant(tmp_path, mission={'name': 'hover'})
-
-
-def test_recovery_head_start_matches_the_launch_file(tmp_path, monkeypatch):
-    spec_ = importlib.util.spec_from_file_location('demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py')
-    app = importlib.util.module_from_spec(spec_)
-    spec_.loader.exec_module(app)
-    data = _variant(tmp_path, kind='none')
-    data['mission']['parameters']['recovery_timeout_s'] = 40.0
-    scenario_file = tmp_path / 'scenario.json'
-    scenario_file.write_text(json.dumps(data))
-    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
-    node = Mock()
-    monkeypatch.setattr(app, 'Node', node)
-    monkeypatch.setattr(app, 'OnProcessExit', Mock())
-    monkeypatch.setattr(app, 'RegisterEventHandler', Mock())
-    context = LaunchContext()
-    context.launch_configurations['use_sim_time'] = 'false'
-    app._launch_nodes(context)
-    (adapter,) = [c.kwargs for c in node.call_args_list if c.kwargs['executable'] == 'flight_adapter']
-    assert adapter['parameters'][0]['recovery_timeout_s'] == 40.0 - scenario.RECOVERY_HEAD_START_S
 
 
 def test_marker_placement_and_presence_requests(tmp_path):

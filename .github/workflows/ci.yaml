@@ -189,7 +189,7 @@ jobs:
             docker load --input "$RUNNER_TEMP/images/$image.tar.zst"
             rm "$RUNNER_TEMP/images/$image.tar.zst"
           done
-      - name: Downstream example and route mission
+      - name: Downstream example, route mission and flight report
         run: |
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
@@ -201,7 +201,7 @@ jobs:
             "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
-          for scenario in downstream_example mission_route; do
+          for scenario in downstream_example mission_route flight_report; do
             tools/demo up "$scenario"
             tools/demo verify > "artifacts/$scenario.log" 2>&1
             tools/demo logs --no-follow --no-color > "artifacts/$scenario-container.log" || true

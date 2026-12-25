@@ -1,0 +1,10 @@
+string mission_id
+uint32 sequence
+float32 duration                # s, more than 0. Counts from when the drone is slow, or from the braking limit
+bool until_replaced             # true: no time limit, duration must be 0. Set exactly one of the two
+---
+uint16 code                     # FlightCode
+string message
+---
+float32 remaining               # s, -1 with until_replaced
+float32 speed                   # m/s

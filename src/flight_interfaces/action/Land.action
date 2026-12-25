@@ -1,8 +1,9 @@
-# Goals belong to a mission execution; no implicit global owner.
-string execution_id
-float32 timeout_s
+# Cannot be cancelled by the mission. Succeeds when landed and disarmed.
+string mission_id
+uint32 sequence
 ---
-bool success
+uint16 code                     # FlightCode
 string message
 ---
-float32 altitude_m
+float32 height                  # m above the start point
+float32 descent_speed           # m/s

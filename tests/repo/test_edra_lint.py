@@ -40,7 +40,7 @@ def write(root, name, body):
         ('EDRA003', 'src/observer/node.py', 9),
         ('EDRA004', 'src/demo.py', 6),
         ('EDRA005', 'tools/consumer.py', 4),
-        ('EDRA006', 'src/mission/trees/flight.xml', 9),
+        ('EDRA006', 'src/mission/trees/flight.xml', 3),
         ('EDRA007', 'settings.yml', 1),
         ('EDRA009', 'src/bringup/flight.launch.py', 3),
         ('EDRA012', 'src/example_pkg/package.xml', 3),
@@ -93,8 +93,8 @@ std::this_thread::sleep_until(deadline);
         """
 <root BTCPP_format="4">
   <!-- edra: allow EDRA006 - - intentional fixture -->
-  <Task execution_id="literal"/>
-  <Task execution_id="literal"/>
+  <BehaviorTree/>
+  <BehaviorTree/>
 </root>
 """,
     )
@@ -121,10 +121,28 @@ std::this_thread::sleep_until(deadline);
 )
 def test_px4_boundary(tmp_path, path, content):
     write(tmp_path, path, content)
-    write(tmp_path, 'src/px4_flight_adapter/adapter.py', "import px4_msgs\ncmd = '/fmu/in/vehicle_command'")
+    write(tmp_path, 'src/px4_flight_adapter/node.py', "import px4_msgs\ncmd = '/fmu/in/vehicle_command'")
     write(tmp_path, 'src/demo/CMakeLists.txt', '# find_package(px4_msgs)')
     findings, _ = lint(tmp_path, {'EDRA001'})
     assert [f.path for f in findings] == [path]
+
+
+def test_the_failsafe_test_may_publish_its_sign_of_life_only(tmp_path):
+    body = """
+from flight_interfaces.msg import MissionProgress
+from flight_interfaces.msg import VehicleState
+life = node.create_publisher(MissionProgress, '/flight/mission_progress', 10)
+life.publish(message)
+other = node.create_publisher(VehicleState, '/flight/state', 10)
+other.publish(message)
+"""
+    write(tmp_path, 'tools/failsafe.py', body)
+    write(tmp_path, 'tools/benchmark_sample.py', body)
+    findings, _ = lint(tmp_path, {'EDRA001'})
+    assert [(f.path, f.line) for f in findings] == [
+        *(('tools/benchmark_sample.py', line) for line in (4, 5, 6, 7)),
+        *(('tools/failsafe.py', line) for line in (6, 7)),
+    ]
 
 
 def test_benchmark_boundary_exception_never_waives_topic_single_source(tmp_path):
@@ -249,8 +267,8 @@ def test_xml_script_content_buffered_across_newlines_and_entities(tmp_path):
 <root BTCPP_format="4">
   <BehaviorTree ID="Multiline">
     <Script>
-      execution_id
-      = 'bad'
+      topic
+      := &#x2f;evaluation/pose
     </Script>
   </BehaviorTree>
 </root>
@@ -262,15 +280,15 @@ def test_xml_script_content_buffered_across_newlines_and_entities(tmp_path):
         """
 <root BTCPP_format="4">
   <BehaviorTree ID="Entity">
-    <Script>execution_id &#x3d; 'bad'</Script>
+    <Script>topic:=&#x2f;evaluation/pose</Script>
   </BehaviorTree>
 </root>
 """,
     )
-    findings, _ = lint(tmp_path, {'EDRA006'})
+    findings, _ = lint(tmp_path, {'EDRA002'})
     assert [(f.path, f.rule) for f in findings] == [
-        ('src/pkg/trees/entity.xml', 'EDRA006'),
-        ('src/pkg/trees/multiline.xml', 'EDRA006'),
+        ('src/pkg/trees/entity.xml', 'EDRA002'),
+        ('src/pkg/trees/multiline.xml', 'EDRA002'),
     ]
 
 
@@ -395,21 +413,6 @@ def test_mission_ids_are_local_and_unique_across_files(tmp_path):
         'src/three/config/mission.yaml',
         'src/three/trees/broken.xml',
     ]
-
-
-def test_execution_id_ports(tmp_path):
-    write(
-        tmp_path,
-        'src/plugin/include/ports.hpp',
-        """
-BT::InputPort<std::string>("execution_id");
-// BT::OutputPort<std::string>("execution_id");
-BT::OutputPort<std::string>("execution_id");
-BT::BidirectionalPort<int>(
-    "execution_id");
-""",
-    )
-    assert [f.line for f in lint(tmp_path, {'EDRA006'})[0]] == [4, 5]
 
 
 def test_repository_files_skips_edra_directory(tmp_path):

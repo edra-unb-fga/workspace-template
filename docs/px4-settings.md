@@ -13,6 +13,9 @@ are in the [flight behaviour](flight-behaviour.md) contract.
 | Failsafes, the same for every vehicle: [section 5](flight-behaviour.md#5-px4-settings-this-depends-on) of the contract | [`tools/px4_settings.py`](../tools/px4_settings.py) |
 | PX4's names and units for all of them | only `tools/px4_settings.py` |
 
+`UXRCE_DDS_SYNCT` 0 is one of them and is needed on every drone. With PX4's default, 1, PX4 mixes a guess of our
+computer's clock into its time stamps, and the [flight node](flight-node.md#time) never becomes ready.
+
 In simulation only, startup also writes `SENS_GPS0_DELAY` 0: PX4 expects GPS to be 110 ms late, but
 Gazebo's arrives without delay, so PX4's speed would read too high at the end of speeding up and too
 low at the end of braking. A real drone keeps the value of its own GPS receiver.
@@ -35,9 +38,10 @@ Nothing changes a setting after startup: no mission, no goal and no program in t
 A ROS program could still make PX4 reset all of them, see the
 [contract](flight-behaviour.md#acceleration-tilt-and-turning), so yours must not.
 
-These limits act on `GotoSetpoint`, which the coming adapter sends, and on PX4's own modes such
-as Land. Today's adapter sends `TrajectorySetpoint`, which PX4 follows without the limits on
-speed for goals, acceleration, jerk and turning. Only the largest tilt holds there too.
+These limits act on `GotoSetpoint`, which the flight node sends for goals, and on PX4's own modes
+such as Land. PX4 follows a `TrajectorySetpoint` without the limits on speed for goals,
+acceleration, jerk and turning, so the node sends it only while PX4 starts
+again after a position jump. Only the largest tilt holds there too.
 
 ## When startup stops
 

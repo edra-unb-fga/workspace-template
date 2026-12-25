@@ -1,0 +1,7 @@
+string mission_id               # new and unique
+FlightLimits limits
+---
+bool accepted
+uint16 code                     # FlightCode
+string message
+FlightLimits limits   # the ones in force

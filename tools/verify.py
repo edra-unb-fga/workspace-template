@@ -14,6 +14,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scenario import verify_mission_timeout_s
 
+# What tools/demo verify flies on the scenario flight_report, in place of its mission: the test leg with the heading
+# kept and set, and a cancel at speed. See flight_trial.py and flight_report.py, which know the limits.
+TRIALS = ('tour', 'leg', 'cancel')
+
 
 def interrupted(token):
     return token is not None and not (Path('/run/reference') / token).exists()
@@ -45,7 +49,7 @@ def verify_sim(data, deadline):
 def verify_core(data, deadline, token=None):
     cameras = data['vehicle']['cameras']
     probes = []
-    required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/land'}
+    required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/hold', '/flight/land'}
     required_topics = {'/clock'}
     for camera in cameras.values():
         required_topics.update(value for field, value in camera.items() if field.endswith('_topic'))
@@ -75,6 +79,9 @@ def verify_core(data, deadline, token=None):
     else:
         raise SystemExit('flight actions or expected camera bridge topics unavailable')
     print('flight actions and expected camera topics ready', flush=True)
+    if data.get('name') == 'flight_report':
+        fly_trials(token)
+        return
     command = [
         sys.executable,
         str(Path(os.environ.get('REFERENCE_PLATFORM_ROOT') or '/opt/reference') / 'tools/run_mission.py'),
@@ -95,7 +102,7 @@ def verify_core(data, deadline, token=None):
             probes.append(subprocess.Popen(args))
         mission = subprocess.run(
             command,
-            timeout=verify_mission_timeout_s(data['mission']['parameters']),
+            timeout=verify_mission_timeout_s(data['mission']['parameters'], data.get('max_rtf', 1.0)),
             check=False,
         )
         if interrupted(token):
@@ -112,6 +119,22 @@ def verify_core(data, deadline, token=None):
                     probe.wait()
     if mission.returncode != 0 or any(camera_codes):
         raise SystemExit(1)
+
+
+def fly_trials(token):
+    tools = Path(__file__).resolve().parent
+    for case in TRIALS:
+        print(f'flight trial {case}', flush=True)
+        trial = subprocess.Popen([sys.executable, '-u', str(tools / 'record_flight.py'), case])
+        while trial.poll() is None:
+            if interrupted(token):
+                trial.terminate()
+                trial.wait()
+                subprocess.run([sys.executable, str(tools / 'land_now.py')], check=False)
+                raise SystemExit(130)
+            time.sleep(0.2)
+        if trial.returncode != 0:
+            raise SystemExit(f'flight trial {case} failed')
 
 
 def main():

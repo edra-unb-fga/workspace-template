@@ -1,6 +1,6 @@
 # Flight behaviour
 
-> **Agreed, not built yet.** This is the contract for the new flight code (issue #86, approved 2026-12-23, wording completed 2026-12-24). Until the switch-over in issue #92, the drone behaves as the [flight control boundary](control-boundary.md) says. One part works already: in simulation, startup [applies and checks the PX4 settings](px4-settings.md) of sections 3 and 5.
+This is the contract (issue #86, approved 2026-12-23, wording completed 2026-12-24). [`flight_node`](flight-node.md) keeps it. A change of the flight behaviour changes this page first.
 
 What the drone does in the air, in every situation, and the messages that ask for it. The numbers come from [measurements in simulation](flight-behaviour-measurements.md).
 
@@ -57,16 +57,20 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 | `Hold` | Brakes, then stays where it stopped, for a stated time or until something else ends it | The time is over. It counts from when the drone is slow, or from the braking limit. Without a time it never succeeds by itself |
 | `Land` | Brakes, then PX4 lands it straight down | Landed and disarmed |
 
+- **A `GoTo` that moves sideways and in height ends both movements together.** PX4 keeps two speeds and no line. So the adapter lowers the speed of the movement that would end first: over 12 m with 5 m of height at the default speeds, it climbs with 0.83 instead of 1 m/s.
+  - The speeds of the goal, or the defaults, are limits. No limit is exceeded, and the leg takes as long as before.
+  - It is worked out from where the drone is, again and again on the way. So it also holds after a position jump, after a gust of wind, and for a goal that replaces another one in flight.
+  - On a leg that is almost level or almost vertical, the small movement gets a small speed, but never less than 0.02 m/s. If the drone is pushed away from the line, that speed rises with what is left to go.
 - **Arrived** means inside the tolerance, slow, and at the requested heading if one was given.
 - **Slow** means total speed below 0.3 m/s.
 - **Braking** means flying to a stopping point, worked out once when braking begins:
-  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.4 s), for the x500;
+  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.6 s), for the x500;
   - height: the present height. The drone may pass it a little and come back. Aiming further down could mean aiming below the ground;
   - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
   - facing as before.
 - **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
 - **A new goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
-- **Measured from level flight at 3 m/s:** 3.4 m, 17° of tilt, about 0.1 m of movement back. Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking while climbing or descending is not measured yet.
+- **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking out of a climb or a descent took about as long: 3.7 and 3.4 m. In wind (steady 5 m/s, gusts of 2 to 8 m/s) it took 3.5 to 3.6 m, with up to 20° of tilt and up to 0.6 m off the line.
 - **Braking ends** the first moment the drone is slow, or after 10 s. Then it holds where it is, or the adapter asks PX4 to land if it was braking to land. Strong wind can delay that request but never prevent it.
 - **`Takeoff` needs a height of at least 1 m**, above the ground at this takeoff.
 - **`Hold` needs either a duration or `until_replaced`.** With neither or both it is refused, so a forgotten field never becomes an endless hover.
@@ -82,7 +86,7 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 - A new `GoTo`, `Hold` or `Land` **replaces** the current motion. The old goal ends with `REPLACED`. The drone does not stop in between.
 - `Takeoff` is replaced only by `Land`.
 - **Cancelling** uses the normal ROS action cancel. It belongs to one goal, so a late cancel cannot stop the goal that replaced it. It is answered **at once**, when braking begins, so the tree never waits. The next goal may arrive during the braking.
-- **Every goal carries the mission ID and a sequence number**, starting at 1 and always growing, shared by all four goal types. The adapter remembers the highest number it has seen in the current mission, also from refused goals, and refuses anything not higher. A goal with another mission's ID does not count. A late goal therefore cannot win.
+- **Every goal carries the mission ID and a sequence number**, starting at 1 and always growing, shared by all four goal types. The adapter remembers the highest number it has seen in the current mission, also from refused goals, and refuses anything not higher. Only the goals of a flood do not count: more than 50 between two ticks are refused unread. A goal with another mission's ID does not count. A late goal therefore cannot win.
 - **A cancelled goal cannot start later.** The mission program's sign of life carries `cancelled_through`: every goal up to that number is cancelled, including one still on its way. It is repeated with every tick, so a lost message or a lost reply does no harm. A goal with a higher number is not affected. The shared node base fills it in, not each node.
 - **Refusing** is done by accepting the ROS goal and ending it at once with a code and a sentence, because a plain ROS rejection cannot carry a reason.
 
@@ -224,6 +228,8 @@ PX4 sometimes corrects its own estimate in one step and reports by how much. The
 - **A second jump during this** starts it again from step 1. A braking limit that is already running is not extended.
 - **If position messages stop in the middle of this**, the normal limits for lost data still count, on their own clock: silence after 0.5 s, and PX4 lands about 1 s later. Until then the drone goes on with its last command.
 - **What is left, measured while hovering in simulation:** the drone moved at most 0.02 m along the jump, for 0.8 m sideways and for 0.4 m in height. A jump of 0.8 m together with a 10° heading correction turned it by about 1°, or up to 2° when the first message was left out. In the middle of a leg that also moved it about 0.25 m sideways. Reacting 0.1 s late cost up to 0.1 m.
+- **In the other phases, also in simulation,** with jumps of 0.9 m and 1.5 m sideways: while holding, climbing or turning the drone moved at most 0.06 m sideways. While descending, only the jump of 0.9 m was flown, with the same result. A large jump during a climb took it up to 0.5 m higher while it braked. During braking a jump added up to 0.4 m to the stopping distance.
+- **Known limit: while PX4 is landing the drone, it follows the jump.** PX4 keeps flying to its old numbers, and the adapter does not step in. From 2.1 m above the ground a jump of 0.9 m moved the drone 0.8 m, and 1.5 m moved it 1.3 m. The goal still ends with `OK`. At 0.6 m above the ground it hardly moved, but it tilted and touched down with more than the 0.3 m/s sideways that are allowed: up to 0.35 m/s and 8° after a jump of 0.9 m, up to 0.43 m/s and 16° after 1.5 m. A mission that needs an exact landing therefore corrects its descent by sight and sends `Land` only for the last part.
 
 ### Position from our own localization
 
@@ -264,7 +270,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 - **A pilot who arms at the very moment a new mission clears an old arm command** can be switched off once, on the ground.
 - **If somebody arms and disarms while no report reaches us,** we can miss it when PX4 gives the same reasons as the time before.
 - **The heading is only as good as PX4's estimate.** In simulation that was already about 6° away from the true heading.
-- **Everything measured so far is simulation without wind.** Real position corrections from GPS or a camera, jumps while braking, climbing, turning or touching the ground, and braking while climbing or descending are not tested yet. Issues #87 and #89 must do that before the switch-over.
+- **Everything measured is simulation.** The wind there pushes on the rotors only, not on the body. Position jumps were made with a simulated vision position and GPS off. Jumps while flying with GPS, corrections from a real camera, a jump of 1.5 m while descending, and a jump in a takeoff just after leaving the ground are not tested. The jump during a landing must be tested with GPS before the first real flight.
 - **PX4 does not send its settings to ROS.** In simulation they are checked once at the start. On a real drone they are checked before the flight.
 
 ## 5. PX4 settings this depends on
@@ -280,6 +286,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 | `COM_ARM_WO_GPS` | 1 | Arming without GPS |
 | `NAV_RCL_ACT` | 3, Land, if the vehicle names a radio | Losing the named supervisor lands. Offboard must not be excepted in `COM_RCL_EXCEPT` |
 | `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
+| `UXRCE_DDS_SYNCT` | 0 | PX4 stamps its messages with its own clock, the time since it started. All limits count in that clock, see "Time" in section 7. PX4's default, 1, mixes in the wall clock of our computer. With it, the node never becomes ready and names this setting |
 
 In simulation, startup [applies and checks them](px4-settings.md).
 
@@ -304,7 +311,7 @@ Reaching a limit is always recorded as a mission error and fails automated tests
 
 ## 7. Numbers
 
-Starting values. "Measure" means issue #87 or #89 must confirm or replace it before the switch-over.
+Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 
 | Quantity | Value | Basis |
 |---|---|---|
@@ -312,24 +319,29 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it bef
 | Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down, 60°/s turning | Measure. The turning speed is PX4's default |
 | Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
-| Arrival | Within 0.4 m and slow, for 1 s | Trials |
+| Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
+| Loosest arrival tolerance that a goal may ask for, per vehicle | 1 m | Chosen. A looser one is refused, like a speed that is too high |
+| Distance from the line, level leg | At most 0.4 m | Trials: 0.20 m at 2 m/s, 0.23 m at 3 m/s |
+| Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials at the default speeds: 0.31 m up and 0.17 m down with 5 m of height over 12 m, 0.23 m with 5 m over 40 m, 0.15 m with 8 m over 4 m. At 3.2 m/s 0.37 m. **Not always met when a goal replaces another one in flight:** the drone does not stop, so it begins with a curve. 0.70 m when it was still climbing and had to descend |
 | Requested heading | Within 6° of PX4's own estimate | Measure |
-| Cancel at 3 m/s | Stops within 5 m and stays in the air. PX4's estimated speed never rises more than 0.2 m/s above what it was | Measured: 3.4 m. From just under 5 m/s: 7.2 m |
+| Cancel at 3 m/s | Stops within 5 m and stays in the air. At steady speed, PX4's estimated speed never rises more than 0.2 m/s above what it was. While still speeding up it first rises a little more, about 0.3 m/s at 3 m/s and more at higher speeds | Measured: 3.5 m. From just under 5 m/s: 6.9 m |
 | Braking limit | 10 s | Measure |
 | Position too old | 0.5 s | Chosen: 1 m of flight at default speed. PX4 sends 50 a second |
 | Status too old | 2.5 s in general, 1 s to ask for Land | PX4 sends at least two a second |
 | Landed report too old | 3.5 s | PX4 sends at least one a second |
 | Small position jump, per vehicle | Up to 1 m sideways and 0.3 m in height | Measure |
 | Touchdown | At most 1 m/s down, 0.3 m/s sideways | Measure |
-| PX4 answers the arm command | 5 s | Today's adapter |
+| PX4 answers the arm command | 5 s | Chosen |
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
 | Clock has stopped | 10 s on the computer's own clock | Chosen |
 
-**Time.** All limits use the flight clock: the simulator's clock in simulation, the computer's steady clock on a real drone. A slow simulator changes nothing. Only the last row uses real time.
+The defaults and limits of the drone are in the [vehicle file](vehicles.md#numbers-for-flying). What the flight report judges is fixed in its code.
+
+**Time.** All limits use the flight clock, and that is PX4's own: a time stamp of PX4 counts as it is. What this clock shows now is the simulator's clock in simulation. On a real drone it is worked out from the computer's steady clock and the message that arrived with the smallest delay. So data that is delayed later looks as old as it is. A delay that has been there since the start stays invisible, and so does up to 0.24 s that builds up slowly over a flight of 20 minutes. The [flight node](flight-node.md#time) says why. A slow simulator changes nothing. Only the last row uses real time, and so do the 5 s of silence after a start of the adapter, because "now" can still move forward then.
 
 ## 8. Messages
 
-The [definitions](flight-behaviour-messages.md) replace today's `flight_interfaces` package at the switch-over. Names are relative, so a vehicle prefix can be added later.
+The definitions are in the package [`flight_interfaces`](../src/flight_interfaces). Names are relative, so a vehicle prefix can be added later.
 
 | Name | Type | Purpose |
 |---|---|---|
@@ -346,23 +358,7 @@ The [definitions](flight-behaviour-messages.md) replace today's `flight_interfac
 
 **Codes** say what happened, not what the drone does about it. The phase says that.
 
-The mission program keeps publishing `MissionState` and `BTTransition` as today.
-
-### Changes from today
-
-| Today | New |
-|---|---|
-| Cancel or failure lands | Brakes and hovers |
-| Losing Offboard sends Land | Silence |
-| Land is repeated each second | Asked once, then the adapter only watches |
-| Always faces north | Keeps its heading |
-| PX4's acceleration, tilt and turn limits are whatever PX4 ships with | Stated in the vehicle file, written to PX4 and checked |
-| No speed limit or frame | Both, with a default speed and a required frame |
-| `success` and text | Code and text |
-| `BeginExecution`, `FinishExecution` | `BeginMission`, `EndMission` |
-| `ready`, `safe`, `active`, `recovering`, `fault` flags | One phase, one ground state, one reason |
-| 5 s to send the next goal | 30 s, with a warning |
-| An arm command without an answer blocks the drone until a restart | It is settled by an answered disarm |
+The mission program publishes `MissionState` and `BTTransition`.
 
 ## 9. Left for later
 

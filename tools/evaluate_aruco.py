@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
-from flight_interfaces.msg import FlightState
+from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import PoseStamped
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -49,8 +49,8 @@ TRUTH_MAX_GAP_NS = 50_000_000
 FRAME_MATCH_TOLERANCE_NS = 1_000_000
 FLIGHT_STATE_MAX_GAP_NS = 1_000_000_000
 FLIGHT_STATE_EDGE_GAP_NS = 500_000_000
+OFF_GROUND_M = 0.05
 DRAIN_DIAGNOSTICS_S = 0.35
-BODY_OFFSET_Z_M = 0.24
 # The same defaults as the observer, for a run record that leaves them out.
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 # 95 % of the errors in three directions lie within this squared distance, counted in reported deviations.
@@ -270,12 +270,12 @@ def evaluate_marker_visibility(
     marker_size_m,
     *,
     airborne,
+    body_height_m,
     min_depth_m=0.4,
     max_incidence_deg=60.0,
     min_edge_px=24.0,
     min_margin_px=12.0,
     min_margin_ratio=0.04,
-    body_offset_z_m=BODY_OFFSET_Z_M,
 ):
     """Determine whether the known square marker is cleanly visible in a camera frame."""
     if not airborne:
@@ -308,9 +308,9 @@ def evaluate_marker_visibility(
     ):
         return False, 'invalid_geometry'
 
-    # Pinned x500_base's merged model pose puts base_link 0.24 m above root-model origin.
+    # Gazebo gives the pose of the model's origin, which is where the vehicle stands.
     # The run record has base_link -> camera_optical_frame (p_body = t_bo + R_bo @ p_opt).
-    body_p = model_pos + r_wb @ np.array([0.0, 0.0, body_offset_z_m], dtype=np.float64)
+    body_p = model_pos + r_wb @ np.array([0.0, 0.0, body_height_m], dtype=np.float64)
     cam_p_w = body_p + r_wb @ t_bo
     r_wo = r_wb @ r_bo
 
@@ -639,6 +639,7 @@ def main():
         marker_size_m = float(marker.get('size_m', data['perception'].get('marker_size_m', 0.5)))
 
     camera_cfg = data['vehicle']['cameras'].get('camera', {})
+    body_height_m = data['vehicle']['shape']['body_height_m']
     extrinsics = camera_cfg.get('extrinsics')
     camera_offset = np.asarray((extrinsics or {}).get('translation', [0.0] * 3), dtype=np.float64)
     min_visible_recall = args.min_visible_recall
@@ -659,6 +660,7 @@ def main():
     seen_pose_stamps = set()
     eligible_stamps = []
     ineligible_reasons = {}
+    ground_z = None  # of the simulated drone when it last stood on the ground, disarmed
     positions = []
     angles = []
     uncertainty_samples = []
@@ -736,7 +738,11 @@ def main():
         t_state = stamp(msg.header)
         if t_state <= 0:
             return
-        flight_states.append((t_state, bool(msg.armed), bool(msg.landed)))
+        nonlocal ground_z
+        down = msg.ground != msg.GROUND_UNKNOWN
+        if down and truth:
+            ground_z = truth[-1][1][2]
+        flight_states.append((t_state, bool(msg.armed), down))
 
     def truth_pose(msg):
         if msg.header.frame_id != data['world'] or stamp(msg.header) <= 0:
@@ -806,9 +812,9 @@ def main():
                     continue
                 model_p, model_q = actual
                 r = rotation(model_q)
-                # Pinned x500_base's merged model pose puts base_link 0.24 m above
-                # the root-model origin. Never use PX4 estimator position as truth.
-                body_p = model_p + r @ np.array([0.0, 0.0, BODY_OFFSET_Z_M])
+                # Gazebo gives the pose of the model's origin, which is where the vehicle stands.
+                # Never use PX4 estimator position as truth.
+                body_p = model_p + r @ np.array([0.0, 0.0, body_height_m])
                 estimated_p = body_p + r @ observed_p
                 estimated_rotation = r @ rotation(observed_q)
                 positions.append(float(np.linalg.norm(estimated_p - world_marker)))
@@ -857,6 +863,9 @@ def main():
                 'd': info_match[5],
             }
             airborne = is_airborne_at(flight_states, t_img)
+            # An armed drone says nothing about the ground, so before the liftoff and after the touchdown look at truth.
+            if ground_z is not None and actual[0][2] - ground_z < OFF_GROUND_M:
+                airborne = False
             eligible, reason = evaluate_marker_visibility(
                 actual[0],
                 actual[1],
@@ -866,6 +875,7 @@ def main():
                 world_marker_rotation,
                 marker_size_m,
                 airborne=airborne,
+                body_height_m=body_height_m,
             )
             if eligible:
                 eligible_stamps.append(t_img)
@@ -881,7 +891,7 @@ def main():
         if not rclpy.ok():
             return 1
         node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
-        node.create_subscription(FlightState, '/flight/state', flight_state_cb, 10)
+        node.create_subscription(VehicleState, '/flight/state', flight_state_cb, 10)
         node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
         node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
         node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)

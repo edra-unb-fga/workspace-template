@@ -31,15 +31,40 @@ def _load_sim_sample():
     return sim_sample
 
 
-def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
-    sample = _load_sample()
-    state = SimpleNamespace(
-        armed=True, landed=False, fault=False, recovering=False, position_enu_m=SimpleNamespace(z=1.25)
+def _state(**changes):
+    """/flight/state on the ground and ready. The sim image has no flight messages, so the constants are here."""
+    names = {'PHASE_IDLE': 0, 'PHASE_HOLDING': 5, 'CONTROL_NOBODY': 0, 'CONTROL_ADAPTER': 1, 'CONTROL_PX4': 3}
+    names |= {'GROUND_UNKNOWN': 0, 'GROUND_SAFE': 1, 'GROUND_CAN_BE_PREPARED': 2}
+    return SimpleNamespace(
+        **names | {'phase': 0, 'ground': 2, 'control': 0, 'armed': False, 'mission_ending': False} | changes
     )
-    node = SimpleNamespace(flight=state, flight_at=time.monotonic(), ground_z=-0.75)
-    assert sample.Sample.hovering(node)
-    node.ground_z = 0.0
-    assert not sample.Sample.hovering(node)
+
+
+IN_THE_AIR = {'phase': 5, 'ground': 0, 'control': 1, 'armed': True}
+
+
+def _height(z):
+    return SimpleNamespace(pose=SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(z=z))))
+
+
+def test_hover_readiness_uses_ground_relative_height_not_zero_local_origin():
+    node = _load_sample().Sample(0.25)
+    node.state(_state())
+    node.height(_height(-0.75))
+    assert not node.hovering()
+    node.state(_state(**IN_THE_AIR))
+    node.height(_height(1.25))
+    assert node.ground_z == -0.75 and node.hovering()
+    for change in ({'control': 3}, {'mission_ending': True}, {'armed': False}, {'ground': 1}):
+        node.flight = _state(**IN_THE_AIR | change)
+        assert not node.hovering()
+    node.state(_state(**IN_THE_AIR))
+    for z in (0.7, 1.8, float('nan')):
+        node.height(_height(z))
+        assert not node.hovering()
+    node.height(_height(1.25))
+    node.z_at -= 3
+    assert not node.hovering()
 
 
 def test_distribution_uses_interpolated_quantiles_and_ignores_nonfinite():
@@ -748,22 +773,22 @@ def test_command_ack_tracker_matches_fifo_per_id_and_expires_old_commands():
 
 def test_ground_capture_and_readiness_precede_arming():
     node = _load_sample().Sample(0.25)
-    msg = SimpleNamespace(
-        landed=True, armed=False, fault=False, recovering=False, ready=True, position_enu_m=SimpleNamespace(z=-0.75)
-    )
     assert not node.ready_to_fly()
-    node.state(msg)
+    node.state(_state())
+    assert not node.ready_to_fly()
+    node.height(_height(float('nan')))
+    assert not node.ready_to_fly()
+    node.height(_height(-0.75))
     assert node.ready_to_fly()
-    node.flight_at -= 3
-    assert not node.ready_to_fly()
-    for field in ('fault', 'recovering', 'ready', 'landed'):
-        setattr(msg, field, not getattr(msg, field))
-        node.state(msg)
+    for at in ('flight_at', 'z_at'):
+        setattr(node, at, getattr(node, at) - 3)
         assert not node.ready_to_fly()
-        setattr(msg, field, not getattr(msg, field))
-    msg.armed = True
-    msg.position_enu_m.z = 1.25
-    node.state(msg)
+        setattr(node, at, getattr(node, at) + 3)
+    for change in ({'ground': 0}, {'ground': 1}, {'phase': 1}, {'phase': 8}):
+        node.state(_state(**change))
+        assert not node.ready_to_fly()
+    node.state(_state(**IN_THE_AIR))
+    node.height(_height(1.25))
     assert node.first_armed_epoch_s and node.ground_z == -0.75 and not node.ready_to_fly()
 
 
@@ -822,16 +847,8 @@ def test_sampler_signals_readiness_and_closes_window_even_on_error(tmp_path, mon
         armed = now > 1
         if armed:
             assert json.loads(args.ready_file.read_text())['ground_z_m'] == 0.5
-        node.state(
-            SimpleNamespace(
-                ready=True,
-                armed=armed,
-                landed=not armed,
-                fault=node.measuring and lost_hover,
-                recovering=False,
-                position_enu_m=SimpleNamespace(z=2.5 if armed else 0.5),
-            )
-        )
+        node.state(_state(**IN_THE_AIR, mission_ending=node.measuring and lost_hover) if armed else _state())
+        node.height(_height(2.5 if armed else 0.5))
         if node.measuring:
             assert json.loads(args.window_file.read_text())['state'] == 'measuring'
             node.images.append(now)

@@ -59,8 +59,12 @@ VEHICLE_FIELDS = (
     'limits',
     'braking',
     'allowed_space',
+    'shape',
+    'flight',
     'cameras',
 )
+SHAPE_FIELDS = ('radius_m', 'feet_m', 'body_height_m')
+CAN_BE_OFF = ('mission_dead_after_s', 'hover_limit_s')  # Limits of the block `flight` that 0 turns off.
 # What decides where a drone stops when it brakes in level flight.
 BRAKING_LIMITS = ('sideways_speed_m_s', 'sideways_acceleration_m_s2', 'jerk_m_s3', 'tilt_deg')
 MARKER_FIELDS = ('dictionary', 'id', 'size_m', 'offset_enu_m', 'yaw_rad')
@@ -69,15 +73,13 @@ ARENA_REPLACES = ('world', 'spawn_pose_enu', 'marker', 'distractors')
 DEFAULT_PAD_HEIGHT_M = 0.02
 PAINTED_MARKER_HEIGHT_M = 0.001
 PAPER_SCALE = 1.25  # The white paper around a marker, compared with its coded square.
-VEHICLE_RADIUS_M = 0.4  # x500 with propellers
-VEHICLE_FEET_M = 0.2  # From the x500's centre to the ends of its feet.
 DICTIONARIES = {'DICT_4X4_50': 50, 'DICT_5X5_100': 100, 'DICT_6X6_250': 250}
 DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
 CRITICAL_NODES = {
-    ('px4_flight_adapter', 'flight_adapter'),
+    ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
     ('camera_tools', 'camera_frames'),
 }
@@ -89,12 +91,11 @@ MISSION_RESULT_BUFFER_S = 25.0
 MISSION_CANCEL_TIMEOUT_S = 5.0
 VERIFY_SUBPROCESS_BUFFER_S = 10.0
 DEFAULT_RECOVERY_TIMEOUT_S = 65.0
-# demo.launch.py gives the flight adapter this much less than recovery_timeout_s.
-RECOVERY_HEAD_START_S = 5.0
+# Part of recovery_timeout_s that the landing cannot count on: the drone brakes before it lands. Simulated time.
+RECOVERY_BRAKING_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
 PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2 (5 m)
-PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, above MPC_LAND_ALT1
-PX4_LAND_ALT1_M = 10.0  # PX4 speeds up between the two; counting that stretch as slow errs on the safe side
+PX4_LAND_ALT1_M = 10.0  # PX4 speeds up between the two, to the vehicle's descent speed; counting that stretch as slow errs on the safe side
 PX4_TOUCHDOWN_DETECT_S = 1.0  # multicopter land detector
 PX4_DISARM_AFTER_LAND_S = 2.0  # COM_DISARM_LAND
 # Braking and starting the descent. No parameter states it; SITL cancels from 2 m and 12 m took 0.6 to 1 s.
@@ -109,26 +110,26 @@ def recovery_timeout_s(params):
     return float(params.get('recovery_timeout_s', DEFAULT_RECOVERY_TIMEOUT_S))
 
 
-def mission_result_timeout_s(params):
-    return float(params['mission_timeout_s']) + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
+def mission_result_timeout_s(params, max_rtf):
+    # The mission's own limit counts simulated seconds. The rest is wall time, as here.
+    return float(params['mission_timeout_s']) / max_rtf + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
 
 
-def verify_mission_timeout_s(params):
+def verify_mission_timeout_s(params, max_rtf):
     return (
         MISSION_READY_TIMEOUT_S
         + MISSION_DISCOVERY_TIMEOUT_S
-        + mission_result_timeout_s(params)
+        + mission_result_timeout_s(params, max_rtf)
         + MISSION_CANCEL_TIMEOUT_S
         + recovery_timeout_s(params)
         + VERIFY_SUBPROCESS_BUFFER_S
     )
 
 
-def px4_landing_s(height):
+def px4_landing_s(height, descent_speed):
     """Simulated seconds from a Land command at `height` until PX4 has disarmed."""
-    descent_s = (
-        min(height, PX4_LAND_ALT1_M) / PX4_LAND_SPEED_M_S + max(height - PX4_LAND_ALT1_M, 0.0) / PX4_DESCENT_SPEED_M_S
-    )
+    low, high = min(height, PX4_LAND_ALT1_M), max(height - PX4_LAND_ALT1_M, 0.0)
+    descent_s = low / min(PX4_LAND_SPEED_M_S, descent_speed) + high / descent_speed
     return PX4_DESCENT_START_S + descent_s + PX4_TOUCHDOWN_DETECT_S + PX4_DISARM_AFTER_LAND_S
 
 
@@ -267,6 +268,19 @@ def validate_launch(launch):
     # generate_launch_description() is not called: it may read the run record, which is not written yet.
     if not callable(getattr(module, 'generate_launch_description', None)):
         raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')
+
+
+def validate_flight(vehicle, field):
+    """Let the flight node's own code check the numbers of the vehicle, as it will when it starts."""
+    try:
+        from px4_flight_adapter.vehicle import check
+    except ImportError:
+        return  # validate_launch() says so.
+    try:
+        check(vehicle)
+    except ValueError as exc:
+        label = file_label(_find_file(vehicle['name'], None, 'vehicle'))
+        raise ScenarioError(f'{field}: {label}: the flight node refuses it: {exc}') from exc
 
 
 def validate_mission(mission):
@@ -473,10 +487,13 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     if overrides.get('arena') is not None:
         find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
     if overrides.get('vehicle') is not None:
-        find_vehicle(overrides['vehicle'], '--vehicle')
+        chosen = find_vehicle(overrides['vehicle'], '--vehicle')
+        if preflight:
+            validate_flight(chosen, '--vehicle')
     try:
         resolved = _resolve(name, data, root=root, **overrides)
         if preflight:
+            validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'])
@@ -500,6 +517,21 @@ def positive_fields(mapping, fields, path):
     for field, value in mapping.items():
         if not finite_numbers([value], 1) or value <= 0:
             raise ScenarioError(f'{path}{field} must be a number above 0, not {value!r}')
+
+
+def check_flight(flight):
+    """The platform's own x500 has every number, so it says which ones exist."""
+    default = yamlio.load_unique(_find_file('x500', None, 'vehicle').read_text())['flight']
+    if not isinstance(flight, dict):
+        raise ScenarioError('flight: must be a mapping')
+    known_fields(flight, default, 'flight.')
+    for field, value in flight.items():
+        if field in CAN_BE_OFF:
+            if not finite_numbers([value], 1) or value < 0:
+                raise ScenarioError(f'flight.{field} must be a number, or 0 for no limit, not {value!r}')
+        else:
+            positive_fields({field: value}, (field,), 'flight.')
+    return default | flight
 
 
 def check_braking(vehicle, base, own):
@@ -561,7 +593,7 @@ def _merge_vehicle(name, given, above):
     except ScenarioError as exc:
         raise ScenarioError(f'based_on: {exc}') from exc
     merged = base | given
-    for field in ('limits', 'allowed_space'):
+    for field in ('limits', 'allowed_space', 'shape', 'flight'):
         if isinstance(given.get(field), dict):
             merged[field] = base[field] | given[field]
     del merged['based_on']
@@ -576,6 +608,7 @@ def _read_vehicle(name, above=()):
     given = read_yaml(path, label)
     try:
         base, vehicle = _merge_vehicle(name, given, (*above, name))
+        vehicle.setdefault('flight', {})
         same_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'], '')
         if isinstance(vehicle['model'], dict):
             package_resource(vehicle['model'], 'model')
@@ -591,6 +624,12 @@ def _read_vehicle(name, above=()):
         positive_fields(space, ('radius_m', 'min_height_m', 'max_height_m'), 'allowed_space.')
         if space['min_height_m'] >= space['max_height_m']:
             raise ScenarioError('allowed_space.max_height_m: must be above min_height_m')
+        same_fields(vehicle['shape'], SHAPE_FIELDS, 'shape.')
+        positive_fields({key: vehicle['shape'][key] for key in SHAPE_FIELDS[:2]}, SHAPE_FIELDS[:2], 'shape.')
+        height = vehicle['shape']['body_height_m']
+        if not finite_numbers([height], 1) or height < 0:  # 0: base_link is the origin of the model
+            raise ScenarioError(f'shape.body_height_m must be a number of metres, 0 or more, not {height!r}')
+        vehicle['flight'] = check_flight(vehicle['flight'])
         resolve_cameras(vehicle['cameras'])
     except ScenarioError as exc:
         raise ScenarioError(f'{label}: {exc}') from exc
@@ -724,7 +763,7 @@ def check_objects(objects, flat_ground):
         pads.append(item)
 
 
-def check_takeoff(takeoff, objects, flat_ground):
+def check_takeoff(takeoff, objects, flat_ground, shape):
     """Refuse a start inside a pad, over its edge or in the air: the drone falls and can turn over."""
     height = takeoff['height_m']
     held = height == 0 or not flat_ground
@@ -732,15 +771,15 @@ def check_takeoff(takeoff, objects, flat_ground):
         if 'pad_size_m' not in item:
             continue
         beyond_edge = pad_offset(item, takeoff['position_enu_m']) - item['pad_size_m'] / 2
-        on_top = beyond_edge <= -VEHICLE_FEET_M
-        if height < item['height_m'] and beyond_edge < VEHICLE_RADIUS_M:
+        on_top = beyond_edge <= -shape['feet_m']
+        if height < item['height_m'] and beyond_edge < shape['radius_m']:
             advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
             raise ScenarioError(f'takeoff.height_m: the drone would start inside {item["name"]}; {advice}')
         held = held or (on_top and math.isclose(height, item['height_m']))
     if not held:
         raise ScenarioError(
             f'takeoff.height_m: nothing holds the drone at {height:g} m; use the height of a pad and stay '
-            f'{VEHICLE_FEET_M:g} m or more inside its edge, or start on the ground'
+            f'{shape["feet_m"]:g} m or more inside its edge, or start on the ground'
         )
 
 
@@ -753,7 +792,7 @@ def find_arena(name, root, field):
         raise ScenarioError(f'{field}: {exc}') from exc
 
 
-def load_arena(name, root):
+def load_arena(name, root, shape):
     path = find_arena(name, root, 'arena')
     label = file_label(path)
     arena = read_yaml(path, label)
@@ -763,7 +802,7 @@ def load_arena(name, root):
         # Only an external world can have ground or buildings that hold something higher up.
         flat_ground = arena['world_package'] in (None, 'reference_sim')
         check_objects(arena['objects'], flat_ground)
-        check_takeoff(arena['takeoff'], arena['objects'], flat_ground)
+        check_takeoff(arena['takeoff'], arena['objects'], flat_ground, shape)
     except ScenarioError as exc:
         raise ScenarioError(f'arena: {label}: {exc}') from exc
     del arena['schema']
@@ -885,7 +924,7 @@ def _resolve(
                 raise ScenarioError(f'{field}: comes from the arena; remove it, or remove arena')
         if world is not None:
             raise ScenarioError('--world: this scenario names an arena, which has its own world')
-        data['arena'] = load_arena(data['arena'] if arena is None else arena, root)
+        data['arena'] = load_arena(data['arena'] if arena is None else arena, root, data['vehicle']['shape'])
         data['world'] = data['arena'].pop('world')
         data['world_package'] = data['arena'].pop('world_package')
         takeoff = data['arena']['takeoff']
@@ -922,20 +961,23 @@ def _resolve(
     params = definition['parameters'] | overrides
     positive_flight_keys = {
         'takeoff_m',
-        'tolerance_m',
         'hold_s',
-        'timeout_s',
         'mission_timeout_s',
         'recovery_timeout_s',
     }
     vector_flight_keys = {'waypoint_enu_m', 'route_waypoint_enu_m'}
     unsupported_flight_keys = {'waypoints_enu_m'}
+    # The flight node had these for all goals. Now every goal has its own, and nothing reads them.
+    goal_ports = {'tolerance_m': 'tolerance', 'timeout_s': 'timeout'}
     for key, value in params.items():
         identifier(key, 'mission parameter')
-        if key == 'execution_id':
-            raise ScenarioError('execution_id cannot be set by mission parameters')
         if key in unsupported_flight_keys:
             raise ScenarioError(f'unsupported mission parameter {key}')
+        if key in goal_ports:
+            raise ScenarioError(
+                f'mission parameter {key} no longer has any effect; '
+                f"set the port {goal_ports[key]} of the flight nodes in the mission's tree instead"
+            )
         if key in vector_flight_keys:
             if (
                 not isinstance(value, list)
@@ -976,11 +1018,6 @@ def _resolve(
     if len(expanded_keys) != len(set(expanded_keys)):
         raise ScenarioError('mission parameters produce duplicate blackboard keys')
     positive(params.get('mission_timeout_s'), 'mission mission_timeout_s')
-    if 'timeout_s' in params:
-        if not 1 <= params['timeout_s'] <= 600:
-            raise ScenarioError('mission timeout_s must be between 1 and 600 seconds')
-        if 'hold_s' in params and params['timeout_s'] <= params['hold_s']:
-            raise ScenarioError('invalid mission timeout')
     data['mission'] = {
         'name': name,
         'package': package,
@@ -1028,8 +1065,9 @@ def _resolve(
     data['max_rtf'] = cap
     height = mission_height_m(params) + takeoff_height
     recovery = recovery_timeout_s(params)
-    # The adapter counts wall seconds; a capped simulator needs more of them to land.
-    minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
+    # The mission program counts wall seconds; a capped simulator needs more of them to brake and land.
+    landing = px4_landing_s(height, data['vehicle']['limits']['descent_speed_m_s'])
+    minimum = (RECOVERY_BRAKING_S + landing) / cap
     if recovery < minimum:
         where = (
             'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
@@ -1037,14 +1075,8 @@ def _resolve(
         value = f'{recovery:g} s' if 'recovery_timeout_s' in params else f'the default {recovery:g} s'
         raise ScenarioError(
             f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
-            f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
-            f'touch down and disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
-        )
-    if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
-        warnings.warn(
-            f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
-            UserWarning,
-            stacklevel=2,
+            f'use at least {math.ceil(minimum)} s (in simulated time, PX4 brakes for up to {RECOVERY_BRAKING_S:g} s '
+            f'and then takes {landing:.1f} s to descend, touch down and disarm)'
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})

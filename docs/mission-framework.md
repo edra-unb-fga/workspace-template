@@ -17,23 +17,73 @@ Gazebo; `tools/demo up x500_down --restart` recreates the whole simulation.
 
 ## Flight context
 
-`/flight/begin_execution` reserves a fresh execution identifier and captures PX4's estimated
-local position. Each Takeoff/GoTo/Land goal carries that identifier. GoTo uses mission-relative
-ENU meters, with axes parallel to the world rather than rotated by takeoff heading. The origin
-stays fixed across land/rearm segments; a new mission captures a new origin. Takeoff height is
-above the current grounded altitude. Land descends at the current location; the tree first
-moves to its desired landing destination. Estimator and clock resets invalidate the context.
+The [flight contract](flight-behaviour.md) says what the drone does. This is what the mission program adds:
 
-`/flight/finish_execution` releases safe executions or requests bounded landing recovery
-and returns typed status codes (`STATUS_RELEASED`, `STATUS_RECOVERING`, `STATUS_REJECTED`,
-`STATUS_UNCONFIRMED`). `MissionExecutor` finalizes each execution once, never treats
-rejected ownership as confirmed landing, separates forced deadline aborts (`failed`)
-from client cancellations (`cancelled`), and forwards declared mission parameters to the
-blackboard via `mission_{double,string,bool}_{keys,values}` while keeping `execution_id`
-runtime-owned. Cancellation is not confirmed safe until `/flight/finish_execution` confirms safe release (`STATUS_RELEASED` with `safe=true`) or fresh landed/disarmed telemetry and released ownership are observed on `/flight/state`. An unconfirmed recovery rejects
-new commands; use a full restart or explicitly re-establish safe state through the
-completion service. Holds and the mission timeout use simulation time. The adapter's action
-and recovery watchdogs use wall time. No tree or vision node sends stabilization or rate commands.
+- **The mission ID** is made by the program, `run-<UUIDv4>`, new for each mission. The flight nodes
+  know it. It is not a port and not on the blackboard, so a tree cannot get it wrong.
+- **One mission at a time.** `BeginMission` starts it at the adapter and fixes the start point. A
+  mission can begin once: another try needs a new mission.
+- **The end always comes.** Whatever ends the tree (it finished, failed, threw an error, was
+  cancelled, took longer than `mission_timeout_s`, or the program was asked to stop), the program
+  sends `EndMission` until it gets an answer and waits up to `recovery_timeout_s` for "landed and
+  disarmed". A tree may finish in the air: the adapter then lands the drone. Only a mission that
+  never began has nothing to end.
+- **The adapter can end the mission too**, for example when a pilot takes over. The program sees
+  that in `/flight/state` and stops the tree, whatever it was doing. It does the same when the
+  adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, or has started
+  again and no longer knows the mission.
+- **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
+  and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
+- **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
+  `EndMission`: an error that the tree threw, or the first failure of a flight node with its code,
+  such as `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.
+  A failure does not count when a node above it succeeds, such as a `Fallback` that found another
+  way. One that ends the mission takes the place of an earlier one.
+- **Stopping the program** with SIGINT or SIGTERM ends the mission too. The program asks the adapter
+  to end it, again if there is no answer, for up to 500 ms, and does not wait for the landing. If it
+  dies without an answer, the adapter misses its sign of life.
+
+The states in `/mission/state` are `failed` after a deadline or an error, and `cancelled` only when
+a client cancelled. `recovery_unconfirmed` means that nobody has confirmed "landed and disarmed".
+Mission parameters reach the blackboard through `mission_{double,string,bool}_{keys,values}`. No
+tree or vision node sends stabilization or rate commands.
+
+## Flight nodes
+
+Ports have the names of the [message fields](../src/flight_interfaces/action). A number that is left
+out is the adapter's business: it uses its default, or works it out. Each node knows the name of its server, such as
+`flight/go_to`. Only a tree for another server gives one, in `action_name`, or in `service_name` for `BeginMission`.
+
+| Node | Ports | Optional |
+|---|---|---|
+| `BeginMission` | | Stricter limits: `max_horizontal_speed`, `max_climb_speed`, `max_descent_speed`, `max_yaw_rate`, `max_radius`, and `min_height` with `max_height` |
+| `Takeoff` | `height` | `max_climb_speed`, `timeout` |
+| `GoTo` | `x`, `y`, `z`, `frame` (`mission`, `takeoff` or `body_level`) | `heading_mode`, `max_horizontal_speed`, `max_vertical_speed`, `max_yaw_rate`, `tolerance`, `settle_time`, `timeout` |
+| `Hold` | `duration` or `until_replaced="true"` | |
+| `Land` | | |
+
+`heading_mode` is `keep` (the default), `angle` with `heading` in radians, `face_point` with
+`face_x`, `face_y` and `face_frame`, or `face_path`. The drone does not turn north by itself. A
+mission with a front camera asks for it, as `hover` and `waypoint` do. In your own C++ node set both
+fields of the goal: `heading` counts only with `heading_mode = Goal::HEADING_ANGLE`, and nobody
+warns you without it.
+
+```xml
+<GoTo frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
+```
+
+Every flight node succeeds with the code `OK` and fails with any other. The output port `code` has
+it, or -1 when the adapter did not answer. Decide by the code, never by the text:
+
+```xml
+<Fallback>
+  <GoTo frame="mission" x="60" y="0" z="2" code="{code}"/>
+  <Sequence>
+    <ScriptCondition code="code == 105"/>  <!-- OUTSIDE_LIMITS -->
+    <GoTo frame="mission" x="40" y="0" z="2"/>
+  </Sequence>
+</Fallback>
+```
 
 ## Clocks and blocking
 
@@ -48,15 +98,18 @@ real-time factor of 0.25, one simulated second takes about four wall seconds. Th
 | `Wait` | `seconds` | Succeeds when the time has passed |
 | `TimeLimit` | `seconds` | Stops its child and fails when the time has passed |
 
+Both need their `seconds`, as `Takeoff` needs `height` and `GoTo` needs a place and a frame. Without it, or with
+something that is no number, such as `3 s` or `0,5`, the mission is refused before the flight. What a node or a script
+of the tree writes is known only in flight.
+
 `TimeLimit` and `mission_timeout_s` look at the time before they tick, so nothing new starts
 once the time is over. A child that would finish in the first tick after the limit is too late.
 
 If the simulator's clock goes back, timers keep the time they counted before and go on from
 there, so nothing gets its full time again. A message whose age is unknown counts as too old:
-one that arrived before the clock started, or before the clock went back. During a flight the
-adapter also invalidates the execution and lands, which fails the mission.
+one that arrived before the clock started, or before the clock went back.
 
-The adapter still enforces its own action and recovery deadlines in wall time, and
+The program's own waits for the adapter and `recovery_timeout_s` are in wall time, and
 `tools/demo mission` limits its wait for the result in wall time.
 
 `TreeExecutionServer` schedules ticks on a steady clock. The executor checks `mission_timeout_s`
@@ -65,7 +118,12 @@ between ticks. It cannot interrupt a blocked tick. Keep synchronous plugins brie
 tick or callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).
 
 The launch graph treats `camera_frames` as flight-critical alongside the adapter
-and mission runner. Each has a targeted exit handler that shuts down the graph.
+and mission runner. Each has a targeted exit handler that shuts down the graph,
+with an error exit code. When the mission runner or `camera_frames` exits during a
+mission, the handler first asks the adapter to land now, once a second until the
+mission is ending. The graph then stays up until the drone is landed and disarmed or
+somebody else flies it, but at most for `landing_timeout_s` (launch argument, 150 s
+of wall time), or 5 s if the adapter has not said anything yet.
 Perception observers respawn independently after two seconds. Keep observers
 outside the critical shutdown handlers ([EDRA009](linting.md#edra009--launch-fault-isolation)).
 
@@ -93,11 +151,14 @@ action callers can wait up to `ready_wait_s` (4.5 wall seconds by default, maxim
 for fresh flight readiness. This allows for a three-second Fast DDS discovery resend.
 The CLI discovers the action server and subscribes to both state topics in parallel.
 It requires a matching mission in `ready` or a terminal state and a ready `/flight/state`
-received within three wall seconds. An active, recovering or faulted adapter blocks dispatch
-even when the executor retains a terminal state.
+received within three wall seconds. An adapter with another mission blocks dispatch even when the
+executor retains a terminal state. If the drone is still not ready when the wait ends, the error says
+why. A drone that is on the ground and not ready, although it has PX4, a position and a heading, gets
+the mission without that wait: nothing that is still missing comes by itself. The adapter's answer to
+`BeginMission` says what it is, and an old arm command is cleared only when the adapter is asked.
 
 Inspect `/flight/state`, `/mission/state`, and `/mission/transitions`. Transition messages
-carry execution, tree, node UID/name, and old/new status. Logs contain the same transitions.
+carry the mission ID, tree, node UID/name, and old/new status. Logs contain the same transitions.
 The upstream server provides a Groot2 socket, but no Groot2 GUI is bundled. FOSS graphical
 viewer work remains deferred; execution never depends on a viewer.
 
@@ -140,8 +201,8 @@ Define every class in a plugin source file, helpers included, inside `namespace 
 symbol table, so two that define the same class name would otherwise silently run one
 plugin's code for both ([EDRA015](linting.md#edra015--private-plugin-classes)).
 
-The example plugin has a synchronous node that logs the execution ID and a condition,
-`Airborne`. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
+The example plugin has a synchronous node that logs a label, and a condition,
+`Airborne`: off the ground, and flown by this mission and not by a pilot. Synchronous tree nodes must remain brief: never spin, sleep, or wait for flight
 completion in a tick. Use the base classes below for everything that takes time. Keep PX4 command publishers out of mission/perception plugins. Scenario route points retain
 their independently configured ENU z coordinate; they do not inherit another waypoint's height.
 
@@ -177,9 +238,8 @@ This works the same way in another workspace that is built on top of the platfor
 - The tree in `tree:` must be in the mission's own package. It can be a single call of a shared one.
 - Files in a directory below `trees` are read only through `<include path="..."/>` or
   `<include ros_pkg="..." path="..."/>`, and only from a declared package.
-- A shared tree that commands a flight reads `execution_id`. Call it with `_autoremap="true"`, which
-  passes every value of the caller that has the same name
-  ([EDRA006](linting.md#edra006--bt-xml-contract) forbids passing `execution_id` by hand).
+- A shared tree can fly the drone like the mission's own trees. The mission's ID reaches every node
+  by itself.
 
 ### What is checked before takeoff
 
@@ -237,66 +297,71 @@ Each class brings the ports it needs itself: `action_name`, `service_name`, or `
 `max_age_s`. If your node has more ports, pass them through `providedBasicPorts` in
 `providedPorts`, as below.
 
-A complete plugin with one action node and one condition:
+A node that flies derives from `FlightNode<ActionT>` in
+[`flight_node.hpp`](../src/mission_executor/include/mission_executor/flight_node.hpp) instead of
+`ActionNode`. You write only `setGoal(goal)`. The class fills in the mission ID and the sequence
+number, reports a goal that the tree gave up as cancelled, and turns the code into success or failure.
+To read the result, such as `final_pose`, override `onResult(result)` and end it with
+`return FlightNode::onResult(result);`. In `onFailure(failure)`, `code()` is the adapter's code, or -1
+without an answer. A target in `body_level` needs a stamp: `goal.target.header.stamp = now();`.
+
+A complete plugin with one flight node and one condition:
 
 ```cpp
 #include <behaviortree_ros2/plugins.hpp>
-#include <flight_interfaces/action/land.hpp>
-#include <flight_interfaces/msg/flight_state.hpp>
-#include <mission_executor/ros_nodes.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
+#include <mission_executor/flight_node.hpp>
 
 namespace
 {
 
-using flight_interfaces::action::Land;
-using flight_interfaces::msg::FlightState;
+using flight_interfaces::action::Hold;
+using flight_interfaces::msg::VehicleState;
 
-class LandHere : public mission_executor::ActionNode<Land>
+class HoldMinutes : public mission_executor::FlightNode<Hold>
 {
 public:
-  using ActionNode::ActionNode;
+  using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
   {
+    // Without the first one, every tree has to give action_name.
     return providedBasicPorts(
-      {BT::InputPort<std::string>("execution_id"), BT::InputPort<double>("timeout_s")});
+      {BT::InputPort<std::string>("action_name", "flight/hold", "Name of the server"),
+       BT::InputPort<double>("minutes")});
   }
   bool setGoal(Goal & goal) override
   {
-    return read<std::string>("execution_id", goal.execution_id) &&
-           read<double>("timeout_s", goal.timeout_s);
-  }
-  BT::NodeStatus onResult(const Result & result) override
-  {
-    return result.success ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    if (!read<double>("minutes", goal.duration)) {
+      return false;
+    }
+    goal.duration *= 60;
+    return true;
   }
 };
 
-class OnGround : public mission_executor::ConditionNode<FlightState>
+class OnGround : public mission_executor::ConditionNode<VehicleState>
 {
 public:
   using ConditionNode::ConditionNode;
-  bool check(const FlightState & state) override { return state.landed; }
+  bool check(const VehicleState & state) override { return state.ground != state.GROUND_UNKNOWN; }
 };
 
 }  // namespace
 
 BT_REGISTER_ROS_NODES(factory, params)
 {
-  factory.registerNodeType<LandHere>("LandHere", params);
+  factory.registerNodeType<HoldMinutes>("HoldMinutes", params);
   factory.registerNodeType<OnGround>("OnGround", params);
 }
 ```
 
 ```xml
-<LandHere action_name="/flight/land" execution_id="{execution_id}" timeout_s="60"/>
-<OnGround topic_name="/flight/state" max_age_s="2"/>
+<HoldMinutes minutes="2"/>
+<OnGround topic_name="flight/state" max_age_s="2"/>
 ```
 
-A service node names its server in the port `service_name`:
-
-```xml
-<BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
-```
+In a node for a service, the port with the name of the server is `service_name`.
 
 In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
 [the example](../src/downstream_example/CMakeLists.txt) does.
@@ -304,10 +369,10 @@ In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
 **Stopping an action** never waits. The node asks the server to cancel and forgets the goal in
 the same tick. If the server accepts the goal only later, the cancel follows then. Late answers
 to an old goal cannot reach the next one. The next goal can therefore arrive before the server
-has finished cancelling: the server decides what happens then. Today's flight adapter lands on
-every cancel, so do not replace a flight goal in the air yet.
+has finished cancelling: the server decides what happens then. The flight adapter brakes and
+hovers after a cancel, and a new goal ends the braking.
 
-**A failure** is logged with its reason, such as `GoTo (/flight/go_to) failed: refused`. The
+**A failure** is logged with its reason, such as `GoTo (flight/go_to) failed: refused`. The
 others are `no server`, `timed out`, `aborted`, `cancelled by the server` and `invalid input`,
 followed by the message of the result if there is one. Override `onFailure(failure)` to go on
 anyway. The timeout covers only the answer to the request. Once a goal is accepted, its result

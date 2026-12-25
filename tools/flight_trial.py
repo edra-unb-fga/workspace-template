@@ -1,92 +1,331 @@
-"""Drive one report trial through the current execution and action interfaces."""
+"""Fly the running flight node for ``record_flight.py``, which records it.
 
+The report judges its own trials, see ROUTES there. The others are judged here:
+
+- tour: a leg of 12 m at 2 m/s that keeps the heading, a turn, a hold, a second leg that is cancelled at 3 m/s, a third
+  one from there back to the start, and a landing;
+- replace: in the middle of a leg that climbs, another goal: on the same way, but down;
+- takeover: somebody else selects PX4's Hold mode in the air, and later its Land mode;
+- killed: the node is killed in the air. Start the demo again afterwards.
+"""
+
+import json
+import math
+import os
+import signal
+import time
 import uuid
+from pathlib import Path
 
-from flight_interfaces.action import GoTo, Land, Takeoff
-from flight_interfaces.msg import FlightState
-from flight_interfaces.srv import BeginExecution, FinishExecution
-from geometry_msgs.msg import Point
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import FlightCode, MissionProgress, VehicleState
+from flight_interfaces.srv import BeginMission, EndMission
 from rclpy.action import ActionClient
 
-from flight_report import ARRIVAL, BRAKING_LIMIT, CANCEL_SPEED, SETTLE, trial_route
-from run_mission import released_by
+from failsafe import adapter_pid
+from flight_report import (
+    ARRIVAL,
+    BRAKING_LIMIT,
+    CANCEL_SPEED,
+    CANCEL_VERTICAL,
+    CANCELLED,
+    HOLD_M,
+    LEVEL_LEG_M,
+    REQUESTED_HEADING,
+    SETTLE,
+    STOP_DISTANCE,
+    TEST_LEG_PEAK,
+    from_line,
+    hold_error,
+    speed_now,
+    trial_route,
+    window,
+)
+from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
+
+AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
+# At the limit the drone flies up to 0.1 m/s slower than that now and then. This keeps it above 3 m/s.
+CANCEL_LIMIT = CANCEL_SPEED + 0.2
 
 
-def cancel_time(now, sample):
-    return max(now, sample['t'])
+class Trial:
+    def __init__(self, node, data, now, wait):
+        self.node, self.data, self.now, self.wait = node, data, now, wait
+        self.states = data.setdefault('states', [])
+        self.state = None
+        self.mission_id, self.sequence, self.ticks = f'trial-{uuid.uuid4()}', 0, 0
+        self.begin = node.create_client(BeginMission, 'flight/begin_mission')
+        self.end = node.create_client(EndMission, 'flight/end_mission')
+        self.goals = {
+            kind: ActionClient(node, kind, f'flight/{name}')
+            for kind, name in ((Takeoff, 'takeoff'), (GoTo, 'go_to'), (Hold, 'hold'), (Land, 'land'))
+        }
+        self.progress = node.create_publisher(MissionProgress, 'flight/mission_progress', 10)
+        self.command = node.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, 10)
+        node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
+        node.create_timer(0.1, self._sign_of_life)  # simulated time, as in a tree that ticks
+
+    def _on_state(self, msg):
+        old, self.state = self.state, msg
+        if old is None or (old.phase, old.control, old.detail) != (msg.phase, msg.control, msg.detail):
+            row = {'t': self.now(), 'phase': msg.phase, 'control': msg.control, 'detail': msg.detail}
+            self.states.append(row)
+            print(f'{row["t"]:8.2f} phase {msg.phase} control {msg.control}: {msg.detail or msg.not_ready_reason}')
+
+    def _sign_of_life(self):
+        self.ticks += 1
+        msg = MissionProgress(mission_id=self.mission_id, completed_ticks=self.ticks)
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        self.progress.publish(msg)
+
+    def answer(self, future):
+        self.wait(future.done, 120)
+        return future.result()
+
+    def send(self, kind, **fields):
+        self.sequence += 1
+        goal = kind.Goal(mission_id=self.mission_id, sequence=self.sequence, **fields)
+        handle = self.answer(self.goals[kind].send_goal_async(goal))
+        return handle, handle.get_result_async()
+
+    def complete(self, sent, code=FlightCode.OK):
+        result = self.answer(sent[1]).result
+        if result.code != code:
+            raise RuntimeError(f'expected code {code}, got {result.code}: {result.message}')
+        return result
+
+    def go_to(self, x, y, z, **fields):
+        goal = GoTo.Goal()
+        goal.target.header.frame_id = 'mission'
+        goal.target.point.x, goal.target.point.y, goal.target.point.z = map(float, (x, y, z))
+        return self.send(GoTo, target=goal.target, **fields)
+
+    def cancel_at_speed(self, sent):
+        """Once it flies at a steady 3 m/s. Returns the flight time of the cancel, on PX4's clock.
+
+        While it still speeds up, a cancel is another trial: PX4 needs some tenths of a second to stop doing that.
+        """
+
+        def steady():
+            before, last = (self.data['estimate'][n]['speed'] for n in (-10, -1))  # 0.2 s
+            # Not at the peak of the overshoot: from there, a rise in speed would look smaller than it is.
+            return (
+                speed_now(self.data['estimate']) >= CANCEL_SPEED and last < CANCEL_LIMIT and abs(last - before) < 0.03
+            )
+
+        self.wait(steady, 20)
+        at = max(self.now(), self.data['estimate'][-1]['t'])
+        if not self.answer(sent[0].cancel_goal_async()).goals_canceling:
+            raise RuntimeError('cancel rejected')
+        self.complete(sent, FlightCode.CANCELLED)
+        return at
+
+    def truth(self):
+        return self.data['truth'][-1]
+
+    def down(self):
+        self.wait(lambda: not self.data['status'][-1]['armed'] and self.data['landed'][-1]['value'], 90)
 
 
 def fly(node, data, now, wait, ready):
-    owner = f'report-{uuid.uuid4()}'
-    state = []
-
-    def observe(msg):
-        state.append((msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9, msg))
-
-    node.create_subscription(FlightState, '/flight/state', observe, 10)
-    begin = node.create_client(BeginExecution, '/flight/begin_execution')
-    finish = node.create_client(FinishExecution, '/flight/finish_execution')
-    takeoff, goto, land = [
-        ActionClient(node, cls, '/flight/' + name)
-        for cls, name in ((Takeoff, 'takeoff'), (GoTo, 'go_to'), (Land, 'land'))
-    ]
+    trial = Trial(node, data, now, wait)
+    ready_to_begin = VehicleState.GROUND_CAN_BE_PREPARED
     wait(
-        lambda: ready()
-        and len(state) > 1
-        and state[-2][0] < state[-1][0]
-        and state[-1][1].ready
-        and 0 <= now() - state[-1][0] < 1
-        and begin.service_is_ready()
-        and finish.service_is_ready()
-        and all(client.server_is_ready() for client in (takeoff, goto, land)),
+        lambda: (
+            ready()
+            and trial.state is not None
+            and trial.state.ground == ready_to_begin
+            and trial.state.phase == VehicleState.PHASE_IDLE
+            and trial.begin.service_is_ready()
+            and all(client.server_is_ready() for client in trial.goals.values())
+        ),
         90,
     )
+    reply = trial.answer(trial.begin.call_async(BeginMission.Request(mission_id=trial.mission_id)))
+    if not reply.accepted:
+        raise RuntimeError(reply.message)
+    CASES.get(data['case'], fly_reported)(trial)
+    trial.down()
+    if data['case'] not in ('takeover', 'killed'):
+        trial.answer(trial.end.call_async(EndMission.Request(mission_id=trial.mission_id, completed=True)))
+        wait(lambda: trial.state.last_mission_id == trial.mission_id, 10)
+        if trial.state.last_mission_code != FlightCode.OK:
+            raise RuntimeError(f'the mission ended with code {trial.state.last_mission_code}')
+    # The recorder needs a little more than the landing.
+    until = now() + 1.0
+    wait(lambda: now() > until, 5)
 
-    def answer(future):
-        wait(future.done, 120)
-        return future.result()
 
-    def send(client, goal, event):
-        data[event] = now()
-        handle = answer(client.send_goal_async(goal))
-        if not handle.accepted:
-            raise RuntimeError(f'{event} rejected')
-        return handle
-
-    def complete(handle):
-        result = answer(handle.get_result_async()).result
-        if not result.success:
-            raise RuntimeError(result.message)
-
+def fly_reported(trial):
+    data, now = trial.data, trial.now
     case = data['case']
-    height, target = trial_route(case)
-    data.update(height=height, target=target, heading_deg=0.0)
-    args = {'execution_id': owner, 'timeout_s': 300.0}
-    if not answer(begin.call_async(BeginExecution.Request(execution_id=owner))).accepted:
-        raise RuntimeError('reservation rejected')
-    success = False
-    try:
-        complete(send(takeoff, Takeoff.Goal(**args, altitude_m=height), 'takeoff'))
-        point = Point(x=target[0], y=target[1], z=target[2])
-        handle = send(goto, GoTo.Goal(**args, position_enu_m=point, tolerance_m=ARRIVAL, hold_s=SETTLE), 'goto')
-        if case == 'leg':
-            complete(handle)
-            complete(send(land, Land.Goal(**args), 'land'))
-        else:
-            wait(lambda: data['estimate'][-1]['speed'] >= CANCEL_SPEED, 20)
-            data['cancel'] = cancel_time(now(), data['estimate'][-1])
-            if not answer(handle.cancel_goal_async()).goals_canceling:
-                raise RuntimeError('cancel rejected')
-            wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT or not data['status'][-1]['armed'], 15)
-            if data['status'][-1]['armed'] and not data['status'][-1]['landing']:
-                complete(send(land, Land.Goal(**args), 'land'))
-        wait(lambda: not data['status'][-1]['armed'] and data['landed'][-1]['value'], 90)
-        success = True
-    finally:
-        reply = answer(
-            finish.call_async(FinishExecution.Request(execution_id=owner, success=success, reason='flight report'))
+    height, target = trial_route(case, long=True)
+    data.update(height=height, target=target, heading_deg=0.0, takeoff=now())
+    trial.complete(trial.send(Takeoff, height=height))
+    data['goto'] = now()
+    speed = {'max_horizontal_speed': CANCEL_LIMIT} if case in CANCELLED else {}
+    # 5 m of height over each 12 m, at that speed.
+    if case in ('climb', 'descend'):
+        speed['max_vertical_speed'] = CANCEL_VERTICAL
+    sent = trial.go_to(*target, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=0.0, **speed)
+    if case not in CANCELLED:
+        trial.complete(sent)
+    else:
+        data['cancel'] = trial.cancel_at_speed(sent)
+        trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
+    data['land'] = now()
+    trial.complete(trial.send(Land))
+
+
+def tour(trial):
+    data, now = trial.data, trial.now
+    data['takeoff'] = now()
+    trial.complete(trial.send(Takeoff, height=3.0))
+    data['goto'] = now()
+    before = data['heading_deg'] = data['estimate'][-1]['heading']
+    trial.complete(trial.go_to(12.0, 0.0, 3.0, max_horizontal_speed=2.0))
+    data['turn'] = now()
+    turned = math.radians(before + 90.0)
+    trial.complete(trial.go_to(12.0, 0.0, 3.0, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=turned))
+    data['hold'] = now()
+    trial.complete(trial.send(Hold, duration=5.0))
+    data['second'] = now()
+    sent = trial.go_to(-3.0, 0.0, 3.0, max_horizontal_speed=CANCEL_LIMIT)
+    data['cancel'] = trial.cancel_at_speed(sent)
+    trial.wait(lambda: now() >= data['cancel'] + BRAKING_LIMIT, 15)
+    data['third'] = now()
+    trial.complete(trial.go_to(0.0, 0.0, 3.0))
+    data['land'] = now()
+    trial.complete(trial.send(Land))
+    judge_tour(data)
+
+
+def judge_tour(data):
+    json.dumps(data, allow_nan=False)  # max() can pass over a value that is not a number. This cannot
+    truth, estimate = data['truth'], data['estimate']
+    before, turned = data['heading_deg'], data['heading_deg'] + 90.0
+    start = next(row['p'] for row in reversed(truth) if row['t'] <= data['takeoff'])
+    leg = window(truth, data['goto'], data['turn'])
+    cancelled = min(truth, key=lambda row: abs(row['t'] - data['cancel']))['p']
+
+    def off(heading, first, last):
+        return max(abs(math.remainder(row['heading'] - heading, 360)) for row in window(estimate, first, last))
+
+    def goal(x):
+        return start[0] + x, start[1], start[2] + 3.0
+
+    def missed(x, end):
+        """The furthest from the goal in the last second before the node said that the drone has arrived."""
+        return max(math.dist(row['p'], goal(x)) for row in window(truth, end - SETTLE, end))
+
+    # The drone faces along the first leg, but across the others.
+    numbers = {
+        'leg_peak_m_s': (max(math.hypot(*row['v'][:2]) for row in leg), TEST_LEG_PEAK),
+        'leg_line_m': (max(from_line(row['p'], leg[0]['p'], goal(12.0)) for row in leg), LEVEL_LEG_M),
+        'leg_arrival_m': (missed(12.0, data['turn']), ARRIVAL),
+        'leg_heading_deg': (off(before, data['goto'], data['turn']), REQUESTED_HEADING),
+        'turn_arrival_m': (missed(12.0, data['hold']), ARRIVAL),
+        'turned_heading_deg': (off(turned, data['hold'], data['land']), REQUESTED_HEADING),
+        'hold_drift_m': (hold_error(window(truth, data['hold'], data['second'])), HOLD_M),
+        'stop_m': (
+            max(math.dist(cancelled[:2], row['p'][:2]) for row in window(truth, data['cancel'], data['third'])),
+            STOP_DISTANCE,
+        ),
+        'last_arrival_m': (missed(0.0, data['land']), ARRIVAL),
+    }
+    print(' '.join(f'{name}={value:.3f}' for name, (value, _) in numbers.items()))
+    outside = [name for name, (value, limit) in numbers.items() if not value <= limit]
+    if outside:
+        raise RuntimeError(f'outside the limits: {", ".join(outside)}')
+
+
+def replace(trial):
+    data, now = trial.data, trial.now
+    data['takeoff'] = now()
+    trial.complete(trial.send(Takeoff, height=3.0))
+    data['goto'] = now()
+    first = trial.go_to(12.0, 0.0, 8.0)
+    start = trial.truth()['p']
+    trial.wait(lambda: trial.truth()['p'][0] - start[0] >= 6.0, 20)
+    data['replaced'], turned = now(), trial.truth()['p']
+    second = trial.go_to(18.0, 0.0, 3.0)
+    trial.complete(first, FlightCode.REPLACED)
+    trial.complete(second)
+    data['land'] = now()
+    end = trial.truth()['p']
+    data['away'] = max(
+        from_line(row['p'], turned, end) for row in window(data['truth'], data['replaced'], data['land'])
+    )
+    print(f'after {math.dist(turned, end):.1f} m, at most {data["away"]:.2f} m from the line between the two places')
+    trial.complete(trial.send(Land))
+
+
+def on_the_way(trial):
+    trial.data['takeoff'] = trial.now()
+    trial.complete(trial.send(Takeoff, height=3.0))
+    trial.data['goto'] = trial.now()
+    sent = trial.go_to(12.0, 0.0, 3.0, max_horizontal_speed=2.0)
+    trial.wait(lambda: trial.data['estimate'][-1]['speed'] >= 1.5, 20)
+    return sent
+
+
+def select(trial, mode):
+    """As a ground station does it: another sender, and nothing to do with the node."""
+    trial.command.publish(
+        VehicleCommand(
+            timestamp=round(trial.now() * 1e6),
+            command=VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+            param1=1.0,
+            param2=AUTO,
+            param3=mode,
+            target_system=1,
+            target_component=1,
+            source_system=255,
+            source_component=190,
+            from_external=True,
         )
-        if reply.accepted and reply.status == FinishExecution.Response.STATUS_RECOVERING:
-            wait(lambda: released_by(state[-1][1], owner), 15)
-        elif not reply.safe or not reply.accepted:
-            raise RuntimeError(reply.message)
+    )
+
+
+def sent_after(trial, start):
+    """What the node sent after this moment. What the test itself sent has no kind of its own, so count it off."""
+    return [row for row in trial.data['commands'] if row['seen'] > start and row['kind'] != 'command']
+
+
+def takeover(trial):
+    sent = on_the_way(trial)
+    select(trial, LOITER)
+    trial.complete(sent, FlightCode.PILOT_TOOK_OVER)
+    silent = trial.now() + 0.2
+    trial.wait(lambda: trial.now() > silent + 10.0, 15)
+    if not trial.data['status'][-1]['armed'] or sent_after(trial, silent):
+        raise RuntimeError(f'not silent, or not flying: {sent_after(trial, silent)[:3]}')
+    if trial.state.phase != VehicleState.PHASE_HANDED_OVER:
+        raise RuntimeError(f'phase {trial.state.phase}')
+    select(trial, LAND)
+    trial.down()
+    if sent_after(trial, silent):
+        raise RuntimeError('not silent')
+    print('silent for the rest of the flight')
+
+
+def killed(trial):
+    on_the_way(trial)
+    node = adapter_pid()
+    # The launch program ends everything here when the node dies, this recorder too. So it must not notice.
+    launch = next(line.split()[1] for line in Path(f'/proc/{node}/status').read_text().splitlines() if 'PPid' in line)
+    os.kill(int(launch), signal.SIGSTOP)
+    os.kill(node, signal.SIGKILL)
+    at, place = trial.now(), trial.truth()['p']
+    real = time.monotonic()
+    trial.wait(lambda: trial.data['status'][-1]['landing'], 10)
+    seen = trial.data['status'][-1]
+    print(f'PX4 lands {seen["seen"] - at:.2f} s after the kill (real: {time.monotonic() - real:.2f} s)')
+    trial.down()
+    late = sent_after(trial, at + 0.1)
+    print(f'landed {math.dist(place[:2], trial.truth()["p"][:2]):.2f} m from there, {len(late)} commands after it')
+    if late:
+        raise RuntimeError('somebody still sends')
+
+
+CASES = {'tour': tour, 'replace': replace, 'takeover': takeover, 'killed': killed}

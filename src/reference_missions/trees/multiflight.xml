@@ -1,13 +1,15 @@
 <root BTCPP_format="4">
   <BehaviorTree ID="MultiFlight">
     <Sequence>
-      <BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
-      <Takeoff action_name="/flight/takeoff" execution_id="{execution_id}" altitude_m="{takeoff_m}" timeout_s="{timeout_s}"/>
-      <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="{x}" y="{y}" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
-      <Land action_name="/flight/land" execution_id="{execution_id}" timeout_s="{timeout_s}"/>
-      <Takeoff action_name="/flight/takeoff" execution_id="{execution_id}" altitude_m="{takeoff_m}" timeout_s="{timeout_s}"/>
-      <GoTo action_name="/flight/go_to" execution_id="{execution_id}" x="0" y="0" z="{z}" tolerance_m="{tolerance_m}" hold_s="{hold_s}" timeout_s="{timeout_s}"/>
-      <Land action_name="/flight/land" execution_id="{execution_id}" timeout_s="{timeout_s}"/>
+      <BeginMission/>
+      <Takeoff height="{takeoff_m}"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{z}"/>
+      <Hold duration="{hold_s}"/>
+      <Land/>
+      <Takeoff height="{takeoff_m}"/>
+      <GoTo frame="mission" x="0" y="0" z="{z}"/>
+      <Hold duration="{hold_s}"/>
+      <Land/>
     </Sequence>
   </BehaviorTree>
 </root>

@@ -77,8 +77,8 @@ def test_contract_id_deterministic_and_cli_matches_library():
     [
         'src/flight_interfaces/CMakeLists.txt',
         'src/flight_interfaces/package.xml',
-        'src/flight_interfaces/msg/FlightState.msg',
-        'src/flight_interfaces/srv/BeginExecution.srv',
+        'src/flight_interfaces/msg/VehicleState.msg',
+        'src/flight_interfaces/srv/BeginMission.srv',
         'src/flight_interfaces/action/Takeoff.action',
         'docker/patches/bt-lifecycle.patch',
         'docker/bt-source.sh',
@@ -187,8 +187,8 @@ def test_contract_id_insensitive_to_excluded_inputs_and_formatting(tmp_path):
     repo = _copy_contract_tree(tmp_path / 'repo')
     baseline = contract_id.compute_contract_id(repo)
 
-    # Modify adapter.py, docs, tests, entrypoints, and env.sh.
-    adapter = repo / 'src/px4_flight_adapter/px4_flight_adapter/adapter.py'
+    # Modify the flight node, docs, tests, entrypoints, and env.sh.
+    adapter = repo / 'src/px4_flight_adapter/px4_flight_adapter/flight_node.py'
     adapter.write_text('print("adapter v2")\n', encoding='utf-8')
     (repo / 'docs').mkdir()
     (repo / 'docs/guide.md').write_text('# updated\n', encoding='utf-8')

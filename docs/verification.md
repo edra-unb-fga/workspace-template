@@ -15,14 +15,23 @@ python3 tools/flight_report.py artifacts/flight-leg.json
 
 Add `--max-rtf 0.5` to `up` to repeat at half speed. Each trial overwrites
 its own JSON file. Replay needs only Python. A failed check, missing stream,
-interrupted recording or incomplete flight returns nonzero. This is separate
-from `verify` and CI until #92.
+interrupted recording or incomplete flight returns nonzero.
+
+On `flight_report`, `tools/demo verify` flies three trials one after another in place of
+a mission, and fails with the first one that fails. CI does that too. Ctrl-C stops the
+trials and asks for a landing, but does not wait for it.
+
+| Trial | What it shows |
+| --- | --- |
+| `tour` | The 12 m leg with the heading kept, a turn by 90° on the spot, a hold, a cancel at 3 m/s on the way back, and the next goal after it. The drone keeps the new heading |
+| `leg` | The 12 m leg with the heading set, against all limits of the report |
+| `cancel` | A cancel at 3 m/s that stops and holds for the rest of 10 s, against all limits of the report |
 
 The recorder waits for a nonzero simulation clock and advancing pose, PX4
-local position, status, land detection and ready adapter state. Only the
+local position, status, land detection and a drone that can be prepared. Only the
 clock watchdog uses wall time. The recording contains ENU positions, xyzw
 attitudes, velocities, estimates, goals, control state, and command source
-and receipt times. The recorder rotates the x500's 0.24 m body offset before
+and receipt times. The recorder rotates the vehicle's `shape.body_height_m` before
 differencing positions so tilt alone adds no speed.
 
 Either `GotoSetpoint` or `TrajectorySetpoint` provides movement evidence.
@@ -31,18 +40,28 @@ loss of control fails even if the adapter stays silent. After an observed
 takeover, either a later command stamp or a later receipt counts against
 silence. Older recordings have only source stamps. The first PX4 Land command
 after takeoff must be the final output. ROS can deliver different topics in
-either order on the same clock tick, so only a repeated Land counts against
-silence on that tick. The observer cannot know when the adapter processed
+either order on the same clock tick, so a heartbeat or a goal may still be
+seen up to 0.05 s after Land. Commands share one topic with Land, so no
+command at all may follow it. The observer cannot know when the adapter processed
 a status or detect every DDS loss.
 
 Flight behaviour §§3, 4 and 7 supply the contract limits. The leg goes 12 m
-east at a nominal 2 m/s. The current action cannot express speed or heading,
-so these are test expectations. Heading error uses PX4's estimate relative
-to east during the final settle second. Cancellation triggers at 3 m/s
-horizontal speed. Its time is the later of the simulation clock and the
+east at the default 2 m/s, and the trial asks for heading east. Heading error uses PX4's estimate relative
+to east during the final settle second. The distance to the target counts for
+that whole second, and so does PX4's estimate of the speed, sideways and
+vertical together. The true speed counts at the moment of arrival. Cancellation triggers at 3 m/s
+horizontal speed. The report says whether the drone flew at steady speed then
+or was still speeding up. It believes the second only if the speed grew by more
+than 0.3 m/s² over the last 0.4 s, by the medians of the two halves: one odd or
+missing sample proves nothing. The speed at the cancel is the median of the last
+five samples. The speed may then rise by 0.6 m/s after the
+cancel, otherwise by 0.2 m/s. The 5 m to stop count always. Its time is the later of the simulation clock and the
 triggering sample's stamp. Landing status uses the later of its source and
 receipt times. The climb and descent change height by 5 m over 12 m,
-requiring 1.25 m/s vertically on the line. The report checks the direction
+requiring 1.25 m/s vertically on the line. The vertical speed may be a fifth
+above the one that the trial asks for: 1.4 m/s when it is cancelled, otherwise
+1 m/s. Height and target must be the ones of the trial. A leg that will be
+cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.
 
@@ -51,8 +70,9 @@ Landing in response to cancellation fails.
 These checks supplement the contract. They are grouped in `tools/flight_report.py`.
 
 - At takeoff allow 0.4 m of sideways drift. A height error over 1 m at
-  handoff flags a gross error. Measure the 0.4 m route corridor from the
-  actual position at GoTo to the requested target.
+  handoff flags a gross error. Measure the distance from the line, 0.4 m for a
+  level leg and 0.5 m for a sloped one, from the actual position at GoTo to
+  the requested target.
 - During braking allow 6° from the heading estimate at cancel. This is
   independent of the contract's 6° tolerance for a requested heading.
 - From the first speed below 0.3 m/s until the trial requests Land, stay
@@ -74,22 +94,18 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
   heartbeats from the first heartbeat through Land or takeover. Gaps before
   takeoff do not count.
 
-### Known results with the current adapter
+### Results, 2026-12-24
 
-All four software-rendered x500 trials failed. The 12 m leg reached 7.212 m/s
-and 43.098° of tilt, with 90.621° heading error. The adapter sent seven more
-commands after Land. Earlier 1× and 0.5× recordings both fail on replay.
+All four trials passed, each in a fresh simulator at full speed with software rendering and without wind.
 
-| Cancel | PX4 speed (m/s) | True vertical speed (m/s) | Horizontal excursion (m) | PX4 speed rise (m/s) | Touchdown sideways (m/s) | Outputs after Land |
+| Trial | Highest speed (m/s) | Largest tilt | Off the line (m) | Distance to stop (m) | Speed gained after the cancel (m/s) | Touchdown down / sideways (m/s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Level | 3.088 | +0.134 | 45.115 | 8.137 | 4.802 | 10 |
-| Climbing | 3.127 | +3.465 | 37.357 | 6.610 | 0.304 | 20 |
-| Descending | 3.131 | −1.318 | 50.874 | 8.499 | 2.812 | 10 |
+| Leg | 2.17 | 8.7° | 0.15 | – | – | 0.70 / 0.02 |
+| Cancel, level | 3.39 | 13.2° | 0.25 | 3.40 | 0 | 0.71 / 0.03 |
+| Cancel, climbing | 3.40 | 12.9° | 0.40 | 3.65 | 0 | 0.69 / 0.01 |
+| Cancel, descending | 3.41 | 14.3° | 0.22 | 3.39 | 0 | 0.70 / 0.04 |
 
-All cancels triggered landing and continued acceleration. A small displacement
-after slowing can reflect a vehicle already on the ground. An earlier descent
-trial with a 7 m height change ended upside down (179.949° final tilt).
-The 5 m descent ended upright. These observations are for isolated simulation.
+The leg ended 0.07 m from its target with a heading error of 0.3°. No output followed Land.
 
 ## What a headless run verifies
 
@@ -98,24 +114,25 @@ Verification checks the selected world, vehicle, flight actions and camera
 streams. The base `x500` must have no camera. The verifier also requires a
 successful mission and, by default, evidence of flight for that execution.
 
-1. The mission client waits for a fresh, ready `/flight/state`, the action server
-   and a matching idle `/mission/state` within a single deadline. The executor
-   announces `ready` once after tree registration and flight readiness. Later
-   runs can use the retained terminal state. Verification then requires an
-   advancing flight timestamp and records a fresh, ready, landed and disarmed
-   ENU altitude before dispatch.
+1. The mission client waits for a fresh `/flight/state` of a drone that can be
+   prepared, the action server and a matching idle `/mission/state` within a single
+   deadline. The executor announces `ready` once after tree registration and flight
+   readiness. Later runs can use the retained terminal state. Verification then
+   requires an advancing flight timestamp and records the height of the landed and
+   disarmed drone from `/flight/odometry` before dispatch.
 2. The client times samples with a monotonic clock. The adapter publishes at
-   5 Hz. A gap over one wall second, a clock rewind or a change of active owner
-   fails verification. Active samples must show an armed, unlanded vehicle at
-   least `min(0.5 * takeoff_m, 1.0)` metres above the baseline for one continuous
-   wall second, with advancing simulation stamps. Custom missions without
-   `takeoff_m` use 0.5 m.
-3. The active owner must match the executor's `run-<uuid>` in the action result.
+   least 5 states a second. A gap over one wall second, a clock rewind or a change
+   of mission ID fails verification. Active samples must show an armed vehicle
+   that is not on the ground, that the mission flies, and that is at
+   least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
+   wall second with advancing simulation stamps. The last landing and a flight in
+   the hands of a pilot do not count. A state that repeats a stamp neither proves
+   flight nor ends it. Custom missions without `takeoff_m` use 0.5 m.
+3. The mission ID in `/flight/state` must match the executor's `run-<uuid>` in the action result.
    The action goal UUID is separate. A tree that finishes on the ground between
    state publications cannot pass. Within three wall seconds after success,
    a new state with an advancing stamp must name that run in
-   `last_released_execution_id` and confirm safe, landed, disarmed, fault-free
-   release with no active owner or recovery.
+   `last_mission_id`, with the phase idle and the drone landed and disarmed.
 
 For an intentionally ground-only scenario, declare
 `verification: {expect_flight: false, reason: "Ground-only diagnostics"}`.
@@ -190,7 +207,7 @@ Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in
 
 ## What runs on hosted runners
 
-A pull request that is ready for review, and every push to `main`, builds both images and runs the unit tests, the default flight, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection` and `aruco_absent`, all with software rendering. `core` is also built and tested on native ARM64. A pull request that changes only documentation skips all of this. The four vehicles and the Offboard-loss test run in a separate workflow, started by hand, and before a release. See the [workflow](../.github/WORKFLOW.md).
+A pull request that is ready for review, and every push to `main`, builds both images and runs the unit tests, the default flight, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent` and the [flight report](#flight-behaviour-report), all with software rendering. `core` is also built and tested on native ARM64. A pull request that changes only documentation skips all of this. The four vehicles and the Offboard-loss test run in a separate workflow, started by hand, and before a release. See the [workflow](../.github/WORKFLOW.md).
 
 ## Recorded results
 

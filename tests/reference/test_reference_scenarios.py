@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from rclpy.parameter import Parameter
 
 import edra_pytest
 import yamlio
@@ -48,12 +49,10 @@ def test_named_mission_scenarios(name, expected_tree):
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
 
 
-def test_benchmark_scenario_world_and_timeout_contract():
+def test_benchmark_scenario_world_and_hover():
     bench = scenario.load_scenario('benchmark')
     assert bench['world'] == 'benchmark_yard'
-    assert bench['mission']['parameters']['timeout_s'] == 500.0
-    with pytest.warns(UserWarning, match='max_rtf'):
-        scenario.load_scenario('benchmark', max_rtf=0.25)
+    assert bench['mission']['parameters']['hold_s'] == 200.0
 
 
 def test_downstream_mission_needs_only_its_own_package():
@@ -77,7 +76,7 @@ def test_mission_switch_replaces_scenario_mission_parameters():
     bench_switched = scenario.load_scenario('benchmark', mission='waypoint')
     assert bench_switched['mission']['tree'] == 'Waypoint'
     assert bench_switched['mission']['parameters']['hold_s'] == 2.0
-    assert bench_switched['mission']['parameters']['timeout_s'] == 90.0
+    assert bench_switched['mission']['parameters']['mission_timeout_s'] == 300.0
 
 
 def test_downstream_example_forwards_custom_inspection_label_to_executor():
@@ -97,7 +96,7 @@ def test_downstream_example_forwards_custom_inspection_label_to_executor():
 
     waypoint = scenario.load_scenario('x500_down')
     wp_params = demo_launch._executor_parameters(waypoint['mission'])
-    assert {'x', 'y', 'z', 'takeoff_m', 'tolerance_m', 'hold_s', 'timeout_s'}.issubset(wp_params['mission_double_keys'])
+    assert {'x', 'y', 'z', 'takeoff_m', 'hold_s'}.issubset(wp_params['mission_double_keys'])
     assert 'route_x' not in wp_params['mission_double_keys']
     params_path = Path(demo_launch._write_executor_params_file(wp_params))
     try:
@@ -132,12 +131,16 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
         return real_node(**kwargs)
 
     monkeypatch.setattr(app, 'Node', record_node)
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
     context = LaunchContext()
     if override is not None:
         context.launch_configurations['use_sim_time'] = override
     for action in app.generate_launch_description().entities:
-        action.execute(context)
-    assert params == dict.fromkeys(['flight_adapter', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
+        started = action.execute(context)
+    # The mission program waits for the numbers of the flight node.
+    names = [action.node_executable for action in started if isinstance(action, real_node)]
+    assert sorted(names) == ['aruco_node', 'camera_frames', 'flight_node']
+    assert params == dict.fromkeys(['flight_node', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
 
 
 @pytest.mark.parametrize('main', ['camera', 'belly'])
@@ -155,6 +158,7 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
     monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
     monkeypatch.setattr(app, '_write_executor_params_file', lambda _: '/nowhere')
     monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
     context = LaunchContext()
     for action in app.generate_launch_description().entities:
         action.execute(context)
@@ -171,6 +175,85 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
     (perception,) = [call['parameters'][0] for call in calls if call['executable'] == 'aruco_node']
     # Perception listens to the topics of `camera`. Without one it must not get the frame of another camera.
     assert perception.get('optical_frame') == ('camera_optical_frame' if main == 'camera' else None)
+
+
+class FakeNode:
+    """Stands in for AsyncParameterClient. Without numbers it never answers."""
+
+    def __init__(self, has):
+        self.has, self.asked = has, 0
+
+    def services_are_ready(self):
+        return True
+
+    def get_parameters(self, names, callback):
+        self.asked += 1
+        if self.has is not None:
+            values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has.items()]
+            callback(Mock(**{'result.return_value.values': values if self.has.keys() == set(names) else []}))
+
+
+RIGHT = {'max_radius': 50.0, 'supervisor': 'nobody'}
+
+
+@pytest.fixture
+def read_back(monkeypatch):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+
+    def start(node):
+        monkeypatch.setattr(app, 'get_ros_node', Mock())
+        monkeypatch.setattr(app, 'AsyncParameterClient', lambda *_: node)
+        monkeypatch.setattr(app.time, 'monotonic', lambda: start.now)
+        return app._ReadBack(None, 'mine', RIGHT, ['the mission program'])
+
+    start.now = 0.0
+    return start
+
+
+def test_the_mission_program_starts_once_the_numbers_are_right(read_back):
+    node = FakeNode(None)
+    check = read_back(node)
+    for _ in range(2):  # an answer got lost, so it is asked again
+        (later,) = check.ask(None)
+        assert later != 'the mission program'
+    node.has = RIGHT
+    check.ask(None)
+    assert node.asked == 3 and check.ask(None) == ['the mission program']
+    assert [call.args[0] for call in check.log.info.call_args_list] == [
+        'flight_node runs with: max_radius 50, supervisor nobody',
+        'the flight node has all 2 numbers of the vehicle mine',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('has', 'wrong'),
+    [
+        ({'max_radius': 5.0, 'supervisor': 'nobody'}, 'max_radius 5.0, not 50.0'),
+        ({'supervisor': 'nobody'}, 'max_radius None, not 50.0; supervisor None, not nobody'),
+    ],
+)
+def test_startup_ends_when_a_number_did_not_arrive(read_back, has, wrong):
+    check = read_back(FakeNode(has))
+    check.ask(None)
+    # Said at once, because nobody asks again when the launch is stopped now.
+    message = f'the flight node does not have the numbers of the vehicle mine: {wrong}'
+    check.log.error.assert_called_once_with(message)
+    with pytest.raises(RuntimeError) as error:
+        check.ask(None)
+    assert str(error.value) == message
+
+
+def test_startup_does_not_wait_for_ever_for_the_numbers(read_back):
+    check = read_back(FakeNode(None))
+    read_back.now = 59.0
+    assert check.ask(None)
+    read_back.now = 61.0
+    with pytest.raises(RuntimeError, match='the flight node did not say which numbers it has'):
+        check.ask(None)
 
 
 @pytest.mark.parametrize(

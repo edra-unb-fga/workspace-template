@@ -70,7 +70,8 @@ class Sample:
     def __init__(self, freshness_threshold_s):
         self.freshness_threshold_s = freshness_threshold_s
         self.flight = None
-        self.flight_at = 0
+        self.flight_at = self.z_at = 0
+        self.z = math.nan
         self.ground_z = None
         self.first_armed_epoch_s = None
         self.clock_history = []
@@ -88,33 +89,40 @@ class Sample:
     def state(self, msg):
         self.flight = msg
         self.flight_at = time.monotonic()
-        if msg.landed and not msg.armed:
-            self.ground_z = msg.position_enu_m.z
+        self.note_ground()
         if msg.armed and self.first_armed_epoch_s is None:
             self.first_armed_epoch_s = time.time()
 
+    def height(self, msg):
+        self.z, self.z_at = msg.pose.pose.position.z, time.monotonic()
+        self.note_ground()
+
+    def note_ground(self):
+        down = self.flight is not None and self.flight.ground != self.flight.GROUND_UNKNOWN
+        if down and self.fresh() and math.isfinite(self.z):
+            self.ground_z = self.z
+
+    def fresh(self):
+        now = time.monotonic()
+        return self.flight is not None and now - self.flight_at < 3 and now - self.z_at < 3
+
     def ready_to_fly(self):
         return (
-            self.flight is not None
-            and time.monotonic() - self.flight_at < 3
-            and self.flight.ready
-            and self.flight.landed
-            and not self.flight.armed
-            and not self.flight.fault
-            and not self.flight.recovering
+            self.fresh()
+            and self.flight.phase == self.flight.PHASE_IDLE
+            and self.flight.ground == self.flight.GROUND_CAN_BE_PREPARED
             and self.ground_z is not None
         )
 
     def hovering(self):
         return (
-            self.flight is not None
-            and time.monotonic() - self.flight_at < 3
+            self.fresh()
             and self.flight.armed
-            and not self.flight.landed
+            and self.flight.ground == self.flight.GROUND_UNKNOWN
             and self.ground_z is not None
-            and abs(self.flight.position_enu_m.z - self.ground_z - 2.0) < 0.5
-            and not self.flight.fault
-            and not self.flight.recovering
+            and abs(self.z - self.ground_z - 2.0) < 0.5
+            and self.flight.control == self.flight.CONTROL_ADAPTER
+            and not self.flight.mission_ending
         )
 
     def clock(self, msg):
@@ -178,7 +186,8 @@ class Sample:
 
 
 def subscribe(node, sample):
-    from flight_interfaces.msg import FlightState
+    from flight_interfaces.msg import VehicleState
+    from nav_msgs.msg import Odometry
     from px4_msgs.msg import VehicleCommand, VehicleCommandAck
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rosgraph_msgs.msg import Clock
@@ -193,7 +202,8 @@ def subscribe(node, sample):
         reliability=ReliabilityPolicy.BEST_EFFORT,
         durability=DurabilityPolicy.VOLATILE,
     )
-    node.create_subscription(FlightState, '/flight/state', sample.state, 10)
+    node.create_subscription(VehicleState, '/flight/state', sample.state, 10)
+    node.create_subscription(Odometry, '/flight/odometry', sample.height, 10)
     node.create_subscription(Clock, '/clock', sample.clock, out_qos)
     node.create_subscription(
         Image,

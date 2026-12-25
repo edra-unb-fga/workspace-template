@@ -10,7 +10,7 @@ coherent simulation timestamps and `camera_optical_frame` (right/down/forward).
 The bridge overrides the stock Gazebo header with this optical frame, and `camera_frames`
 publishes the static transform from body `base_link` (forward/left/up). Startup reads it from
 the [vehicle's](vehicles.md#cameras) model and records it in `.runtime/scenario.json`. It includes
-the sensor's own pose in its part, and `base_link` is 0.24 m above the x500's model origin.
+the sensor's own pose in its part, and `base_link` is `shape.body_height_m` above the model's origin, 0.24 m on the x500.
 Front RGB and downward RGB have different mounting transforms. Depth/RGB use the same
 mounting pose on this stock sensor but have different intrinsics and resolutions.
 
@@ -101,7 +101,7 @@ from the observer.
 For each received camera frame timestamp `t_img` in positive-control mode
 (`evaluation.expect_target: true`), the evaluator associates a valid calibrated
 `CameraInfo` (matching dimensions/frame within 50 ms) and interpolated vehicle truth,
-projects the 4 world-ENU coded square corners through `base_link` (`z = +0.24 m` above the
+projects the 4 world-ENU coded square corners through `base_link` (`shape.body_height_m` above the
 root-model origin) and the camera's recorded `extrinsics` into `camera_optical_frame`, and marks `t_img`
 eligible iff all five conditions hold:
 
@@ -110,7 +110,8 @@ eligible iff all five conditions hold:
 3. All 4 projected corners fall inside `[0, width] x [0, height]` with an explicit margin of
    `max(12 px, 4% of min(width, height))`.
 4. Minimum projected marker edge length is `>= 24 px` (resolvable at 360p).
-5. `/flight/state` verifies the vehicle is airborne (`armed and not landed`) at `t_img`.
+5. The vehicle is airborne at `t_img`: `/flight/state` says that it is armed and not known to be
+   on the ground, and ground truth is at least 5 cm above where it last stood.
 
 Target observations and pose error samples are deduplicated by observation header timestamp
 (zero duplicate credit) and matched 1-to-1 against eligible timestamps within `<= 1 ms` to
@@ -206,8 +207,8 @@ The downward fixture puts the 0.5 m coded ID 7 square at the configured spawn,
 plus a 0.3 m ID 8 distractor. The front fixture spawns at world `(1,-2,0)`,
 puts ID 7 at `(1,2,0.001)` and ID 8 at `(1.8,2,0.001)`, climbs to 2.4 m and holds
 for 20 simulated seconds. `aruco_poses` is the downward fixture with a yawed marker and a
-route through offset positions up to 3.8 m, so recall is not judged from one hover pose. Offsets follow world ENU axes, not body heading. The adapter’s
-fixed NED yaw points the front camera toward world +Y during this fixture.
+route through offset positions up to 3.8 m, so recall is not judged from one hover pose. Offsets follow world ENU axes, not body heading. The `hover`
+mission turns the drone north, so the front camera points toward world +Y during this fixture.
 Actual Gazebo model-pose queries verify placement separately from observations.
 
 The front source-overlay test matched 377 observations to stamped Gazebo truth,

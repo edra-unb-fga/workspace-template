@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdarg>
 #include <cstdlib>
 #include <functional>
@@ -11,22 +10,23 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <behaviortree_cpp/action_node.h>
 #include <behaviortree_ros2/plugins.hpp>
 #include <boost/uuid/string_generator.hpp>
-#include <flight_interfaces/action/land.hpp>
-#include <flight_interfaces/action/takeoff.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>
 #include <btcpp_ros2_interfaces/srv/get_trees.hpp>
-#include <flight_interfaces/msg/flight_state.hpp>
+#include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
+#include <flight_interfaces/action/land.hpp>
+#include <flight_interfaces/action/takeoff.hpp>
 #include <flight_interfaces/msg/mission_state.hpp>
-#include <flight_interfaces/srv/begin_execution.hpp>
-#include <flight_interfaces/srv/finish_execution.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/wait_for_message.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -38,17 +38,20 @@
 
 using namespace std::chrono_literals;
 using ExecuteTree = btcpp_ros2_interfaces::action::ExecuteTree;
-using FlightState = flight_interfaces::msg::FlightState;
 using MissionState = flight_interfaces::msg::MissionState;
-using FinishExecution = flight_interfaces::srv::FinishExecution;
+using flight_interfaces::action::GoTo;
+using flight_interfaces::action::Hold;
+using flight_interfaces::action::Land;
+using flight_interfaces::action::Takeoff;
+using Code = flight_interfaces::msg::FlightCode;
+using rclcpp_action::ResultCode;
 
 struct CapturedBoard
 {
-  std::string execution_id;
+  bool has_id{true};
   double custom_gain{0.0};
   std::string custom_label;
   bool use_filter{false};
-  bool captured{false};
 };
 
 class InspectBoardNode : public BT::SyncActionNode
@@ -63,7 +66,6 @@ public:
   static BT::PortsList providedPorts()
   {
     return {
-      BT::InputPort<std::string>("execution_id"),
       BT::InputPort<double>("custom_gain"),
       BT::InputPort<std::string>("custom_label"),
       BT::InputPort<bool>("use_filter"),
@@ -72,18 +74,19 @@ public:
 
   BT::NodeStatus tick() override
   {
-    auto id = getInput<std::string>("execution_id");
     auto gain = getInput<double>("custom_gain");
     auto label = getInput<std::string>("custom_label");
     auto flag = getInput<bool>("use_filter");
-    if (!id || !gain || !label || !flag) {
+    if (!gain || !label || !flag) {
       return BT::NodeStatus::FAILURE;
     }
-    capture_->execution_id = *id;
+    capture_->has_id = false;
+    for (const auto & key : config().blackboard->getKeyNames()) {
+      capture_->has_id |= key == "mission_id";
+    }
     capture_->custom_gain = *gain;
     capture_->custom_label = *label;
     capture_->use_filter = *flag;
-    capture_->captured = true;
     return BT::NodeStatus::SUCCESS;
   }
 
@@ -92,7 +95,7 @@ private:
 };
 
 // A plugin with a mistake: onResult() must decide between SUCCESS and FAILURE.
-class UndecidedTakeoff : public mission_executor::ActionNode<flight_interfaces::action::Takeoff>
+class UndecidedTakeoff : public mission_executor::ActionNode<Takeoff>
 {
 public:
   using ActionNode::ActionNode;
@@ -100,12 +103,25 @@ public:
   BT::NodeStatus onResult(const Result &) override { return BT::NodeStatus::RUNNING; }
 };
 
+// Another mistake: it blocks the tree. This is what the sign of life is for.
+class Freeze : public BT::SyncActionNode
+{
+public:
+  using SyncActionNode::SyncActionNode;
+  static BT::PortsList providedPorts() { return {}; }
+  BT::NodeStatus tick() override
+  {
+    std::this_thread::sleep_for(1s);
+    return BT::NodeStatus::SUCCESS;
+  }
+};
+
 class TestableMissionExecutor : public MissionExecutor
 {
 public:
   TestableMissionExecutor(
     const rclcpp::Node::SharedPtr & node, std::string tree_xml,
-    std::shared_ptr<CapturedBoard> capture = nullptr)
+    std::shared_ptr<CapturedBoard> capture)
   : MissionExecutor(node), tree_xml_(std::move(tree_xml)), capture_(std::move(capture))
   {
   }
@@ -137,27 +153,17 @@ protected:
     if (tree_xml_.empty()) {
       return MissionExecutor::registerNodesIntoFactory(factory);
     }
-    if (capture_) {
-      auto cap = capture_;
-      factory.registerBuilder<InspectBoardNode>(
-        "InspectBoard", [cap](const std::string & name, const BT::NodeConfig & cfg) {
-          return std::make_unique<InspectBoardNode>(name, cfg, cap);
-        });
-    }
+    factory.registerBuilder<InspectBoardNode>(
+      "InspectBoard", [cap = capture_](const std::string & name, const BT::NodeConfig & cfg) {
+        return std::make_unique<InspectBoardNode>(name, cfg, cap);
+      });
     BT::RosNodeParams params(node());
     params.wait_for_server_timeout = 5s;
-    const auto uses = [this](const std::string & text) {
-      return tree_xml_.find(text) != std::string::npos;
-    };
-    if (uses("<BeginExecution") || uses("<Takeoff")) {
-      RegisterRosNode(factory, FLIGHT_PLUGIN, params);
-    }
-    if (uses("<Wait")) {
-      RegisterRosNode(factory, MISSION_PLUGIN, params);
-    }
-    if (uses("<UndecidedTakeoff")) {
-      factory.registerNodeType<UndecidedTakeoff>("UndecidedTakeoff", params);
-    }
+    params.server_timeout = 2s;
+    RegisterRosNode(factory, FLIGHT_PLUGIN, params);
+    RegisterRosNode(factory, MISSION_PLUGIN, params);
+    factory.registerNodeType<UndecidedTakeoff>("UndecidedTakeoff", params);
+    factory.registerNodeType<Freeze>("Freeze");
     factory.registerBehaviorTreeFromText(tree_xml_);
   }
 
@@ -182,66 +188,50 @@ struct ScopedThread
 
 struct ExecutorHarness
 {
+  std::unique_ptr<StandInAdapter> adapter;
   rclcpp::Node::SharedPtr executor_node;
   std::shared_ptr<TestableMissionExecutor> server;
   rclcpp::Node::SharedPtr harness_node;
-  rclcpp::Publisher<FlightState>::SharedPtr state_pub;
-  rclcpp::Service<FinishExecution>::SharedPtr finish_srv;
   rclcpp::Subscription<MissionState>::SharedPtr mission_sub;
   rclcpp_action::Client<ExecuteTree>::SharedPtr action_client;
   rclcpp::Client<btcpp_ros2_interfaces::srv::GetTrees>::SharedPtr get_trees_client;
   std::unique_ptr<rclcpp::executors::MultiThreadedExecutor> ros_exec;
   std::thread spin_thread;
-
-  std::mutex state_mu;
-  FlightState mock_state;
+  std::shared_ptr<CapturedBoard> capture{std::make_shared<CapturedBoard>()};
   std::mutex obs_mu;
   std::vector<MissionState> observed_states;
-  std::atomic<int> finish_calls{0};
-  std::string last_finish_id;
-  bool last_finish_success{false};
 
-  using FinishHandler = std::function<void(
-    int call_index, const std::shared_ptr<FinishExecution::Request> & req,
-    const std::shared_ptr<FinishExecution::Response> & res, FlightState & state_ref,
-    std::mutex & state_mu_ref)>;
-
-  // Without a tree it loads the mission from the packages in the parameters.
-  ExecutorHarness(
-    const std::vector<rclcpp::Parameter> & executor_params, const std::string & tree_xml,
-    FinishHandler handler, std::shared_ptr<CapturedBoard> capture = nullptr,
-    bool publish_initial_ready = true)
+  // body: what is inside the tree "TestMission". With adapter_talks=false it sends no state yet.
+  // Without a body, the mission comes from the packages in the parameters.
+  explicit ExecutorHarness(
+    const std::string & body, const std::vector<rclcpp::Parameter> & more = {},
+    bool adapter_talks = true, const std::string & tree_id = "TestMission")
+  : adapter(std::make_unique<StandInAdapter>(adapter_talks))
   {
-    rclcpp::NodeOptions exec_opts;
-    exec_opts.parameter_overrides(executor_params);
-    executor_node = std::make_shared<rclcpp::Node>("mission_executor", exec_opts);
-    server = std::make_shared<TestableMissionExecutor>(executor_node, tree_xml, std::move(capture));
-    if (tree_xml.empty()) {
+    std::vector<rclcpp::Parameter> params = {
+      {"action_name", "/mission/execute"},
+      {"tick_frequency", 20},
+      {"mission", "TestMission"},
+      {"mission_timeout_s", 30.0},
+      {"recovery_timeout_s", 5.0}};
+    params.insert(params.end(), more.begin(), more.end());
+    executor_node = std::make_shared<rclcpp::Node>(
+      "mission_executor", rclcpp::NodeOptions().parameter_overrides(params));
+    server = std::make_shared<TestableMissionExecutor>(
+      executor_node,
+      body.empty() ? ""
+                   : "<root BTCPP_format=\"4\"><BehaviorTree ID=\"" + tree_id + "\">" + body +
+                       "</BehaviorTree></root>",
+      capture);
+    if (body.empty()) {
       server->loadMission();
     }
 
     harness_node = std::make_shared<rclcpp::Node>("test_harness");
-    mock_state.ready = true;
-    mock_state.safe = true;
-    mock_state.landed = true;
-    mock_state.armed = false;
-    mock_state.recovering = false;
-    mock_state.fault = false;
-
-    state_pub = harness_node->create_publisher<FlightState>("/flight/state", 10);
     mission_sub = harness_node->create_subscription<MissionState>(
       "/mission/state", rclcpp::QoS(20).transient_local(), [this](MissionState::SharedPtr msg) {
         std::lock_guard<std::mutex> lock(obs_mu);
         observed_states.push_back(*msg);
-      });
-    finish_srv = harness_node->create_service<FinishExecution>(
-      "/flight/finish_execution", [this, handler = std::move(handler)](
-                                    const std::shared_ptr<FinishExecution::Request> req,
-                                    std::shared_ptr<FinishExecution::Response> res) {
-        const int idx = ++finish_calls;
-        last_finish_id = req->execution_id;
-        last_finish_success = req->success;
-        handler(idx, req, res, mock_state, state_mu);
       });
     action_client = rclcpp_action::create_client<ExecuteTree>(harness_node, "/mission/execute");
     get_trees_client =
@@ -252,134 +242,123 @@ struct ExecutorHarness
     ros_exec->add_node(executor_node);
     ros_exec->add_node(harness_node);
     spin_thread = std::thread([this] { ros_exec->spin(); });
-
-    waitForReady(publish_initial_ready);
+    waitUntilLoaded(adapter_talks);
   }
 
   ~ExecutorHarness()
   {
-    if (server) {
-      server->shutdown();
-    }
-    if (ros_exec) {
-      ros_exec->cancel();
-    }
-    if (spin_thread.joinable()) {
-      spin_thread.join();
-    }
+    server->shutdown();
+    ros_exec->cancel();
+    spin_thread.join();
     server.reset();
   }
 
-  void publishCurrentState()
-  {
-    FlightState msg;
-    {
-      std::lock_guard<std::mutex> lock(state_mu);
-      msg = mock_state;
-    }
-    msg.header.stamp = harness_node->now();
-    state_pub->publish(msg);
-  }
-
-  bool waitForStateSubscriber(std::chrono::milliseconds timeout)
-  {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (state_pub->get_subscription_count() >= 1) {
-        return true;
-      }
-      std::this_thread::sleep_for(5ms);
-    }
-    return false;
-  }
-
-  bool waitForStateUpdates(uint64_t expected, std::chrono::milliseconds timeout)
-  {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (server->stateUpdateCount() >= expected) {
-        return true;
-      }
-      std::this_thread::sleep_for(5ms);
-    }
-    return false;
-  }
-
-  void waitForReady(bool publish_initial_ready = true)
+  void waitUntilLoaded(bool adapter_talks)
   {
     ASSERT_TRUE(action_client->wait_for_action_server(5s));
     ASSERT_TRUE(get_trees_client->wait_for_service(5s));
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    bool loaded = false;
-    while (std::chrono::steady_clock::now() < deadline && !loaded) {
-      auto fut = get_trees_client->async_send_request(
+    ASSERT_TRUE(eventually([&] {
+      auto trees = get_trees_client->async_send_request(
         std::make_shared<btcpp_ros2_interfaces::srv::GetTrees::Request>());
-      if (fut.wait_for(500ms) == std::future_status::ready) {
-        if (!fut.get()->tree_ids.empty()) {
-          loaded = true;
-          break;
-        }
-      }
-      std::this_thread::sleep_for(20ms);
-    }
-    ASSERT_TRUE(loaded);
-    if (publish_initial_ready) {
-      publishCurrentState();
-      std::this_thread::sleep_for(50ms);
-    }
+      return trees.wait_for(500ms) == std::future_status::ready && !trees.get()->tree_ids.empty();
+    }));
+    ASSERT_TRUE(!adapter_talks || waitForStateUpdates(1, 5s));
   }
 
-  std::shared_ptr<rclcpp_action::ClientGoalHandle<ExecuteTree>> sendGoal(const std::string & tree)
+  bool waitForStateUpdates(uint64_t more, std::chrono::milliseconds timeout)
+  {
+    const auto expected = server->stateUpdateCount() + more;
+    return eventually([&] { return server->stateUpdateCount() >= expected; }, timeout);
+  }
+
+  std::shared_ptr<rclcpp_action::ClientGoalHandle<ExecuteTree>> sendGoal(
+    const std::string & tree = "TestMission")
   {
     ExecuteTree::Goal goal;
     goal.target_tree = tree;
     auto goal_future = action_client->async_send_goal(goal);
-    if (goal_future.wait_for(5s) != std::future_status::ready) {
+    if (goal_future.wait_for(6s) != std::future_status::ready) {
       return nullptr;
     }
     return goal_future.get();
+  }
+
+  using Wrapped = rclcpp_action::ClientGoalHandle<ExecuteTree>::WrappedResult;
+  std::shared_ptr<rclcpp_action::ClientGoalHandle<ExecuteTree>> finishing;
+  std::shared_future<Wrapped> result;
+  // Null if the mission was not accepted or did not end in time.
+  std::optional<Wrapped> finish(
+    const std::shared_ptr<rclcpp_action::ClientGoalHandle<ExecuteTree>> & handle,
+    std::chrono::milliseconds timeout = 8s)
+  {
+    if (!handle) {
+      return std::nullopt;
+    }
+    // Asked once per goal, so that a test can go on waiting for the same one.
+    if (handle != finishing) {
+      finishing = handle;
+      result = action_client->async_get_result(handle);
+    }
+    if (result.wait_for(timeout) != std::future_status::ready) {
+      return std::nullopt;
+    }
+    return result.get();
   }
 
   std::vector<std::string> stateNames()
   {
     std::lock_guard<std::mutex> lock(obs_mu);
     std::vector<std::string> names;
-    names.reserve(observed_states.size());
     for (const auto & s : observed_states) {
       names.push_back(s.state);
     }
     return names;
   }
-
-  bool waitForState(const std::string & expected, std::chrono::milliseconds timeout)
+  std::string lastDetail()
   {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-      {
-        std::lock_guard<std::mutex> lock(obs_mu);
-        for (const auto & s : observed_states) {
-          if (s.state == expected) {
-            return true;
-          }
-        }
-      }
-      std::this_thread::sleep_for(20ms);
-    }
-    return false;
+    std::lock_guard<std::mutex> lock(obs_mu);
+    return observed_states.empty() ? "" : observed_states.back().detail;
+  }
+
+  bool waitForState(const std::string & expected, std::chrono::milliseconds timeout = 3s)
+  {
+    return eventually(
+      [&] {
+        const auto names = stateNames();
+        return std::count(names.begin(), names.end(), expected) > 0;
+      },
+      timeout);
+  }
+  // The newest state. Terminal states are the last ones of a mission.
+  bool endedAs(const std::string & expected)
+  {
+    return eventually([&] { return stateNames().back() == expected; }, 1s);
   }
 };
 
-static std::vector<rclcpp::Parameter> baseParams(
-  const std::string & mission, double timeout_s = 10.0, double recovery_s = 5.0)
+const std::string kBegin = R"(<BeginMission/>)";
+const std::string kTakeoff = R"(<Takeoff height="2"/>)";
+const std::string kHold = R"(<Hold duration="5"/>)";
+const std::string kLand = R"(<Land/>)";
+const std::string kSleep = R"(<Sleep msec="60000"/>)";
+std::string goTo(int x)
 {
-  return {
-    rclcpp::Parameter("action_name", "/mission/execute"),
-    rclcpp::Parameter("tick_frequency", 20),
-    rclcpp::Parameter("mission", mission),
-    rclcpp::Parameter("mission_timeout_s", timeout_s),
-    rclcpp::Parameter("recovery_timeout_s", recovery_s),
-  };
+  return "<GoTo frame=\"mission\" y=\"0\" z=\"2\" x=\"" + std::to_string(x) + "\"/>";
 }
+std::string sequence(const std::vector<std::string> & nodes)
+{
+  std::string all = "<Sequence>";
+  for (const auto & node : nodes) {
+    all += node;
+  }
+  return all + "</Sequence>";
+}
+bool has(const std::string & text, const std::string & part)
+{
+  return text.find(part) != std::string::npos;
+}
+
+// ---- Admission ----
 
 TEST(MissionExecutorLifecycleTest, DefaultReadyWaitExceedsFastDdsDiscoveryInterval)
 {
@@ -395,335 +374,54 @@ TEST(
   MissionExecutorLifecycleTest,
   PublishesReadyMissionStateOnceTreesLoadedAndFlightReadyAndPreservesTerminalState)
 {
-  ExecutorHarness h(
-    baseParams("TestMission"),
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    },
-    nullptr, false);
-
-  ASSERT_TRUE(h.waitForStateSubscriber(5s));
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {}, false);
   EXPECT_FALSE(h.waitForState("ready", 100ms));
-  h.state_pub->publish(FlightState{});
+  h.adapter->change([](VehicleState & s) { s.ground = s.GROUND_SAFE; });
+  h.adapter->talk();
   ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
   EXPECT_FALSE(h.waitForState("ready", 100ms));
 
-  h.publishCurrentState();
-  ASSERT_TRUE(h.waitForState("ready", 5s));
+  h.adapter->change([](VehicleState & s) { s.ground = s.GROUND_CAN_BE_PREPARED; });
+  ASSERT_TRUE(h.waitForState("ready"));
   auto observer = std::make_shared<rclcpp::Node>("late_observer");
   MissionState retained;
   const auto qos = rclcpp::QoS(1).transient_local();
   ASSERT_TRUE(rclcpp::wait_for_message(retained, observer, "/mission/state", 5s, qos));
   EXPECT_EQ(retained.state, "ready");
   EXPECT_EQ(retained.mission, "TestMission");
-  EXPECT_TRUE(retained.execution_id.empty());
+  EXPECT_TRUE(retained.mission_id.empty());
 
   for (int run = 0; run < 2; ++run) {
-    const auto updates = h.server->stateUpdateCount();
-    h.publishCurrentState();
-    h.publishCurrentState();
-    ASSERT_TRUE(h.waitForStateUpdates(updates + 2, 3s));
+    ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
     const auto names = h.stateNames();
-    ASSERT_FALSE(names.empty());
     EXPECT_EQ(std::count(names.begin(), names.end(), "ready"), 1);
     if (run == 1) {
       EXPECT_EQ(names.back(), "succeeded");
       ASSERT_TRUE(rclcpp::wait_for_message(retained, observer, "/mission/state", 5s, qos));
       EXPECT_EQ(retained.state, "succeeded");
     }
-
-    auto handle = h.sendGoal("TestMission");
-    ASSERT_NE(handle, nullptr);
-    auto result = h.action_client->async_get_result(handle);
-    ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-    EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
-    ASSERT_TRUE(h.waitForState("succeeded", 3s));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+    ASSERT_TRUE(h.waitForState("succeeded"));
   }
-  EXPECT_EQ(h.finish_calls.load(), 2);
+  EXPECT_EQ(h.adapter->ends().size(), 2u);
 }
 
 TEST(MissionExecutorLifecycleTest, RejectsUnregisteredMissionWithoutWaitingForFlight)
 {
-  ExecutorHarness h(
-    baseParams("TestMission"),
-    R"(<root BTCPP_format="4"><BehaviorTree ID="Other"><AlwaysSuccess/></BehaviorTree></root>)",
-    [](int, const auto &, auto &, FlightState &, std::mutex &) {}, nullptr, false);
-
+  ExecutorHarness h("<AlwaysSuccess/>", {}, false, "Other");
   const auto start = std::chrono::steady_clock::now();
-  EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+  EXPECT_EQ(h.sendGoal(), nullptr);
   EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
-  ASSERT_TRUE(h.waitForStateSubscriber(5s));
-  h.publishCurrentState();
+  h.adapter->talk();
   ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
   EXPECT_FALSE(h.waitForState("ready", 100ms));
-  EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+  EXPECT_EQ(h.sendGoal(), nullptr);
 }
 
-TEST(MissionExecutorLifecycleTest, SuccessReleasesOwnershipOnce)
+TEST(MissionExecutorLifecycleTest, RejectsMismatchedParameterLengthsAndBadReadyWait)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission"), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "landed and disarmed; execution released";
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    });
-
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::SUCCEEDED);
-  EXPECT_EQ(h.finish_calls.load(), 1);
-  EXPECT_EQ(wrapped.result->return_message, h.last_finish_id + " landed and disarmed confirmed");
-  EXPECT_TRUE(h.waitForState("succeeded", 1s));
-  const auto names = h.stateNames();
-  EXPECT_EQ(names.back(), "succeeded");
-}
-
-TEST(MissionExecutorLifecycleTest, InvalidatedSuccessReleasesSafelyButFailsMission)
-{
-  ExecutorHarness h(
-    baseParams("TestMission"),
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = false;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "execution invalidated";
-    });
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto result = h.action_client->async_get_result(handle);
-  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("failed", 1s));
-  EXPECT_EQ(h.finish_calls.load(), 1);
-}
-
-TEST(MissionExecutorLifecycleTest, SuccessWithUnsafeFinishAbortsAndRecoversAsFailed)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 4.0), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      std::lock_guard<std::mutex> lock(mu);
-      st.safe = false;
-      st.ready = false;
-      st.landed = false;
-      st.armed = true;
-      st.recovering = true;
-      st.execution_id = req->execution_id;
-      res->accepted = true;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_RECOVERING;
-      res->message = "mission finished before safe landing";
-    });
-
-  ScopedThread recovery_publisher(std::thread([&h] {
-    if (!h.waitForState("recovering", 3s)) {
-      return;
-    }
-    std::this_thread::sleep_for(120ms);
-    {
-      std::lock_guard<std::mutex> lock(h.state_mu);
-      h.mock_state.safe = true;
-      h.mock_state.landed = true;
-      h.mock_state.armed = false;
-      h.mock_state.recovering = false;
-      h.mock_state.fault = false;
-      h.mock_state.last_released_execution_id = h.mock_state.execution_id;
-      h.mock_state.execution_id.clear();
-    }
-    h.publishCurrentState();
-  }));
-
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-  recovery_publisher.t.join();
-
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("failed", 1s));
-  const auto names = h.stateNames();
-  EXPECT_EQ(names.back(), "failed");
-  EXPECT_EQ(std::count(names.begin(), names.end(), "cancelled"), 0);
-  EXPECT_EQ(std::count(names.begin(), names.end(), "succeeded"), 0);
-}
-
-TEST(MissionExecutorLifecycleTest, RejectedFinishIsNeverTreatedAsConfirmed)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysFailure/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 5.0), xml,
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = false;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_REJECTED;
-      res->message = "execution ownership mismatch";
-    });
-
-  const auto start = std::chrono::steady_clock::now();
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-  const auto elapsed = std::chrono::steady_clock::now() - start;
-
-  EXPECT_LT(elapsed, 2500ms);
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("recovery_unconfirmed", 1s));
-  EXPECT_EQ(h.stateNames().back(), "recovery_unconfirmed");
-}
-
-TEST(MissionExecutorLifecycleTest, TimeoutForcedAbortPublishesFailedNotCancelled)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><Sleep msec="5000"/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 0.25, 4.0), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "landed and disarmed; execution released";
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    });
-
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("failed", 1s));
-  const auto names = h.stateNames();
-  EXPECT_EQ(names.back(), "failed");
-  EXPECT_EQ(std::count(names.begin(), names.end(), "cancelled"), 0);
-}
-
-TEST(MissionExecutorLifecycleTest, ClientCancelPublishesCancelled)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><Sleep msec="5000"/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 4.0), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "landed and disarmed; execution released";
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    });
-
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  ASSERT_TRUE(h.waitForState("running", 2s));
-  auto cancel_fut = h.action_client->async_cancel_goal(handle);
-  ASSERT_EQ(cancel_fut.wait_for(2s), std::future_status::ready);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::CANCELED);
-  EXPECT_EQ(h.finish_calls.load(), 0);
-  EXPECT_NE(
-    wrapped.result->return_message.find("cancelled before BeginExecution; no reservation"),
-    std::string::npos);
-  EXPECT_TRUE(h.waitForState("cancelled", 1s));
-  EXPECT_EQ(h.stateNames().back(), "cancelled");
-}
-
-TEST(
-  MissionExecutorLifecycleTest,
-  CustomDynamicParametersPopulateBlackboardWithoutClobberingExecutionId)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="CustomMission">
-        <InspectBoard execution_id="{execution_id}"
-                      custom_gain="{custom_gain}"
-                      custom_label="{custom_label}"
-                      use_filter="{use_filter}"/>
-      </BehaviorTree>
-    </root>)";
-
-  auto capture = std::make_shared<CapturedBoard>();
-  auto params = baseParams("CustomMission");
-  params.emplace_back("mission_double_keys", std::vector<std::string>{"custom_gain"});
-  params.emplace_back("mission_double_values", std::vector<double>{2.5});
-  params.emplace_back("mission_string_keys", std::vector<std::string>{"custom_label"});
-  params.emplace_back("mission_string_values", std::vector<std::string>{"pad-check"});
-  params.emplace_back("mission_bool_keys", std::vector<std::string>{"use_filter"});
-  params.emplace_back("mission_bool_values", std::vector<bool>{true});
-
-  ExecutorHarness h(
-    params, xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    },
-    capture);
-
-  auto handle = h.sendGoal("CustomMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
-  ASSERT_EQ(res_fut.get().code, rclcpp_action::ResultCode::SUCCEEDED);
-
-  EXPECT_TRUE(capture->captured);
-  ASSERT_EQ(capture->execution_id.rfind("run-", 0), 0u);
-  const auto uuid = boost::uuids::string_generator()(capture->execution_id.substr(4));
-  EXPECT_EQ(uuid.version(), boost::uuids::uuid::version_random_number_based);
-  EXPECT_DOUBLE_EQ(capture->custom_gain, 2.5);
-  EXPECT_EQ(capture->custom_label, "pad-check");
-  EXPECT_TRUE(capture->use_filter);
-}
-
-TEST(MissionExecutorLifecycleTest, RejectsReservedExecutionIdAndMismatchedParameterLengths)
-{
-  rclcpp::NodeOptions reserved_opts;
-  reserved_opts.parameter_overrides({
-    rclcpp::Parameter("mission_string_keys", std::vector<std::string>{"execution_id"}),
-    rclcpp::Parameter("mission_string_values", std::vector<std::string>{"forged"}),
-  });
-  auto reserved_node = std::make_shared<rclcpp::Node>("reserved_param_node", reserved_opts);
-  EXPECT_THROW({ MissionExecutor exec(reserved_node); }, std::invalid_argument);
-
   rclcpp::NodeOptions mismatch_opts;
   mismatch_opts.parameter_overrides({
     rclcpp::Parameter("mission_double_keys", std::vector<std::string>{"a", "b"}),
@@ -761,28 +459,29 @@ TEST(MissionExecutorLifecycleTest, RejectsReservedExecutionIdAndMismatchedParame
   }
 }
 
-TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterGoalRequest)
+TEST(MissionExecutorLifecycleTest, CustomParametersPopulateTheBlackboardAndTheMissionIdDoesNot)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  auto params = baseParams("TestMission");
-  params.emplace_back("ready_wait_s", 2.0);
   ExecutorHarness h(
-    params, xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "landed and disarmed; execution released";
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    },
-    nullptr, false);
+    R"(<InspectBoard custom_gain="{custom_gain}" custom_label="{custom_label}"
+                     use_filter="{use_filter}"/>)",
+    {{"mission_double_keys", std::vector<std::string>{"custom_gain"}},
+     {"mission_double_values", std::vector<double>{2.5}},
+     {"mission_string_keys", std::vector<std::string>{"custom_label"}},
+     {"mission_string_values", std::vector<std::string>{"pad-check"}},
+     {"mission_bool_keys", std::vector<std::string>{"use_filter"}},
+     {"mission_bool_values", std::vector<bool>{true}}});
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  EXPECT_FALSE(h.capture->has_id);
+  EXPECT_DOUBLE_EQ(h.capture->custom_gain, 2.5);
+  EXPECT_EQ(h.capture->custom_label, "pad-check");
+  EXPECT_TRUE(h.capture->use_filter);
+}
 
-  ASSERT_TRUE(h.waitForStateSubscriber(3s));
+// The state comes 20 ms after the goal. Returns the accepted goal.
+static auto sendGoalBeforeTheFirstState(ExecutorHarness & h)
+{
   std::promise<void> entered;
   std::atomic<bool> signaled{false};
   h.server->setOnGoalEntered([&] {
@@ -790,561 +489,752 @@ TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterG
       entered.set_value();
     }
   });
-  auto entered_fut = entered.get_future();
-  ScopedThread delayed_ready(std::thread([&] {
-    ASSERT_EQ(entered_fut.wait_for(3s), std::future_status::ready);
+  ScopedThread delayed_ready(std::thread([&, arrival = entered.get_future()]() mutable {
+    ASSERT_EQ(arrival.wait_for(3s), std::future_status::ready);
     std::this_thread::sleep_for(20ms);
-    h.publishCurrentState();
+    h.adapter->talk();
   }));
-
-  auto handle = h.sendGoal("TestMission");
+  auto handle = h.sendGoal();
   delayed_ready.t.join();
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
-  EXPECT_EQ(res_fut.get().code, rclcpp_action::ResultCode::SUCCEEDED);
-  EXPECT_EQ(h.finish_calls.load(), 1);
+  h.server->setOnGoalEntered({});
+  return handle;
 }
 
-TEST(MissionExecutorLifecycleTest, RejectsGoalImmediatelyWhenFlightStateIsBlocked)
+TEST(MissionExecutorLifecycleTest, AcceptsGoalWhenReadyStateArrivesShortlyAfterGoalRequest)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  auto params = baseParams("TestMission");
-  params.emplace_back("ready_wait_s", 3.0);
-  ExecutorHarness h(
-    params, xml, [](int, const auto &, auto &, FlightState &, std::mutex &) {}, nullptr, false);
-
-  ASSERT_TRUE(h.waitForStateSubscriber(3s));
-  {
-    std::lock_guard<std::mutex> lock(h.state_mu);
-    h.mock_state.ready = false;
-    h.mock_state.fault = true;
-  }
-  h.publishCurrentState();
-  ASSERT_TRUE(h.waitForStateUpdates(1, 3s));
-
-  const auto start = std::chrono::steady_clock::now();
-  auto handle = h.sendGoal("TestMission");
-  const auto elapsed = std::chrono::steady_clock::now() - start;
-  EXPECT_EQ(handle, nullptr);
-  EXPECT_LT(elapsed, 500ms);
-}
-
-TEST(MissionExecutorLifecycleTest, RejectsGoalWhenReadyStateNeverArrives)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  {
-    auto zero_params = baseParams("TestMission");
-    zero_params.emplace_back("ready_wait_s", 0.0);
-    ExecutorHarness h_zero(
-      zero_params, xml, [](int, const auto &, auto &, FlightState &, std::mutex &) {}, nullptr,
-      false);
-    const auto start = std::chrono::steady_clock::now();
-    auto handle = h_zero.sendGoal("TestMission");
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    EXPECT_EQ(handle, nullptr);
-    EXPECT_LT(elapsed, 250ms);
-  }
-  auto params = baseParams("TestMission");
-  params.emplace_back("ready_wait_s", 0.25);
-  ExecutorHarness h(
-    params, xml, [](int, const auto &, auto &, FlightState &, std::mutex &) {}, nullptr, false);
-
-  const auto start = std::chrono::steady_clock::now();
-  auto handle = h.sendGoal("TestMission");
-  const auto elapsed = std::chrono::steady_clock::now() - start;
-  EXPECT_EQ(handle, nullptr);
-  EXPECT_GE(elapsed, 200ms);
-  EXPECT_LT(elapsed, 1500ms);
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {{"ready_wait_s", 2.0}}, false);
+  const auto result = h.finish(sendGoalBeforeTheFirstState(h));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  EXPECT_EQ(h.adapter->ends().size(), 1u);
 }
 
 TEST(MissionExecutorLifecycleTest, MaxReadyWaitAcceptsDelayedStateAndSupportsCancel)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><Sleep msec="5000"/></BehaviorTree>
-    </root>)";
-  auto params = baseParams("TestMission", 10.0, 4.0);
-  params.emplace_back("ready_wait_s", MissionExecutor::kMaxReadyWaitS);
-  ExecutorHarness h(
-    params, xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "landed and disarmed; execution released";
-      std::lock_guard<std::mutex> lock(mu);
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-    },
-    nullptr, false);
+  ExecutorHarness h(kSleep, {{"ready_wait_s", MissionExecutor::kMaxReadyWaitS}}, false);
+  auto handle = sendGoalBeforeTheFirstState(h);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_TRUE(h.waitForState("running"));
+  h.action_client->async_cancel_goal(handle);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::CANCELED);
+  EXPECT_TRUE(h.endedAs("cancelled"));
+}
 
-  ASSERT_TRUE(h.waitForStateSubscriber(3s));
-  std::promise<void> entered;
-  std::atomic<bool> signaled{false};
-  h.server->setOnGoalEntered([&] {
-    if (!signaled.exchange(true)) {
-      entered.set_value();
-    }
+TEST(MissionExecutorLifecycleTest, RejectsGoalImmediatelyWhileAnotherMissionFlies)
+{
+  ExecutorHarness h("<AlwaysSuccess/>", {{"ready_wait_s", 3.0}});
+  h.adapter->change([](VehicleState & s) {
+    s.mission_id = "somebody-else";
+    s.phase = s.PHASE_MOVING;
+    s.ground = s.GROUND_UNKNOWN;
   });
-  auto entered_fut = entered.get_future();
-  ScopedThread delayed_ready(std::thread([&] {
-    ASSERT_EQ(entered_fut.wait_for(3s), std::future_status::ready);
-    std::this_thread::sleep_for(20ms);
-    h.publishCurrentState();
-  }));
-
-  auto handle = h.sendGoal("TestMission");
-  delayed_ready.t.join();
-  ASSERT_NE(handle, nullptr);
-  ASSERT_TRUE(h.waitForState("running", 2s));
-  auto cancel_fut = h.action_client->async_cancel_goal(handle);
-  ASSERT_EQ(cancel_fut.wait_for(2s), std::future_status::ready);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  EXPECT_EQ(res_fut.get().code, rclcpp_action::ResultCode::CANCELED);
-  EXPECT_TRUE(h.waitForState("cancelled", 1s));
-}
-
-TEST(MissionExecutorLifecycleTest, RecoveringExitsEarlyOnAdapterFault)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 10.0), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      std::lock_guard<std::mutex> lock(mu);
-      st.safe = false;
-      st.ready = false;
-      st.landed = false;
-      st.armed = true;
-      st.recovering = true;
-      st.execution_id = req->execution_id;
-      res->accepted = true;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_RECOVERING;
-      res->message = "mission finished before safe landing";
-    });
-
-  ScopedThread fault_publisher(std::thread([&h] {
-    if (!h.waitForState("recovering", 3s)) {
-      return;
-    }
-    std::this_thread::sleep_for(120ms);
-    {
-      std::lock_guard<std::mutex> lock(h.state_mu);
-      h.mock_state.recovering = false;
-      h.mock_state.fault = true;
-      h.mock_state.detail = "recovery unconfirmed; reset or explicit readiness recovery required";
-    }
-    h.publishCurrentState();
-  }));
-
+  ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
   const auto start = std::chrono::steady_clock::now();
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(4s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-  const auto elapsed = std::chrono::steady_clock::now() - start;
-  fault_publisher.t.join();
-
-  EXPECT_LT(elapsed, 2000ms);
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("recovery_unconfirmed", 1s));
-  EXPECT_EQ(h.finish_calls.load(), 1);
-  EXPECT_EQ(h.stateNames().back(), "recovery_unconfirmed");
+  EXPECT_EQ(h.sendGoal(), nullptr);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
 }
 
-TEST(MissionExecutorLifecycleTest, ContradictorySafeFalseOnReleasedFailsClosed)
+TEST(MissionExecutorLifecycleTest, RejectsGoalWhenReadyStateNeverArrives)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 5.0), xml,
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      res->message = "inconsistent safe=false";
+  for (const auto & [wait_s, least, most] :
+       {std::tuple{0.0, 0ms, 250ms}, std::tuple{0.25, 200ms, 1500ms}}) {
+    ExecutorHarness h("<AlwaysSuccess/>", {{"ready_wait_s", wait_s}}, false);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(h.sendGoal(), nullptr);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_GE(elapsed, least);
+    EXPECT_LT(elapsed, most);
+  }
+}
+
+TEST(MissionExecutorLifecycleTest, RejectsGoalWhileTheDroneIsNotKnownToBeDown)
+{
+  ExecutorHarness h("<AlwaysSuccess/>", {{"ready_wait_s", 0.2}});
+  for (const auto phase : {VehicleState::PHASE_HANDED_OVER, VehicleState::PHASE_IDLE}) {
+    h.adapter->change([&](VehicleState & s) {
+      s.phase = phase;
+      s.ground = s.GROUND_UNKNOWN;
     });
+    ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
+    EXPECT_EQ(h.sendGoal(), nullptr);
+  }
+}
 
-  auto handle = h.sendGoal("TestMission");
+// An old arm command is only cleared when a mission asks to begin, so the adapter must be asked.
+TEST(MissionExecutorLifecycleTest, AsksForAMissionOnTheGroundAndPassesOnWhyItWasRefused)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"ready_wait_s", 0.2}});
+  h.adapter->change([](VehicleState & s) { s.ground = s.GROUND_SAFE; });
+  h.adapter->refuseToBegin(Code::NOT_READY, "clearing an old arm command, try again");
+  ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(
+    has(result->result->return_message, "clearing an old arm command, try again (code 106)"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("failed"));
+  EXPECT_TRUE(h.adapter->ends().empty());  // the adapter said that nothing had begun
+}
+
+// Without this, a mission program that has just started would never say that it can be asked.
+TEST(MissionExecutorLifecycleTest, ReadyWhenWaitingForTheDroneIsUseless)
+{
+  ExecutorHarness h(kSleep, {}, false);
+  h.adapter->change([](VehicleState & s) {
+    s.ground = s.GROUND_SAFE;
+    s.px4_connected = s.position_valid = true;
+  });
+  h.adapter->talk();
+  EXPECT_FALSE(h.waitForState("ready", 300ms));  // the heading may still come
+  h.adapter->change([](VehicleState & s) { s.heading_valid = true; });
+  EXPECT_TRUE(h.waitForState("ready"));
+}
+
+TEST(MissionExecutorLifecycleTest, StartsAtOnceWhenWaitingForTheDroneIsUseless)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {{"ready_wait_s", 3.0}});
+  h.adapter->change([](VehicleState & s) {
+    s.ground = s.GROUND_SAFE;
+    s.px4_connected = s.position_valid = s.heading_valid = true;
+  });
+  ASSERT_TRUE(h.waitForStateUpdates(2, 3s));
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_NE(h.sendGoal(), nullptr);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+}
+
+// ---- The end of a mission ----
+
+TEST(MissionExecutorLifecycleTest, SuccessEndsTheMissionOnce)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}));
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_TRUE(ends[0].completed);
+  ASSERT_EQ(ends[0].mission_id.rfind("run-", 0), 0u);
+  const auto uuid = boost::uuids::string_generator()(ends[0].mission_id.substr(4));
+  EXPECT_EQ(uuid.version(), boost::uuids::uuid::version_random_number_based);
+  EXPECT_EQ(h.adapter->begun(), std::vector<std::string>({ends[0].mission_id}));
+  EXPECT_EQ(result->result->return_message, ends[0].mission_id + " landed and disarmed confirmed");
+  EXPECT_TRUE(h.endedAs("succeeded"));
+}
+
+TEST(MissionExecutorLifecycleTest, SuccessIsNotReportedWhenTheAdapterSaysOtherwise)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}));
+  h.adapter->endWith(Code::LAND_NOW, "land now: a visitor on the field");
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "land now: a visitor on the field (code 306)"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("failed"));
+  EXPECT_EQ(h.adapter->ends().size(), 1u);
+}
+
+TEST(MissionExecutorLifecycleTest, TreeThatFinishesInTheAirSucceedsOnceTheDroneIsDown)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}));
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  auto wrapped = res_fut.get();
+  ASSERT_TRUE(h.waitForState("recovering"));
+  EXPECT_FALSE(h.waitForState("succeeded", 300ms));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  EXPECT_TRUE(h.endedAs("succeeded"));
+}
 
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("recovery_unconfirmed", 1s));
-  EXPECT_EQ(h.stateNames().back(), "recovery_unconfirmed");
+TEST(MissionExecutorLifecycleTest, LandingThatIsNeverConfirmedIsNotClaimed)
+{
+  // Released, but the adapter cannot say that the drone is down.
+  ExecutorHarness h(sequence({kBegin, "<AlwaysFailure/>"}), {{"recovery_timeout_s", 0.6}});
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+  h.adapter->change([](VehicleState & s) {
+    s.last_mission_id = std::exchange(s.mission_id, "");
+    s.last_mission_code = Code::MISSION_ENDED;
+    s.phase = s.PHASE_IDLE;
+  });
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+  EXPECT_TRUE(has(h.lastDetail(), "landing and disarming not confirmed")) << h.lastDetail();
+}
+
+TEST(MissionExecutorLifecycleTest, EndIsRepeatedUntilItIsAnswered)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysFailure/>"}), {{"finish_rpc_timeout_s", 0.2}});
+  h.adapter->ignoreEnds(2);
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_EQ(h.adapter->ends().size(), 3u);
+  EXPECT_TRUE(h.endedAs("failed"));
+}
+
+TEST(MissionExecutorLifecycleTest, BeginWithoutAnAnswerIsEndedToo)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  h.adapter->beginWithoutAnswer();
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_FALSE(ends[0].completed);
+  EXPECT_TRUE(
+    has(result->result->return_message, "BeginMission (flight/begin_mission) failed: timed out"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorLifecycleTest, StateFromBeforeTheQuestionConfirmsNoLanding)
+{
+  // The adapter began the mission, but neither its answer nor a state came through. Then it started
+  // again and knows nothing. The last state that came says "on the ground".
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"recovery_timeout_s", 0.8}});
+  h.adapter->beginWithoutAnswer();
+  h.adapter->fallSilent();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.adapter->change([](VehicleState & s) { s.mission_id.clear(); });
+  auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  ASSERT_EQ(h.adapter->ends().size(), 1u);
+  EXPECT_TRUE(h.endedAs("recovery_unconfirmed")) << h.lastDetail();
+}
+
+TEST(MissionExecutorLifecycleTest, BeginThatWasAskedAgainIsEndedToo)
+{
+  // The first answer was lost. The adapter runs the mission, so it refuses the second request.
+  ExecutorHarness h(sequence(
+    {"<ForceSuccess><RetryUntilSuccessful num_attempts=\"2\">" + kBegin +
+       "</RetryUntilSuccessful></ForceSuccess>",
+     kSleep}));
+  h.adapter->flyWhenBegun();
+  h.adapter->beginWithoutAnswer();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(handle);
+  EXPECT_FALSE(h.finish(handle, 3s));
+  EXPECT_EQ(h.adapter->begun().size(), 1u);
+  // What the adapter says about this mission counts, although no answer said that it began.
+  h.adapter->change([](VehicleState & s) { s.mission_ending = true; });
+  ASSERT_TRUE(h.waitForState("recovering"));
+  ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(h.lastDetail(), "landed and disarmed confirmed")) << h.lastDetail();
+}
+
+TEST(MissionExecutorLifecycleTest, TimeoutForcedAbortPublishesFailedNotCancelled)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"mission_timeout_s", 0.25}});
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(h.endedAs("failed"));
+  const auto names = h.stateNames();
+  EXPECT_EQ(std::count(names.begin(), names.end(), "cancelled"), 0);
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_FALSE(ends[0].completed);
+  EXPECT_EQ(ends[0].reason, "mission timeout");
+}
+
+TEST(MissionExecutorLifecycleTest, CancelBeforeBeginHasNothingToEnd)
+{
+  ExecutorHarness h(kSleep);
+  auto handle = h.sendGoal();
+  ASSERT_NE(handle, nullptr);
+  ASSERT_TRUE(h.waitForState("running"));
+  h.action_client->async_cancel_goal(handle);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::CANCELED);
+  EXPECT_TRUE(h.adapter->ends().empty());
+  // tools/run_mission.py looks for exactly this.
+  EXPECT_TRUE(has(result->result->return_message, " the mission had not begun"));
+  EXPECT_TRUE(h.endedAs("cancelled"));
+}
+
+// Cancels a mission while the goal of each phase is on its way, and again while it runs.
+TEST(MissionExecutorLifecycleTest, CancelInEveryPhaseOfAFlightEndsTheMission)
+{
+  const std::string flight = sequence({kBegin, kTakeoff, goTo(1), kHold, kLand});
+  for (size_t phase = 0; phase < 4; ++phase) {
+    for (const bool accepted : {false, true}) {
+      SCOPED_TRACE("goal " + std::to_string(phase + 1) + (accepted ? " running" : " on its way"));
+      ExecutorHarness h(flight);
+      StandInServer<Takeoff> takeoff("flight/takeoff", false, true);
+      StandInServer<GoTo> go_to("flight/go_to", false, true);
+      StandInServer<Hold> hold("flight/hold", false, true);
+      StandInServer<Land> land("flight/land", false, true);
+      auto handle = h.sendGoal();
+      ASSERT_NE(handle, nullptr);
+      const auto reach = [&](auto & server, size_t its_phase) {
+        if (its_phase > phase) {
+          return;
+        }
+        ASSERT_TRUE(server.waitForGoals(1));
+        EXPECT_EQ(server.goal(0).sequence, its_phase + 1);
+        EXPECT_EQ(server.goal(0).mission_id, h.adapter->begun().at(0));
+        if (its_phase < phase || accepted) {
+          server.answer(0, true);
+          ASSERT_TRUE(eventually([&] { return server.resultRequested(0); }));
+        }
+        if (its_phase < phase) {
+          server.finish(0, server.kSucceeded);
+        }
+      };
+      reach(takeoff, 0);
+      reach(go_to, 1);
+      reach(hold, 2);
+      reach(land, 3);
+      ASSERT_FALSE(HasFatalFailure());
+      h.action_client->async_cancel_goal(handle);
+      const auto result = h.finish(handle, 2s);
+      ASSERT_TRUE(result);
+      EXPECT_EQ(result->code, ResultCode::CANCELED);
+      EXPECT_TRUE(h.endedAs("cancelled"));
+      const auto ends = h.adapter->ends();
+      ASSERT_EQ(ends.size(), 1u);
+      EXPECT_FALSE(ends[0].completed);
+      EXPECT_EQ(ends[0].reason, "mission cancelled");
+      // The tree gave up this goal after its last tick.
+      EXPECT_TRUE(eventually(
+        [&] { return h.adapter->progress().back().second.cancelled_through == phase + 1; }, 1s));
+      if (accepted) {
+        EXPECT_TRUE(eventually([&] {
+          return phase == 0   ? takeoff.cancelRequested(0)
+                 : phase == 1 ? go_to.cancelRequested(0)
+                 : phase == 2 ? hold.cancelRequested(0)
+                              : land.cancelRequested(0);
+        }));
+      }
+    }
+  }
 }
 
 TEST(MissionExecutorLifecycleTest, ShutdownDuringRecoveryWakesWaitAndJoinsBeforeDestruction)
 {
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 10.0, 30.0), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      std::lock_guard<std::mutex> lock(mu);
-      st.safe = false;
-      st.ready = false;
-      st.landed = false;
-      st.armed = true;
-      st.recovering = true;
-      st.execution_id = req->execution_id;
-      res->accepted = true;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_RECOVERING;
-      res->message = "mission finished before safe landing";
-    });
-
-  auto handle = h.sendGoal("TestMission");
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {{"recovery_timeout_s", 30.0}});
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  ASSERT_TRUE(h.waitForState("recovering", 3s));
+  ASSERT_TRUE(h.waitForState("recovering"));
   const auto shutdown_start = std::chrono::steady_clock::now();
   h.server->shutdown();
-  const auto shutdown_elapsed = std::chrono::steady_clock::now() - shutdown_start;
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(3s), std::future_status::ready);
-  EXPECT_EQ(res_fut.get().code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_LT(shutdown_elapsed, 2000ms);
+  EXPECT_LT(std::chrono::steady_clock::now() - shutdown_start, 2000ms);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
   EXPECT_TRUE(h.waitForState("recovery_unconfirmed", 1s));
 }
 
-static void checkSurvivingAdapter(bool shutdown)
+TEST(MissionExecutorLifecycleTest, LiveShutdownEndsTheMissionAndStopsAdmissions)
 {
-  using Begin = flight_interfaces::srv::BeginExecution;
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission">
-        <Sequence>
-          <BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
-          <Sleep msec="5000"/>
-        </Sequence>
-      </BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission"), xml,
-    [](int, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      std::lock_guard<std::mutex> lock(mu);
-      if (req->execution_id != st.execution_id || req->success) {
-        return;
-      }
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-      st.last_released_execution_id = req->execution_id;
-      st.execution_id.clear();
-      st.active = false;
-    });
-  std::promise<std::string> reserved;
-  auto reservation = reserved.get_future();
-  auto begin = h.harness_node->create_service<Begin>(
-    "/flight/begin_execution",
-    [&](std::shared_ptr<Begin::Request> req, std::shared_ptr<Begin::Response> res) {
-      std::lock_guard<std::mutex> lock(h.state_mu);
-      h.mock_state.execution_id = req->execution_id;
-      h.mock_state.active = true;
-      res->accepted = true;
-      reserved.set_value(req->execution_id);
-    });
-  auto handle = h.sendGoal("TestMission");
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  ASSERT_EQ(reservation.wait_for(3s), std::future_status::ready);
-  const auto owner = reservation.get();
-  ASSERT_FALSE(owner.empty());
-  if (shutdown) {
-    const auto shutdown_start = std::chrono::steady_clock::now();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  const auto shutdown_start = std::chrono::steady_clock::now();
+  h.server->shutdown();
+  EXPECT_LT(std::chrono::steady_clock::now() - shutdown_start, 2000ms);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_FALSE(ends[0].completed);
+  EXPECT_EQ(ends[0].reason, "the mission program was stopped");
+  EXPECT_EQ(h.sendGoal(), nullptr);
+}
+
+TEST(MissionExecutorLifecycleTest, LastWordOfAStoppedProgramIsSaidAgain)
+{
+  // The first question gets lost: asked by the stop itself, or long open when the stop comes.
+  for (const bool open : {false, true}) {
+    SCOPED_TRACE(open ? "already asked" : "asked by the stop");
+    ExecutorHarness h(sequence({kBegin, goTo(1), open ? "<AlwaysFailure/>" : kSleep}));
+    h.adapter->flyWhenBegun();
+    h.adapter->ignoreEnds(1);
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    if (open) {
+      go_to.finish(0, go_to.kSucceeded);
+      ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+      std::this_thread::sleep_for(700ms);
+    }
+    const auto stopped_at = std::chrono::steady_clock::now();
     h.server->shutdown();
-    EXPECT_LT(std::chrono::steady_clock::now() - shutdown_start, 2000ms);
-  } else {
-    auto cancel = h.action_client->async_cancel_goal(handle);
-    ASSERT_EQ(cancel.wait_for(2s), std::future_status::ready);
-  }
-  auto result = h.action_client->async_get_result(handle);
-  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-  auto wrapped = result.get();
-  EXPECT_EQ(
-    wrapped.code,
-    shutdown ? rclcpp_action::ResultCode::ABORTED : rclcpp_action::ResultCode::CANCELED);
-  EXPECT_EQ(wrapped.result->return_message, owner + " landed and disarmed confirmed");
-  EXPECT_EQ(h.finish_calls.load(), 1);
-  {
-    std::lock_guard<std::mutex> lock(h.state_mu);
-    EXPECT_EQ(h.mock_state.last_released_execution_id, owner);
-    EXPECT_TRUE(h.mock_state.execution_id.empty());
-    EXPECT_FALSE(h.mock_state.active);
-  }
-  if (shutdown) {
-    EXPECT_EQ(h.sendGoal("TestMission"), nullptr);
+    EXPECT_LT(std::chrono::steady_clock::now() - stopped_at, 700ms);
+    EXPECT_EQ(h.adapter->ends().size(), 2u);
+    EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, open ? 0u : 1u);
   }
 }
 
-TEST(MissionExecutorLifecycleTest, LiveShutdownReleasesSurvivingAdapterAndStopsAdmissions)
+TEST(MissionExecutorLifecycleTest, MistakeInAPluginEndsTheMissionAtTheAdapter)
 {
-  checkSurvivingAdapter(true);
-}
-
-TEST(MissionExecutorLifecycleTest, CancelAfterBeginReturnsReleasedExecutionId)
-{
-  checkSurvivingAdapter(false);
-}
-
-TEST(MissionExecutorLifecycleTest, TimedOutFinishReconcilesWhenRetrySeesRejectionAfterRelease)
-{
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission"><AlwaysSuccess/></BehaviorTree>
-    </root>)";
-  auto params = baseParams("TestMission", 10.0, 5.0);
-  params.emplace_back("finish_rpc_timeout_s", 0.2);
-
   ExecutorHarness h(
-    params, xml, [](int call_idx, const auto & req, auto & res, FlightState & st, std::mutex & mu) {
-      {
-        std::lock_guard<std::mutex> lock(mu);
-        st.execution_id = req->execution_id;
-      }
-      if (call_idx == 1) {
-        std::this_thread::sleep_for(280ms);
-        res->accepted = true;
-        res->safe = true;
-        res->status = FinishExecution::Response::STATUS_RELEASED;
-        return;
-      }
-      res->accepted = false;
-      res->safe = false;
-      res->status = FinishExecution::Response::STATUS_REJECTED;
-      res->message = "already released by timed-out call";
-    });
-
-  ScopedThread release_pub(std::thread([&h] {
-    if (!h.waitForState("recovering", 3s)) {
-      return;
-    }
-    std::this_thread::sleep_for(80ms);
-    {
-      std::lock_guard<std::mutex> lock(h.state_mu);
-      h.mock_state.safe = true;
-      h.mock_state.landed = true;
-      h.mock_state.armed = false;
-      h.mock_state.recovering = false;
-      h.mock_state.fault = false;
-      h.mock_state.last_released_execution_id = h.mock_state.execution_id;
-      h.mock_state.execution_id.clear();
-    }
-    h.publishCurrentState();
-  }));
-
-  auto handle = h.sendGoal("TestMission");
+    sequence({kBegin, R"(<UndecidedTakeoff name="MyTakeoff" action_name="flight/takeoff"/>)"}));
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  auto res_fut = h.action_client->async_get_result(handle);
-  ASSERT_EQ(res_fut.wait_for(5s), std::future_status::ready);
-  auto wrapped = res_fut.get();
-  release_pub.t.join();
-
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_EQ(h.finish_calls.load(), 2);
-  EXPECT_TRUE(h.waitForState("failed", 1s));
-  EXPECT_EQ(h.stateNames().back(), "failed");
+  ASSERT_TRUE(takeoff.waitForGoals(1));
+  takeoff.finish(0, takeoff.kSucceeded);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(
+    has(result->result->return_message, "MyTakeoff: onResult() must return SUCCESS or FAILURE"))
+    << result->result->return_message;
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_FALSE(ends[0].completed);
+  EXPECT_TRUE(has(ends[0].reason, "onResult() must return")) << ends[0].reason;
+  EXPECT_TRUE(h.endedAs("failed"));
+  EXPECT_TRUE(has(h.lastDetail(), "onResult() must return")) << h.lastDetail();
 }
+
+// ---- What the adapter answers decides ----
+
+TEST(MissionExecutorFlightTest, RefusedGoalFailsTheMissionWithItsOwnWords)
+{
+  ExecutorHarness h(sequence({kBegin, goTo(60)}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "60 m, max_radius is 50 m"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  const std::string cause = "60 m, max_radius is 50 m (code 105)";
+  EXPECT_TRUE(has(result->result->return_message, cause)) << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("failed"));
+  EXPECT_TRUE(has(h.lastDetail(), cause)) << h.lastDetail();
+  const auto ends = h.adapter->ends();
+  ASSERT_EQ(ends.size(), 1u);
+  EXPECT_TRUE(has(ends[0].reason, cause)) << ends[0].reason;
+}
+
+TEST(MissionExecutorFlightTest, FirstCauseSurvivesWhatTheTreeDoesAboutIt)
+{
+  // The tree wants to go home after a failure, and that fails as well. A second failure is the
+  // cause only if it ends the mission.
+  const std::vector<std::tuple<uint16_t, std::string>> seconds = {
+    {Code::WRONG_PHASE, "it took too long (code 202)"}, {Code::LAND_NOW, "the second (code 306)"}};
+  for (const auto & [code, cause] : seconds) {
+    ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(0) + "</Fallback>"}));
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+    ASSERT_TRUE(go_to.waitForGoals(2));
+    EXPECT_EQ(go_to.goal(1).sequence, 2u);
+    go_to.finish(1, go_to.kAborted, ending<GoTo>(code, "the second"));
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(has(result->result->return_message, cause)) << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, RetryThatWorkedIsNoCause)
+{
+  ExecutorHarness h(sequence(
+    {kBegin, "<RetryUntilSuccessful num_attempts=\"2\">" + goTo(1) + "</RetryUntilSuccessful>",
+     "<AlwaysFailure/>"}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  go_to.finish(1, go_to.kSucceeded);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_FALSE(has(result->result->return_message, "it took too long"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, FailureThatTheTreeDealtWithIsNoCause)
+{
+  // The Fallback finds another way. Later something else fails.
+  ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(2) + "</Fallback>", goTo(3)}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "too far"));
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  go_to.finish(1, go_to.kSucceeded);
+  ASSERT_TRUE(go_to.waitForGoals(3));
+  go_to.finish(2, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  const auto message = result->result->return_message;
+  EXPECT_TRUE(has(message, "it took too long (code 202)")) << message;
+  EXPECT_FALSE(has(message, "too far")) << message;
+}
+
+TEST(MissionExecutorFlightTest, GoalThatTheTreeReplacedIsNotToBlame)
+{
+  ExecutorHarness h(sequence(
+    {kBegin,
+     "<Parallel success_count=\"1\" failure_count=\"2\">" + kHold + goTo(1) + "</Parallel>"}));
+  StandInServer<Hold> hold("flight/hold", true, true);
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(hold.waitForGoals(1));
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  hold.finish(0, hold.kAborted, ending<Hold>(Code::REPLACED, "replaced by goal 2"));
+  EXPECT_FALSE(h.finish(handle, 300ms));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  const auto message = result->result->return_message;
+  EXPECT_TRUE(has(message, "it took too long (code 202)")) << message;
+}
+
+TEST(MissionExecutorFlightTest, MissionThatTheAdapterEndedStopsTheTree)
+{
+  // Nothing in this tree waits for the adapter, so only the state can tell.
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  EXPECT_FALSE(h.waitForState("recovering", 300ms));
+  h.adapter->endWith(Code::PILOT_TOOK_OVER, "a pilot took over");
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_HANDED_OVER;
+    s.mission_ending = true;
+    s.detail = "a pilot took over";
+  });
+  ASSERT_TRUE(h.waitForState("recovering", 1s));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "a pilot took over (code 300)"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("failed"));
+}
+
+// ---- An adapter that disappears, and one that starts again ----
+
+TEST(MissionExecutorFlightTest, AdapterThatDisappearsEndsTheMission)
+{
+  ExecutorHarness h(sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 1.0}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  h.adapter.reset();
+  EXPECT_FALSE(h.waitForState("recovering", 2s));  // a short gap is no reason
+  const auto result = h.finish(handle, 5s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+}
+
+TEST(MissionExecutorFlightTest, TheVehicleSaysHowLongTheAdapterMayBeSilent)
+{
+  ExecutorHarness h(
+    sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 0.5}, {"adapter_silence_s", 0.8}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  h.adapter.reset();
+  EXPECT_TRUE(h.waitForState("recovering", 2s));  // with the default 3 s it would still fly
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, AdapterThatStartsAgainDoesNotKnowTheMission)
+{
+  ExecutorHarness h(sequence({kBegin, goTo(1)}));
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  h.adapter.reset();
+  h.adapter = std::make_unique<StandInAdapter>(false);
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_HANDED_OVER;
+    s.ground = s.GROUND_UNKNOWN;
+  });
+  h.adapter->talk();
+  ASSERT_TRUE(eventually([&] { return h.adapter->ends().size() == 1; }));
+  EXPECT_FALSE(h.waitForState("failed", 300ms));  // still in the air
+  h.adapter->change([](VehicleState & s) { s.ground = s.GROUND_SAFE; });
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(
+    has(result->result->return_message, "the flight adapter no longer knows this mission"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.endedAs("failed"));
+}
+
+// ---- The sign of life ----
+
+TEST(MissionProgressTest, CountsTicksAndStopsWhenTheTreeFreezes)
+{
+  ExecutorHarness h(
+    sequence({kBegin, R"(<Wait seconds="0.5"/>)", "<Freeze/>", R"(<Wait seconds="0.5"/>)"}));
+  const auto result = h.finish(h.sendGoal());
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  const auto progress = h.adapter->progress();
+  ASSERT_GE(progress.size(), 15u);
+  auto longest = 0ns;
+  for (size_t i = 1; i < progress.size(); ++i) {
+    EXPECT_EQ(progress[i].second.mission_id, h.adapter->begun().at(0));
+    EXPECT_EQ(progress[i].second.completed_ticks, progress[i - 1].second.completed_ticks + 1);
+    EXPECT_GT(rclcpp::Time(progress[i].second.header.stamp).nanoseconds(), 0);
+    longest =
+      std::max<std::chrono::nanoseconds>(longest, progress[i].first - progress[i - 1].first);
+  }
+  EXPECT_GE(longest, 900ms);
+}
+
+TEST(MissionProgressTest, CarriesTheGoalThatTheTreeGaveUp)
+{
+  // The time limit stops goal 1 while nobody has accepted it. Goal 2 runs.
+  ExecutorHarness h(sequence(
+    {kBegin,
+     "<Fallback><TimeLimit seconds=\"0.5\">" + goTo(1) + "</TimeLimit>" + goTo(2) + "</Fallback>",
+     kSleep}));
+  StandInServer<GoTo> go_to("flight/go_to", false, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  ASSERT_FALSE(h.adapter->progress().empty());
+  EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, 0u);
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  EXPECT_EQ(go_to.goal(0).sequence, 1u);
+  EXPECT_EQ(go_to.goal(1).sequence, 2u);
+  const auto newest = [&] { return h.adapter->progress().back().second; };
+  ASSERT_TRUE(eventually([&] { return newest().cancelled_through == 1; }));
+  go_to.answer(1, true);
+  go_to.finish(1, go_to.kSucceeded);
+  // Repeated with every tick, and an answered goal does not count as cancelled.
+  const auto before = newest().completed_ticks;
+  ASSERT_TRUE(eventually([&] { return newest().completed_ticks > before + 5; }));
+  EXPECT_EQ(newest().cancelled_through, 1u);
+}
+
+// ---- The mission after this one, and mission time ----
 
 TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
 {
-  using Begin = flight_interfaces::srv::BeginExecution;
-  using Takeoff = flight_interfaces::action::Takeoff;
-  const std::string xml = R"(
-    <root BTCPP_format="4">
-      <BehaviorTree ID="TestMission">
-        <Sequence>
-          <BeginExecution service_name="/flight/begin_execution" execution_id="{execution_id}"/>
-          <Takeoff action_name="/mock/takeoff" execution_id="{execution_id}" altitude_m="2"
-                   timeout_s="30"/>
-        </Sequence>
-      </BehaviorTree>
-    </root>)";
-  ExecutorHarness h(
-    baseParams("TestMission", 30.0), xml,
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
-  auto begin = h.harness_node->create_service<Begin>(
-    "/flight/begin_execution",
-    [](std::shared_ptr<Begin::Request>, std::shared_ptr<Begin::Response> res) {
-      res->accepted = true;
-    });
-  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
-
-  auto first = h.sendGoal("TestMission");
+  ExecutorHarness h(sequence({kBegin, kTakeoff}));
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+  auto first = h.sendGoal();
   ASSERT_NE(first, nullptr);
   ASSERT_TRUE(eventually([&] { return takeoff.goals() == 1 && takeoff.resultRequested(0); }));
   h.action_client->async_cancel_goal(first);
-  auto cancelled = h.action_client->async_get_result(first);
-  ASSERT_EQ(cancelled.wait_for(10s), std::future_status::ready);
-  EXPECT_EQ(cancelled.get().code, rclcpp_action::ResultCode::CANCELED);
+  const auto cancelled = h.finish(first);
+  ASSERT_TRUE(cancelled);
+  EXPECT_EQ(cancelled->code, ResultCode::CANCELED);
   EXPECT_TRUE(eventually([&] { return takeoff.cancelRequested(0); }));
 
-  h.publishCurrentState();
-  auto second = h.sendGoal("TestMission");
+  auto second = h.sendGoal();
   ASSERT_NE(second, nullptr);
   ASSERT_TRUE(takeoff.waitForGoals(2));
+  // A new mission has its own ID and counts its goals from 1 again.
+  EXPECT_NE(takeoff.goal(1).mission_id, takeoff.goal(0).mission_id);
+  EXPECT_EQ(takeoff.goal(1).sequence, 1u);
+  ASSERT_FALSE(h.adapter->progress().empty());
+  EXPECT_EQ(h.adapter->progress().back().second.cancelled_through, 0u);
   // The first takeoff ends only now, when the tree that sent it no longer exists.
-  takeoff.finish(0, takeoff.kCanceled);
+  takeoff.finish(0, takeoff.kCanceled, ending<Takeoff>(Code::CANCELLED));
   std::this_thread::sleep_for(300ms);
-  Takeoff::Result up;
-  up.success = true;
-  takeoff.finish(1, takeoff.kSucceeded, up);
-  auto result = h.action_client->async_get_result(second);
-  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+  takeoff.finish(1, takeoff.kSucceeded);
+  const auto result = h.finish(second);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
 }
 
 TEST(MissionExecutorLifecycleTest, MissionTimeoutFollowsTheSimulatorClock)
 {
-  auto params = baseParams("TestMission", 0.5);
-  params.emplace_back("use_sim_time", true);
-  ExecutorHarness h(
-    params,
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Sleep msec="60000"/></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
+  ExecutorHarness h(kSleep, {{"mission_timeout_s", 0.5}, {"use_sim_time", true}});
   SimClock clock;
   clock.set(100.0);
-  h.publishCurrentState();
-  auto handle = h.sendGoal("TestMission");
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  auto result = h.action_client->async_get_result(handle);
-  EXPECT_EQ(result.wait_for(1s), std::future_status::timeout);
+  EXPECT_FALSE(h.finish(handle, 1s));
   clock.set(100.6);
-  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_TRUE(h.waitForState("failed", 1s));
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(h.endedAs("failed"));
 }
 
 TEST(MissionExecutorLifecycleTest, MissionTimeoutKeepsItsTimeWhenTheClockGoesBack)
 {
-  auto params = baseParams("TestMission", 1.0);
-  params.emplace_back("use_sim_time", true);
   ExecutorHarness h(
-    params,
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Wait seconds="60"/></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
+    R"(<Wait seconds="60"/>)", {{"mission_timeout_s", 1.0}, {"use_sim_time", true}});
   SimClock clock;
   clock.set(100.0);
-  h.publishCurrentState();
-  auto handle = h.sendGoal("TestMission");
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  auto result = h.action_client->async_get_result(handle);
   clock.set(100.6);
   clock.set(1.0);
-  EXPECT_EQ(result.wait_for(200ms), std::future_status::timeout);
+  EXPECT_FALSE(h.finish(handle, 200ms));
   clock.set(1.6);
-  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
 }
 
 TEST(MissionExecutorLifecycleTest, MissionTimeoutThatIsNotANumberIsOver)
 {
-  std::string reason;
   ExecutorHarness h(
-    baseParams("TestMission", std::numeric_limits<double>::quiet_NaN()),
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Wait seconds="60"/></BehaviorTree></root>)",
-    [&reason](int, const auto & req, auto & res, FlightState &, std::mutex &) {
-      reason = req->reason;
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  auto result = h.action_client->async_get_result(handle);
-  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_EQ(reason, "mission timeout");
+    sequence({kBegin, kSleep}), {{"mission_timeout_s", std::numeric_limits<double>::quiet_NaN()}});
+  const auto result = h.finish(h.sendGoal(), 3s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "mission timeout"));
 }
 
 TEST(MissionExecutorLifecycleTest, MissionTimeoutStartsNoFurtherMotion)
 {
-  using Takeoff = flight_interfaces::action::Takeoff;
-  auto params = baseParams("TestMission", 1.0);
-  params.emplace_back("use_sim_time", true);
   ExecutorHarness h(
-    params,
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission"><Sequence><Wait seconds="2"/>
-       <Takeoff action_name="/mock/takeoff" execution_id="test" altitude_m="2" timeout_s="30"/>
-       </Sequence></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
-  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
+    sequence({R"(<Wait seconds="2"/>)", kTakeoff}),
+    {{"mission_timeout_s", 1.0}, {"use_sim_time", true}});
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
   SimClock clock;
   clock.set(100.0);
-  h.publishCurrentState();
-  auto handle = h.sendGoal("TestMission");
+  auto handle = h.sendGoal();
   ASSERT_NE(handle, nullptr);
-  auto result = h.action_client->async_get_result(handle);
-  ASSERT_EQ(result.wait_for(300ms), std::future_status::timeout);
+  EXPECT_FALSE(h.finish(handle, 300ms));
   // One step past the end of the wait and of the mission.
   clock.set(103.0);
-  ASSERT_EQ(result.wait_for(3s), std::future_status::ready);
-  const auto wrapped = result.get();
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
   EXPECT_FALSE(takeoff.waitForGoals(1, 500ms));
 }
 
-TEST(MissionExecutorLifecycleTest, MistakeInAPluginEndsTheMissionAndReleasesTheDrone)
-{
-  using Takeoff = flight_interfaces::action::Takeoff;
-  ExecutorHarness h(
-    baseParams("TestMission"),
-    R"(<root BTCPP_format="4"><BehaviorTree ID="TestMission">
-       <UndecidedTakeoff name="MyTakeoff" action_name="/mock/takeoff"/></BehaviorTree></root>)",
-    [](int, const auto &, auto & res, FlightState &, std::mutex &) {
-      res->accepted = true;
-      res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
-  StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
-  auto handle = h.sendGoal("TestMission");
-  ASSERT_NE(handle, nullptr);
-  ASSERT_TRUE(takeoff.waitForGoals(1));
-  takeoff.finish(0, takeoff.kSucceeded);
-  auto result = h.action_client->async_get_result(handle);
-  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-  const auto wrapped = result.get();
-  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::ABORTED);
-  EXPECT_NE(
-    wrapped.result->return_message.find("MyTakeoff: onResult() must return SUCCESS or FAILURE"),
-    std::string::npos)
-    << wrapped.result->return_message;
-  EXPECT_EQ(h.finish_calls, 1);
-  EXPECT_FALSE(h.last_finish_success);
-}
+// The mission Patrol, loaded from the package "team".
+const std::vector<rclcpp::Parameter> kPatrol = {
+  {"mission", "Patrol"}, {"mission_packages", std::vector<std::string>{"team"}}};
 
 TEST(MissionPackagesTest, MissionRunsASubtreeAndANodeOfAnotherPackage)
 {
@@ -1363,24 +1253,17 @@ TEST(MissionPackagesTest, MissionRunsASubtreeAndANodeOfAnotherPackage)
         </Sequence>
       </BehaviorTree>
     </root>)");
-  auto params = baseParams("Patrol");
-  params.emplace_back("mission_packages", std::vector<std::string>{"team", "places"});
-  params.emplace_back("mission_double_keys", std::vector<std::string>{"search_m"});
-  params.emplace_back("mission_double_values", std::vector<double>{3.0});
   ExecutorHarness harness(
-    params, "", [](int, const auto &, const auto & res, FlightState &, std::mutex &) {
-      res->accepted = res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
+    "", {{"mission", "Patrol"},
+         {"mission_packages", std::vector<std::string>{"team", "places"}},
+         {"mission_double_keys", std::vector<std::string>{"search_m"}},
+         {"mission_double_values", std::vector<double>{3.0}}});
   // The changed parameter makes the server drop and register its trees again.
   for (const int timeout_ms : {1000, 2000}) {
     harness.executor_node->set_parameter({"ros_plugins_timeout", timeout_ms});
-    harness.publishCurrentState();
-    auto goal = harness.sendGoal("Patrol");
-    ASSERT_NE(goal, nullptr);
-    auto result = harness.action_client->async_get_result(goal);
-    ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-    EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+    const auto result = harness.finish(harness.sendGoal("Patrol"));
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
   }
 }
 
@@ -1392,22 +1275,13 @@ TEST(MissionPackagesTest, FileThatChangesAfterTheCheckIsNotRead)
   };
   Workspace workspace;
   workspace.tree("team", "patrol.xml", patrol("AlwaysSuccess"));
-  auto params = baseParams("Patrol");
-  params.emplace_back("mission_packages", std::vector<std::string>{"team"});
-  ExecutorHarness harness(
-    params, "", [](int, const auto &, const auto & res, FlightState &, std::mutex &) {
-      res->accepted = res->safe = true;
-      res->status = FinishExecution::Response::STATUS_RELEASED;
-    });
+  ExecutorHarness harness("", kPatrol);
   workspace.tree("team", "patrol.xml", patrol("AlwaysFailure"));
   // The changed parameter makes the server drop and register its trees again.
   harness.executor_node->set_parameter({"ros_plugins_timeout", 1000});
-  harness.publishCurrentState();
-  auto goal = harness.sendGoal("Patrol");
-  ASSERT_NE(goal, nullptr);
-  auto result = harness.action_client->async_get_result(goal);
-  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
-  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::SUCCEEDED);
+  const auto result = harness.finish(harness.sendGoal("Patrol"));
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
 }
 
 TEST(MissionPackagesTest, UncheckedDirectoriesAreRefused)
@@ -1433,10 +1307,7 @@ TEST(MissionPackagesTest, UncheckedDirectoriesAreRefusedLater)
   workspace.tree(
     "team", "patrol.xml",
     R"(<root BTCPP_format="4"><BehaviorTree ID="Patrol"><AlwaysSuccess/></BehaviorTree></root>)");
-  auto params = baseParams("Patrol");
-  params.emplace_back("mission_packages", std::vector<std::string>{"team"});
-  ExecutorHarness harness(
-    params, "", [](int, const auto &, const auto &, FlightState &, std::mutex &) {});
+  ExecutorHarness harness("", kPatrol);
   for (const std::string name : {"plugins", "behavior_trees"}) {
     const std::vector<std::string> directories{"team/trees"};
     EXPECT_FALSE(harness.executor_node->set_parameter({name, directories}).successful);
@@ -1445,7 +1316,6 @@ TEST(MissionPackagesTest, UncheckedDirectoriesAreRefusedLater)
 
 TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
 {
-  using Land = flight_interfaces::action::Land;
   auto server_node = std::make_shared<rclcpp::Node>("rejecting_flight");
   bool rejected = false;
   auto server = rclcpp_action::create_server<Land>(
@@ -1464,12 +1334,17 @@ TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
   params.server_timeout = 2s;
   BT::BehaviorTreeFactory factory;
   RegisterRosNode(factory, FLIGHT_PLUGIN, params);
-  auto tree = factory.createTreeFromText(R"(
+  auto board = BT::Blackboard::create();
+  mission_executor::FlightMission::share(
+    std::make_shared<mission_executor::FlightMission>("test"), *board);
+  auto tree = factory.createTreeFromText(
+    R"(
     <root BTCPP_format="4">
       <BehaviorTree ID="TestRejection">
-        <Land action_name="/mock/rejected_land" execution_id="test" timeout_s="10"/>
+        <Land action_name="/mock/rejected_land"/>
       </BehaviorTree>
-    </root>)");
+    </root>)",
+    board);
   ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
   const auto deadline = std::chrono::steady_clock::now() + 3s;
   while (!rejected && std::chrono::steady_clock::now() < deadline) {
@@ -1483,7 +1358,6 @@ TEST(FlightPluginTest, HaltWhileGoalRejectionIsPending)
 
 TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
 {
-  using Land = flight_interfaces::action::Land;
   using Handle = rclcpp_action::ServerGoalHandle<Land>;
   auto server_node = std::make_shared<rclcpp::Node>("mock_flight");
   std::vector<std::shared_ptr<Handle>> goals;
@@ -1512,14 +1386,19 @@ TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
   params.server_timeout = 500ms;
   BT::BehaviorTreeFactory factory;
   RegisterRosNode(factory, FLIGHT_PLUGIN, params);
-  auto tree = factory.createTreeFromText(R"(
+  auto board = BT::Blackboard::create();
+  mission_executor::FlightMission::share(
+    std::make_shared<mission_executor::FlightMission>("test"), *board);
+  auto tree = factory.createTreeFromText(
+    R"(
     <root BTCPP_format="4">
       <BehaviorTree ID="TestLand">
         <Sequence>
-          <Land action_name="/mock/land" execution_id="test" timeout_s="10"/>
+          <Land action_name="/mock/land"/>
         </Sequence>
       </BehaviorTree>
-    </root>)");
+    </root>)",
+    board);
   ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(spin_until([&] { return goals.size() == 1; }));
 
@@ -1530,14 +1409,13 @@ TEST(FlightPluginTest, ReusedLandNodeIgnoresLateCancelledResult)
   ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(spin_until([&] { return goals.size() == 2; }));
   ASSERT_NE(goals[0]->get_goal_id(), goals[1]->get_goal_id());
-  goals[0]->canceled(std::make_shared<Land::Result>());
+  goals[0]->canceled(std::make_shared<Land::Result>(ending<Land>(Code::CANCELLED)));
   // Service both result requests while the new goal is still pending.
   for (int i = 0; i < 10; ++i) {
     executor.spin_once(10ms);
     ASSERT_EQ(tree.tickExactlyOnce(), BT::NodeStatus::RUNNING);
   }
   auto result = std::make_shared<Land::Result>();
-  result->success = true;
   goals[1]->succeed(result);
   BT::NodeStatus status;
   ASSERT_TRUE(spin_until([&] {
@@ -1570,7 +1448,7 @@ TEST(FlightPluginTest, PluginsWithTheSameClassNameRunTheirOwnCode)
     auto tree = factory.createTreeFromText(R"(
       <root BTCPP_format="4">
         <BehaviorTree ID="TestCopy">
-          <ReportExecution execution_id="test" label="copy"/>
+          <ReportExecution label="copy"/>
         </BehaviorTree>
       </root>)");
     logged_files.clear();

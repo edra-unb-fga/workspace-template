@@ -17,6 +17,7 @@ tools/demo build
 tools/demo gui x500_down     # opens Gazebo and RViz; does not fly yet
 tools/demo camera            # checks real camera images and calibration
 tools/demo mission           # take off, fly to a point, hold, land
+# tools/demo land            # in another terminal: land now, also when the mission program hangs
 tools/demo down
 ```
 
@@ -50,7 +51,7 @@ tools/demo down
 | [Builds](docs/building.md) | Building, editing code, which code runs |
 | [Scenarios](docs/scenarios.md) | World, mission and vehicle of a run. [Vehicles](docs/vehicles.md) has the drones, their cameras and limits |
 | [Missions](docs/mission-framework.md) | Writing trees and nodes. [Watching a tree](docs/behavior-tree-observability.md) |
-| [Flight control](docs/control-boundary.md) | How the drone flies today. [Agreed behaviour](docs/flight-behaviour.md) replaces it (not switched on yet). [PX4 settings](docs/px4-settings.md) |
+| [Flight control](docs/control-boundary.md) | Who may command the drone. [What it does](docs/flight-behaviour.md) in every situation, its [node](docs/flight-node.md) and [PX4 settings](docs/px4-settings.md) |
 | [Camera](docs/camera.md) | Topics, calibration and ArUco markers |
 | [Graphics](docs/graphics.md), [performance](docs/performance.md) | Drivers, speed and measurements |
 | [Verification](docs/verification.md), [troubleshooting](docs/troubleshooting.md) | What the checks prove, and common problems |

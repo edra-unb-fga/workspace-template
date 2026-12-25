@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,7 +47,14 @@ protected:
     try {
       mission_executor::MissionLoader loader(packages, "Patrol", factory, params);
       loader.registerTrees(factory);
-      loader.check(factory, [](BT::Blackboard & board) { board.set("takeoff_m", 2.0); });
+      loader.check(factory, [](BT::Blackboard & board) {
+        board.set("takeoff_m", 2.0);
+        board.set("word", std::string("soon"));
+        board.set("with_unit", std::string("3 s"));
+        board.set("not_a_number", std::nan(""));
+        board.set("no_limit", std::numeric_limits<double>::infinity());
+        board.set("yes", true);
+      });
     } catch (const mission_executor::MissionError & error) {
       return error.what();
     }
@@ -350,6 +359,54 @@ TEST_F(MissionLoaderTest, DeclaredInputIsMissing)
     loadPatrol("<SubTree ID=\"Pause\"/>"),
     "team/trees/patrol.xml:2: In the <TreeNodesModel> the <Subtree ID=\"Pause\"> is defining a "
     "mandatory port called [time], but you are not remapping it");
+}
+
+TEST_F(MissionLoaderTest, OurOwnNodesNeedTheirValues)
+{
+  const std::string line = "team/trees/patrol.xml:3: ";
+  EXPECT_EQ(loadPatrol("<Wait/>"), line + "Wait needs a value for seconds");
+  EXPECT_EQ(loadPatrol("<Wait seconds=\"\"/>").rfind("team/trees/patrol.xml:", 0), 0u);
+  EXPECT_EQ(
+    loadPatrol("<TimeLimit><AlwaysSuccess/></TimeLimit>"),
+    line + "TimeLimit needs a value for seconds");
+  EXPECT_EQ(loadPatrol("<Takeoff/>"), line + "Takeoff needs a value for height");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" z="2"/>)"),
+    line + "GoTo needs a value for frame\n" + line + "GoTo needs a value for y");
+  // Without a number, each would count as a time that is over.
+  for (const std::string value : {"nan", "inf", "-inf", "soon", "3 s", "5,5", "true"}) {
+    const auto wait = loadPatrol("<Wait seconds=\"" + value + "\"/>");
+    EXPECT_EQ(wait.rfind("team/trees/patrol.xml:", 0), 0u) << value << ": " << wait;
+    const auto limit =
+      loadPatrol("<TimeLimit seconds=\"" + value + "\"><AlwaysSuccess/></TimeLimit>");
+    EXPECT_EQ(limit.rfind("team/trees/patrol.xml:", 0), 0u) << value << ": " << limit;
+  }
+  EXPECT_EQ(
+    loadPatrol(R"(<Wait seconds="3 s"/>)"), line + "Wait needs a number for seconds, not 3 s");
+  // Numbers that a node can do without are read as well.
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="2" z="3" frame="mission" tolerance="0,5"/>)"),
+    line + "GoTo needs a number for tolerance, not 0,5");
+  for (const std::string value : {"nan", "inf", "{not_a_number}", "{no_limit}", "{yes}"}) {
+    EXPECT_EQ(
+      loadPatrol("<Hold duration=\"" + value + "\"/>"),
+      line + "Hold needs a number for duration, not " + value);
+  }
+  EXPECT_EQ(loadPatrol(R"(<GoTo x="1" y="-2.5" z="3e0" frame="mission" tolerance=".5"/>)"), "");
+  // A parameter of the mission is known before the flight, and what a node writes is not.
+  EXPECT_EQ(loadPatrol(R"(<Wait seconds="{takeoff_m}"/>)"), "");
+  for (const std::string name : {"word", "with_unit", "not_a_number", "no_limit", "yes"}) {
+    const auto wait = loadPatrol("<Wait seconds=\"{" + name + "}\"/>");
+    EXPECT_EQ(wait.rfind("team/trees/patrol.xml:", 0), 0u) << name << ": " << wait;
+  }
+  workspace.tree("team", "pause.xml", tree("Pause", R"(<Wait seconds="{pause}"/>)"));
+  EXPECT_EQ(
+    loadPatrol(R"(<SubTree ID="Pause" pause="3 s"/>)"),
+    "team/trees/pause.xml:3: Wait needs a number for seconds, not {pause}");
+  EXPECT_EQ(loadPatrol(R"(<SubTree ID="Pause" pause="3"/>)"), "");
+  EXPECT_EQ(
+    loadPatrol(R"(<Sequence><Script code="pause := 'soon'"/><Wait seconds="{pause}"/></Sequence>)"),
+    "");
 }
 
 TEST_F(MissionLoaderTest, PortThatIsReadAndWrittenNeedsAValue)

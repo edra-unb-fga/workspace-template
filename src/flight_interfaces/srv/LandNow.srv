@@ -1,0 +1,6 @@
+# Ends the mission and lands. Needs no mission ID: it applies to the mission running now. Never overrides a pilot or PX4.
+string reason
+---
+bool accepted
+uint16 code                     # FlightCode
+string message

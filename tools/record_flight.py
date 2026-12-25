@@ -1,4 +1,4 @@
-"""Record an isolated x500 trial on the simulator clock and judge it."""
+"""Record an isolated trial on the simulator clock and judge it."""
 
 import argparse
 import json
@@ -6,7 +6,9 @@ import math
 import time
 from pathlib import Path
 
-from flight_report import CLOCK_STOPPED, GAPS, body_position, report, streams_ready
+from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
+
+OWN_CASES = ('tour', 'replace', 'takeover', 'killed')  # see flight_trial.py
 
 
 def wait_until(now, spin, predicate, seconds):
@@ -26,7 +28,7 @@ def wait_until(now, spin, predicate, seconds):
             raise RuntimeError('trial timeout')
 
 
-def record(node, data):
+def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
     from rclpy.qos import qos_profile_sensor_data
@@ -42,7 +44,7 @@ def record(node, data):
         t = stamp.sec + stamp.nanosec / 1e9
         p, q = msg.pose.position, msg.pose.orientation
         attitude = [q.x, q.y, q.z, q.w]
-        xyz = body_position([p.x, p.y, p.z], attitude)
+        xyz = body_position([p.x, p.y, p.z], attitude, body_height)
         rows = data['truth']
         if rows:
             dt = t - rows[-1]['t']
@@ -58,8 +60,9 @@ def record(node, data):
             {
                 't': m.timestamp / 1e6,
                 'speed': math.hypot(m.vx, m.vy),
+                'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
-                'valid': m.v_xy_valid and m.xy_valid and m.z_valid,
+                'valid': m.xy_valid and m.z_valid and m.v_xy_valid and m.v_z_valid,
             }
         )
 
@@ -89,10 +92,13 @@ def record(node, data):
 
     def command(kind):
         def receive(m):
+            seen = now()
+            # 0 lets PX4 take the moment of arrival, and here it is the same. Two topics can arrive in either order.
+            stamp = {'t': m.timestamp / 1e6} if m.timestamp else {'t': seen, 'on_arrival': True}
             data['commands'].append(
                 {
-                    't': m.timestamp / 1e6,
-                    'seen': now(),
+                    **stamp,
+                    'seen': seen,
                     'kind': kind,
                     **({'code': m.command} if kind == 'command' else {}),
                 }
@@ -119,23 +125,24 @@ def main():
     from rclpy.parameter import Parameter
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', choices=['leg', 'cancel', 'climb', 'descend'], nargs='?', default='leg')
+    parser.add_argument('case', nargs='?', default='leg', choices=(*ROUTES, *OWN_CASES))
     case = parser.parse_args().case
     path = Path(f'/artifacts/flight-{case}.json')
-    if not json.loads(Path('/run/reference/scenario.json').read_text())['evaluation']['ground_truth']:
+    scenario = json.loads(Path('/run/reference/scenario.json').read_text())
+    if not scenario['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
     data = {k: [] for k in GAPS}
     data.update(case=case, commands=[])
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
-        record(node, data)
+        record(node, data, scenario['vehicle']['shape']['body_height_m'])
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
-    return report(data)
+    return 0 if case in OWN_CASES else report(data)  # its own cases have judged themselves
 
 
 if __name__ == '__main__':
