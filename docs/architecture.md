@@ -56,6 +56,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `flight_interfaces` | `core` | `platform` | Messages of the [flight behaviour](flight-behaviour.md): goals, services, vehicle state, mission state and transitions | C++ interface package |
 | `px4_flight_adapter` | `core` | `platform` | The [flight node](flight-node.md): sole PX4 Offboard owner, flight decisions, frames, heartbeat | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
+| `target_map` | `core` | `platform` | [One entry for each real target](target-map.md), from any detector's sightings; says whether a landing is allowed | Python node; runs when a scenario asks |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe`, and what every detector shares | Single source for camera topics and [detections](detections.md) |
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
