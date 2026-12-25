@@ -133,6 +133,15 @@ def flight():
         rclpy.shutdown()
 
 
+def test_a_parameter_that_nobody_declares_is_refused():
+    rclpy.init(domain_id=177, args=['--ros-args', '-p', 'setting:=x', '-p', 'use_sim_time:=false'])
+    try:
+        with pytest.raises(ValueError, match=r'unknown parameter: setting$'):
+            TargetMapNode()
+    finally:
+        rclpy.shutdown()
+
+
 def test_the_messages_say_what_the_map_means():
     assert (Target.MARK_NONE, Target.MARK_VISITED, Target.MARK_SKIPPED) == (
         map_core.NO_MARK,

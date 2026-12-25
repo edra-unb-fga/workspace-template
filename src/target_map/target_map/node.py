@@ -90,6 +90,11 @@ class TargetMapNode(Node):
         super().__init__('target_map')
         # One text with every setting, so that nothing can be left out or go to a name that nobody reads.
         given = self.declare_parameter('settings', '{}').value
+        # ROS says nothing about a parameter that nobody declares, such as a misspelled `settings`.
+        for name in self._parameter_overrides:
+            if not self.has_parameter(name) and not name.startswith('qos_overrides.'):
+                raise ValueError(f'unknown parameter: {name}')
+        self.get_logger().info(f'runs with: {given}')
         self.settings = settings.parse(json.loads(given))
         for line in settings.warnings(self.settings):
             self.get_logger().warning(line)
