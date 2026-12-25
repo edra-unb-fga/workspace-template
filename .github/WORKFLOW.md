@@ -4,7 +4,7 @@ Use a **work item** for a deliverable, an **experiment** for a bounded decision,
 
 Use `epic`, `experiment`, and `needs-design` for grouping, bounded research, and unresolved decisions. Use existing `bug`, `documentation`, and `enhancement` labels where they fit. Area labels (`simulation`, `camera`, `performance`, `deployment`, `tooling`, `control`) make cross-cutting work findable. Project **Status** tracks workflow; labels do not duplicate it.
 
-Add roadmap issues, including retrospective records, to [Create default workspace](https://github.com/orgs/edra-unb-fga/projects/4). Use Todo until work has actually begun, In progress for qualified branch work awaiting merge, and Done after the deliverable is available on the agreed baseline. Set Team to Engineering for this repository's work. Size is a rough relative estimate for child issues, not a deadline. Leave Estimate, Iteration, and dates empty until scheduling. Do not assign an owner without agreement.
+Add roadmap issues, including retrospective records, to [EDRA platform](https://github.com/orgs/edra-unb-fga/projects/4). Use Todo until work has actually begun, In progress for qualified branch work awaiting merge, and Done after the deliverable is available on the agreed baseline. Set Team to Engineering for this repository's work. Size is a rough relative estimate for child issues, not a deadline. Leave Estimate, Iteration, and dates empty until scheduling. Do not assign an owner without agreement.
 
 Use sub-issues only for actual parent/child scope. Use a blocking relationship only when downstream work cannot finish before the upstream result. Put uncertain choices in **Open decisions** and add `needs-design`; resolve them in discussion before implementation. An experiment is not a blocker merely because its result might be interesting.
 
@@ -18,8 +18,8 @@ Before a PR, follow [AGENTS.md](../AGENTS.md) and the relevant guides in `docs/`
 
 Keep a single always-green `main` branch with short-lived feature, stacked, or wave branches merged via squash merge (no permanent `dev` branch).
 
-- **Tier 0 ([static-checks.yaml](workflows/static-checks.yaml)):** runs on GitHub `ubuntu-24.04` (~25–30 s, zero Blacksmith minutes) for every PR event (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, `release.yaml`, and `matrix.yaml`. It installs the locked Python wheels from `docker/tools/requirements.txt` (`--only-binary=:all: --require-hashes` + `pip check`) and upstream binaries from `docker/tools/binaries.json`, then runs `bash tools/check.sh`, `edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs`, `pytest -q -m repo tests`, and `tools/ci_changes.py`.
-- **Tier 1 (Blacksmith jobs in [ci.yaml](workflows/ci.yaml)):** `build-core`, `build-sim`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`.
+- **Tier 0 ([static-checks.yaml](workflows/static-checks.yaml)):** runs on GitHub `ubuntu-24.04` (~25–30 s) for every PR event (`opened`, `synchronize`, `reopened`, `ready_for_review`), every push to `main`, `release.yaml`, and `matrix.yaml`. It installs the locked Python wheels from `docker/tools/requirements.txt` (`--only-binary=:all: --require-hashes` + `pip check`) and upstream binaries from `docker/tools/binaries.json`, then runs `bash tools/check.sh`, `edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs`, `pytest -q -m repo tests`, and `tools/ci_changes.py`.
+- **Tier 1 (Docker jobs in [ci.yaml](workflows/ci.yaml)):** `build-core`, `build-sim`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`. By default they run on GitHub's `ubuntu-24.04` (`ubuntu-24.04-arm` for `arm64`). The Actions variables `CI_DESKTOP_RUNNER` and `CI_ARM64_RUNNER` can select other compatible runners; only a missing variable falls back to GitHub's.
 - **Tier 2 ([matrix.yaml](workflows/matrix.yaml), [release.yaml](workflows/release.yaml)):** manual 4-scenario matrix plus failsafe (`matrix.yaml`, gated by `static-checks`) and `v*` tag release (`release.yaml`, gated by `static-checks` and `verify-release-ref`, which explicitly fetches `origin/main` and requires `GITHUB_SHA` to be reachable from `refs/remotes/origin/main`).
 
 ### Draft vs Ready gate (`ci-draft` vs `ci-gate`)
@@ -63,6 +63,6 @@ git rebase S             # resolve any remaining conflicts normally
 
 After this workflow merges, confirm three canary PRs before switching `main` branch protection to require `ci-gate` only:
 
-1. **Draft code PR:** emits `ci-draft` green with no `ci-gate` check-run and zero Blacksmith jobs run.
-2. **Draft → Ready transition (same SHA):** marking that PR ready triggers `ready_for_review`, runs Tier 1 Blacksmith jobs, and emits `ci-gate` green only after all 6 heavy jobs pass.
+1. **Draft code PR:** emits `ci-draft` green with no `ci-gate` check-run and no Docker jobs run.
+2. **Draft → Ready transition (same SHA):** marking that PR ready triggers `ready_for_review`, runs Tier 1 Docker jobs, and emits `ci-gate` green only after all 6 heavy jobs pass.
 3. **Ready docs-only PR:** skips Docker jobs and emits `ci-gate` green after `static-checks` passes.
