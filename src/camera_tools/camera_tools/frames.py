@@ -26,6 +26,8 @@ def main():
     broadcaster.sendTransform(tf)
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
