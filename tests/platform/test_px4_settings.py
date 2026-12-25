@@ -548,7 +548,15 @@ def _vision_flight_streams(times=(10.0, 12.0, 14.0, 16.0, 18.0, 20.0)):
 
 
 def test_check_vision_flight_passes_within_max_gap():
-    est, pos, fs = _vision_flight_streams((12.5, 15.0, 17.5))
+    est = _vision_flight_streams((13.5, 16.5))[0]
+    _, pos, fs = _vision_flight_streams((12.5, 15.0, 17.5))
+    assert px4_settings.check_vision_flight(est, pos, fs, 10.0, 20.0) == []
+
+
+def test_two_lost_estimator_messages_in_a_row_are_not_a_gap():
+    every_second = [10.0 + i for i in range(11)]
+    est = _vision_flight_streams([t for t in every_second if t not in (14.0, 15.0)])[0]
+    _, pos, fs = _vision_flight_streams()
     assert px4_settings.check_vision_flight(est, pos, fs, 10.0, 20.0) == []
 
 
@@ -558,9 +566,10 @@ def test_check_vision_flight_passes_within_max_gap():
     [
         ((), 'no samples during flight'),
         ((15.0,), 'gap at start'),
-        ((12.6, 15.0, 17.5, 19.5), 'gap at start'),
-        ((10.5, 12.0, 14.6, 17.0, 19.5), 'gap during flight'),
-        ((10.5, 13.0, 15.5, 17.4), 'gap at end'),
+        # Just above the limit of the estimator (3.5 s), then just above that of the others (2.5 s).
+        ((13.6, 15.0, 17.5, 19.5), 'gap at start'),
+        ((10.5, 12.0, 15.6, 17.0, 19.5), 'gap during flight'),
+        ((10.5, 13.0, 15.5, 16.4), 'gap at end'),
         ((10.5, 12.5, 12.0, 14.5, 17.0, 19.0), 'timestamps moved backwards'),
         ((10.5, float('nan'), 15.0, 19.0), 'non-finite timestamp'),
     ],
@@ -570,6 +579,14 @@ def test_check_vision_flight_rejects_gaps_and_bad_timestamps(stream_idx, times, 
     streams[stream_idx] = _vision_flight_streams(times)[stream_idx]
     failures = px4_settings.check_vision_flight(*streams, 10.0, 20.0)
     assert any(match in item for item in failures), failures
+
+
+@pytest.mark.parametrize('stream_idx', [1, 2])
+@pytest.mark.parametrize('times', [(12.6, 15.0, 17.5, 19.5), (10.5, 12.0, 14.6, 17.0, 19.5), (10.5, 13.0, 15.5, 17.4)])
+def test_the_faster_streams_have_the_tighter_limit(stream_idx, times):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx] = _vision_flight_streams(times)[stream_idx]
+    assert any('limit 2.5 s' in item for item in px4_settings.check_vision_flight(*streams, 10.0, 20.0))
 
 
 @pytest.mark.parametrize(

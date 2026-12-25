@@ -1339,9 +1339,9 @@ def test_vision_evidence_rejects_stopped_stream(drop):
         vision.observe_state(_flight_state_msg(t))
     est_times = {
         'single': (14.0,),
-        'start': (13.0, 15.0, 17.0),
-        'middle': (10.5, 12.0, 15.0, 17.0),
-        'end': (10.5, 12.5, 14.5),
+        'start': (14.0, 15.0, 17.0),
+        'middle': (10.5, 12.0, 16.0, 17.0),
+        'end': (10.5, 12.5, 14.0),
     }[drop]
     for t in est_times:
         vision.observe_estimator(_vision_msgs(t)[0])

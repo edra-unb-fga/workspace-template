@@ -113,6 +113,7 @@ VISION_REQUIRED_LOCAL = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
 VISION_FORBIDDEN_LOCAL = ('xy_global', 'z_global')
 VISION_REQUIRED_FAILSAFE = ('global_position_invalid', 'global_position_invalid_relaxed')
 VISION_MAX_GAP_S = 2.5
+VISION_MAX_GAP_ESTIMATOR_S = 3.5  # PX4 sends this one once a second and at each change; two may get lost
 
 
 def _vision_stream_window(rows, start, end, max_gap, label):
@@ -149,10 +150,10 @@ def _vision_stream_window(rows, start, end, max_gap, label):
     return in_window, None
 
 
-def check_vision_flight(estimator, position, failsafe, start, end, max_gap=VISION_MAX_GAP_S):
+def check_vision_flight(estimator, position, failsafe, start, end):
     """Verify continuous PX4 vision aiding without GPS or global position across [start, end]."""
     failures = []
-    est, err = _vision_stream_window(estimator, start, end, max_gap, 'estimator_status_flags')
+    est, err = _vision_stream_window(estimator, start, end, VISION_MAX_GAP_ESTIMATOR_S, 'estimator_status_flags')
     if err:
         failures.append(err)
     if est and any(row.get(flag) is not True for row in est for flag in VISION_REQUIRED_ESTIMATOR):
@@ -160,10 +161,10 @@ def check_vision_flight(estimator, position, failsafe, start, end, max_gap=VISIO
     if est and any(row.get(flag) is not False for row in est for flag in VISION_FORBIDDEN_ESTIMATOR):
         failures.append('no GPS')
 
-    pos, err = _vision_stream_window(position, start, end, max_gap, 'vehicle_local_position')
+    pos, err = _vision_stream_window(position, start, end, VISION_MAX_GAP_S, 'vehicle_local_position')
     if err:
         failures.append(err)
-    flags, err = _vision_stream_window(failsafe, start, end, max_gap, 'failsafe_flags')
+    flags, err = _vision_stream_window(failsafe, start, end, VISION_MAX_GAP_S, 'failsafe_flags')
     if err:
         failures.append(err)
     if (pos and any(row.get(flag) is not False for row in pos for flag in VISION_FORBIDDEN_LOCAL)) or (

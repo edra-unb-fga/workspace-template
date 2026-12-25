@@ -679,12 +679,12 @@ def test_vision_flight_report_passes_and_catches_gps_gaps_or_missing_vision():
         with pytest.raises(RuntimeError, match=expected):
             judge_tour(bad_tour)
 
-    # A single sample or a > 2.5 s gap at start, middle, or end must fail.
+    # A single sample, or a gap of more than 3.5 s at start, middle or end, must fail.
     for slice_fn in (
         lambda rows: [rows[80]],
-        lambda rows: [r for r in rows if r['t'] >= 4.0],
-        lambda rows: [r for r in rows if not (6.0 < r['t'] < 9.0)],
-        lambda rows: [r for r in rows if r['t'] <= 14.0],
+        lambda rows: [r for r in rows if r['t'] >= 5.0],
+        lambda rows: [r for r in rows if not (6.0 < r['t'] < 10.0)],
+        lambda rows: [r for r in rows if r['t'] <= 13.0],
     ):
         gapped = _with_vision(trial('leg'))
         gapped['estimator'] = slice_fn(gapped['estimator'])
