@@ -653,16 +653,16 @@ void MissionLoader::check(
             continue;  // nobody sets it, see below, or it comes in flight
           }
           const auto parameter = texts.find(source);
-          text = parameter != texts.end()   ? parameter->second
-                 : source->value.isString() ? source->value.cast<std::string>()
-                                            : "";
+          text = parameter != texts.end()               ? parameter->second
+                 : source->value.type() == typeid(bool) ? "a bool"
+                 : source->value.isString()             ? source->value.cast<std::string>()
+                                                        : "";
         }
         char * end = nullptr;
         std::strtod(text.c_str(), &end);
         const bool complete = *end == '\0';
         const auto number = self.getInput<double>(port);
-        const bool must = std::find(needed.begin(), needed.end(), port) != needed.end();
-        if (!complete || !number || (must && std::isnan(number.value()))) {
+        if (!complete || !number || !std::isfinite(number.value())) {
           problems.insert(problem + "number for " + port + ", not " + value);
         }
       }

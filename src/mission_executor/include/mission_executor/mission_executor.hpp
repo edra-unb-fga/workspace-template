@@ -169,6 +169,13 @@ public:
     if (!unchecked.empty()) {
       throw mission_executor::MissionError(unchecked);
     }
+    // ROS says nothing about a parameter that nobody declares, such as a misspelled number.
+    for (const auto & given : node()->get_node_parameters_interface()->get_parameter_overrides()) {
+      if (!node()->has_parameter(given.first) && given.first.rfind("qos_overrides.", 0) != 0) {
+        throw mission_executor::MissionError("unknown parameter: " + given.first);
+      }
+    }
+    RCLCPP_INFO(node()->get_logger(), "runs with: adapter_silence_s %g", adapter_silence_s_);
     on_set_parameters_ = node()->add_on_set_parameters_callback([](const auto & parameters) {
       rcl_interfaces::msg::SetParametersResult result;
       result.reason = refusal(parameters);

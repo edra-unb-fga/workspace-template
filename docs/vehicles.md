@@ -39,7 +39,7 @@ cameras:
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
 | `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
-| `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
+| `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model, 0 if it is the origin. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
 | `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
 | `cameras` | Each camera's name, and its sensors in the model. `{}` for none |
 
@@ -72,14 +72,18 @@ explanation. The most useful ones:
 Most of the others belong to the [flight behaviour](flight-behaviour.md#7-numbers) contract. Change one only if you know
 what it is for. The names are those of the [flight node](flight-node.md#numbers-of-a-vehicle), with the unit added.
 
-**Startup checks that the numbers arrive.** Once both programs run, it asks them which numbers they have, shows them and
-ends if one differs. `tools/demo logs core` has them:
+**No mission starts before the numbers are right.** Startup asks the flight node which numbers it has and compares them.
+Only then does it start the mission program. If one differs, or there is no answer within a minute, everything ends and
+`tools/demo up` shows the reason. Both programs refuse a number they do not know. `tools/demo logs core` has them all:
 
 ```text
 flight_node runs with: supervisor nobody, max_horizontal_speed 5, ...
-mission_executor runs with: adapter_silence_s 3
-all 43 numbers of the vehicle x500_down have arrived
+the flight node has all 42 numbers of the vehicle x500_down
+[mission_executor]: runs with: adapter_silence_s 3
 ```
+
+Two waiting times do not follow the vehicle. For one that brakes for more than 5 s, or needs more than 25 s to land from
+where it flies, raise `RECOVERY_BRAKING_S` in `tools/scenario.py` and the launch argument `landing_timeout_s`.
 
 ## Cameras
 
@@ -175,7 +179,7 @@ Each stops the start with one line that names the file.
 | `tolerance` for `tolerance_m` | `flight.tolerance: unknown field (did you mean tolerance_m?)` |
 | `slow_m_s: 0` | `flight.slow_m_s must be a number above 0, not 0` |
 | No `shape` and no `based_on` | `shape: missing` |
-| `tolerance_m` above `max_tolerance_m` | `vehicle: mine: the flight node refuses it: tolerance is 1.2: it must not be above max_tolerance, which is 1` |
+| `tolerance_m` above `max_tolerance_m` | `vehicle: vehicles/mine.yaml: the flight node refuses it: tolerance is 1.2: it must not be above max_tolerance, which is 1` |
 | `supervisor: radio` | `supervisor: radio cannot take over yet. Only nobody is supported` |
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
 | A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |

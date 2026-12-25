@@ -270,7 +270,7 @@ def validate_launch(launch):
         raise ScenarioError(f'launch.file: {launch["file"]} has no generate_launch_description() function')
 
 
-def validate_flight(vehicle):
+def validate_flight(vehicle, field):
     """Let the flight node's own code check the numbers of the vehicle, as it will when it starts."""
     try:
         from px4_flight_adapter.vehicle import check
@@ -279,7 +279,8 @@ def validate_flight(vehicle):
     try:
         check(vehicle)
     except ValueError as exc:
-        raise ScenarioError(f'vehicle: {vehicle["name"]}: the flight node refuses it: {exc}') from exc
+        label = file_label(_find_file(vehicle['name'], None, 'vehicle'))
+        raise ScenarioError(f'{field}: {label}: the flight node refuses it: {exc}') from exc
 
 
 def validate_mission(mission):
@@ -486,11 +487,13 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     if overrides.get('arena') is not None:
         find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
     if overrides.get('vehicle') is not None:
-        find_vehicle(overrides['vehicle'], '--vehicle')
+        chosen = find_vehicle(overrides['vehicle'], '--vehicle')
+        if preflight:
+            validate_flight(chosen, '--vehicle')
     try:
         resolved = _resolve(name, data, root=root, **overrides)
         if preflight:
-            validate_flight(resolved['vehicle'])
+            validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'])
@@ -621,7 +624,11 @@ def _read_vehicle(name, above=()):
         positive_fields(space, ('radius_m', 'min_height_m', 'max_height_m'), 'allowed_space.')
         if space['min_height_m'] >= space['max_height_m']:
             raise ScenarioError('allowed_space.max_height_m: must be above min_height_m')
-        positive_fields(vehicle['shape'], SHAPE_FIELDS, 'shape.')
+        same_fields(vehicle['shape'], SHAPE_FIELDS, 'shape.')
+        positive_fields({key: vehicle['shape'][key] for key in SHAPE_FIELDS[:2]}, SHAPE_FIELDS[:2], 'shape.')
+        height = vehicle['shape']['body_height_m']
+        if not finite_numbers([height], 1) or height < 0:  # 0: base_link is the origin of the model
+            raise ScenarioError(f'shape.body_height_m must be a number of metres, 0 or more, not {height!r}')
         vehicle['flight'] = check_flight(vehicle['flight'])
         resolve_cameras(vehicle['cameras'])
     except ScenarioError as exc:
