@@ -270,7 +270,7 @@ _check_foreign_edra_instances() {
   for cid in "${uniq_cids[@]}"; do
     is_legacy=0
     case " ${legacy_cids//$'\n'/ } " in *" $cid "*) is_legacy=1;; esac
-    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "reference.trial_id"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "reference.trial_id"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
       if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
         echo 'Failed to verify running reference container ownership.' >&2
         exit 2
@@ -285,7 +285,7 @@ _check_foreign_edra_instances() {
       fi
       continue
     fi
-    IFS='|' read -r proj wdir _ trial_id <<< "$meta"
+    IFS='|' read -r proj wdir trial_id <<< "$meta"
     wdir_real=''
     if [[ -n "$wdir" ]]; then
       wdir_real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$wdir")"
@@ -303,7 +303,7 @@ _check_foreign_edra_instances() {
       exit 2
     fi
     if [[ -n "$trial_id" && "$mode" == warn ]]; then
-      echo "A benchmark is running from ${label}; wait for it to finish before starting another simulator." >&2
+      echo "A benchmark is running from ${label}; wait for it to finish before starting another simulator. If it was killed, remove what it left, in that folder: COMPOSE_PROJECT_NAME=${proj} tools/demo down" >&2
       exit 2
     fi
     seen=0
@@ -662,12 +662,11 @@ case "$action" in
       _compose_config
     fi
     # Validate into a separate file before cancelling/resetting an existing run.
-    trap 'rm -f .runtime/scenario.json.tmp' EXIT
+    trap 'rm -f .runtime/scenario.json.tmp .runtime/scenario.err.tmp' EXIT
     rc=0
-    err=$("${scenario_command[@]}" 2>&1 >.runtime/scenario.json.tmp) || rc=$?
-    [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+    "${scenario_command[@]}" 2>&1 >.runtime/scenario.json.tmp | tee -i .runtime/scenario.err.tmp >&2 || rc=$?
     if ((rc)); then
-      if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' <<< "$err"; then
+      if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' .runtime/scenario.err.tmp; then
         cat >&2 <<'TEXT'
 Docker has no free addresses for one more network. Old simulator networks may be left:
   docker network ls --filter "name=edra-ref-"

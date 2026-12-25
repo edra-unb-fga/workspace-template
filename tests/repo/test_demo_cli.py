@@ -2192,12 +2192,36 @@ def test_preflight_explains_exhausted_docker_network_address_pool(launch, tmp_pa
     assert 'docker network ls' not in plain.stderr
 
 
+def test_preflight_messages_show_while_it_runs(launch, tmp_path):
+    tools = tmp_path / 'tools'
+    docker = tools / 'docker'
+    docker.write_text(
+        docker.read_text().replace(
+            '  *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;',
+            '  *" run "*) echo Pulling >&2; for i in {1..100}; do [[ -e seen ]] && exit 37; sleep 0.1; done; exit 1;;',
+        )
+    )
+    process = subprocess.Popen(
+        [tools / 'demo', 'up', '--software'],
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ | {'STUB_PS': '', 'STUB_PS_ALL': ''},
+    )
+    for line in process.stderr:
+        if 'Pulling' in line:
+            (tmp_path / 'seen').touch()  # only now may the check end
+            break
+    process.stderr.read()
+    assert process.wait(timeout=30) == 37
+    assert not list((tmp_path / '.runtime').glob('*.tmp'))
+
+
 def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path):
     tools = tmp_path / 'tools'
     own_dir = os.path.realpath(tmp_path)
     result = launch(
         docker_ps_stack='foreign-sim',
-        docker_inspect=f'other-proj|{own_dir}|sim|',
+        docker_inspect=f'other-proj|{own_dir}|',
     )
     assert result.returncode == 2
     assert 'This checkout already runs containers as Compose project other-proj' in result.stderr
@@ -2216,7 +2240,7 @@ def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path)
             'STUB_PS': 'cid-core',
             'STUB_DOCKER_PS_STACK': 'foreign-sim',
             'STUB_INSPECT_SET': '1',
-            'STUB_DOCKER_INSPECT': f'other-proj|{own_dir}|sim|',
+            'STUB_DOCKER_INSPECT': f'other-proj|{own_dir}|',
         },
     )
     assert rc_res.returncode == 2
@@ -2241,11 +2265,12 @@ def test_up_and_restart_core_refuse_beside_running_benchmark(launch, tmp_path):
                 'STUB_PS_ALL': '' if '--restart' not in flags else 'running',
                 'STUB_DOCKER_PS_STACK': 'foreign-trial',
                 'STUB_INSPECT_SET': '1',
-                'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|sim|trial-abc',
+                'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
             },
         )
         assert res.returncode == 2, res.stderr
         assert 'A benchmark is running from /other/bench-checkout' in res.stderr
+        assert 'COMPOSE_PROJECT_NAME=edra-ref-bench tools/demo down' in res.stderr
         calls = (tmp_path / 'calls').read_text()
         assert '--cancel' not in calls and ' down ' not in calls and ' up ' not in calls
 
@@ -2260,7 +2285,7 @@ def test_up_and_restart_core_refuse_beside_running_benchmark(launch, tmp_path):
             'STUB_PS': 'cid-core',
             'STUB_DOCKER_PS_STACK': 'foreign-trial',
             'STUB_INSPECT_SET': '1',
-            'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|sim|trial-abc',
+            'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
         },
     )
     assert rc_res.returncode == 2
@@ -2287,9 +2312,9 @@ case " $* " in
       echo "own-sim own-core"
     fi
     ;;
-  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout|sim|";;
+  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout|";;
   *" inspect "*reference.stack*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
-  *" inspect "*) printf '%s|%s|core|\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+  *" inspect "*) printf '%s|%s|\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
   *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.0";;
   *" stats "*) echo "name=own cpu=10% mem=1GiB";;
 esac
@@ -2317,6 +2342,7 @@ esac
     assert spoiled.returncode == 2
     assert 'Wrote artifacts/' not in spoiled.stdout
     assert 'during sampling' in spoiled.stderr
+    assert not list((tmp_path / 'artifacts').glob('*-stats.txt'))
 
 
 def test_foreign_check_refuses_on_docker_ps_and_inspect_failure(tmp_path, monkeypatch):
@@ -2330,12 +2356,14 @@ if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 case " $* " in
   *" compose "*" ps -a -q sim core"*) echo "own-cid";;
+  *" compose "*" ps -a -q core"*) echo "own-core";;
   *" compose "*" ps -q sim"*) echo "own-sim";;
   *" compose "*" ps -q core"*) echo "own-core";;
   *" ps "*reference.stack=edra-reference*)
     if [[ "${PS_FAIL:-0}" == "1" ]]; then exit 1; fi
     echo "foreign-sim"
     ;;
+  *" ps "*label=reference.trial_id*) exit "${LEGACY_PS_FAIL:-0}";;
   *" ps "*id=foreign-sim*) echo "foreign-sim";;
   *" inspect "*" foreign-sim"*) exit "${INSPECT_FAIL:-0}";;
   *" inspect "*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
@@ -2349,6 +2377,8 @@ esac
 
     for cmd in ([tools / 'demo', 'restart-core'], [tools / 'demo', 'measure'], [tools / 'demo', 'benchmark']):
         res_ps = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'PS_FAIL': '1'})
-        assert res_ps.returncode == 2, f'{cmd}: {res_ps.stderr}'
+        assert res_ps.returncode == 2 and 'Failed to list running reference' in res_ps.stderr, f'{cmd}: {res_ps.stderr}'
+        res_old = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'LEGACY_PS_FAIL': '1'})
+        assert res_old.returncode == 2 and 'legacy' in res_old.stderr, f'{cmd}: {res_old.stderr}'
         res_ins = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'INSPECT_FAIL': '1'})
-        assert res_ins.returncode == 2, f'{cmd}: {res_ins.stderr}'
+        assert res_ins.returncode == 2 and 'Failed to verify running' in res_ins.stderr, f'{cmd}: {res_ins.stderr}'
