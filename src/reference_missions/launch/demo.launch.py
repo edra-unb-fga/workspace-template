@@ -127,7 +127,9 @@ class _Ending:
     def at_once(self, context, name):
         # Only an exception gives the launch an error exit code. When somebody stops it, the programs exit as well.
         if not context.is_shutdown:
-            raise RuntimeError(f'{name} has exited, and the flight needs it')
+            raise RuntimeError(
+                f'{name} has exited, and the flight needs it; run tools/demo restart-core before the next mission'
+            )
 
     def after_landing(self, context, name, since=None):
         now, state = time.monotonic(), self.state
