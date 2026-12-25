@@ -1768,7 +1768,11 @@ def test_benchmark_ignores_stale_launch_json_and_compose_ps_requires_arg(tmp_pat
     (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.platform-dev.yaml']}))
     # Stub benchmark.py so tools/demo benchmark only exercises launch.json handling.
     (tools / 'benchmark.py').write_text('import sys; print("BENCH_OK"); sys.exit(0)\n')
-    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True)
+    docker = tools / 'docker'  # says that no other simulator runs, whatever runs on this computer
+    docker.write_text('#!/bin/sh\nexit 0\n')
+    docker.chmod(0o755)
+    env = os.environ | {'PATH': f'{tools}:{os.environ["PATH"]}'}
+    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True, env=env)
     assert bench.returncode == 0 and bench.stdout.strip() == 'BENCH_OK', bench.stderr
     bad_ps = subprocess.run([tools / 'demo', '_compose-ps'], capture_output=True, text=True)
     assert bad_ps.returncode == 2 and 'unbound variable' not in bad_ps.stderr

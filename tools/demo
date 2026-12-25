@@ -765,21 +765,25 @@ temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
     sim_start_before=$(_last_start sim)
+    # Shown while it comes, and kept to explain one failure that Docker words badly.
     up_err="$(mktemp)"
-    trap 'rm -f "$up_err"' EXIT
-    if ! "${compose[@]}" up -d --no-build sim core 2>"$up_err"; then
-      cat "$up_err" >&2
-      if grep -qiE 'address pools? (have been )?fully subnetted|could not find an available, non-overlapping IPv4 address pool' "$up_err"; then
-        echo 'No Docker network address pool is left. Run: docker network ls --filter "name=edra-ref-" to list old simulator networks, check empty ones with: docker network inspect --format "{{.Name}}: {{len .Containers}}" <name>, and remove unused ones with: docker network rm <name>.' >&2
+    up_failed=0
+    { "${compose[@]}" up -d --no-build sim core 2>&1 >&3 3>&- | tee "$up_err" >&2; } 3>&1 || up_failed=1
+    no_pool=0
+    if grep -qiE 'address pool.*fully subnetted|non-overlapping IPv4 address pool' "$up_err"; then no_pool=1; fi
+    rm -f "$up_err"
+    if ((up_failed)); then
+      if ((no_pool)); then
+        cat >&2 <<'TEXT'
+Docker has no free addresses for one more network. Old simulator networks may be left:
+  docker network ls --filter "name=edra-ref-"
+  docker network inspect --format "{{.Name}}: {{len .Containers}}" <name>
+  docker network rm <name>    (only one with 0 containers that nobody needs)
+TEXT
       fi
-      rm -f "$up_err"
-      trap - EXIT
       _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
     fi
-    cat "$up_err" >&2
-    rm -f "$up_err"
-    trap - EXIT
     # Detached Compose returns before core has even loaded its entrypoint.
     sleep 2
     _require_running_stack
