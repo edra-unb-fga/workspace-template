@@ -1,6 +1,7 @@
 """Camera observer contracts independent of executors and live camera streams."""
 
 import math
+import signal
 import sys
 import threading
 from dataclasses import FrozenInstanceError
@@ -1027,6 +1028,9 @@ def test_frames_and_detector_exit_cleanly_on_keyboard_interrupt(monkeypatch, tar
     fake_rclpy = Mock()
     fake_rclpy.spin.side_effect = KeyboardInterrupt
     node = Mock()
+    ignored = []
+    node.destroy_node.side_effect = lambda: ignored.append(signal.getsignal(signal.SIGINT) is signal.SIG_IGN)
+    before = signal.getsignal(signal.SIGINT)
     if target == 'frames':
         from types import SimpleNamespace
 
@@ -1037,9 +1041,15 @@ def test_frames_and_detector_exit_cleanly_on_keyboard_interrupt(monkeypatch, tar
         monkeypatch.setattr(frames_mod, 'rclpy', fake_rclpy)
         monkeypatch.setattr(frames_mod, 'Node', Mock(return_value=node))
         monkeypatch.setattr(frames_mod, 'StaticTransformBroadcaster', Mock())
-        frames_mod.main()
+        run = frames_mod.main
     else:
         monkeypatch.setattr(detector_mod, 'rclpy', fake_rclpy)
-        detector_mod.run(Mock(return_value=node))
-    node.destroy_node.assert_called_once()
+        run = partial(detector_mod.run, Mock(return_value=node))
+    try:
+        run()
+    except KeyboardInterrupt:
+        pytest.fail('Ctrl-C came through')  # Uncaught, it would end all of pytest.
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert ignored == [True], 'a second Ctrl-C would break the clean-up'
     fake_rclpy.try_shutdown.assert_called_once()

@@ -2,18 +2,18 @@
 
 ## When a program stops or dies
 
-| What stops or dies | What happens | Who lands the drone | What you do |
-| --- | --- | --- | --- |
-| `mission_runner` | `demo.launch.py` keeps `flight_node` up and asks it for `land_now` (`code 306`, `land now: mission_runner has exited`); `flight_node` lands and disarms, then `core` exits (code 1), leaving `sim` running. A running `tools/demo mission` exits 137 | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
-| `camera_frames` | Same as `mission_runner`, naming `camera_frames` in `detail`; `flight_node` lands and disarms (`code 306`), then `core` exits (code 1), leaving `sim` running | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
-| `mission_runner` and `camera_frames` together | Both exit handlers share the `land_now` request limit; `flight_node` lands and disarms (`code 306`), then `core` exits (code 1), leaving `sim` running | `flight_node` | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
-| `flight_node` | `demo.launch.py` exits `core` at once (code 1) | PX4 Offboard-loss failsafe (~1 s after heartbeat loss) | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
-| Perception node (e.g., `aruco_node`) | `demo.launch.py` restarts it after 2 s; `core` stays up and the mission continues | Nobody (flight goes on) | Usually nothing; check `tools/demo logs core` if it keeps restarting |
-| `tools/demo mission` (Ctrl-C) | The launcher cancels the active mission (`code 307`, exits 130); `core` and `sim` stay up | `flight_node` (asked by `mission_runner`) | Run `tools/demo mission` again when ready |
-| `core` container (e.g., `docker kill`) | `core` stops while `sim` stays running | PX4 Offboard-loss failsafe (~1 s after heartbeat loss) | Run `tools/demo restart-core` (or `tools/demo up ... --restart`), wait for readiness, then run `tools/demo mission` |
-| `tools/demo down` during a mission | Stops and removes both `core` and `sim` immediately (exit 143 each, no traceback, no containers left) | Nobody (simulation stops) | Run `tools/demo up ...` to start a fresh session |
+| What stops | What the drone does | What you do next |
+| --- | --- | --- |
+| The mission program (`mission_runner`) dies, or `camera_frames` | The flight node lands it. After that `core` ends with an error; the simulator keeps running | `tools/demo restart-core`, then `tools/demo mission` |
+| The mission program hangs | The flight node waits 5 s for a sign of life, then lands it. `core` keeps running | `tools/demo restart-core`, then `tools/demo mission` |
+| `flight_node`, or the whole `core` container | PX4 lands it by itself, about 1 s after the last command. `core` ends | `tools/demo restart-core`, then `tools/demo mission` |
+| A program that looks for something in images, such as `aruco_node` | It flies on. The program starts again after 2 s | Nothing, unless `tools/demo logs core` shows that it keeps dying |
+| Ctrl-C in `tools/demo mission`, or `tools/demo mission --cancel` | The mission is cancelled and the drone lands | `tools/demo mission` |
+| A part of the simulator: PX4, Gazebo, its link to ROS or a camera bridge | Nothing, the simulation has ended | `tools/demo logs sim` for the reason, then `tools/demo up ...` |
+| `tools/demo down` | Nothing, the simulation has ended. Nobody lands the drone | `tools/demo up ...` |
 
-`tools/demo stop` does not exist; use `tools/demo mission --cancel` (or Ctrl-C in `tools/demo mission`) to cancel a mission, `tools/demo land` to land immediately if the mission program hangs, or `tools/demo down` to stop the stack. If `tools/demo mission` is run right after `core` exited, Docker prints `service "core" is not running`; inspect `tools/demo logs core` to see why it exited.
+If the mission program hangs and you do not want to wait, `tools/demo land` lands the drone at once. `service "core" is not
+running` means that `core` has ended: `tools/demo logs core` has the reason near its end.
 
 ## Common checks
 

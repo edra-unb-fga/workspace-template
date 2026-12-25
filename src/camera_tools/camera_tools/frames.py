@@ -1,5 +1,7 @@
 """Publish where one camera sits on the vehicle, as its optical frame."""
 
+import signal
+
 import rclpy
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
@@ -29,5 +31,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        # Ctrl-C in a terminal reaches this program twice: from the terminal and from the launch.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         rclpy.try_shutdown()
