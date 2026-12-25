@@ -211,7 +211,8 @@ struct ExecutorHarness
   // Without a body, the mission comes from the packages in the parameters.
   explicit ExecutorHarness(
     const std::string & body, const std::vector<rclcpp::Parameter> & more = {},
-    bool adapter_talks = true, const std::string & tree_id = "TestMission")
+    bool adapter_talks = true, const std::string & tree_id = "TestMission",
+    const std::vector<std::string> & arguments = {})
   : adapter(std::make_unique<StandInAdapter>(adapter_talks))
   {
     std::vector<rclcpp::Parameter> params = {
@@ -222,7 +223,7 @@ struct ExecutorHarness
       {"recovery_timeout_s", 5.0}};
     params.insert(params.end(), more.begin(), more.end());
     executor_node = std::make_shared<rclcpp::Node>(
-      "mission_executor", rclcpp::NodeOptions().parameter_overrides(params));
+      "mission_executor", rclcpp::NodeOptions().parameter_overrides(params).arguments(arguments));
     server = std::make_shared<TestableMissionExecutor>(
       executor_node,
       body.empty() ? ""
@@ -1302,6 +1303,53 @@ TEST(MissionExecutorFlightTest, ConditionUsedToChooseBranchIsNotBlamedForLaterFa
       "the tree failed; last condition not met: TargetVisible: no detections arrived on /probe/b"))
       << result->result->return_message;
   }
+}
+
+TEST(MissionExecutorFlightTest, RefusalStaysTheCauseWhateverTheTreeDoesAfterIt)
+{
+  const std::string code_example =
+    R"(<Fallback><GoTo frame="mission" x="60" y="0" z="2" code="{code}"/><Sequence>)"
+    R"(<ScriptCondition code="code == 999"/>)" +
+    goTo(40) + "</Sequence></Fallback>";
+  for (const auto & body : {
+         "<Fallback>" + goTo(60) +
+           R"(<Sequence><Wait seconds="0.1"/><AlwaysFailure/></Sequence></Fallback>)",
+         code_example,
+         R"(<TimeLimit seconds="0.6"><ReactiveFallback><TargetDetected topic_name="/probe/a"/>)"
+         R"(<RetryUntilSuccessful num_attempts="-1">)" +
+           goTo(60) + "</RetryUntilSuccessful></ReactiveFallback></TimeLimit>",
+       }) {
+    ExecutorHarness h(sequence({kBegin, body}));
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "max_radius is 50 m"));
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "max_radius is 50 m (code 105)"))
+      << body << "\n"
+      << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, RemappedServerCountsAsThere)
+{
+  std::vector<std::string> remap = {"--ros-args"};
+  for (const char * part : {"send_goal", "cancel_goal", "get_result", "feedback", "status"}) {
+    remap.insert(
+      remap.end(),
+      {"-r", std::string("flight/go_to/_action/") + part + ":=other/go_to/_action/" + part});
+  }
+  ExecutorHarness h(
+    sequence({kBegin, goTo(1)}), {{"ros_plugins_timeout", 1000}}, true, "TestMission", remap);
+  StandInServer<GoTo> go_to("other/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kSucceeded, ending<GoTo>(Code::OK, "done"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED) << result->result->return_message;
 }
 
 TEST(MissionExecutorFlightTest, ConditionFailureTextUpdatesWhenDetectionsArriveLater)

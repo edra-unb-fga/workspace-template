@@ -96,12 +96,7 @@ def wait_for_result(node, client, future, seconds, state, launcher_token=None):
             active_mission_id = flight.mission_id
         flight_ending = _flight_ending_state(flight, active_mission_id)
         flight_fresh = flight is not None and 0 <= now - state.get('at', -math.inf) <= FLIGHT_READY_MAX_AGE_S
-        mission_running = bool(
-            flight_fresh
-            and flight.mission_id
-            and (not active_mission_id or flight.mission_id == active_mission_id)
-            and not flight_ending
-        )
+        mission_running = bool(flight_fresh and flight.mission_id and not flight_ending)
         if not client.server_is_ready() and not mission_running:
             if server_gone_since is None:
                 server_gone_since = now

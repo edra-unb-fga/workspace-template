@@ -93,14 +93,14 @@ struct FlightMission
     return text;
   }
 
-  /// Keeps the last failure that led to the end. A code from 300 on always wins, and a goal
-  /// replaced by the tree itself never hides another cause.
+  /// Keeps the last failure that led to the end. A code from 300 on always wins. A goal replaced by
+  /// the tree itself and a condition never hide another cause.
   void failed(uint16_t node, int code, const std::string & text, bool condition = false)
   {
     if (cause && isOver(cause->code)) {
       return;
     }
-    if (code == FlightCode::REPLACED && cause) {
+    if (cause && (code == FlightCode::REPLACED || (condition && !cause->condition))) {
       return;
     }
     cause = Cause{node, code, text, condition};

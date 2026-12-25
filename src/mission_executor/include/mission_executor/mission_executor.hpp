@@ -69,7 +69,8 @@ public:
       mission_->succeeded(node);
     } else if (
       (current == BT::NodeStatus::RUNNING || current == BT::NodeStatus::FAILURE) &&
-      mission_->cause && controlMovedOn(mission_->cause->node, node.UID())) {
+      mission_->cause && mission_->cause->condition &&
+      controlMovedOn(mission_->cause->node, node.UID())) {
       mission_->forget();
     }
     if (
@@ -94,19 +95,15 @@ public:
   void flush() override {}
 
 private:
+  /// A control node above the failed condition is now at a later child: the condition only chose
+  /// the branch.
   bool controlMovedOn(uint16_t failed_uid, uint16_t current_uid) const
   {
-    if (failed_uid == current_uid) {
-      return false;
-    }
     std::unordered_map<uint16_t, size_t> path;
     uint16_t cur = failed_uid;
     for (auto it = parent_.find(cur); it != parent_.end(); it = parent_.find(cur)) {
       path[it->second.first->UID()] = it->second.second;
       cur = it->second.first->UID();
-    }
-    if (path.count(current_uid)) {
-      return false;
     }
     cur = current_uid;
     for (auto it = parent_.find(cur); it != parent_.end(); it = parent_.find(cur)) {
@@ -362,14 +359,12 @@ protected:
   void onTreeCreated(BT::Tree & tree) override
   {
     setMissionValues(*tree.rootBlackboard());
-    struct ServerRequirement
+    struct Server
     {
-      std::string node;
-      std::string name;
-      std::string resolved;
-      bool is_action;
+      std::string label;
+      std::vector<std::string> services;
     };
-    std::vector<ServerRequirement> servers;
+    std::vector<Server> servers;
     BT::applyRecursiveVisitor(tree.rootNode(), [&](const BT::TreeNode * item) {
       const auto & ports = item->config().input_ports;
       for (const bool is_action : {true, false}) {
@@ -381,9 +376,17 @@ protected:
         if (!value || value->empty()) {
           continue;
         }
-        const auto resolved = rclcpp::expand_topic_or_service_name(
-          *value, node()->get_name(), node()->get_namespace(), true);
-        servers.push_back({item->name(), *value, resolved, is_action});
+        Server server{item->name() + " (" + *value + ")", {}};
+        const auto kinds =
+          is_action
+            ? std::vector<
+                std::string>{"/_action/send_goal", "/_action/cancel_goal", "/_action/get_result"}
+            : std::vector<std::string>{""};
+        for (const auto & kind : kinds) {
+          server.services.push_back(
+            node()->get_node_base_interface()->resolve_topic_or_service_name(*value + kind, true));
+        }
+        servers.push_back(std::move(server));
       }
     });
     const auto server_deadline =
@@ -391,17 +394,12 @@ protected:
       std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
     while (!servers.empty() && !stopping() && !cancelRequested()) {
       std::vector<std::string> missing;
-      for (const auto & req : servers) {
-        const bool ready = req.is_action
-                             ? (node()->count_services(req.resolved + "/_action/send_goal") > 0 &&
-                                node()->count_services(req.resolved + "/_action/cancel_goal") > 0 &&
-                                node()->count_services(req.resolved + "/_action/get_result") > 0)
-                             : node()->count_services(req.resolved) > 0;
-        if (!ready) {
-          const auto label = req.node + " (" + req.name + ")";
-          if (std::find(missing.begin(), missing.end(), label) == missing.end()) {
-            missing.push_back(label);
-          }
+      for (const auto & server : servers) {
+        const bool ready = std::all_of(
+          server.services.begin(), server.services.end(),
+          [this](const std::string & name) { return node()->count_services(name) > 0; });
+        if (!ready && std::find(missing.begin(), missing.end(), server.label) == missing.end()) {
+          missing.push_back(server.label);
         }
       }
       if (missing.empty()) {

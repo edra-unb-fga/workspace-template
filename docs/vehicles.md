@@ -66,7 +66,7 @@ explanation. The most useful ones:
 | `tolerance_m`, `settle_time_s` | 0.4, 1 | How close a goal has to be, and for how long, to have arrived |
 | `max_tolerance_m` | 1 | The loosest tolerance that a goal may ask for. One above it is refused |
 | `position_max_age_s` | 0.5 | Without a newer position from PX4 the flight ends |
-| `mission_dead_after_s`, `hover_limit_s` | 5, 30 | The two [waiting limits](flight-behaviour.md#6-waiting-limits). 0 turns one off. `hover_warning_s`, 20, must not be above `hover_limit_s` |
+| `mission_dead_after_s`, `hover_limit_s` | 5, 30 | The two [waiting limits](flight-behaviour.md#6-waiting-limits). 0 turns one off; without `mission_dead_after_s`, `tools/demo mission` may wait for the whole mission time after the mission program has died. `hover_warning_s`, 20, must not be above `hover_limit_s` |
 | `adapter_silence_s` | 3 | The mission ends when it hears nothing from the flight node for this long, in real time |
 
 Most of the others belong to the [flight behaviour](flight-behaviour.md#7-numbers) contract. Change one only if you know
