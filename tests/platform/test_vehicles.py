@@ -268,6 +268,9 @@ def test_low_flight_settings_and_high_min_height_vehicle(load):
     scenario.validate_flight(vehicle, 'vehicle')
     params = flight_parameters(vehicle)
     assert (params['min_height'], params['low_height'], params['low_sideways']) == (2.0, 1.0, 1.0)
+    below = load({'based_on': 'x500', 'allowed_space': {'low_height_m': 0.2}}, name='below')
+    scenario.validate_flight(below, 'vehicle')
+    assert flight_parameters(below)['low_height'] == 0.2
 
 
 def test_a_number_that_only_one_side_knows_is_named():

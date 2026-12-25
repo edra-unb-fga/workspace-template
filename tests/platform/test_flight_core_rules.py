@@ -1515,6 +1515,14 @@ def test_vehicle_custom_low_flight_limits():
     assert r.code() == Code.OUTSIDE_LIMITS and 'climb first' in r.answers()[0].message
     r.goto(1.0, 0.0, 3.0)
     assert r.code() is None
+    # When low_height is below min_height, the sideways rule never applies to goals within the allowed space.
+    low_off = Rig(ft.Numbers(min_height=0.3, low_height=0.2, low_sideways=1.0)).to(Phase.HOVERING)
+    low_off.goto(5.0, 0.0, 0.3, tolerance=0.1)
+    low_off.run(25.0, until=lambda: low_off.code() == Code.OK)
+    low_off.goto(10.0, 0.0, 0.3)
+    assert low_off.code() is None
+    low_off.goto(10.0, 0.0, 0.25)
+    assert low_off.code() == Code.OUTSIDE_LIMITS and 'min_height' in low_off.answers()[0].message
 
 
 def fly_slope(x, z, height=6.0, before=None, **fields):
