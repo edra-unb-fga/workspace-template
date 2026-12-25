@@ -216,11 +216,16 @@ def test_the_defaults_of_the_programs_are_those_of_the_x500():
 
 
 def received(vehicle):
-    """Everything that PX4 and our two programs get from a vehicle."""
-    settings = {setting.name: setting.value for setting in px4_settings.px4_settings(vehicle)}
-    return settings | flight_parameters(vehicle) | mission_parameters(vehicle)
+    """What PX4 and each of our two programs get from a vehicle."""
+    return {
+        'PX4': {setting.name: setting.value for setting in px4_settings.px4_settings(vehicle)},
+        'flight node': flight_parameters(vehicle),
+        'mission program': mission_parameters(vehicle),
+    }
 
 
+# PX4 keeps to every limit, and the flight node refuses a goal above one of these.
+FOR_BOTH = {'sideways_speed_m_s', 'climb_speed_m_s', 'descent_speed_m_s', 'turn_speed_deg_s'}
 NUMBERS = [
     (block, name)
     for block in ('limits', 'braking', 'allowed_space', 'flight')
@@ -233,7 +238,14 @@ NUMBERS = [
 def test_every_number_of_a_vehicle_arrives(block, name):
     changed = X500 | {block: X500[block] | {name: X500[block][name] * 1.5}}
     before, after = received(X500), received(changed)
-    assert before.keys() == after.keys() and before != after
+    assert all(before[who].keys() == after[who].keys() for who in before)
+    if name == 'adapter_silence_s':
+        expected = {'mission program'}
+    elif block == 'limits':
+        expected = {'PX4', 'flight node'} if name in FOR_BOTH else {'PX4'}
+    else:
+        expected = {'flight node'}
+    assert {who for who in before if before[who] != after[who]} == expected
 
 
 def test_every_number_of_the_flight_node_comes_from_the_vehicle():
@@ -259,14 +271,29 @@ def test_a_number_that_only_one_side_knows_is_named():
         ({'hover_limit_s': 0}, None),
     ],
 )
-def test_startup_asks_the_flight_node_whether_it_accepts_the_numbers(load, flight, message):
+def test_startup_asks_the_flight_node_whether_it_accepts_the_numbers(load, tmp_path, flight, message):
     vehicle = load({'based_on': 'x500', 'flight': flight})
     if message is None:
-        scenario.validate_flight(vehicle)
+        scenario.validate_flight(vehicle, 'vehicle')
         return
     with pytest.raises(scenario.ScenarioError) as error:
-        scenario.validate_flight(vehicle)
-    assert str(error.value) == f'vehicle: mine: the flight node refuses it: {message}'
+        scenario.validate_flight(vehicle, 'vehicle')
+    label = f'vehicle: {tmp_path}/vehicles/mine.yaml'
+    assert str(error.value) == f'{label}: the flight node refuses it: {message}'
+
+
+def test_a_mistake_in_the_chosen_vehicle_is_not_one_of_the_scenario(load, tmp_path):
+    load({'based_on': 'x500', 'flight': {'tolerance_m': 1.2}})
+    (tmp_path / 'scenarios/right.yaml').write_text((ROOT / 'scenarios/x500.yaml').read_text())
+    with pytest.raises(scenario.ScenarioError) as error:
+        scenario.load_scenario('right', vehicle='mine', preflight=True)
+    assert str(error.value).startswith(f'--vehicle: {tmp_path}/vehicles/mine.yaml: the flight node refuses it: ')
+
+
+def test_the_body_may_be_the_origin_of_the_model(load):
+    assert load({'based_on': 'x500', 'shape': {'body_height_m': 0}})['shape']['body_height_m'] == 0
+    with pytest.raises(scenario.ScenarioError, match=r'shape\.body_height_m must be a number of metres, 0 or more'):
+        load({'based_on': 'x500', 'shape': {'body_height_m': -0.1}})
 
 
 def test_the_shape_decides_where_the_drone_can_start(load):

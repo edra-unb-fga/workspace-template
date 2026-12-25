@@ -397,25 +397,50 @@ _require_running_stack() {
   fi
   for service in sim core; do
     if ! grep -Fxq "$service" <<< "$running"; then
+      if [[ "$service" == core ]]; then _core_log | sed -n 's/^.*Caught exception in launch[^:]*: //p' >&2; fi
       echo "$service is not running. Inspect tools/demo logs, then retry with --restart." >&2
       exit 2
     fi
   done
 }
 
-# The simulator's container and when it last started. Empty without a container.
-_sim_start() {
+# What core has said since it last started.
+_core_log() {
   local cid started
-  cid=$("${compose[@]}" ps -a -q sim) && [[ -n "$cid" ]] || return 0
+  read -r cid started <<< "$(_last_start core)"
+  if [[ -n "$cid" ]]; then docker logs --since "$started" "$cid" 2>&1; fi
+}
+
+# The mission program starts once the flight node has the vehicle's numbers. The flight node may take a minute to say so.
+_wait_for_numbers() {
+  python3 -c '
+import json, sys
+launch = json.load(open(".runtime/scenario.json")).get("launch")
+sys.exit(launch != {"package": "reference_missions", "file": "demo.launch.py"})' || return 0
+  local end=$((SECONDS + 90)) log
+  while ((SECONDS < end)); do
+    log=$(_core_log)
+    if [[ "$log" == *'the flight node has all '* ]]; then return 0; fi
+    _require_running_stack
+    sleep 0.5
+  done
+  echo 'The flight node did not get the numbers of the vehicle. Inspect tools/demo logs.' >&2
+  exit 2
+}
+
+# The container of a service and when it last started. Empty without a container.
+_last_start() {
+  local cid started
+  cid=$("${compose[@]}" ps -a -q "$1") && [[ -n "$cid" ]] || return 0
   started=$(docker inspect --format '{{.State.StartedAt}}' "$cid") || return 0
   echo "$cid $started"
 }
 
 # Print why the simulator refused to start. The container may hold logs of earlier starts.
-# $1 is _sim_start from before. The same again means that it did not get to start this time.
+# $1 is _last_start from before. The same again means that it did not get to start this time.
 _startup_reason() {
   local now cid started
-  now=$(_sim_start)
+  now=$(_last_start sim)
   [[ -n "$now" && "$now" != "$1" ]] || return 1
   read -r cid started <<< "$now"
   docker logs --since "$started" "$cid" 2>&1 | sed -n 's/^edra-startup-error: //p' | grep . >&2
@@ -727,7 +752,7 @@ temp = Path('.runtime/launch.json.tmp')
 temp.write_text(json.dumps(launch))
 temp.replace('.runtime/launch.json')
 PY
-    sim_start_before=$(_sim_start)
+    sim_start_before=$(_last_start sim)
     if ! "${compose[@]}" up -d --no-build sim core; then
       _startup_reason "$sim_start_before" || echo 'Startup failed. Inspect tools/demo logs.' >&2
       exit 2
@@ -735,6 +760,7 @@ PY
     # Detached Compose returns before core has even loaded its entrypoint.
     sleep 2
     _require_running_stack
+    _wait_for_numbers
     ;;
   check)
     mode=ro
@@ -1605,6 +1631,7 @@ PY
       exit 2
     fi
     "${compose[@]}" restart --no-deps core
+    _wait_for_numbers
     ;;
   down)
     for arg in "$@"; do

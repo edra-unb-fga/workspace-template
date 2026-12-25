@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,6 +52,8 @@ protected:
         board.set("word", std::string("soon"));
         board.set("with_unit", std::string("3 s"));
         board.set("not_a_number", std::nan(""));
+        board.set("no_limit", std::numeric_limits<double>::infinity());
+        board.set("yes", true);
       });
     } catch (const mission_executor::MissionError & error) {
       return error.what();
@@ -371,7 +374,7 @@ TEST_F(MissionLoaderTest, OurOwnNodesNeedTheirValues)
     loadPatrol(R"(<GoTo x="1" z="2"/>)"),
     line + "GoTo needs a value for frame\n" + line + "GoTo needs a value for y");
   // Without a number, each would count as a time that is over.
-  for (const std::string value : {"nan", "soon", "3 s", "5,5", "true"}) {
+  for (const std::string value : {"nan", "inf", "-inf", "soon", "3 s", "5,5", "true"}) {
     const auto wait = loadPatrol("<Wait seconds=\"" + value + "\"/>");
     EXPECT_EQ(wait.rfind("team/trees/patrol.xml:", 0), 0u) << value << ": " << wait;
     const auto limit =
@@ -384,10 +387,15 @@ TEST_F(MissionLoaderTest, OurOwnNodesNeedTheirValues)
   EXPECT_EQ(
     loadPatrol(R"(<GoTo x="1" y="2" z="3" frame="mission" tolerance="0,5"/>)"),
     line + "GoTo needs a number for tolerance, not 0,5");
+  for (const std::string value : {"nan", "inf", "{not_a_number}", "{no_limit}", "{yes}"}) {
+    EXPECT_EQ(
+      loadPatrol("<Hold duration=\"" + value + "\"/>"),
+      line + "Hold needs a number for duration, not " + value);
+  }
   EXPECT_EQ(loadPatrol(R"(<GoTo x="1" y="-2.5" z="3e0" frame="mission" tolerance=".5"/>)"), "");
   // A parameter of the mission is known before the flight, and what a node writes is not.
   EXPECT_EQ(loadPatrol(R"(<Wait seconds="{takeoff_m}"/>)"), "");
-  for (const std::string name : {"word", "with_unit", "not_a_number"}) {
+  for (const std::string name : {"word", "with_unit", "not_a_number", "no_limit", "yes"}) {
     const auto wait = loadPatrol("<Wait seconds=\"{" + name + "}\"/>");
     EXPECT_EQ(wait.rfind("team/trees/patrol.xml:", 0), 0u) << name << ": " << wait;
   }
