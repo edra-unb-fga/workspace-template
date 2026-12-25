@@ -1,15 +1,15 @@
 <root BTCPP_format="4">
   <BehaviorTree ID="Route">
     <Sequence>
-      <BeginMission service_name="flight/begin_mission"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="{x}" y="{y}" z="{z}"/>
-      <Hold action_name="flight/hold" duration="{hold_s}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="{route_x}" y="{route_y}" z="{route_z}"/>
-      <Hold action_name="flight/hold" duration="{hold_s}"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{z}"/>
-      <Hold action_name="flight/hold" duration="{hold_s}"/>
-      <Land action_name="flight/land"/>
+      <BeginMission/>
+      <Takeoff height="{takeoff_m}"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{z}"/>
+      <Hold duration="{hold_s}"/>
+      <GoTo frame="mission" x="{route_x}" y="{route_y}" z="{route_z}"/>
+      <Hold duration="{hold_s}"/>
+      <GoTo frame="mission" x="0" y="0" z="{z}"/>
+      <Hold duration="{hold_s}"/>
+      <Land/>
     </Sequence>
   </BehaviorTree>
 </root>

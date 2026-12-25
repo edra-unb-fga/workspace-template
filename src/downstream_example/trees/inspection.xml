@@ -1,13 +1,13 @@
 <root BTCPP_format="4">
   <BehaviorTree ID="ExampleInspection">
     <Sequence>
-      <BeginMission service_name="flight/begin_mission"/>
+      <BeginMission/>
       <ReportExecution label="{inspection_label}"/>
-      <Takeoff action_name="flight/takeoff" height="{takeoff_m}"/>
+      <Takeoff height="{takeoff_m}"/>
       <Airborne topic_name="flight/state" max_age_s="2"/>
-      <GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="{takeoff_m}"/>
-      <Hold action_name="flight/hold" duration="{hold_s}"/>
-      <Land action_name="flight/land"/>
+      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
+      <Hold duration="{hold_s}"/>
+      <Land/>
     </Sequence>
   </BehaviorTree>
 </root>

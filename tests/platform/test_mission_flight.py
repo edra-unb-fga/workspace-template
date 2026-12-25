@@ -28,13 +28,13 @@ MISSIONS = {
     'inspection': ('downstream_example', None),
 }
 BEGIN = '<BeginMission service_name="flight/begin_mission"/>'
-TAKEOFF = '<Takeoff action_name="flight/takeoff" height="2"/>'
-HOVER = '<Hold action_name="flight/hold" until_replaced="true"/>'
-LAND = '<Land action_name="flight/land"/>'
+TAKEOFF = '<Takeoff height="2"/>'
+HOVER = '<Hold until_replaced="true"/>'
+LAND = '<Land/>'
 
 
 def go_to(x, y, z, frame='mission', more=''):
-    return f'<GoTo action_name="flight/go_to" frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
+    return f'<GoTo frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
 
 
 def launch_parameters(mission):

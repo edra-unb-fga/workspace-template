@@ -336,15 +336,14 @@ struct ExecutorHarness
   }
 };
 
-const std::string kBegin = R"(<BeginMission service_name="flight/begin_mission"/>)";
-const std::string kTakeoff = R"(<Takeoff action_name="flight/takeoff" height="2"/>)";
-const std::string kHold = R"(<Hold action_name="flight/hold" duration="5"/>)";
-const std::string kLand = R"(<Land action_name="flight/land"/>)";
+const std::string kBegin = R"(<BeginMission/>)";
+const std::string kTakeoff = R"(<Takeoff height="2"/>)";
+const std::string kHold = R"(<Hold duration="5"/>)";
+const std::string kLand = R"(<Land/>)";
 const std::string kSleep = R"(<Sleep msec="60000"/>)";
 std::string goTo(int x)
 {
-  return "<GoTo action_name=\"flight/go_to\" frame=\"mission\" y=\"0\" z=\"2\" x=\"" +
-         std::to_string(x) + "\"/>";
+  return "<GoTo frame=\"mission\" y=\"0\" z=\"2\" x=\"" + std::to_string(x) + "\"/>";
 }
 std::string sequence(const std::vector<std::string> & nodes)
 {

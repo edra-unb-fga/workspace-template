@@ -50,7 +50,8 @@ tree or vision node sends stabilization or rate commands.
 ## Flight nodes
 
 Ports have the names of the [message fields](../src/flight_interfaces/action). A number that is left
-out is the adapter's business: it uses its default, or works it out.
+out is the adapter's business: it uses its default, or works it out. Each node knows the name of its server, such as
+`flight/go_to`. Only a tree for another server gives one, in `action_name`, or in `service_name` for `BeginMission`.
 
 | Node | Ports | Optional |
 |---|---|---|
@@ -67,7 +68,7 @@ fields of the goal: `heading` counts only with `heading_mode = Goal::HEADING_ANG
 warns you without it.
 
 ```xml
-<GoTo action_name="flight/go_to" frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
+<GoTo frame="mission" x="0" y="0" z="2" heading_mode="angle" heading="1.5708"/>
 ```
 
 Every flight node succeeds with the code `OK` and fails with any other. The output port `code` has
@@ -75,10 +76,10 @@ it, or -1 when the adapter did not answer. Decide by the code, never by the text
 
 ```xml
 <Fallback>
-  <GoTo action_name="flight/go_to" frame="mission" x="60" y="0" z="2" code="{code}"/>
+  <GoTo frame="mission" x="60" y="0" z="2" code="{code}"/>
   <Sequence>
     <ScriptCondition code="code == 105"/>  <!-- OUTSIDE_LIMITS -->
-    <GoTo action_name="flight/go_to" frame="mission" x="40" y="0" z="2"/>
+    <GoTo frame="mission" x="40" y="0" z="2"/>
   </Sequence>
 </Fallback>
 ```
@@ -318,7 +319,10 @@ public:
   using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
   {
-    return providedBasicPorts({BT::InputPort<double>("minutes")});
+    // Without the first one, every tree has to give action_name.
+    return providedBasicPorts(
+      {BT::InputPort<std::string>("action_name", "flight/hold", "Name of the server"),
+       BT::InputPort<double>("minutes")});
   }
   bool setGoal(Goal & goal) override
   {
@@ -347,15 +351,11 @@ BT_REGISTER_ROS_NODES(factory, params)
 ```
 
 ```xml
-<HoldMinutes action_name="flight/hold" minutes="2"/>
+<HoldMinutes minutes="2"/>
 <OnGround topic_name="flight/state" max_age_s="2"/>
 ```
 
-A service node names its server in the port `service_name`:
-
-```xml
-<BeginMission service_name="flight/begin_mission"/>
-```
+In a node for a service, the port with the name of the server is `service_name`.
 
 In CMake, find `mission_executor` and link `mission_executor::ros_nodes`, as
 [the example](../src/downstream_example/CMakeLists.txt) does.
