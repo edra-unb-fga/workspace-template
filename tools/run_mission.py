@@ -16,7 +16,7 @@ import rclpy
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import MissionState, VehicleState
+from flight_interfaces.msg import FlightCode, MissionState, VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -219,6 +219,9 @@ class FlightEvidence:
                 and state_stamp(state['msg']) > self.stamp
                 and released_by(state['msg'], run_id)
             ):
+                code = state['msg'].last_mission_code
+                if code != FlightCode.OK:
+                    raise RuntimeError(f'{run_id}: the mission ended with code {code}')
                 print(
                     f'{run_id}: airborne for {self.longest_s:.1f} s above {self.threshold_m:g} m, safe release confirmed',
                     flush=True,

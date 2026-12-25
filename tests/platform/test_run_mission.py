@@ -10,7 +10,7 @@ import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
-from flight_interfaces.msg import VehicleState
+from flight_interfaces.msg import FlightCode, VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.task import Future
 
@@ -979,6 +979,12 @@ def test_verification_refuses_unusable_baseline_before_dispatch(verify_execution
 def test_cached_release_is_insufficient_after_success(verify_execution, release):
     with pytest.raises(RuntimeError, match='missing fresh safe release'):
         verify_execution([*_flight(), (11.75, _sample(11.75))], release=release)
+
+
+@pytest.mark.parametrize('code', [FlightCode.HOVERED_TOO_LONG, FlightCode.LAND_NOW])
+def test_a_mission_that_did_not_end_well_is_no_success(verify_execution, code):
+    with pytest.raises(RuntimeError, match=f'the mission ended with code {code}'):
+        verify_execution(_flight(), release=_sample(12, last_mission_code=code))
 
 
 def test_standard_mission_retains_success_output_without_verification(verify_execution, capsys):
