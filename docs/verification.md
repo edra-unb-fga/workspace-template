@@ -139,7 +139,7 @@ For an intentionally ground-only scenario, declare
 Only the flight evidence check is optional. The reason must be a non-empty
 string. `tools/demo mission` retains its normal action status and exit code.
 
-When the selected vehicle sets `localization: vision` (such as [`x500_vision`](localization.md#flying-without-gps-in-the-simulator-x500_vision)), `tools/demo verify` and `tools/demo flight-report` also check PX4's own ROS telemetry (`/fmu/out/estimator_status_flags`, `/fmu/out/vehicle_local_position`, and `/fmu/out/failsafe_flags`) to prove that PX4 fused external vision throughout the flight with no GPS and no global position.
+When the selected vehicle sets `localization: vision` (such as [`x500_vision`](localization.md#flying-without-gps-in-the-simulator-x500_vision)), `tools/demo verify` and every `tools/demo flight-report` case (`leg`, `cancel`, `climb`, `descend`, `up`, `down`, `flat`, `steep`, `tour`, `replace`, `takeover`, `killed`) also apply the shared check on PX4's ROS telemetry (`/fmu/out/estimator_status_flags`, `/fmu/out/vehicle_local_position`, and `/fmu/out/failsafe_flags`): from takeoff to landing, no stream may have a gap above 2.5 s by message time (including at the start and end), and every sample must show vision fusion active with no GPS and no global position.
 
 ### Camera association on software rendering
 

@@ -15,6 +15,8 @@ tools/demo up x500_down --vehicle x500_depth_down
 | `x500_depth_down` | [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf), PX4's x500 with its depth camera turned down | downward RGB and depth |
 | `x500_vision` | PX4's `x500_vision` (GPS off, Gazebo vision odometry fused in PX4) | none |
 
+Without a position, `x500_vision` drifts during EKF2 dead-reckoning (~4 s before PX4 drops the position) and PX4's unbraked Descend mode (measured up to 14.8 m from 1.94 m/s, and further at higher speeds); see [losing the position](localization.md#losing-the-position).
+
 ## The file
 
 [`vehicles/x500.yaml`](../vehicles/x500.yaml) states everything. The others are based on it and
@@ -37,7 +39,7 @@ cameras:
 | `model` | The Gazebo model: a name for PX4's models and those in `reference_sim`, or `{package, name}` for one in a ROS package of your own |
 | `airframe` | The number of PX4's startup settings for this drone, such as motors and controller gains: 4001 for the x500, 4002 for PX4's x500 with a depth camera |
 | `supervisor` | Who can take over from the mission. Only `nobody` exists |
-| `localization` | Which position source PX4 fuses: `gps` (default in `x500.yaml`) or `vision` (GPS off, external vision fused; see [localization](localization.md)) |
+| `localization` | Optional. Which position source PX4 fuses: `gps` (default when omitted) or `vision` (GPS off, Gazebo vision odometry only; see [localization](localization.md)) |
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
 | `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
