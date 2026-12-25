@@ -200,6 +200,8 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
      }},
     {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
     {"the mission is over", [](auto & s) { s.drone.mission_ending = true; }},
+    {"the mission is over", [](auto & s) { s.drone.mission_id = "another"; }},
+    {"not heard of this mission", [](auto & s) { s.list.mission_id = "another"; }},
     {"not flying", [](auto & s) { s.drone.phase = VehicleState::PHASE_LANDING; }},
     {"not flying", [](auto & s) { s.drone.phase = VehicleState::PHASE_IDLE; }},
     {"position well enough", [](auto & s) { s.drone.position_valid = false; }},
@@ -284,6 +286,17 @@ TEST(MarkTargetTest, TheMarkGoesOutAndTheNextQuestionWaitsForIt)
   });
   ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
   EXPECT_EQ(tree.board->get<int>("next"), 2);
+}
+
+TEST(MarkTargetTest, AMapThatStartedAgainSaysSoAndNotThatTheMarkIsMissing)
+{
+  World world;
+  world.change([](auto & s) { s.list.usable = false, s.list.reason = "it started again"; });
+  Tree tree(
+    R"(<Sequence><MarkTarget target="1" mark="visited"/><NextTarget target="{@next}"/></Sequence>)");
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("it started again"), std::string::npos) << tree.why();
 }
 
 TEST(MarkTargetTest, ARefusalFailsWithTheMapsWords)

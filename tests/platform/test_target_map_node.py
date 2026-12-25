@@ -55,6 +55,7 @@ class Flight:
         self.node = node
         self.mission, self.goals, self.phase, self.epoch = 'm1', 0, VehicleState.PHASE_HOLDING, 1
         self.sees = True
+        self.dead_reckoning = self.ending = False
         self.silent = False
         self.list = None
         self.states = node.create_publisher(VehicleState, 'flight/state', 50)
@@ -89,6 +90,7 @@ class Flight:
         )
         state = VehicleState(mission_id=self.mission, last_sequence=self.goals, phase=self.phase, position_valid=True)
         state.estimate_epoch = self.epoch
+        state.dead_reckoning, state.mission_ending = self.dead_reckoning, self.ending
         state.header.stamp = time_msg(t)
         self.states.publish(state)
         self.seen.publish(detections(t, *([(PAD, SEEN)] if self.sees else [])))
@@ -185,6 +187,18 @@ def test_a_jump_and_a_lost_target_end_the_permission(flight):
     flight.sees = False
     lost = flight.until(lambda m: not m.targets[0].may_land, timeout=3.0).targets[0]
     assert lost.code in (Target.CODE_NOT_WATCHED, Target.CODE_NOT_SURE)
+
+
+def test_what_the_drone_says_about_itself_reaches_the_map(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    flight.dead_reckoning = True
+    unsure = flight.until(lambda m: not m.targets[0].may_land).targets[0]
+    assert unsure.code == Target.CODE_NOT_FLYING
+    flight.ending = True
+    assert flight.until(lambda m: not m.usable).reason == map_core.MISSION_OVER
+    flight.mission, flight.goals, flight.ending, flight.dead_reckoning = 'm2', 3, False, False
+    late = flight.until(lambda m: m.mission_id == 'm2')  # first heard of after its first goal
+    assert not late.usable and late.reason == map_core.MID_MISSION and not late.targets
 
 
 def test_a_map_that_hears_nothing_from_the_drone_is_not_usable(flight):

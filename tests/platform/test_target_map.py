@@ -72,7 +72,7 @@ def test_a_sighting_belongs_to_the_nearest_target_of_its_class_within_half_the_d
     m = begin()
     see(m, 1.1, (0, 0), (3, 0))
     see(m, 1.2, (0.9, 0))
-    assert [e.names for e in m.targets] == [[1], [2]] and m.find(1).x > 0  # 0.9 m belonged to the first
+    assert [e.id for e in m.targets] == [1, 2] and m.find(1).x > 0  # 0.9 m belonged to the first
     see(m, 1.3, (m.find(1).x + 1.1, 0))
     assert len(m.targets) == 3
     see(m, 1.4, (3, 0), cls='B')
@@ -244,7 +244,7 @@ def test_an_unconfirmed_entry_belongs_to_the_confirmed_one_whose_place_stays():
     other.x = 0.95  # it turns out to be near
     see(m, 3.3, (0.95, 0.9))
     assert m.targets[0] is known and other not in m.targets and math.hypot(known.x, known.y) < 0.4
-    assert m.find(2) is known and known.id == 1
+    assert [e.id for e in m.targets] == [1]  # the identity of the suspicion was never listed
 
 
 def test_two_confirmed_targets_stay_two():
@@ -256,15 +256,27 @@ def test_two_confirmed_targets_stay_two():
     assert m.judge(2, t)[0] == core.MAY_BE_VISITED  # so one pad with two entries is landed on once
 
 
-def test_a_visited_one_stays_visited_when_entries_are_joined_and_both_identities_stay_valid():
-    m = begin()
+def test_what_is_joined_to_a_visited_one_leaves_it_where_it_is_and_visited():
+    m = begin(apart_m=4)  # 1.5 m is then too far for a sighting of the visited one, and too near for another target
     watch(m, 1.1, (0, 0), seconds=2)
     m.mark('one', 1, core.MARK_VISITED)
-    see(m, 3.2, (1.05, 0))
-    m.targets[1].x = 0.5
-    see(m, 3.3, (0.5, 0))
-    assert len(m.targets) == 1 and m.find(2) is m.find(1)
-    assert m.find(2).id == 1 and m.judge(2, 3.3)[0] == core.VISITED
+    watch(m, 3.2, (1.5, 0), seconds=3)
+    assert [(e.id, e.mark) for e in m.targets] == [(1, core.MARK_VISITED)]
+    assert m.find(1).place[:2] == (0, 0)
+
+
+def test_of_two_things_in_one_image_the_nearer_one_is_the_target():
+    m = begin()
+    see(m, 1.1, (0, 0))
+    see(m, 1.2, (0.8, 0), (0.1, 0))  # the farther one first
+    assert m.find(1).x < 0.03 and len(m.targets) == 1
+
+
+def test_a_sighting_between_a_target_and_a_suspicion_belongs_to_the_target():
+    m, t = ready()
+    see(m, t + 0.1, (1.2, 0))  # seen once
+    see(m, t + 0.2, (0.8, 0))
+    assert m.find(1).t == t + 0.2
 
 
 # ---- too close to a visited one
@@ -460,6 +472,14 @@ def test_a_jump_during_the_landing_keeps_the_mark_and_notes_it():
     assert m.judge(1, watch(m, t + 9.1, (0.5, 0), epoch=1))[0] == core.VISITED
 
 
+def test_a_jump_in_flight_long_before_a_mark_says_nothing_about_the_landing():
+    m, t = ready()
+    state(m, t + 0.1, epoch=1)
+    t = watch(m, t + 0.2, (0, 0), epoch=1)
+    m.mark('one', 1, core.MARK_VISITED)
+    assert m.find(1).verified
+
+
 def test_a_visit_without_a_jump_in_the_landing_is_verified():
     m, t = ready()
     state(m, t + 0.1, epoch=1)  # before the landing, so it does not count
@@ -476,6 +496,28 @@ def test_the_approved_numbers_are_the_defaults():
     assert (kind.apart_m, kind.confirm_looks, kind.confirm_within_s, kind.forget_after_s) == (2.0, 4, 3.0, 30.0)
     assert (kind.visited_gate_m, kind.doubt_share, kind.above_m) == (1.0, 0.85, 0.5)
     assert settings.Errors().jump_m == 0.5 and not settings.warnings(settings.parse({}))
+
+
+def test_images_in_bursts_are_one_look_each():
+    m = begin()
+    for burst in range(7):
+        for image in range(5):  # within 0.2 s
+            t = 1.1 + burst + image * 0.04
+            state(m, t)
+            see(m, t, (0, 0))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+
+
+def test_waiting_without_an_image_is_not_watching():
+    m = begin()
+    t = watch(m, 1.1, (0, 0), seconds=3.1)
+    assert m.judge(1, t + 0.99)[0] == core.NOT_WATCHED
+
+
+def test_an_uncertain_height_counts():
+    m = begin()
+    t = watch(m, 1.1, (0, 0), up=0.25)
+    assert m.judge(1, t)[0] == core.NOT_SURE and 'in height' in why(m, 1, t)
 
 
 def test_a_setting_changes_what_the_map_does():
@@ -517,6 +559,8 @@ def test_the_scenario_wins_over_the_mission_and_a_class_over_the_default():
         ({'targets': {'default': 3}}, 'must be a mapping'),
         ({'targets': {7: {}}}, 'a class is a text'),
         ({'detections': ''}, 'must be the name of a topic'),
+        ({'targets': {'default': {'watch_looks': 10**400}}}, 'watch_looks: must be above 0 and at most'),
+        ({'targets': {'default': {'last_seen_s': 1e10}}}, 'last_seen_s: must be above 0 and at most'),
     ],
 )
 def test_nothing_misspelled_or_impossible_stays_silent(block, message):
@@ -535,3 +579,5 @@ def test_every_number_that_makes_a_landing_easier_is_a_warning():
     assert 'target_map.targets.B.watch_looks is 8, looser than the default 10' in lines
     assert not any('watch_s ' in line for line in lines)  # stricter is no warning
     assert len(lines) == 4  # B has the sideways limit of default too
+    easier = {'apart_m': 0.1, 'confirm_looks': 1, 'confirm_within_s': 60, 'look_apart_s': 0.01, 'sighting_max_m': 3}
+    assert len(settings.warnings(settings.parse({'targets': {'default': easier}}))) == len(easier)

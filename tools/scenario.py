@@ -324,7 +324,12 @@ def resolve_target_map(data, definition, mission_label):
         own = settings.check_block(definition.get('target_map'), f'{mission_label}: target_map')
         given = settings.check_block(data.get('target_map'))
         if 'target_map' not in data:
-            return  # the scenario does not ask for a map; the mission's numbers wait for one that does
+            print(
+                f'WARNING: {mission_label}: target_map has numbers, but the scenario has no target_map block, '
+                'so no map runs',
+                file=sys.stderr,
+            )
+            return
         data['target_map'] = settings.complete(own, given)  # the scenario wins
     except ValueError as exc:
         raise ScenarioError(str(exc)) from exc

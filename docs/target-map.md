@@ -66,11 +66,11 @@ target_map:
 
 | Per class | Default | Meaning |
 |---|---|---|
-| `apart_m` | 2.0 | Smallest distance between two targets. Half of it decides which target a sighting belongs to |
+| `apart_m` | 2.0 | Smallest distance between two targets. Half of it decides which target a sighting belongs to. Set it to the real smallest distance: the larger it is, the better the map bears a drifting position |
 | `near_m`, `far_m` | 1.0, 6.0 | Where the detector is reliable |
 | `confirm_looks`, `confirm_within_s`, `look_apart_s` | 4, 3.0, 0.2 | A target is listed after this many looks in this time, each this far apart |
 | `forget_after_s` | 30 | Something seen less often than that is forgotten |
-| `watch_s`, `watch_looks`, `watch_looks_found`, `watch_gap_s` | 5.0, 10, 7, 1.5 | How long to watch, how many looks, how many must show it, and the longest pause |
+| `watch_s`, `watch_looks`, `watch_looks_found`, `watch_gap_s` | 5.0, 10, 7, 1.5 | How long to watch (80 % of it is enough), how many looks, how many must show it, and the longest pause |
 | `found_share` | 0.7 | In how many images a visible target is found. `0`: an image without it means nothing |
 | `above_m` | 0.5 | Sideways distance within which the drone is above a target |
 | `last_seen_s` | 1.0 | Oldest last sighting for a landing |
@@ -108,7 +108,9 @@ The mission log and the mission's failure reason have the text.
 | already visited | `visited` cannot be taken back in a mission |
 | the position has jumped / does not know its position | Watch the target again once the position is good |
 
-Two confirmed entries close to each other stay two. Merging them, for identical pads close together, is not built.
+## What it cannot do
+
+It cannot reject what looks like a target from everywhere, follow a target that moves, or notice that the position is off by a whole distance between two targets. Two confirmed entries close to each other stay two: merging them, for identical pads close together, is not built.
 
 ## What carries over to a real drone
 

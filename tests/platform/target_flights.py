@@ -64,7 +64,7 @@ class Case:
 
 SOME = {'walk': 0.05, 'turn': 1.0, 'sticky': 2.0, 'every': 2, 'gaps': 0.05, 'blink': 1.5}
 
-# The rows of the approved design have a number: what the prototype got right of 100.
+# A number after a row is what the approved design gets right of 100 missions there.
 ROWS = {
     'calm': ({}, 100),
     'one pad': ({'pads': 1}, None),
@@ -350,8 +350,8 @@ class Flight:
         for _ in range(40):
             here = w.numbers(w.pos)
             left = [e for e in m.confirmed() if e.mark == core.NO_MARK]
-            fresh = [e for e in left if not set(e.names) & set(given_up)]
-            todo = fresh or [e for e in left if all(given_up.get(n, 0) < 2 for n in e.names)]
+            fresh = [e for e in left if e.id not in given_up]
+            todo = fresh or [e for e in left if given_up.get(e.id, 0) < 2]
             if not todo:
                 break
             e = min(todo, key=lambda e: math.dist(e.place[:2], here[:2]))

@@ -5,7 +5,6 @@ and the node gets exactly that. docs/target-map.md explains every number.
 """
 
 import difflib
-import math
 from dataclasses import asdict, dataclass, fields
 
 
@@ -49,9 +48,15 @@ TOPIC = '/perception/aruco/optical'
 BLOCK = 'target_map'
 FIELDS = ('detections', 'position_errors', 'targets')
 DEFAULT = 'default'
+LARGEST = 1e6  # no number of the block means anything above this
 NOT_ZERO_OK = {'found_share', 'tilt_deg', 'heading_deg', 'delay_s', 'drift_m', 'jump_m'}  # these may be 0
 # The direction in which a change makes a landing easier: +1 larger, -1 smaller.
 LOOSER = {
+    'apart_m': -1,
+    'confirm_looks': -1,
+    'confirm_within_s': 1,
+    'look_apart_s': -1,
+    'sighting_max_m': 1,
     'far_m': 1,
     'near_m': -1,
     'watch_s': -1,
@@ -103,8 +108,9 @@ def _values(mapping, cls, path):
         low = 0 if name in NOT_ZERO_OK else 1e-9
         if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
             raise ValueError(f'{path}.{name}: must be a {"whole " if whole else ""}number, not {value!r}')
-        if not math.isfinite(value) or value < low:
-            raise ValueError(f'{path}.{name}: must be {"0 or more" if low == 0 else "above 0"}, not {value!r}')
+        if not low <= value <= LARGEST:  # written so that not-a-number fails
+            least = '0 or more' if low == 0 else 'above 0'
+            raise ValueError(f'{path}.{name}: must be {least} and at most {LARGEST:g}, not {value!r}')
         out[name] = value if whole else float(value)
     return out
 

@@ -125,7 +125,8 @@ public:
       waiting = std::string("no target list has arrived. ") + kAdd;
     } else if (list->mission_id != mission_->id) {
       waiting = "the target map has not heard of this mission: does it get flight/state?";
-    } else if (list->revision < mission_->mark_revision) {
+    } else if (list->usable && list->revision < mission_->mark_revision) {
+      // Not for a map that is not usable: one that started again has no marks, and says why.
       waiting = "the list does not have the last mark yet";
     } else if (needsFresh() && !(age <= kMaxAge)) {
       waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
@@ -270,6 +271,9 @@ private:
                std::count(t.earlier_ids.begin(), t.earlier_ids.end(), *wanted) != 0;
       });
     if (found == list.targets.end()) {
+      if (!list.usable) {
+        return fail("the target map is not usable: " + list.reason);
+      }
       return fail(
         "the list has no target " + std::to_string(*wanted) + " (it has " +
         std::to_string(list.targets.size()) + ")");

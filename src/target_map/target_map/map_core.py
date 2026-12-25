@@ -82,7 +82,6 @@ class Target:
     view: float  # the part of the error that averaging cannot remove
     view_z: float
     t: float  # the newest image that showed it
-    names: list = field(default_factory=list)  # all identities that it had
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
     range: float = 0.0  # from the drone, when it was last seen
@@ -104,7 +103,8 @@ class TargetMap:
         self.revision = 0  # grows with each mark
         self.classes = set()  # of all sightings of this mission
         self.flying = self.landing = self.guessing = False
-        self.disturbed = False  # did the position jump since the landing began?
+        self.down = False  # since a landing began, until the drone is in the air again
+        self.disturbed = False  # did the position jump during the last landing?
         self.epoch = 0
         self.stamp = 0.0  # of the newest state
         self.heard = -math.inf
@@ -122,14 +122,17 @@ class TargetMap:
         t = drone.stamp or now
         if drone.mission and drone.mission != self.mission:
             self.mission, self.targets, self.classes = drone.mission, [], set()
-            self.epoch, self.flying, self.landing, self.disturbed = drone.epoch, False, False, False
+            self.epoch, self.flying, self.landing = drone.epoch, False, False
+            self.down = self.disturbed = False
             self.why = '' if drone.first else MID_MISSION  # nothing was missed before the first goal
         if self.why or not drone.mission or drone.closed:
             self.why = self.why or MISSION_OVER  # what is known stays readable, and nothing changes it any more
             self.flying = False
             return
         if drone.landing and not self.landing:
-            self.disturbed = False
+            self.down, self.disturbed = True, False
+        if drone.airborne:
+            self.down = False
         if drone.airborne and not self.flying:
             self.since = max(self.since, t)
             for e in self.targets:
@@ -137,7 +140,7 @@ class TargetMap:
         jumped = drone.epoch != self.epoch
         if jumped or drone.guessing or self.guessing:  # the last one: it has just recovered
             self.since = max(self.since, max(t, drone.jumped) + AFTER_JUMP)
-            self.disturbed = True
+            self.disturbed = self.disturbed or self.down
             if jumped or not self.guessing:  # one loss of position counts once
                 for e in self.targets:
                     self._see_again(e)
@@ -213,7 +216,7 @@ class TargetMap:
             self.count += 1
             e = Target(
                 self.count, s.cls, s.x, s.y, s.z, s.noise**2 + s.view**2, s.noise_z**2 + s.view_z**2, s.view,
-                s.view_z, img.t, [self.count],
+                s.view_z, img.t,
             )  # fmt: skip
             self.targets.append(e)
         kind = self.kind(e.cls)
@@ -261,10 +264,8 @@ class TargetMap:
                 if a.confirmed and b.confirmed:
                     continue
                 # The better place stays: a confirmed one before a suspicion, then the one seen last. Only a confirmed
-                # one can have a mark, so that stays too.
-                keep, drop = sorted((a, b), key=lambda e: (e.confirmed, e.t), reverse=True)
-                keep.names = a.names + b.names
-                self.targets.remove(drop)
+                # one can have a mark, so that stays too. Nobody has seen the identity of what is dropped.
+                self.targets.remove(min((a, b), key=lambda e: (e.confirmed, e.t)))
 
     def _gate(self, e):
         half = self.kind(e.cls).apart_m / 2
@@ -285,7 +286,7 @@ class TargetMap:
         return [e for e in self.targets if e.confirmed]
 
     def find(self, identity):
-        return next((e for e in self.targets if identity in e.names), None)
+        return next((e for e in self.targets if e.id == identity), None)
 
     def errors(self, e, t):
         """Sideways and in height: 95 % of errors should be smaller."""
@@ -340,13 +341,14 @@ class TargetMap:
         again = f'hover above it (within {kind.above_m:g} m sideways) and watch for {kind.watch_s:g} s'
         if now - e.t > kind.last_seen_s:
             return f'last seen {now - e.t:.1f} s ago: {again}'
-        images = [(at, hit) for at, hit in e.above if now - at <= kind.watch_s]
+        newest = e.above[-1][0] if e.above else 0.0
+        images = [(at, hit) for at, hit in e.above if newest - at <= kind.watch_s]
         looks = []
         for at, hit in images:
             if not looks or at - looks[-1][0] >= kind.look_apart_s - 1e-6:
                 looks.append((at, hit))
-        if not images or now - images[0][0] < 0.8 * kind.watch_s or len(looks) < kind.watch_looks:
-            seconds = now - images[0][0] if images else 0.0
+        seconds = newest - images[0][0] if images else 0.0
+        if seconds < 0.8 * kind.watch_s or len(looks) < kind.watch_looks:
             return f'not watched long enough: {seconds:.1f} s and {len(looks)} looks from above so far; {again}'
         shown = sum(hit for _, hit in images)
         if sum(hit for _, hit in looks) < kind.watch_looks_found or shown < kind.found_share * len(images):

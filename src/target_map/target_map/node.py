@@ -189,7 +189,6 @@ class TargetMapNode(Node):
 
     def entry(self, e, now):
         out = Target(id=e.id, class_id=e.cls, mark=e.mark, verified=e.verified, heading=math.nan)
-        out.earlier_ids = sorted(set(e.names) - {e.id})
         out.place.x, out.place.y, out.place.z = map(float, e.place)
         out.sideways_m, out.height_m = self.map.errors(e, now)
         out.last_seen = stamp(e.t)
