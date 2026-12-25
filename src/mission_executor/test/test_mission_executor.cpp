@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -368,6 +373,44 @@ TEST(MissionExecutorLifecycleTest, DefaultReadyWaitExceedsFastDdsDiscoveryInterv
   EXPECT_DOUBLE_EQ(ready_wait_s, 4.5);
   EXPECT_GE(ready_wait_s, 4.0);
   EXPECT_LE(ready_wait_s, MissionExecutor::kMaxReadyWaitS);
+}
+
+static bool tcpPortListening(int port)
+{
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+  const bool connected =
+    ::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+  ::close(fd);
+  return connected;
+}
+
+TEST(MissionExecutorLifecycleTest, Groot2RemoteViewerPortIsOffByDefault)
+{
+  {
+    ExecutorHarness h(kSleep);
+    EXPECT_EQ(h.executor_node->get_parameter("groot2_port").as_int(), 0);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(h.waitForState("running"));
+    EXPECT_FALSE(tcpPortListening(1667));
+    h.action_client->async_cancel_goal(handle);
+    ASSERT_TRUE(h.finish(handle));
+  }
+  {
+    ExecutorHarness h(kSleep, {{"groot2_port", 1669}});
+    EXPECT_EQ(h.executor_node->get_parameter("groot2_port").as_int(), 1669);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(h.waitForState("running"));
+    EXPECT_TRUE(eventually([&] { return tcpPortListening(1669); }, 2s));
+    h.action_client->async_cancel_goal(handle);
+    ASSERT_TRUE(h.finish(handle));
+  }
 }
 
 TEST(
@@ -1029,6 +1072,103 @@ TEST(MissionExecutorFlightTest, MissionThatTheAdapterEndedStopsTheTree)
   EXPECT_TRUE(has(result->result->return_message, "a pilot took over (code 300)"))
     << result->result->return_message;
   EXPECT_TRUE(h.endedAs("failed"));
+}
+
+TEST(MissionExecutorFlightTest, MissingServerIsRefusedBeforeBeginWithoutArming)
+{
+  ExecutorHarness h(
+    sequence(
+      {kBegin, kTakeoff,
+       R"(<GoTo action_name="flight/missing" frame="mission" x="1" y="0" z="2"/>)"}),
+    {{"ros_plugins_timeout", 300}});
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+  const auto result = h.finish(h.sendGoal(), 5s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "missing server before takeoff"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "flight/missing"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.adapter->begun().empty());
+  EXPECT_EQ(takeoff.goals(), 0u);
+}
+
+TEST(MissionExecutorFlightTest, NothingFoundAndTimeLimitReportRealCause)
+{
+  {
+    ExecutorHarness h(sequence({kBegin, R"(<TargetVisible topic_name="/mock/none"/>)"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(
+      has(result->result->return_message, "TargetVisible: no detections arrived on /mock/none"))
+      << result->result->return_message;
+  }
+  {
+    ExecutorHarness h(
+      sequence({kBegin, R"(<TimeLimit seconds="0.2"><Wait seconds="60"/></TimeLimit>)"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "TimeLimit timed out after 0.2 s"))
+      << result->result->return_message;
+  }
+  {
+    // A hard failure beats a soft condition failure inside a ReactiveFallback.
+    ExecutorHarness h(sequence(
+      {kBegin, "<ReactiveFallback><TargetDetected topic_name=\"/mock/none\"/>" + goTo(60) +
+                 "</ReactiveFallback>"}));
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "60 m, max_radius is 50 m"));
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(has(result->result->return_message, "outside flight limits"))
+      << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, "60 m, max_radius is 50 m (code 105)"))
+      << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, PilotTakeoverWithTersePx4DetailSaysPilotTookOver)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.adapter->endWith(Code::PILOT_TOOK_OVER, "PX4 is in mode 2");
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_HANDED_OVER;
+    s.mission_ending = true;
+    s.detail = "PX4 is in mode 2";
+  });
+  ASSERT_TRUE(h.waitForState("recovering", 1s));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "a pilot took over"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "PX4 is in mode 2 (code 300)"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, CancelResultSaysMissionCancelled)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.action_client->async_cancel_goal(handle);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::CANCELED);
+  EXPECT_TRUE(has(result->result->return_message, "mission cancelled"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "landed and disarmed confirmed"))
+    << result->result->return_message;
 }
 
 // ---- An adapter that disappears, and one that starts again ----

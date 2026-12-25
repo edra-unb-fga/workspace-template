@@ -273,11 +273,21 @@ protected:
     ever_admitted_ = true;
     seen_in_state_ = false;
     stop_reason_.clear();
+    preflight_error_.clear();
+    required_servers_.clear();
     stopped_ = false;
     ending_.reset();
     completed_ticks_ = 0;
     flight_ = std::make_shared<FlightMission>(id_);
     FlightMission::share(flight_, *globalBlackboard());
+    globalBlackboard()->set(
+      mission_executor::detail::kServerRegistrarKey,
+      mission_executor::detail::ServerRegistrar([this](
+                                                  const std::string & node_name,
+                                                  const std::string & server_name,
+                                                  std::function<bool()> ready) {
+        required_servers_.push_back({node_name, server_name, std::move(ready)});
+      }));
     mission_time_.restart();
     publish("accepted", "creating the tree");
     return true;
@@ -286,9 +296,43 @@ protected:
   void onTreeCreated(BT::Tree & tree) override
   {
     setMissionValues(*tree.rootBlackboard());
+    const auto server_deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
+    while (!required_servers_.empty() && rclcpp::ok() && !stopping()) {
+      std::vector<std::string> missing;
+      for (const auto & entry : required_servers_) {
+        if (!entry.ready()) {
+          const auto label = entry.node + " (" + entry.server + ")";
+          if (std::find(missing.begin(), missing.end(), label) == missing.end()) {
+            missing.push_back(label);
+          }
+        }
+      }
+      if (missing.empty()) {
+        break;
+      }
+      if (std::chrono::steady_clock::now() >= server_deadline) {
+        std::string list;
+        for (const auto & item : missing) {
+          list += (list.empty() ? "" : ", ") + item;
+        }
+        preflight_error_ = "missing server before takeoff: " + list +
+                           (missing.size() == 1 ? " is not available" : " are not available") +
+                           "; check that the server is running and the name in the tree is right";
+        break;
+      }
+      std::mutex wait_mutex;
+      std::condition_variable wait_cv;
+      std::unique_lock<std::mutex> wait_lock(wait_mutex);
+      wait_cv.wait_for(wait_lock, std::chrono::milliseconds(50));
+    }
     // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
     // start a new motion. Stop the tree instead of ticking it.
     tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
+      if (!preflight_error_.empty()) {
+        return BT::NodeStatus::FAILURE;
+      }
       if (mission_time_.seconds() <= deadline_s_) {
         return BT::NodeStatus::IDLE;
       }
@@ -308,8 +352,9 @@ protected:
     ++completed_ticks_;
     publishProgress();
 
-    stop_reason_ =
-      mission_time_.seconds() <= deadline_s_ ? whyMissionIsOver() : std::string("mission timeout");
+    stop_reason_ = !(mission_time_.seconds() <= deadline_s_) ? std::string("mission timeout")
+                   : !preflight_error_.empty()               ? preflight_error_
+                                                             : whyMissionIsOver();
     // The adapter has the last word on whether a finished tree is a completed mission.
     stopped_ = !stop_reason_.empty() ||
                (status == BT::NodeStatus::SUCCESS && !endMission(true, "the tree finished"));
@@ -342,10 +387,13 @@ protected:
                          : *ending_ == Ending::kDown
                            ? "landed and disarmed confirmed"
                            : "landing and disarming not confirmed; inspect /flight/state";
-    if (!succeeded && !cancelled) {
+    if (cancelled) {
+      detail = "mission cancelled; " + detail;
+    } else if (!succeeded) {
       detail = whyItFailed() + "; " + detail;
     }
     logger_.reset();
+    required_servers_.clear();
     std::lock_guard<std::mutex> lock(mutex_);
     publish(
       *ending_ == Ending::kUnconfirmed ? "recovery_unconfirmed"
@@ -455,6 +503,10 @@ private:
     if (flight_->cause) {
       cause = flight_->cause->text;
       if (flight_->cause->code != mission_executor::kNoCode) {
+        const auto words = mission_executor::describeCode(flight_->cause->code);
+        if (!words.empty() && cause.find(words) == std::string::npos) {
+          cause = words + ": " + cause;
+        }
         cause += " (code " + std::to_string(flight_->cause->code) + ")";
       }
       if (stop_reason_.empty() || FlightMission::isOver(flight_->cause->code)) {
@@ -631,6 +683,14 @@ private:
   rclcpp::TimerBase::SharedPtr ready_timer_;
   std::shared_ptr<FlightMission> flight_;
   uint32_t completed_ticks_{0};
+  struct RequiredServer
+  {
+    std::string node;
+    std::string server;
+    std::function<bool()> ready;
+  };
+  std::vector<RequiredServer> required_servers_;
+  std::string preflight_error_;
   bool stopped_{false};      ///< by onLoopAfterTick()
   std::string stop_reason_;  ///< other than a failed node
   std::optional<Ending> ending_;

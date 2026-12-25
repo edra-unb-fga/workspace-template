@@ -5,6 +5,7 @@
 // A tick never waits. Answers arrive in callbacks on the threads that spin the ROS node, and
 // the next tick picks them up. All methods you override run in the tick, on the tree's thread.
 
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -37,6 +38,39 @@ enum class Failure {
 
 namespace detail
 {
+
+using FailureReporter = std::function<void(uint16_t, const std::string &, bool)>;
+constexpr const char * kFailureReporterKey = "__edra_failure_reporter";
+
+inline void reportFailure(
+  const BT::NodeConfig & config, uint16_t uid, const std::string & text, bool soft = false)
+{
+  if (!config.blackboard) {
+    return;
+  }
+  FailureReporter report;
+  if (config.blackboard->rootBlackboard()->get(kFailureReporterKey, report) && report) {
+    report(uid, text, soft);
+  }
+}
+
+/// Registers a node's required ROS server with the executor before the tree ticks.
+using ServerRegistrar =
+  std::function<void(const std::string &, const std::string &, std::function<bool()>)>;
+constexpr const char * kServerRegistrarKey = "__edra_server_registrar";
+
+inline void registerRequiredServer(
+  const BT::NodeConfig & config, const std::string & node_name, const std::string & server_name,
+  std::function<bool()> ready)
+{
+  if (!config.blackboard) {
+    return;
+  }
+  ServerRegistrar add;
+  if (config.blackboard->rootBlackboard()->get(kServerRegistrarKey, add) && add) {
+    add(node_name, server_name, std::move(ready));
+  }
+}
 
 inline const char * toString(Failure failure)
 {
@@ -143,6 +177,9 @@ public:
     // blackboard entry may only be set later.
     if (auto server = this->template getInput<std::string>(LinkT::kNamePort)) {
       connect(server.value());
+      if (link_) {
+        registerRequiredServer(config, name, server_, [link = link_] { return link->ready(); });
+      }
     }
   }
 
@@ -158,7 +195,10 @@ protected:
   /// Like every hook with a status, it must return SUCCESS or FAILURE.
   virtual BT::NodeStatus onFailure(Failure) { return BT::NodeStatus::FAILURE; }
   /// For base classes: the node failed, for this reason. It is in the log already.
-  virtual void onFailed(const std::string &) {}
+  virtual void onFailed(const std::string & reason)
+  {
+    reportFailure(config(), UID(), reason, false);
+  }
 
   /// The mission's clock, for the stamp of a message.
   rclcpp::Time now() const { return lockNode(params_)->now(); }
@@ -541,14 +581,18 @@ public:
     if (!topic || topic->empty()) {
       throw BT::RuntimeError(owner.name(), ": topic_name must be set when the tree is created");
     }
+    topic_ = *topic;
     rclcpp::SubscriptionOptions options;
     options.callback_group = group_;
     // This quality of service accepts every publisher, reliable or not.
     subscription_ =
-      node->create_subscription<MessageT>(*topic, rclcpp::SensorDataQoS(), callback, options);
+      node->create_subscription<MessageT>(topic_, rclcpp::SensorDataQoS(), callback, options);
   }
 
+  const std::string & topic() const { return topic_; }
+
 private:
+  std::string topic_;
   rclcpp::CallbackGroup::SharedPtr group_;
   typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
 };
@@ -588,6 +632,13 @@ public:
 protected:
   /// Decides whether this message makes the condition true.
   virtual bool check(const MessageT & message) = 0;
+  /// Plain-English reason when this condition returns FAILURE.
+  virtual std::string failureDetail(bool has_fresh_message) const
+  {
+    return has_fresh_message ? name() + ": condition not met on " + topic_.topic()
+                             : name() + ": no fresh message arrived on " + topic_.topic();
+  }
+  const std::string & topicName() const { return topic_.topic(); }
 
 private:
   struct Inbox
@@ -614,7 +665,11 @@ private:
       }
       message = inbox_->newest;
     }
-    return message && check(*message) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    if (message && check(*message)) {
+      return BT::NodeStatus::SUCCESS;
+    }
+    detail::reportFailure(config(), UID(), failureDetail(static_cast<bool>(message)), true);
+    return BT::NodeStatus::FAILURE;
   }
 
   rclcpp::Clock::SharedPtr clock_;
