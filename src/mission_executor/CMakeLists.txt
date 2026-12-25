@@ -24,6 +24,7 @@ target_link_libraries(ros_nodes INTERFACE
   rclcpp_action::rclcpp_action
   behaviortree_ros2::behaviortree_ros2
   behaviortree_cpp::behaviortree_cpp
+  ${flight_interfaces_TARGETS}
 )
 
 add_library(mission_loader STATIC src/mission_loader.cpp)
@@ -46,7 +47,7 @@ target_link_libraries(mission_runner
 add_library(flight_nodes SHARED src/flight_nodes.cpp)
 target_compile_options(flight_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
 target_compile_definitions(flight_nodes PRIVATE BT_PLUGIN_EXPORT)
-target_link_libraries(flight_nodes ros_nodes ${flight_interfaces_TARGETS})
+target_link_libraries(flight_nodes ros_nodes)
 
 add_library(mission_nodes SHARED src/mission_nodes.cpp)
 target_compile_options(mission_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
@@ -76,7 +77,7 @@ if(BUILD_TESTING)
     configure_file(../downstream_example/src/report_execution.cpp example_copy_${copy}.cpp COPYONLY)
     add_library(example_copy_${copy} SHARED ${CMAKE_CURRENT_BINARY_DIR}/example_copy_${copy}.cpp)
     target_compile_definitions(example_copy_${copy} PRIVATE BT_PLUGIN_EXPORT)
-    target_link_libraries(example_copy_${copy} ros_nodes ${flight_interfaces_TARGETS})
+    target_link_libraries(example_copy_${copy} ros_nodes)
     add_dependencies(test_mission_executor example_copy_${copy})
     target_compile_definitions(test_mission_executor PRIVATE
       EXAMPLE_COPY_${copy}="$<TARGET_FILE:example_copy_${copy}>")
@@ -99,5 +100,5 @@ install(TARGETS flight_nodes mission_nodes LIBRARY DESTINATION share/${PROJECT_N
 install(TARGETS ros_nodes EXPORT ${PROJECT_NAME}Targets)
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 ament_export_targets(${PROJECT_NAME}Targets)
-ament_export_dependencies(rclcpp rclcpp_action behaviortree_ros2 behaviortree_cpp)
+ament_export_dependencies(rclcpp rclcpp_action behaviortree_ros2 behaviortree_cpp flight_interfaces)
 ament_package()

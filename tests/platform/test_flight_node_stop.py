@@ -4,8 +4,8 @@ import signal
 import time
 
 import pytest
-from flight_interfaces_next.action import Takeoff
-from flight_interfaces_next.msg import MissionProgress
+from flight_interfaces.action import Takeoff
+from flight_interfaces.msg import MissionProgress
 from flight_stand_in import NodeProcess, StandIn
 from px4_msgs.msg import VehicleCommand
 

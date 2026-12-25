@@ -96,9 +96,7 @@ def _no_flight_control(source, report):
     for node in source.nodes:
         if isinstance(node, ast.Import | ast.ImportFrom):
             prefix = f'{node.module}.' if isinstance(node, ast.ImportFrom) else ''
-            if any(
-                re.match(r'flight_interfaces(_next)?\.(action|srv)(\.|$)', prefix + item.name) for item in node.names
-            ):
+            if any(re.match(r'flight_interfaces\.(action|srv)(\.|$)', prefix + item.name) for item in node.names):
                 report(source, node, 'Camera observers must not import flight actions or services')
         if isinstance(node, ast.Call) and source.symbol(node.func).split('.')[-1] == 'ActionClient':
             report(source, node, 'Camera observers must not create an ActionClient')

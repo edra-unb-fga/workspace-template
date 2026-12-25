@@ -21,6 +21,4 @@ mission:
     - 2.0
     - 0.0
     - 2.0
-    tolerance_m: 0.35
     hold_s: 2.0
-    timeout_s: 90.0

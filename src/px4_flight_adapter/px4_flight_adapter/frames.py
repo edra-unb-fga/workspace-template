@@ -1,27 +1,8 @@
-"""The public flight API uses local ENU; PX4 uORB uses local NED."""
+"""PX4 speaks north/east/down and forward/right/down, ROS east/north/up and forward/left/up."""
 
 import math
 
 
-def enu_to_ned(east, north, up):
-    values = (east, north, up)
-    if not all(math.isfinite(v) for v in values):
-        raise ValueError('position must be finite')
-    return north, east, -up
-
-
-def ned_to_enu(north, east, down):
-    values = (north, east, down)
-    if not all(math.isfinite(v) for v in values):
-        raise ValueError('position must be finite')
-    return east, north, -down
-
-
-def distance_enu(a, b):
-    return math.dist(a, b)
-
-
-# ---- for flight_node: PX4 speaks north/east/down and forward/right/down, ROS east/north/up and forward/left/up ----
 def swap(vector):
     """North/east/down to east/north/up, or back. A value that is not known (NaN) stays unknown."""
     x, y, z = vector

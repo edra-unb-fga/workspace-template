@@ -1,7 +1,7 @@
 import cv2 as cv
 from sensor_msgs.msg import CompressedImage as Frame
 from flight_interfaces import action
-from flight_interfaces.srv import BeginExecution
+from flight_interfaces.srv import BeginMission
 from rclpy.action import ActionClient as Client
 from rclpy.qos import qos_profile_sensor_data
 

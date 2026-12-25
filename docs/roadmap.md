@@ -4,7 +4,7 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 
 ## Works today
 
-- Simulated flights in two containers, with takeoff, go-to and land as ROS actions, and missions as behaviour trees.
+- Simulated flights in two containers, with takeoff, go-to, hold and land as ROS actions, and missions as behaviour trees. The drone keeps the agreed [flight behaviour](flight-behaviour.md) when something stops, fails or takes over.
 - Four PX4 vehicles, four worlds, and scenario files that combine them.
 - Calibrated camera images, and ArUco markers reported as poses. No mission uses them to fly yet.
 - Checks that the drone flew, landed and delivered camera images, also on hosted runners.
@@ -14,7 +14,6 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 
 | Step | Issues |
 | --- | --- |
-| Switch to the [agreed flight behaviour](flight-behaviour.md) | [#88](https://github.com/edra-unb-fga/workspace-template/issues/88), [#91](https://github.com/edra-unb-fga/workspace-template/issues/91), [#92](https://github.com/edra-unb-fga/workspace-template/issues/92) |
 | Fail well | [#93](https://github.com/edra-unb-fga/workspace-template/issues/93), [#94](https://github.com/edra-unb-fga/workspace-template/issues/94) |
 | Vehicles, arenas, flight without GPS | [#95](https://github.com/edra-unb-fga/workspace-template/issues/95), [#96](https://github.com/edra-unb-fga/workspace-template/issues/96), [#97](https://github.com/edra-unb-fga/workspace-template/issues/97) |
 | Reuse between packages and workspaces | [#98](https://github.com/edra-unb-fga/workspace-template/issues/98), [#99](https://github.com/edra-unb-fga/workspace-template/issues/99) |

@@ -111,7 +111,8 @@ eligible iff all five conditions hold:
 3. All 4 projected corners fall inside `[0, width] x [0, height]` with an explicit margin of
    `max(12 px, 4% of min(width, height))`.
 4. Minimum projected marker edge length is `>= 24 px` (resolvable at 360p).
-5. `/flight/state` verifies the vehicle is airborne (`armed and not landed`) at `t_img`.
+5. The vehicle is airborne at `t_img`: `/flight/state` says that it is armed and not known to be
+   on the ground, and ground truth is at least 5 cm above where it last stood.
 
 Target observations and pose error samples are deduplicated by observation header timestamp
 (zero duplicate credit) and matched 1-to-1 against eligible timestamps within `<= 1 ms` to
@@ -207,8 +208,8 @@ The downward fixture puts the 0.5 m coded ID 7 square at the configured spawn,
 plus a 0.3 m ID 8 distractor. The front fixture spawns at world `(1,-2,0)`,
 puts ID 7 at `(1,2,0.001)` and ID 8 at `(1.8,2,0.001)`, climbs to 2.4 m and holds
 for 20 simulated seconds. `aruco_poses` is the downward fixture with a yawed marker and a
-route through offset positions up to 3.8 m, so recall is not judged from one hover pose. Offsets follow world ENU axes, not body heading. The adapter’s
-fixed NED yaw points the front camera toward world +Y during this fixture.
+route through offset positions up to 3.8 m, so recall is not judged from one hover pose. Offsets follow world ENU axes, not body heading. The `hover`
+mission turns the drone north, so the front camera points toward world +Y during this fixture.
 Actual Gazebo model-pose queries verify placement separately from observations.
 
 The front source-overlay test matched 377 observations to stamped Gazebo truth,

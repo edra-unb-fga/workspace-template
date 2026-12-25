@@ -7,9 +7,9 @@ import subprocess
 import sys
 
 import pytest
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import VehicleState
-from flight_interfaces_next.srv import BeginMission, EndMission, LandNow
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import VehicleState
+from flight_interfaces.srv import BeginMission, EndMission, LandNow
 from flight_stand_in import StandIn, ft
 from px4_msgs.msg import (
     GotoSetpoint,
@@ -151,7 +151,7 @@ def test_a_goal_that_was_cancelled_by_number_ends_as_cancelled(world):
 
 CLIENT = """
 import rclpy
-from flight_interfaces_next.action import GoTo
+from flight_interfaces.action import GoTo
 from rclpy.action import ActionClient
 rclpy.init()
 node = rclpy.create_node('second_client')
@@ -250,6 +250,31 @@ def test_takeover_by_a_pilot_silences_the_node(world, gone):
     assert not world.sent(since=at)
     assert world.state.phase == VehicleState.PHASE_HANDED_OVER
     assert not world.call(LandNow, reason='too late').accepted
+
+
+@pytest.mark.parametrize('field', ['x', 'vz', 'heading'])
+def test_a_position_that_is_not_a_number_silences_the_node(world, monkeypatch, field):
+    """PX4 calls it valid all the same."""
+    world.start()
+    world.begin()
+    world.take_off()
+    leg = world.go_to(10.0, 0.0, 3.0)
+    world.run(1.0)
+    translate = world.as_px4
+
+    def broken(item):
+        msg = translate(item)
+        if isinstance(msg, VehicleLocalPosition):
+            setattr(msg, field, math.nan)
+        return msg
+
+    monkeypatch.setattr(world, 'as_px4', broken)
+    leg.ends('POSITION_LOST')
+    world.run(0.3)
+    at = world.px4.time
+    world.run(1.0)
+    assert not world.sent(since=at)
+    assert world.state.phase == VehicleState.PHASE_HANDED_OVER and not world.state.position_valid
 
 
 @pytest.mark.parametrize('sideways', [0.8, 3.0], ids=['small jump', 'large jump'])

@@ -1,4 +1,4 @@
-"""Where the drone was when a camera image was taken. NOT IN USE YET, like flight_node, which sends what this reads.
+"""Where the drone was when a camera image was taken. flight_node sends what this reads.
 
 TF alone would answer too often. It draws a straight line between any two transforms that it has: across a gap, across
 a jump of the map, and from one mission into the next. So this looks at the two around the image first.
@@ -12,7 +12,7 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from operator import itemgetter
 
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import VehicleState
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage

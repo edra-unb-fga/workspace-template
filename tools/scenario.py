@@ -64,7 +64,7 @@ DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
 CRITICAL_NODES = {
-    ('px4_flight_adapter', 'flight_adapter'),
+    ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
     ('camera_tools', 'camera_frames'),
 }
@@ -76,8 +76,8 @@ MISSION_RESULT_BUFFER_S = 25.0
 MISSION_CANCEL_TIMEOUT_S = 5.0
 VERIFY_SUBPROCESS_BUFFER_S = 10.0
 DEFAULT_RECOVERY_TIMEOUT_S = 65.0
-# demo.launch.py gives the flight adapter this much less than recovery_timeout_s.
-RECOVERY_HEAD_START_S = 5.0
+# Part of recovery_timeout_s that the landing cannot count on: the drone brakes before it lands. Simulated time.
+RECOVERY_BRAKING_S = 5.0
 # What landing costs PX4 v1.18 multicopters in simulated time, at the defaults this platform flies.
 PX4_LAND_SPEED_M_S = 0.7  # MPC_LAND_SPEED, up to MPC_LAND_ALT2 (5 m)
 PX4_DESCENT_SPEED_M_S = 1.5  # MPC_Z_VEL_MAX_DN, above MPC_LAND_ALT1
@@ -96,15 +96,16 @@ def recovery_timeout_s(params):
     return float(params.get('recovery_timeout_s', DEFAULT_RECOVERY_TIMEOUT_S))
 
 
-def mission_result_timeout_s(params):
-    return float(params['mission_timeout_s']) + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
+def mission_result_timeout_s(params, max_rtf):
+    # The mission's own limit counts simulated seconds. The rest is wall time, as here.
+    return float(params['mission_timeout_s']) / max_rtf + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
 
 
-def verify_mission_timeout_s(params):
+def verify_mission_timeout_s(params, max_rtf):
     return (
         MISSION_READY_TIMEOUT_S
         + MISSION_DISCOVERY_TIMEOUT_S
-        + mission_result_timeout_s(params)
+        + mission_result_timeout_s(params, max_rtf)
         + MISSION_CANCEL_TIMEOUT_S
         + recovery_timeout_s(params)
         + VERIFY_SUBPROCESS_BUFFER_S
@@ -795,20 +796,23 @@ def _resolve(
     params = definition['parameters'] | overrides
     positive_flight_keys = {
         'takeoff_m',
-        'tolerance_m',
         'hold_s',
-        'timeout_s',
         'mission_timeout_s',
         'recovery_timeout_s',
     }
     vector_flight_keys = {'waypoint_enu_m', 'route_waypoint_enu_m'}
     unsupported_flight_keys = {'waypoints_enu_m'}
+    # The flight node had these for all goals. Now every goal has its own, and nothing reads them.
+    goal_ports = {'tolerance_m': 'tolerance', 'timeout_s': 'timeout'}
     for key, value in params.items():
         identifier(key, 'mission parameter')
-        if key == 'execution_id':
-            raise ScenarioError('execution_id cannot be set by mission parameters')
         if key in unsupported_flight_keys:
             raise ScenarioError(f'unsupported mission parameter {key}')
+        if key in goal_ports:
+            raise ScenarioError(
+                f'mission parameter {key} no longer has any effect; '
+                f"set the port {goal_ports[key]} of the flight nodes in the mission's tree instead"
+            )
         if key in vector_flight_keys:
             if (
                 not isinstance(value, list)
@@ -849,11 +853,6 @@ def _resolve(
     if len(expanded_keys) != len(set(expanded_keys)):
         raise ScenarioError('mission parameters produce duplicate blackboard keys')
     positive(params.get('mission_timeout_s'), 'mission mission_timeout_s')
-    if 'timeout_s' in params:
-        if not 1 <= params['timeout_s'] <= 600:
-            raise ScenarioError('mission timeout_s must be between 1 and 600 seconds')
-        if 'hold_s' in params and params['timeout_s'] <= params['hold_s']:
-            raise ScenarioError('invalid mission timeout')
     data['mission'] = {
         'name': name,
         'package': package,
@@ -897,8 +896,8 @@ def _resolve(
     data['max_rtf'] = cap
     height = mission_height_m(params) + takeoff_height
     recovery = recovery_timeout_s(params)
-    # The adapter counts wall seconds; a capped simulator needs more of them to land.
-    minimum = RECOVERY_HEAD_START_S + px4_landing_s(height) / cap
+    # The mission program counts wall seconds; a capped simulator needs more of them to brake and land.
+    minimum = (RECOVERY_BRAKING_S + px4_landing_s(height)) / cap
     if recovery < minimum:
         where = (
             'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
@@ -906,14 +905,8 @@ def _resolve(
         value = f'{recovery:g} s' if 'recovery_timeout_s' in params else f'the default {recovery:g} s'
         raise ScenarioError(
             f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
-            f'use at least {math.ceil(minimum)} s (PX4 takes {px4_landing_s(height):.1f} simulated s to descend, '
-            f'touch down and disarm, and the flight adapter gets {RECOVERY_HEAD_START_S:g} s less than this value)'
-        )
-    if 'hold_s' in params and 'timeout_s' in params and params['hold_s'] / cap >= params['timeout_s']:
-        warnings.warn(
-            f'mission hold_s ({params["hold_s"]}s) at max_rtf ({cap}) meets or exceeds wall-clock timeout_s ({params["timeout_s"]}s)',
-            UserWarning,
-            stacklevel=2,
+            f'use at least {math.ceil(minimum)} s (in simulated time, PX4 brakes for up to {RECOVERY_BRAKING_S:g} s '
+            f'and then takes {px4_landing_s(height):.1f} s to descend, touch down and disarm)'
         )
     explicit_profile = profile is not None
     scenario_graphics = data.get('graphics', {})

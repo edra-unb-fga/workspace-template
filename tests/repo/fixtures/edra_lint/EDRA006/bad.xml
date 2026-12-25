@@ -1,12 +1,5 @@
 <root BTCPP_format="3">
-  <BehaviorTree ID="Fly">
-    <SetBlackboard output_key="execution_id" value="bad"/>
-    <UnsetBlackboard key="execution_id"/>
-    <Script code="execution_id := 'bad'"/>
-    <Script>execution_id = 'bad'</Script>
-    <Task _onSuccess="execution_id = 'bad'"/>
-    <Task execution_id="literal"/>
-    <SubTree ID="Go" other="{execution_id}"/>
-  </BehaviorTree>
   <BehaviorTree ID="Fly"/>
+  <BehaviorTree ID="Fly"/>
+  <BehaviorTree/>
 </root>

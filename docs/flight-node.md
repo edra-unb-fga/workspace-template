@@ -1,8 +1,8 @@
-# The new flight node
+# The flight node
 
-> **Not in use yet.** `flight_node` runs the [agreed flight behaviour](flight-behaviour.md). No launch file starts it. Until the switch-over (issue #92), today's adapter flies the drone, as the [flight control boundary](control-boundary.md) says. Never run both at once: PX4 cannot tell them apart.
+`flight_node` flies the drone as the [flight behaviour](flight-behaviour.md) says. `demo.launch.py` starts it. Never run two at once: PX4 cannot tell them apart.
 
-`flight_node` is thin. It turns PX4's messages into the words of `flight_core.py`, gives them to it one at a time, PX4's in the order they arrived, and sends what it answers. It decides nothing about flying. Its messages are in the package `flight_interfaces_next`, which gets the name `flight_interfaces` at the switch-over.
+`flight_node` is thin. It turns PX4's messages into the words of `flight_core.py`, gives them to it one at a time, PX4's in the order they arrived, and sends what it answers. It decides nothing about flying. Its messages are in the package `flight_interfaces`.
 
 | File in `px4_flight_adapter` | What it does |
 |---|---|
@@ -108,8 +108,8 @@ Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same na
 ```bash
 tools/demo dev-build --platform-dev
 tools/demo up flight_report --platform-dev
-tools/demo flight-report --next leg
+tools/demo flight-report leg
 tools/demo down
 ```
 
-The report judges `leg`, `cancel`, `climb`, `descend` and, at the default speeds and to the end, `up`, `down`, `flat` and `steep`. Then there are `tour`, `replace`, `takeover` and `killed`, described in `tools/flight_trial_next.py`. The script stops today's adapter and does not start it again, so start the demo again afterwards.
+The report judges `leg`, `cancel`, `climb`, `descend` and, at the default speeds and to the end, `up`, `down`, `flat` and `steep`. Then there are `tour`, `replace`, `takeover` and `killed`, described in `tools/flight_trial.py`. After `killed`, start the demo again.

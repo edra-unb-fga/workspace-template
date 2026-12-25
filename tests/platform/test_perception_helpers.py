@@ -381,7 +381,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     from unittest.mock import Mock
 
     from diagnostic_msgs.msg import DiagnosticArray, KeyValue
-    from flight_interfaces.msg import FlightState
+    from flight_interfaces.msg import VehicleState
     from geometry_msgs.msg import Pose, PoseStamped
     from sensor_msgs.msg import CameraInfo, Image
     from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
@@ -443,15 +443,15 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'marker': {'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0, 'size_m': 0.5},
     }
 
-    def deliver_duplicates(cb):
+    def deliver_duplicates(cb, z=2.0):
         for idx in range(4):
             t_ns = (idx + 1) * 100_000_000
             hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
             pose = PoseStamped(header=Header(stamp=_stamp(t_ns), frame_id='marker'))
-            pose.pose.position.z = 2.0
+            pose.pose.position.z = z
             pose.pose.orientation.w = 1.0
             cb['/evaluation/vehicle_pose'](pose)
-            cb['/flight/state'](FlightState(header=Header(stamp=_stamp(t_ns)), armed=True, landed=False))
+            cb['/flight/state'](VehicleState(header=Header(stamp=_stamp(t_ns)), armed=True))
             cb['/camera/camera_info'](
                 CameraInfo(
                     header=hdr,
@@ -478,6 +478,19 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     assert pos_report['position_error_m']['count'] == 1
     assert pos_report['duplicate_target_observations'] == 4
     assert pos_report['duplicate_pose_observations'] == 4
+
+    # An armed drone that still stands on the ground is not airborne, also when it stands high enough to see the marker.
+    def deliver_from_the_ground(cb, z):
+        pose = PoseStamped(header=Header(stamp=_stamp(50_000_000), frame_id='marker'))
+        pose.pose.position.z = 2.0
+        cb['/evaluation/vehicle_pose'](pose)
+        cb['/flight/state'](VehicleState(header=pose.header, ground=VehicleState.GROUND_SAFE))
+        deliver_duplicates(cb, z)
+
+    _, standing = run_case(pos_scenario, lambda cb: deliver_from_the_ground(cb, 2.01))
+    assert standing['eligible_frames'] == 0 and standing['ineligible_reasons'] == {'not_airborne': 4}
+    _, flying = run_case(pos_scenario, lambda cb: deliver_from_the_ground(cb, 2.1))
+    assert flying['eligible_frames'] == 4
 
     neg_scenario = {
         'world': 'default',
@@ -847,7 +860,7 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
     import json
     from unittest.mock import Mock
 
-    from flight_interfaces.msg import FlightState
+    from flight_interfaces.msg import VehicleState
     from geometry_msgs.msg import PoseStamped
     from sensor_msgs.msg import CameraInfo, Image
     from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
@@ -899,7 +912,7 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
         pose.pose.position.z = 2.0
         pose.pose.orientation.w = 1.0
         callbacks['/evaluation/vehicle_pose'](pose)
-        callbacks['/flight/state'](FlightState(header=Header(stamp=header.stamp), armed=True, landed=False))
+        callbacks['/flight/state'](VehicleState(header=Header(stamp=header.stamp), armed=True))
         callbacks['/camera/camera_info'](
             CameraInfo(header=header, width=640, height=360, k=[554.25, 0.0, 320.0, 0.0, 554.25, 180.0, 0.0, 0.0, 1.0])
         )

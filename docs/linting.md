@@ -50,7 +50,7 @@ Use a language comment with a known rule ID and a reason of at least 12 characte
 
 ### EDRA001 — px4-boundary
 
-Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only.
+Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only, and publish nothing but the failsafe test's MissionProgress.
 
 ### EDRA002 — ground-truth-isolation
 
@@ -70,7 +70,7 @@ Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic a
 
 ### EDRA006 — bt-xml-contract
 
-Use format 4 BehaviorTree XML with unique IDs per package. Mission configs select local tree IDs. Treat execution_id as read-only in XML, scripts, subtree mappings and C++ ports.
+Use format 4 BehaviorTree XML with unique IDs per package. Mission configs select local tree IDs.
 
 ### EDRA007 — yaml-duplicate-keys
 

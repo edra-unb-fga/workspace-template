@@ -1,6 +1,6 @@
 """Every flight decision, as one state machine. PX4 data, requests and time go in, commands and answers come out.
 
-No ROS, no threads, no clock of its own. NOT IN USE YET: adapter.py still flies the drone.
+No ROS, no threads, no clock of its own.
 
 One call of ``step`` does four things, always in this order:
 
@@ -797,7 +797,7 @@ class FlightCore:
 
     def _release(self):
         """The mission is over and the drone is on the ground."""
-        text = self.detail
+        text = 'landed and disarmed'
         if self.mission:
             code, text = self.mission.ending
             if code == Code.MISSION_ENDED and self.mission.completed:
@@ -969,8 +969,12 @@ class FlightCore:
                 text = self.detail if known else f'{item.mission_id!r} is not the current mission'
                 self._reply(item, known, Code.OK if known else Code.WRONG_MISSION, text, on_ground=down)
             case LandNow():
-                refused = TABLE['land now'][phase] == 'refuse'
-                self._reply(item, not refused, Code.NOT_IN_CONTROL if refused else Code.OK, self.detail, on_ground=down)
+                refused, text = TABLE['land now'][phase] == 'refuse', self.detail
+                if phase == Phase.IDLE and self.entered_at != self.now:  # else this order may have ended the mission
+                    text = 'no mission is running, so there is nothing to land'
+                    if not down:
+                        text += f'. But nobody knows whether the drone is on the ground: {self._why_not_ready()}'
+                self._reply(item, not refused, Code.NOT_IN_CONTROL if refused else Code.OK, text, on_ground=down)
             case Cancel():
                 current = self.goal is not None and self.goal.sequence == item.sequence
                 if self.mission is None or item.mission_id != self.mission.id:

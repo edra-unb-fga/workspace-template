@@ -6,6 +6,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -20,10 +21,12 @@
 #include <behaviortree_cpp/loggers/abstract_logger.h>
 #include <behaviortree_ros2/tree_execution_server.hpp>
 #include <flight_interfaces/msg/bt_transition.hpp>
-#include <flight_interfaces/msg/flight_state.hpp>
 #include <flight_interfaces/msg/mission_state.hpp>
-#include <flight_interfaces/srv/finish_execution.hpp>
+#include <flight_interfaces/msg/mission_progress.hpp>
+#include <flight_interfaces/msg/vehicle_state.hpp>
+#include <flight_interfaces/srv/end_mission.hpp>
 
+#include "mission_executor/flight_node.hpp"
 #include "mission_executor/mission_loader.hpp"
 #include "mission_executor/mission_timer.hpp"
 
@@ -33,12 +36,13 @@ public:
   TransitionLogger(
     const BT::Tree & tree, rclcpp::Node::SharedPtr node,
     rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr publisher, std::string id,
-    std::string name)
+    std::string name, std::shared_ptr<mission_executor::FlightMission> mission)
   : StatusChangeLogger(tree.rootNode()),
     node_(std::move(node)),
     id_(std::move(id)),
     tree_(std::move(name)),
-    pub_(std::move(publisher))
+    pub_(std::move(publisher)),
+    mission_(std::move(mission))
   {
   }
 
@@ -46,14 +50,12 @@ public:
     BT::Duration, const BT::TreeNode & node, BT::NodeStatus previous,
     BT::NodeStatus current) override
   {
-    // The node reports RUNNING no later than in the tick that sends Begin.
-    // Once observed, even a missing service response may hide a reservation.
-    if (node.registrationName() == "BeginExecution" && current == BT::NodeStatus::RUNNING) {
-      begin_started_ = true;
+    if (current == BT::NodeStatus::SUCCESS) {
+      mission_->succeeded(node);
     }
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp = node_->now();
-    msg.execution_id = id_;
+    msg.mission_id = id_;
     msg.tree = tree_;
     msg.node_uid = node.UID();
     msg.node_name = node.name();
@@ -67,23 +69,30 @@ public:
 
   void flush() override {}
 
-  bool beginStarted() const { return begin_started_; }
-
 private:
   rclcpp::Node::SharedPtr node_;
-  bool begin_started_{false};
   std::string id_, tree_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
+  std::shared_ptr<mission_executor::FlightMission> mission_;
 };
 
 class MissionExecutor : public BT::TreeExecutionServer
 {
 public:
-  using FlightState = flight_interfaces::msg::FlightState;
-  using FinishSrv = flight_interfaces::srv::FinishExecution;
+  using VehicleState = flight_interfaces::msg::VehicleState;
+  using MissionProgress = flight_interfaces::msg::MissionProgress;
+  using EndMission = flight_interfaces::srv::EndMission;
+  using FlightMission = mission_executor::FlightMission;
+  using FlightCode = mission_executor::FlightCode;
   // Stays below tools/scenario.py's MISSION_GOAL_ACCEPT_TIMEOUT_S (10s) so
   // onGoalReceived never outlives client acceptance or starves serialized cancel.
   static constexpr double kMaxReadyWaitS = 5.0;
+  // Without a state for this long, on the wall clock, the adapter counts as gone and the mission
+  // ends. The contract asks for 5 states a second.
+  static constexpr std::chrono::seconds kAdapterSilence{3};
+  // A program that is asked to stop still tells the adapter, for this long. One try gets kLastTry.
+  static constexpr std::chrono::milliseconds kLastWord{500};
+  static constexpr std::chrono::milliseconds kLastTry{200};
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
   : TreeExecutionServer(node), mission_time_(node->get_clock())
@@ -112,11 +121,12 @@ public:
     state_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions state_sub_opts;
     state_sub_opts.callback_group = state_group_;
-    sub_ = node->create_subscription<FlightState>(
-      "/flight/state", 10,
-      [this](FlightState::SharedPtr msg) {
+    sub_ = node->create_subscription<VehicleState>(
+      "flight/state", 10,
+      [this](VehicleState::SharedPtr msg) {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = *msg;
+        seen_in_state_ = seen_in_state_ || (busy_ && state_.mission_id == id_);
         state_at_ = std::chrono::steady_clock::now();
         state_updates_.fetch_add(1, std::memory_order_release);
         maybePublishReadyLocked(state_at_);
@@ -141,8 +151,9 @@ public:
     transitions_ =
       node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
     client_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
-    finish_ = node->create_client<FinishSrv>(
-      "/flight/finish_execution", rclcpp::ServicesQoS(), client_group_);
+    end_ =
+      node->create_client<EndMission>("flight/end_mission", rclcpp::ServicesQoS(), client_group_);
+    progress_ = node->create_publisher<MissionProgress>("flight/mission_progress", 10);
   }
 
   ~MissionExecutor() override { shutdown(); }
@@ -167,7 +178,7 @@ public:
     auto loader =
       std::make_unique<mission_executor::MissionLoader>(packages_, mission_, factory(), params);
     loader->registerTrees(factory());
-    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board, "check"); });
+    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board); });
     loader_ = std::move(loader);
     // hasMissionTree() must stay false until the server has registered them itself.
     factory().clearRegisteredBehaviorTrees();
@@ -177,6 +188,9 @@ public:
   {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (!shutting_down_) {
+        stopped_at_ = std::chrono::steady_clock::now();
+      }
       shutting_down_ = true;
       if (ready_timer_) {
         ready_timer_->cancel();
@@ -214,61 +228,54 @@ protected:
         ready_timer_->cancel();
       }
     }
-    auto now = std::chrono::steady_clock::now();
     using namespace std::chrono_literals;
-    if (
-      trees_loaded_ && rclcpp::ok() && !shutting_down_.load() && !busy_ &&
-      !isFlightReadyLocked(now) && !isFlightBlockedLocked(now) && ready_wait_s_ > 0.0) {
-      const auto deadline = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                    std::chrono::duration<double>(ready_wait_s_));
-      while (rclcpp::ok() && !shutting_down_.load() && !busy_ && !isFlightReadyLocked(now) &&
-             !isFlightBlockedLocked(now) && now < deadline) {
-        const auto slice_end = std::min(deadline, now + 50ms);
-        cv_.wait_until(lock, slice_end, [this] {
-          const auto t = std::chrono::steady_clock::now();
-          return !rclcpp::ok() || shutting_down_.load() || busy_ || isFlightReadyLocked(t) ||
-                 isFlightBlockedLocked(t);
-        });
-        now = std::chrono::steady_clock::now();
-      }
+    const auto decided = [this] {
+      const auto t = std::chrono::steady_clock::now();
+      return !trees_loaded_ || !rclcpp::ok() || shutting_down_.load() || busy_ ||
+             isReadyToAskLocked(t) || isFlightBlockedLocked(t);
+    };
+    const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::duration<double>(ready_wait_s_);
+    while (!decided() && std::chrono::steady_clock::now() < deadline) {
+      cv_.wait_for(lock, 50ms, decided);
     }
+    const auto now = std::chrono::steady_clock::now();
     if (
       !trees_loaded_ || !rclcpp::ok() || shutting_down_.load() || busy_ ||
-      !isFlightReadyLocked(now)) {
+      !isLandedAndIdleLocked(now)) {
       const long long state_age_ms =
         state_at_ == std::chrono::steady_clock::time_point{}
           ? -1
           : std::chrono::duration_cast<std::chrono::milliseconds>(now - state_at_).count();
       RCLCPP_WARN(
         node()->get_logger(),
-        "Rejecting goal name=%s shutting_down=%d busy=%d ready=%d active=%d recovering=%d fault=%d "
-        "trees_loaded=%d state_age_ms=%lld",
-        name.c_str(), shutting_down_.load() ? 1 : 0, busy_.load() ? 1 : 0, state_.ready ? 1 : 0,
-        state_.active ? 1 : 0, state_.recovering ? 1 : 0, state_.fault ? 1 : 0,
-        trees_loaded_ ? 1 : 0, state_age_ms);
+        "Rejecting goal name=%s shutting_down=%d busy=%d trees_loaded=%d state_age_ms=%lld "
+        "phase=%d "
+        "ground=%d mission=%s not_ready=%s",
+        name.c_str(), shutting_down_.load() ? 1 : 0, busy_.load() ? 1 : 0, trees_loaded_ ? 1 : 0,
+        state_age_ms, state_.phase, state_.ground, state_.mission_id.c_str(),
+        state_.not_ready_reason.c_str());
       return false;
     }
     // A random ID cannot repeat after a reboot, unlike one made from a clock.
     id_ = "run-" + boost::uuids::to_string(boost::uuids::random_generator()());
     busy_ = true;
     ever_admitted_ = true;
-    forced_abort_ = false;
-    forced_abort_reason_.clear();
-    finalized_ = false;
-    initial_finish_sent_ = false;
-    initial_finish_timed_out_ = false;
-    initial_finish_accepted_ = false;
-    initial_finish_safe_ = false;
-    initial_finish_status_ = FinishSrv::Response::STATUS_REJECTED;
-    final_detail_.clear();
+    seen_in_state_ = false;
+    stop_reason_.clear();
+    stopped_ = false;
+    ending_.reset();
+    completed_ticks_ = 0;
+    flight_ = std::make_shared<FlightMission>(id_);
+    FlightMission::share(flight_, *globalBlackboard());
     mission_time_.restart();
-    publish("accepted", "checking execution ownership");
+    publish("accepted", "creating the tree");
     return true;
   }
 
   void onTreeCreated(BT::Tree & tree) override
   {
-    setMissionValues(*tree.rootBlackboard(), id_);
+    setMissionValues(*tree.rootBlackboard());
     // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
     // start a new motion. Stop the tree instead of ticking it.
     tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
@@ -278,68 +285,64 @@ protected:
       root.haltNode();
       return BT::NodeStatus::FAILURE;
     });
-    logger_ = std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName());
+    logger_ =
+      std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName(), flight_);
     publish("running", "tree created");
   }
 
   // Limits are compared so that not-a-number means that the time is over, here and above.
   std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override
   {
-    using namespace std::chrono_literals;
-    if (!(mission_time_.seconds() <= deadline_s_)) {
-      forced_abort_ = true;
-      forced_abort_reason_ = "mission timeout";
-      return BT::NodeStatus::FAILURE;
-    }
-    if (status == BT::NodeStatus::SUCCESS) {
-      auto call = callFinishExecution(true, "tree finished", 500ms);
-      if (call.kind == FinishCallResult::Kind::kNotSent) {
-        RCLCPP_WARN(
-          node()->get_logger(), "Execution %s: completion service unavailable", id_.c_str());
-        forced_abort_ = true;
-        forced_abort_reason_ = "completion service unavailable";
-        return BT::NodeStatus::FAILURE;
-      }
-      if (call.kind == FinishCallResult::Kind::kTimedOut) {
-        RCLCPP_WARN(
-          node()->get_logger(), "Execution %s: completion service deadline expired", id_.c_str());
-        initial_finish_sent_ = true;
-        initial_finish_timed_out_ = true;
-        forced_abort_ = true;
-        forced_abort_reason_ = "completion service deadline expired";
-        return BT::NodeStatus::FAILURE;
-      }
-      const auto & reply = *call.response;
-      initial_finish_sent_ = true;
-      initial_finish_timed_out_ = false;
-      initial_finish_accepted_ = reply.accepted;
-      initial_finish_safe_ = reply.safe;
-      initial_finish_status_ = reply.status;
-      if (!reply.accepted || !reply.safe || reply.status != FinishSrv::Response::STATUS_RELEASED) {
-        RCLCPP_WARN(
-          node()->get_logger(), "Execution %s: completion accepted=%d safe=%d status=%u: %s",
-          id_.c_str(), reply.accepted, reply.safe, reply.status, reply.message.c_str());
-        forced_abort_ = true;
-        forced_abort_reason_ =
-          reply.message.empty() ? "mission finished before safe landing" : reply.message;
-        return BT::NodeStatus::FAILURE;
-      }
-    }
-    return std::nullopt;
+    // The sign of life. It comes from here, and never from a timer, so that a tree that hangs in a
+    // tick goes silent and the adapter lands the drone.
+    ++completed_ticks_;
+    publishProgress();
+
+    stop_reason_ =
+      mission_time_.seconds() <= deadline_s_ ? whyMissionIsOver() : std::string("mission timeout");
+    // The adapter has the last word on whether a finished tree is a completed mission.
+    stopped_ = !stop_reason_.empty() ||
+               (status == BT::NodeStatus::SUCCESS && !endMission(true, "the tree finished"));
+    return stopped_ ? std::optional(BT::NodeStatus::FAILURE) : std::nullopt;
   }
 
-  std::optional<std::string> onTreeExecutionCompleted(
-    BT::NodeStatus status, bool cancelled) override
+  std::optional<std::string> onTreeExecutionCompleted(BT::NodeStatus status, bool halted) override
   {
-    const bool effective_cancelled = cancelled && !forced_abort_;
-    const bool tree_succeeded =
-      (status == BT::NodeStatus::SUCCESS) && !effective_cancelled && !forced_abort_;
-    const std::string reason =
-      forced_abort_ ? forced_abort_reason_
-                    : (effective_cancelled ? "mission cancelled" : "mission completed or failed");
-    const std::string detail = finalizeExecution(tree_succeeded, effective_cancelled, reason);
+    // The base class also halts the tree when onLoopAfterTick() stops the mission.
+    const bool cancelled = halted && !stopped_;
+    if (shutting_down_.load() && stop_reason_.empty()) {
+      stop_reason_ = "the mission program was stopped";
+    }
+    // The base class calls this while it handles what the tree threw.
+    if (const auto error = std::current_exception()) {
+      try {
+        std::rethrow_exception(error);
+      } catch (const std::exception & thrown) {
+        stop_reason_ = std::string("the tree threw an error: ") + thrown.what();
+      }
+    }
+    if (!ending_) {
+      // The tree gave up its last goal after its last tick. The tick is an old one, so this is no
+      // sign of life.
+      publishProgress();
+      endMission(false, cancelled ? "mission cancelled" : whyItFailed());
+    }
+    const bool succeeded = status == BT::NodeStatus::SUCCESS && !cancelled;
+    std::string detail = *ending_ == Ending::kNotBegun ? "the mission had not begun"
+                         : *ending_ == Ending::kDown
+                           ? "landed and disarmed confirmed"
+                           : "landing and disarming not confirmed; inspect /flight/state";
+    if (!succeeded && !cancelled) {
+      detail = whyItFailed() + "; " + detail;
+    }
     logger_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
+    publish(
+      *ending_ == Ending::kUnconfirmed ? "recovery_unconfirmed"
+      : cancelled                      ? "cancelled"
+      : succeeded                      ? "succeeded"
+                                       : "failed",
+      detail);
     busy_ = false;
     // ExecuteTree returns this string to the requesting goal UUID, including
     // cancellation before the first feedback. Keep the runtime-owned ID.
@@ -364,7 +367,7 @@ private:
     return "";
   }
 
-  void setMissionValues(BT::Blackboard & board, const std::string & execution_id) const
+  void setMissionValues(BT::Blackboard & board) const
   {
     for (const auto & [key, value] : double_values_) {
       board.set(key, value);
@@ -375,8 +378,6 @@ private:
     for (const auto & [key, value] : bool_values_) {
       board.set(key, value);
     }
-    // Execution ID is runtime-owned and cannot be overridden by mission YAML parameters.
-    board.set("execution_id", execution_id);
   }
 
   template <typename T>
@@ -392,59 +393,150 @@ private:
         keys_param + " and " + values_param + " must have matching lengths");
     }
     for (size_t i = 0; i < keys.size(); ++i) {
-      if (keys[i].empty() || keys[i] == "execution_id") {
-        throw std::invalid_argument("Invalid or reserved mission parameter key: " + keys[i]);
+      if (keys[i].empty()) {
+        throw std::invalid_argument("A mission parameter in " + keys_param + " has no name");
       }
       out.emplace_back(keys[i], static_cast<T>(values[i]));
     }
   }
 
-  struct FinishCallResult
-  {
-    enum class Kind { kNotSent, kTimedOut, kResponded } kind{Kind::kNotSent};
-    std::optional<FinishSrv::Response> response;
-  };
+  bool stopping() const { return shutting_down_.load() || !rclcpp::ok(); }
 
-  FinishCallResult callFinishExecution(
-    bool success, const std::string & reason, std::chrono::milliseconds wait_service)
+  /// The program was asked to stop, and there is no time for another try.
+  bool isTooLate() const
+  {
+    return !rclcpp::ok() || (shutting_down_.load() &&
+                             std::chrono::steady_clock::now() - stopped_at_ > kLastWord - kLastTry);
+  }
+
+  void publishProgress()
+  {
+    MissionProgress progress;
+    progress.header.stamp = node()->now();
+    progress.mission_id = id_;
+    progress.completed_ticks = completed_ticks_;
+    progress.cancelled_through = flight_->cancelled_through;
+    progress_->publish(progress);
+  }
+
+  /// Why the mission cannot go on although the tree still runs, or an empty string.
+  std::string whyMissionIsOver()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (flight_->begin != FlightMission::Begin::kAccepted && !seen_in_state_) {
+      return "";
+    }
+    if (!isFreshLocked(std::chrono::steady_clock::now())) {
+      return "the flight adapter has gone silent";
+    }
+    const bool current = state_.mission_id == id_;
+    if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
+      return "the flight adapter ended the mission: " + state_.detail;
+    }
+    if (seen_in_state_ && !current) {
+      return "the flight adapter no longer knows this mission";
+    }
+    return "";
+  }
+
+  std::string whyItFailed() const
+  {
+    std::string cause;
+    if (flight_->cause) {
+      cause = flight_->cause->text;
+      if (flight_->cause->code != mission_executor::kNoCode) {
+        cause += " (code " + std::to_string(flight_->cause->code) + ")";
+      }
+      if (stop_reason_.empty() || FlightMission::isOver(flight_->cause->code)) {
+        return cause;
+      }
+      cause = "; before that: " + cause;
+    }
+    return (stop_reason_.empty() ? "the tree failed" : stop_reason_) + cause;
+  }
+
+  enum class Ending { kNotBegun, kDown, kUnconfirmed };
+
+  /// Tells the adapter that the mission is over, and waits until the drone is down. Returns
+  /// whether that is the end that was asked for. The only place that sends EndMission.
+  bool endMission(bool completed, const std::string & reason)
   {
     using namespace std::chrono_literals;
-    // Explicit component shutdown stops admissions and long state waits.
-    // A still-spinning ROS executor can service one bounded finish RPC.
-    if (!rclcpp::ok()) {
-      return {FinishCallResult::Kind::kNotSent, std::nullopt};
+    using Begin = FlightMission::Begin;
+    if (flight_->begin == Begin::kNotSent || flight_->begin == Begin::kRefused) {
+      ending_ = Ending::kNotBegun;
+      return completed;
     }
-    const auto srv_deadline = std::chrono::steady_clock::now() + wait_service;
-    while (!finish_->service_is_ready()) {
-      const auto now = std::chrono::steady_clock::now();
-      if (shutting_down_.load() || !rclcpp::ok() || now >= srv_deadline) {
-        return {FinishCallResult::Kind::kNotSent, std::nullopt};
+    ending_ = Ending::kUnconfirmed;
+    const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::duration<double>(recovery_s_);
+    auto request = std::make_shared<EndMission::Request>();
+    request->mission_id = id_;
+    request->completed = completed;
+    request->reason = reason;
+    if (!completed) {
+      publish("recovering", "confirming landed and disarmed");
+    }
+    // Asking again is safe, so go on until there is an answer.
+    EndMission::Response::SharedPtr reply;
+    while (!(reply = askToEnd(request))) {
+      if (isTooLate() || std::chrono::steady_clock::now() >= deadline) {
+        return false;
       }
-      const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(srv_deadline - now);
-      // edra: allow EDRA004 -- runs on TreeExecutionServer completion thread, bounded by srv_deadline and shutting_down_
-      std::this_thread::sleep_for(
-        std::min<std::chrono::milliseconds>(50ms, std::max<std::chrono::milliseconds>(1ms, rem)));
     }
-    auto req = std::make_shared<FinishSrv::Request>();
-    req->execution_id = id_;
-    req->success = success;
-    req->reason = reason;
-    auto pending = finish_->async_send_request(req);
+    const auto states_before = stateUpdateCount();
+    if (completed && !reply->on_ground) {
+      publish("recovering", "confirming landed and disarmed");
+    }
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto down = [this, &reply, states_before] {
+      // A state from before the mission says nothing about its end. An adapter that does not know
+      // the mission will never name it, so there a state after its answer has to do.
+      const bool newer = seen_in_state_ || state_.last_mission_id == id_ ||
+                         (!reply->accepted && stateUpdateCount() > states_before);
+      return newer && isFreshLocked(std::chrono::steady_clock::now()) && state_.mission_id != id_ &&
+             state_.ground != VehicleState::GROUND_UNKNOWN;
+    };
+    while (!down()) {
+      if (stopping() || cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+        return false;
+      }
+    }
+    ending_ = Ending::kDown;
+    if (state_.last_mission_id != id_) {
+      if (stop_reason_.empty() && flight_->begin == Begin::kAccepted) {
+        stop_reason_ = "the flight adapter no longer knows this mission";
+      }
+      return false;
+    }
+    const int code = state_.last_mission_code;
+    if (code != (completed ? FlightCode::OK : FlightCode::MISSION_ENDED)) {
+      flight_->failed(0, code, "the flight adapter ended the mission: " + state_.detail);
+      return false;
+    }
+    return completed;
+  }
+
+  /// One try. Null without an answer in time.
+  EndMission::Response::SharedPtr askToEnd(const EndMission::Request::SharedPtr & request)
+  {
+    using namespace std::chrono_literals;
+    if (!end_->service_is_ready()) {
+      // edra: allow EDRA004 -- runs on TreeExecutionServer's own thread, and endMission() limits how often
+      std::this_thread::sleep_for(50ms);
+      return nullptr;
+    }
+    auto pending = end_->async_send_request(request);
     const auto sent_at = std::chrono::steady_clock::now();
-    const auto rsp_deadline = sent_at + std::chrono::duration<double>(finish_rpc_timeout_s_);
-    while (std::chrono::steady_clock::now() < rsp_deadline) {
-      if (
-        !rclcpp::ok() ||
-        (shutting_down_.load() && std::chrono::steady_clock::now() - sent_at >= 500ms)) {
-        finish_->remove_pending_request(pending);
-        return {FinishCallResult::Kind::kNotSent, std::nullopt};
-      }
-      if (pending.wait_for(50ms) == std::future_status::ready) {
-        return {FinishCallResult::Kind::kResponded, *pending.get()};
+    while (pending.wait_for(50ms) != std::future_status::ready) {
+      const auto limit = stopping() ? std::chrono::duration<double>(kLastTry)
+                                    : std::chrono::duration<double>(finish_rpc_timeout_s_);
+      if (std::chrono::steady_clock::now() - sent_at >= limit) {
+        end_->remove_pending_request(pending);
+        return nullptr;
       }
     }
-    finish_->remove_pending_request(pending);
-    return {FinishCallResult::Kind::kTimedOut, std::nullopt};
+    return pending.get();
   }
 
   // Only the default callback group may inspect the factory, never state_group_.
@@ -458,148 +550,46 @@ private:
   {
     if (
       trees_loaded_ && !shutting_down_.load() && !busy_ && !ever_admitted_ && !ready_announced_ &&
-      isFlightReadyLocked(now)) {
+      isReadyToAskLocked(now)) {
       ready_announced_ = true;
       publish("ready", "ready for mission");
     }
   }
 
-  bool isFlightReadyLocked(std::chrono::steady_clock::time_point now) const
+  bool isFreshLocked(std::chrono::steady_clock::time_point now) const
   {
-    return state_at_ != std::chrono::steady_clock::time_point{} && state_.ready && !state_.active &&
-           !state_.recovering && !state_.fault && (now - state_at_) <= std::chrono::seconds(3);
+    return state_at_ != std::chrono::steady_clock::time_point{} &&
+           now - state_at_ <= kAdapterSilence;
+  }
+
+  /// Enough to ask for a mission. If the drone is still not ready, the adapter's answer to
+  /// BeginMission says why.
+  bool isLandedAndIdleLocked(std::chrono::steady_clock::time_point now) const
+  {
+    return isFreshLocked(now) && state_.phase == VehicleState::PHASE_IDLE &&
+           state_.ground != VehicleState::GROUND_UNKNOWN;
+  }
+
+  /// The drone can be prepared, or waiting for that is useless: nothing is missing that comes by
+  /// itself. Then the adapter must be asked, because that is what clears an old arm command.
+  /// tools/run_mission.py has the same rule.
+  bool isReadyToAskLocked(std::chrono::steady_clock::time_point now) const
+  {
+    return isLandedAndIdleLocked(now) &&
+           (state_.ground == VehicleState::GROUND_CAN_BE_PREPARED ||
+            (state_.px4_connected && state_.position_valid && state_.heading_valid));
   }
 
   bool isFlightBlockedLocked(std::chrono::steady_clock::time_point now) const
   {
-    return state_at_ != std::chrono::steady_clock::time_point{} &&
-           (now - state_at_) <= std::chrono::seconds(3) &&
-           (state_.active || state_.recovering || state_.fault);
-  }
-
-  bool isFreshReleasedLocked(const std::chrono::steady_clock::time_point & now) const
-  {
-    using namespace std::chrono_literals;
-    return (now - state_at_) < 3s && state_.safe && state_.landed && !state_.armed &&
-           !state_.active && !state_.recovering && !state_.fault && state_.execution_id.empty() &&
-           state_.last_released_execution_id == id_;
-  }
-
-  std::string finalizeExecution(
-    bool tree_succeeded, bool user_cancelled, const std::string & reason)
-  {
-    using namespace std::chrono_literals;
-    if (finalized_) {
-      return final_detail_;
-    }
-    finalized_ = true;
-
-    if (user_cancelled && logger_ && !logger_->beginStarted() && !initial_finish_sent_) {
-      final_detail_ = "cancelled before BeginExecution; no reservation";
-      publish("cancelled", final_detail_);
-      return final_detail_;
-    }
-
-    // An invalidated origin can reject a successful finish while physically
-    // releasing the aircraft. onLoopAfterTick has already forced failure.
-    if (
-      initial_finish_sent_ && !initial_finish_timed_out_ && initial_finish_safe_ &&
-      initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
-      final_detail_ =
-        initial_finish_accepted_ ? "landed and disarmed confirmed" : forced_abort_reason_;
-      publish(
-        tree_succeeded ? "succeeded" : (user_cancelled ? "cancelled" : "failed"), final_detail_);
-      return final_detail_;
-    }
-
-    publish("recovering", "confirming landed and disarmed before releasing execution");
-
-    bool confirmed = false;
-    bool fatal_reject_or_unconfirmed = false;
-    bool should_wait_on_state = false;
-
-    if (initial_finish_sent_ && !initial_finish_timed_out_) {
-      if (
-        !initial_finish_accepted_ ||
-        initial_finish_status_ == FinishSrv::Response::STATUS_REJECTED ||
-        initial_finish_status_ == FinishSrv::Response::STATUS_UNCONFIRMED ||
-        initial_finish_status_ == FinishSrv::Response::STATUS_RELEASED) {
-        fatal_reject_or_unconfirmed = true;
-      } else {
-        should_wait_on_state = true;
-      }
-    } else {
-      bool already_released = false;
-      if (initial_finish_timed_out_) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        already_released = isFreshReleasedLocked(std::chrono::steady_clock::now());
-      }
-      if (already_released) {
-        confirmed = true;
-      } else {
-        auto call = callFinishExecution(false, reason, 2s);
-        if (call.kind == FinishCallResult::Kind::kResponded) {
-          const auto & reply = *call.response;
-          const bool had_initial_timeout = initial_finish_timed_out_;
-          initial_finish_sent_ = true;
-          initial_finish_timed_out_ = false;
-          initial_finish_accepted_ = reply.accepted;
-          initial_finish_safe_ = reply.safe;
-          initial_finish_status_ = reply.status;
-          if (
-            reply.accepted && reply.safe && reply.status == FinishSrv::Response::STATUS_RELEASED) {
-            confirmed = true;
-          } else if (reply.accepted && reply.status == FinishSrv::Response::STATUS_RECOVERING) {
-            should_wait_on_state = true;
-          } else if (had_initial_timeout && reply.status == FinishSrv::Response::STATUS_REJECTED) {
-            // Reconcile if the timed-out first RPC released ownership while the retry was in flight.
-            std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait_for(lock, 500ms, [this] {
-              if (shutting_down_.load() || !rclcpp::ok()) {
-                return true;
-              }
-              return isFreshReleasedLocked(std::chrono::steady_clock::now());
-            });
-            confirmed = !shutting_down_.load() && rclcpp::ok() &&
-                        isFreshReleasedLocked(std::chrono::steady_clock::now());
-            fatal_reject_or_unconfirmed = !confirmed;
-          } else {
-            fatal_reject_or_unconfirmed = true;
-          }
-        } else if (call.kind == FinishCallResult::Kind::kTimedOut) {
-          should_wait_on_state = true;
-        }
-      }
-    }
-
-    if (!confirmed && !fatal_reject_or_unconfirmed && should_wait_on_state) {
-      std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait_for(lock, std::chrono::duration<double>(recovery_s_), [this] {
-        if (shutting_down_.load() || !rclcpp::ok()) {
-          return true;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        return isFreshReleasedLocked(now) || ((now - state_at_) < 3s && state_.fault);
-      });
-      confirmed = !shutting_down_.load() && rclcpp::ok() &&
-                  isFreshReleasedLocked(std::chrono::steady_clock::now());
-      lock.unlock();
-    }
-
-    final_detail_ =
-      confirmed ? "landed and disarmed confirmed" : "recovery unconfirmed; restart simulation";
-    const std::string terminal_state =
-      confirmed ? (user_cancelled ? "cancelled" : (tree_succeeded ? "succeeded" : "failed"))
-                : "recovery_unconfirmed";
-    publish(terminal_state, final_detail_);
-    return final_detail_;
+    return isFreshLocked(now) && !state_.mission_id.empty();
   }
 
   void publish(const std::string & state, const std::string & detail)
   {
     flight_interfaces::msg::MissionState msg;
     msg.header.stamp = node()->now();
-    msg.execution_id = id_;
+    msg.mission_id = id_;
     msg.mission = mission_;
     msg.state = state;
     msg.detail = detail;
@@ -608,6 +598,7 @@ private:
 
   std::atomic<bool> busy_{false};
   std::atomic<bool> shutting_down_{false};
+  std::chrono::steady_clock::time_point stopped_at_;  ///< written before shutting_down_ is set
   std::atomic<uint64_t> state_updates_{0};
   std::string id_, mission_;
   std::vector<std::string> packages_;
@@ -621,25 +612,23 @@ private:
   std::chrono::steady_clock::time_point state_at_;
   std::mutex mutex_;
   std::condition_variable cv_;
-  FlightState state_;
+  VehicleState state_;
+  bool seen_in_state_{false};  ///< the adapter has said that it runs our mission
   bool trees_loaded_{false};
   bool ever_admitted_{false};
   bool ready_announced_{false};
   rclcpp::TimerBase::SharedPtr ready_timer_;
-  bool forced_abort_{false};
-  std::string forced_abort_reason_;
-  bool finalized_{false};
-  bool initial_finish_sent_{false};
-  bool initial_finish_timed_out_{false};
-  bool initial_finish_accepted_{false};
-  bool initial_finish_safe_{false};
-  uint8_t initial_finish_status_{FinishSrv::Response::STATUS_REJECTED};
-  std::string final_detail_;
+  std::shared_ptr<FlightMission> flight_;
+  uint32_t completed_ticks_{0};
+  bool stopped_{false};      ///< by onLoopAfterTick()
+  std::string stop_reason_;  ///< other than a failed node
+  std::optional<Ending> ending_;
   std::unique_ptr<TransitionLogger> logger_;
   rclcpp::CallbackGroup::SharedPtr state_group_;
-  rclcpp::Subscription<FlightState>::SharedPtr sub_;
+  rclcpp::Subscription<VehicleState>::SharedPtr sub_;
   rclcpp::Publisher<flight_interfaces::msg::MissionState>::SharedPtr pub_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr transitions_;
   rclcpp::CallbackGroup::SharedPtr client_group_;
-  rclcpp::Client<FinishSrv>::SharedPtr finish_;
+  rclcpp::Client<EndMission>::SharedPtr end_;
+  rclcpp::Publisher<MissionProgress>::SharedPtr progress_;
 };

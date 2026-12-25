@@ -34,9 +34,10 @@ Nothing changes a setting after startup: no mission, no goal and no program in t
 A ROS program could still make PX4 reset all of them, see the
 [contract](flight-behaviour.md#acceleration-tilt-and-turning), so yours must not.
 
-These limits act on `GotoSetpoint`, which the coming adapter sends, and on PX4's own modes such
-as Land. Today's adapter sends `TrajectorySetpoint`, which PX4 follows without the limits on
-speed for goals, acceleration, jerk and turning. Only the largest tilt holds there too.
+These limits act on `GotoSetpoint`, which the flight node sends for goals, and on PX4's own modes
+such as Land. PX4 follows a `TrajectorySetpoint` without the limits on speed for goals,
+acceleration, jerk and turning, so the node sends it only while PX4 starts
+again after a position jump. Only the largest tilt holds there too.
 
 ## When startup stops
 

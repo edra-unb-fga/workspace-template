@@ -95,4 +95,4 @@ docker rm reference-core reference-sim
 docker network rm reference-sim-bus
 ```
 
-If you selected another world, replace `marker` in the stats topic with that world's name. The camera probe checks message contents and timestamps inside `reference-core`, while `mission status=4: landed and disarmed confirmed` confirms the explicit waypoint flight and landing. Ctrl-C on that `docker exec` command does not stop the drone. Run it again with `--cancel` from another terminal to land. More inspection and rosbag commands are in the [regular walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run).
+If you selected another world, replace `marker` in the stats topic with that world's name. The camera probe checks message contents and timestamps inside `reference-core`, while `mission status=4: run-<uuid> landed and disarmed confirmed` confirms the explicit waypoint flight and landing. Ctrl-C on that `docker exec` command does not stop the drone. Run it again with `--cancel` from another terminal to land. More inspection and rosbag commands are in the [regular walkthrough](walkthrough.md#4-inspect-ros-and-record-a-bounded-run).

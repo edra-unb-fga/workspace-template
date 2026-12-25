@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from flight_interfaces_next.action import GoTo, Hold, Land, Takeoff
-from flight_interfaces_next.msg import MissionProgress, VehicleState
-from flight_interfaces_next.srv import BeginMission, EndMission, LandNow
+from flight_interfaces.action import GoTo, Hold, Land, Takeoff
+from flight_interfaces.msg import MissionProgress, VehicleState
+from flight_interfaces.srv import BeginMission, EndMission, LandNow
 from flight_world import Px4, ft
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import (

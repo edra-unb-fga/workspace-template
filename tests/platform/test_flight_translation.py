@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import rclpy
-from flight_interfaces_next.msg import VehicleState
+from flight_interfaces.msg import VehicleState
 from px4_msgs.msg import (
     BatteryStatus,
     FailsafeFlags,

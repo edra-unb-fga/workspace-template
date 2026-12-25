@@ -14,21 +14,26 @@
 
 #include <behaviortree_ros2/plugins.hpp>
 #include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
 #include <flight_interfaces/action/land.hpp>
 #include <flight_interfaces/action/takeoff.hpp>
-#include <flight_interfaces/srv/begin_execution.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rcutils/logging.h>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 
+#include "mission_executor/flight_node.hpp"
 #include "mission_executor/ros_nodes.hpp"
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
 using flight_interfaces::action::GoTo;
+using flight_interfaces::action::Hold;
 using flight_interfaces::action::Land;
 using flight_interfaces::action::Takeoff;
-using flight_interfaces::srv::BeginExecution;
+using flight_interfaces::srv::BeginMission;
+using mission_executor::FlightMission;
+using Code = mission_executor::FlightCode;
 using vision_msgs::msg::Detection3DArray;
 
 namespace
@@ -45,7 +50,7 @@ public:
   BT::NodeStatus onResult(const Result &) override { return BT::NodeStatus::RUNNING; }
   BT::NodeStatus onFailure(mission_executor::Failure) override { return BT::NodeStatus::RUNNING; }
 };
-class UndecidedService : public mission_executor::ServiceNode<BeginExecution>
+class UndecidedService : public mission_executor::ServiceNode<BeginMission>
 {
 public:
   using ServiceNode::ServiceNode;
@@ -60,11 +65,40 @@ public:
   using ActionNode::ActionNode;
   static inline std::vector<float> distances;  // only used by the thread that ticks
   bool setGoal(Goal &) override { return true; }
-  void onFeedback(const Feedback & feedback) override { distances.push_back(feedback.distance_m); }
+  void onFeedback(const Feedback & feedback) override
+  {
+    distances.push_back(feedback.distance_remaining);
+  }
   BT::NodeStatus onFailure(mission_executor::Failure) override { return BT::NodeStatus::SUCCESS; }
 };
+// What a student's own flight node may want: the clock, the place where it ended, and the code.
+class RelativeGoTo : public mission_executor::FlightNode<GoTo>
+{
+public:
+  using FlightNode::FlightNode;
+  static inline double final_x;
+  static inline std::vector<int> codes;
+  bool setGoal(Goal & goal) override
+  {
+    goal.target.header.frame_id = "body_level";
+    goal.target.header.stamp = now();
+    return true;
+  }
+  BT::NodeStatus onResult(const Result & result) override
+  {
+    final_x = result.final_pose.pose.position.x;
+    codes.push_back(code());
+    return FlightNode::onResult(result);
+  }
+  BT::NodeStatus onFailure(mission_executor::Failure) override
+  {
+    codes.push_back(code());
+    return code() == Code::OUTSIDE_LIMITS ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+};
+
 // Counts the requests that are still waiting for a response when it sends a new one.
-class CountingService : public mission_executor::ServiceNode<BeginExecution>
+class CountingService : public mission_executor::ServiceNode<BeginMission>
 {
 public:
   using ServiceNode::ServiceNode;
@@ -96,12 +130,14 @@ public:
     RegisterRosNode(factory_, MISSION_PLUGIN, params);
     factory_.registerNodeType<ForgivingAction>("ForgivingAction", params);
     factory_.registerNodeType<CountingService>("CountingService", params);
+    factory_.registerNodeType<RelativeGoTo>("RelativeGoTo", params);
     factory_.registerNodeType<UndecidedAction>("UndecidedAction", params);
     factory_.registerNodeType<UndecidedService>("UndecidedService", params);
     factory_.registerBehaviorTreeFromText(
       R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
     board_ = BT::Blackboard::create();
     board_->set("stop", false);
+    board_->set("code", 0);
     restart();
     executor_.add_node(node_);
     thread_ = std::thread([this] { executor_.spin(); });
@@ -116,9 +152,16 @@ public:
   }
 
   // A new mission on the same ROS node, as on the same mission executor.
-  void restart() { tree_ = factory_.createTree("Test", board_); }
+  void restart()
+  {
+    flight = std::make_shared<FlightMission>("test");
+    FlightMission::share(flight, *board_);
+    tree_ = factory_.createTree("Test", BT::Blackboard::create(board_));
+  }
   void endMission() { tree_ = {}; }
   void stop(bool stop) { board_->set("stop", stop); }
+  int code() { return board_->get<int>("code"); }
+  std::shared_ptr<FlightMission> flight;
 
   void halt()
   {
@@ -215,24 +258,15 @@ private:
 
 std::string goTo(double x)
 {
-  return R"(<GoTo action_name="/mock/go_to" execution_id="test" y="0" z="2" tolerance_m="0.3"
-             hold_s="1" timeout_s="30" x=")" +
+  return R"(<GoTo action_name="/mock/go_to" code="{@code}" frame="mission" y="0" z="2" x=")" +
          std::to_string(x) + R"("/>)";
 }
 
 // Flies to x=1 until told to stop, then to x=2.
 std::string goToThenReplace()
 {
-  return "<Sequence><ReactiveFallback><ScriptCondition code=\"stop\"/>" + goTo(1) +
+  return "<Sequence><ReactiveFallback><ScriptCondition code=\"@stop\"/>" + goTo(1) +
          "</ReactiveFallback>" + goTo(2) + "</Sequence>";
-}
-
-template <class ActionT>
-typename ActionT::Result succeeded()
-{
-  typename ActionT::Result result;
-  result.success = true;
-  return result;
 }
 
 }  // namespace
@@ -294,9 +328,9 @@ TEST(HaltTest, ServerNeverAnswersTheCancel)
   EXPECT_LE(mission.lastTick(), kLongestTick);
   ASSERT_TRUE(server.waitForGoals(2));
   EXPECT_TRUE(eventually([&] { return server.cancelRequested(0); }));
-  EXPECT_EQ(server.goal(0).position_enu_m.x, 1.0);
-  EXPECT_EQ(server.goal(1).position_enu_m.x, 2.0);
-  server.finish(1, server.kSucceeded, succeeded<GoTo>());
+  EXPECT_EQ(server.goal(0).target.point.x, 1.0);
+  EXPECT_EQ(server.goal(1).target.point.x, 2.0);
+  server.finish(1, server.kSucceeded);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -333,7 +367,7 @@ TEST(HaltTest, RosNodesWithTheSameNameAreIndependent)
     return server.goals() == 2;
   }));
   server.answer(1, true);
-  server.finish(1, server.kSucceeded, succeeded<GoTo>());
+  server.finish(1, server.kSucceeded);
   EXPECT_EQ(second.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -382,7 +416,7 @@ TEST(LateReplyTest, OldGoalNeverTouchesTheNextOneOfTheSameNode)
   server.answer(0, true);
   ASSERT_TRUE(eventually([&] { return server.cancelRequested(0) && server.resultRequested(0); }));
   server.sendFeedback(0);
-  server.finish(0, server.kSucceeded, succeeded<GoTo>());
+  server.finish(0, server.kSucceeded);
   server.answerCancel(0);
   mission.expect(BT::NodeStatus::RUNNING, 300ms);
   EXPECT_FALSE(server.cancelRequested(1));
@@ -395,7 +429,7 @@ TEST(LateReplyTest, OldGoalNeverTouchesTheNextOneOfTheSameNode)
   server.answer(3, true);
   server.answer(2, false);
   mission.expect(BT::NodeStatus::RUNNING, 300ms);
-  server.finish(3, server.kSucceeded, succeeded<GoTo>());
+  server.finish(3, server.kSucceeded);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -420,7 +454,7 @@ TEST(LateReplyTest, ManyQuickRestartsWithRepliesInRandomOrder)
       return server.goals() == i + 1;
     }));
     pending.emplace_back([&, i, refuse = random() % 4 == 0] { server.answer(i, !refuse); });
-    pending.emplace_back([&, i] { server.finish(i, server.kSucceeded, succeeded<GoTo>()); });
+    pending.emplace_back([&, i] { server.finish(i, server.kSucceeded); });
     pending.emplace_back([&, i] { server.sendFeedback(i); });
     // The current goal gets its replies only later, after it was stopped.
     mission.halt();
@@ -434,7 +468,7 @@ TEST(LateReplyTest, ManyQuickRestartsWithRepliesInRandomOrder)
   reply_to_some(0);
   mission.expect(BT::NodeStatus::RUNNING, 300ms);
   EXPECT_FALSE(server.cancelRequested(kCycles));
-  server.finish(kCycles, server.kSucceeded, succeeded<GoTo>());
+  server.finish(kCycles, server.kSucceeded);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
 }
 
@@ -442,14 +476,13 @@ TEST(LateReplyTest, OldResponseNeverReachesTheNextRequest)
 {
   auto node = std::make_shared<rclcpp::Node>("slow_service");
   std::vector<std::shared_ptr<rmw_request_id_t>> requests;
-  auto service = node->create_service<BeginExecution>(
-    "/mock/begin",
-    [&](std::shared_ptr<rmw_request_id_t> header, BeginExecution::Request::SharedPtr) {
+  auto service = node->create_service<BeginMission>(
+    "/mock/begin", [&](std::shared_ptr<rmw_request_id_t> header, BeginMission::Request::SharedPtr) {
       requests.push_back(header);
     });
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
-  Mission mission(R"(<BeginExecution service_name="/mock/begin" execution_id="test"/>)");
+  Mission mission(R"(<BeginMission service_name="/mock/begin"/>)");
   auto next_request = [&, count = size_t{0}]() mutable {
     ++count;
     return eventually([&] {
@@ -461,7 +494,7 @@ TEST(LateReplyTest, OldResponseNeverReachesTheNextRequest)
   ASSERT_TRUE(next_request());
   mission.halt();
   ASSERT_TRUE(next_request());
-  BeginExecution::Response response;
+  BeginMission::Response response;
   response.accepted = false;
   service->send_response(*requests[0], response);
   mission.expect(BT::NodeStatus::RUNNING, 250ms);
@@ -473,8 +506,8 @@ TEST(LateReplyTest, OldResponseNeverReachesTheNextRequest)
 TEST(LateReplyTest, StoppedRequestIsNotKept)
 {
   auto node = std::make_shared<rclcpp::Node>("silent_service");
-  auto service = node->create_service<BeginExecution>(
-    "/mock/begin", [](BeginExecution::Request::SharedPtr, BeginExecution::Response::SharedPtr) {});
+  auto service = node->create_service<BeginMission>(
+    "/mock/begin", [](BeginMission::Request::SharedPtr, BeginMission::Response::SharedPtr) {});
   Mission mission(R"(<CountingService service_name="/mock/begin"/>)");
   CountingService::waiting.clear();
   for (size_t i = 1; i <= 3; ++i) {
@@ -500,7 +533,7 @@ TEST(HookTest, OnFeedbackGetsEachMessageOnce)
   }));
   GoTo::Feedback feedback;
   for (const float distance : {3.0f, 2.0f}) {
-    feedback.distance_m = distance;
+    feedback.distance_remaining = distance;
     server.sendFeedback(0, feedback);
     EXPECT_TRUE(eventually([&] {
       mission.tick();
@@ -525,68 +558,370 @@ TEST(HookTest, OnFailureCanGoOnAnyway)
 
 // ---- What the flight nodes send, and what they make of the answer ----
 
+namespace
+{
+
+template <class ServerT>
+bool sent(Mission & mission, ServerT & server, size_t count = 1)
+{
+  return eventually([&] {
+    mission.tick();
+    return server.goals() == count;
+  });
+}
+
+// Answers each BeginMission with the same words.
+class BeginServer
+{
+public:
+  BeginServer(uint16_t code, const std::string & message)
+  : node_(std::make_shared<rclcpp::Node>("begin_server"))
+  {
+    service_ = node_->create_service<BeginMission>(
+      "/mock/begin",
+      [this, code, message](
+        BeginMission::Request::SharedPtr request, BeginMission::Response::SharedPtr response) {
+        this->request = *request;
+        response->accepted = code == Code::OK;
+        response->code = code;
+        response->message = message;
+      });
+    executor_.add_node(node_);
+    thread_ = std::thread([this] { executor_.spin(); });
+    eventually([this] { return executor_.is_spinning(); });
+  }
+  ~BeginServer()
+  {
+    executor_.cancel();
+    thread_.join();
+  }
+  BeginMission::Request request;  // read it only when the node is done
+
+private:
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Service<BeginMission>::SharedPtr service_;
+  rclcpp::executors::SingleThreadedExecutor executor_;
+  std::thread thread_;
+};
+
+}  // namespace
+
 TEST(FlightNodeTest, GoalsCarryEveryPort)
 {
   StandInServer<Takeoff> takeoff("/mock/takeoff", true, true);
   StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  StandInServer<Hold> hold("/mock/hold", true, true);
   StandInServer<Land> land("/mock/land", true, true);
   Mission mission(R"(<Sequence>
-    <Takeoff action_name="/mock/takeoff" execution_id="run" altitude_m="2.5" timeout_s="11"/>
-    <GoTo action_name="/mock/go_to" execution_id="run" x="1" y="2" z="3" tolerance_m="0.25"
-          hold_s="4" timeout_s="12"/>
-    <Land action_name="/mock/land" execution_id="run" timeout_s="13"/></Sequence>)");
-  auto sent = [&](auto & server) {
-    return eventually([&] {
-      mission.tick();
-      return server.goals() == 1;
-    });
-  };
-  ASSERT_TRUE(sent(takeoff));
-  EXPECT_EQ(takeoff.goal(0).execution_id, "run");
-  EXPECT_FLOAT_EQ(takeoff.goal(0).altitude_m, 2.5f);
-  EXPECT_FLOAT_EQ(takeoff.goal(0).timeout_s, 11.0f);
-  takeoff.finish(0, takeoff.kSucceeded, succeeded<Takeoff>());
-  ASSERT_TRUE(sent(go_to));
-  EXPECT_EQ(go_to.goal(0).execution_id, "run");
-  EXPECT_DOUBLE_EQ(go_to.goal(0).position_enu_m.x, 1.0);
-  EXPECT_DOUBLE_EQ(go_to.goal(0).position_enu_m.y, 2.0);
-  EXPECT_DOUBLE_EQ(go_to.goal(0).position_enu_m.z, 3.0);
-  EXPECT_FLOAT_EQ(go_to.goal(0).tolerance_m, 0.25f);
-  EXPECT_FLOAT_EQ(go_to.goal(0).hold_s, 4.0f);
-  EXPECT_FLOAT_EQ(go_to.goal(0).timeout_s, 12.0f);
-  go_to.finish(0, go_to.kSucceeded, succeeded<GoTo>());
-  ASSERT_TRUE(sent(land));
-  EXPECT_EQ(land.goal(0).execution_id, "run");
-  EXPECT_FLOAT_EQ(land.goal(0).timeout_s, 13.0f);
-  land.finish(0, land.kSucceeded, succeeded<Land>());
+    <Takeoff action_name="/mock/takeoff" height="2.5" max_climb_speed="0.5" timeout="11"/>
+    <GoTo action_name="/mock/go_to" x="1" y="2" z="3" frame="takeoff" heading_mode="angle"
+          heading="0.5" max_horizontal_speed="1.5" max_vertical_speed="0.75" max_yaw_rate="0.25"
+          tolerance="0.125" settle_time="4" timeout="12"/>
+    <Hold action_name="/mock/hold" duration="7"/>
+    <Hold action_name="/mock/hold" until_replaced="true"/>
+    <Land action_name="/mock/land"/></Sequence>)");
+  ASSERT_TRUE(sent(mission, takeoff));
+  EXPECT_EQ(takeoff.goal(0).mission_id, "test");
+  EXPECT_EQ(takeoff.goal(0).sequence, 1u);
+  EXPECT_FLOAT_EQ(takeoff.goal(0).height, 2.5f);
+  EXPECT_FLOAT_EQ(takeoff.goal(0).max_climb_speed, 0.5f);
+  EXPECT_FLOAT_EQ(takeoff.goal(0).timeout, 11.0f);
+  takeoff.finish(0, takeoff.kSucceeded);
+
+  ASSERT_TRUE(sent(mission, go_to));
+  const auto goal = go_to.goal(0);
+  EXPECT_EQ(goal.mission_id, "test");
+  EXPECT_EQ(goal.sequence, 2u);
+  EXPECT_EQ(goal.target.header.frame_id, "takeoff");
+  EXPECT_DOUBLE_EQ(goal.target.point.x, 1.0);
+  EXPECT_DOUBLE_EQ(goal.target.point.y, 2.0);
+  EXPECT_DOUBLE_EQ(goal.target.point.z, 3.0);
+  EXPECT_EQ(goal.heading_mode, GoTo::Goal::HEADING_ANGLE);
+  EXPECT_FLOAT_EQ(goal.heading, 0.5f);
+  EXPECT_FLOAT_EQ(goal.max_horizontal_speed, 1.5f);
+  EXPECT_FLOAT_EQ(goal.max_vertical_speed, 0.75f);
+  EXPECT_FLOAT_EQ(goal.max_yaw_rate, 0.25f);
+  EXPECT_FLOAT_EQ(goal.tolerance, 0.125f);
+  EXPECT_FLOAT_EQ(goal.settle_time, 4.0f);
+  EXPECT_FLOAT_EQ(goal.timeout, 12.0f);
+  go_to.finish(0, go_to.kSucceeded);
+
+  ASSERT_TRUE(sent(mission, hold));
+  EXPECT_EQ(hold.goal(0).mission_id, "test");
+  EXPECT_EQ(hold.goal(0).sequence, 3u);
+  EXPECT_FLOAT_EQ(hold.goal(0).duration, 7.0f);
+  EXPECT_FALSE(hold.goal(0).until_replaced);
+  hold.finish(0, hold.kSucceeded);
+  ASSERT_TRUE(sent(mission, hold, 2));
+  EXPECT_FLOAT_EQ(hold.goal(1).duration, 0.0f);
+  EXPECT_TRUE(hold.goal(1).until_replaced);
+  hold.finish(1, hold.kSucceeded);
+
+  ASSERT_TRUE(sent(mission, land));
+  EXPECT_EQ(land.goal(0).mission_id, "test");
+  EXPECT_EQ(land.goal(0).sequence, 5u);
+  land.finish(0, land.kSucceeded);
   EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(mission.flight->cancelled_through, 0u);
 }
 
-TEST(FlightNodeTest, BeginExecutionFollowsTheAnswer)
+TEST(FlightNodeTest, WhatATreeLeavesOutIsLeftToTheAdapter)
 {
-  auto node = std::make_shared<rclcpp::Node>("begin_server");
-  std::string id;
-  auto service = node->create_service<BeginExecution>(
-    "/mock/begin",
-    [&](BeginExecution::Request::SharedPtr request, BeginExecution::Response::SharedPtr response) {
-      id = request->execution_id;
-      response->accepted = id == "good";
-      response->message = "not on the ground";
-    });
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
-  std::thread thread([&] { executor.spin(); });
-  ASSERT_TRUE(eventually([&] { return executor.is_spinning(); }));
-  for (const std::string name : {"good", "bad"}) {
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  Mission mission(goTo(1));
+  const auto before = rclcpp::Clock().now();
+  ASSERT_TRUE(sent(mission, go_to));
+  auto goal = go_to.goal(0);
+  // body_level needs to know when. The stamp says when the goal was sent.
+  const auto age =
+    (rclcpp::Time(goal.target.header.stamp).nanoseconds() - before.nanoseconds()) * 1e-9;
+  EXPECT_GE(age, 0.0);
+  EXPECT_LT(age, 5.0);
+  GoTo::Goal expected;
+  expected.mission_id = "test";
+  expected.sequence = 1;
+  expected.target.header.frame_id = "mission";
+  expected.target.point.x = 1.0;
+  expected.target.point.z = 2.0;
+  expected.target.header.stamp = goal.target.header.stamp;
+  expected.face_point.header.stamp = goal.face_point.header.stamp;
+  EXPECT_EQ(goal, expected);
+}
+
+TEST(FlightNodeTest, EveryWayToFace)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  const auto flies = [](const std::string & heading) {
+    return R"(<GoTo action_name="/mock/go_to" frame="mission" x="1" y="0" z="2" )" + heading + "/>";
+  };
+  Mission mission(
+    "<Sequence>" + flies("") + flies(R"(heading_mode="keep")") +
+    flies(R"(heading_mode="face_path")") +
+    flies(R"(heading_mode="face_point" face_x="4" face_y="5" face_frame="takeoff")") +
+    "</Sequence>");
+  using Goal = GoTo::Goal;
+  const std::vector<uint8_t> modes = {
+    Goal::HEADING_KEEP, Goal::HEADING_KEEP, Goal::HEADING_FACE_PATH, Goal::HEADING_FACE_POINT};
+  for (size_t i = 0; i < modes.size(); ++i) {
+    ASSERT_TRUE(sent(mission, go_to, i + 1));
+    EXPECT_EQ(go_to.goal(i).heading_mode, modes[i]);
+    go_to.finish(i, go_to.kSucceeded);
+  }
+  EXPECT_EQ(go_to.goal(3).face_point.header.frame_id, "takeoff");
+  EXPECT_DOUBLE_EQ(go_to.goal(3).face_point.point.x, 4.0);
+  EXPECT_DOUBLE_EQ(go_to.goal(3).face_point.point.y, 5.0);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+
+  // A mistake is named, and nothing is sent.
+  const std::vector<std::pair<std::string, std::string>> mistakes = {
+    {R"(heading="1.5")", "heading_mode 'keep' does not use heading"},
+    {R"(heading_mode="angle")", "heading"},
+    {R"(heading_mode="north")", "unknown heading_mode 'north'"},
+    {R"(heading_mode="face_point" face_x="1" face_y="1")", "face_frame"},
+    {R"(heading_mode="angle" heading="1" face_x="1")", "does not use face_x"}};
+  for (const auto & [heading, reason] : mistakes) {
+    LogCapture log;
+    Mission wrong(flies(heading));
+    EXPECT_EQ(wrong.run(), BT::NodeStatus::FAILURE) << heading;
+    EXPECT_TRUE(log.contains(reason)) << log.all();
+  }
+  EXPECT_EQ(go_to.goals(), modes.size());
+}
+
+TEST(FlightNodeTest, BeginMissionFollowsTheAnswer)
+{
+  using Begin = FlightMission::Begin;
+  for (const uint16_t code : {Code::OK, Code::NOT_READY}) {
+    BeginServer server(code, "PX4 has no valid position");
     LogCapture log;
     Mission mission(
-      R"(<BeginExecution service_name="/mock/begin" execution_id=")" + name + R"("/>)");
-    EXPECT_EQ(mission.run(), name == "good" ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE);
-    EXPECT_EQ(id, name);
-    EXPECT_EQ(log.contains("not on the ground"), name == "bad") << log.all();
+      R"(<BeginMission service_name="/mock/begin" code="{@code}" max_radius="20" min_height="2"
+                       max_height="5"/>)");
+    EXPECT_EQ(mission.flight->begin, Begin::kNotSent);
+    const bool ok = code == Code::OK;
+    EXPECT_EQ(mission.run(), ok ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE);
+    EXPECT_EQ(server.request.mission_id, "test");
+    EXPECT_FLOAT_EQ(server.request.limits.max_radius, 20.0f);
+    EXPECT_FLOAT_EQ(server.request.limits.max_horizontal_speed, 0.0f);
+    EXPECT_TRUE(server.request.limits.set_heights);
+    EXPECT_FLOAT_EQ(server.request.limits.min_height, 2.0f);
+    EXPECT_FLOAT_EQ(server.request.limits.max_height, 5.0f);
+    EXPECT_EQ(mission.code(), code);
+    EXPECT_EQ(mission.flight->begin, ok ? Begin::kAccepted : Begin::kRefused);
+    EXPECT_EQ(log.contains("PX4 has no valid position"), !ok) << log.all();
+    ASSERT_EQ(mission.flight->cause.has_value(), !ok);
+    if (!ok) {
+      EXPECT_EQ(mission.flight->cause->code, Code::NOT_READY);
+    }
   }
-  executor.cancel();
-  thread.join();
+  BeginServer server(Code::OK, "");
+  Mission plain(R"(<BeginMission service_name="/mock/begin"/>)");
+  EXPECT_EQ(plain.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_FALSE(server.request.limits.set_heights);
+  Mission half(R"(<BeginMission service_name="/mock/begin" max_height="5"/>)");
+  EXPECT_EQ(half.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(half.flight->begin, Begin::kNotSent);
+}
+
+TEST(FlightNodeTest, TheCodeDecidesAndNotTheText)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  // Tries the second place only if the first one is outside the limits.
+  Mission mission(
+    "<Fallback>" + goTo(1) + R"(<Sequence><ScriptCondition code="@code == 105"/>)" + goTo(2) +
+    "</Sequence></Fallback>");
+  size_t goals = 0;
+  for (const auto & [code, text, goes_on] :
+       {std::tuple{Code::OUTSIDE_LIMITS, "", true},
+        std::tuple{Code::WRONG_PHASE, "outside", false}}) {
+    ASSERT_TRUE(sent(mission, go_to, ++goals));
+    go_to.finish(goals - 1, go_to.kAborted, ending<GoTo>(code, text));
+    if (goes_on) {
+      ASSERT_TRUE(sent(mission, go_to, ++goals));
+      go_to.finish(goals - 1, go_to.kSucceeded);
+    }
+    EXPECT_EQ(mission.run(), goes_on ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE);
+    EXPECT_EQ(mission.code(), goes_on ? Code::OK : code);
+  }
+  // Nor does the way in which the action ended.
+  ASSERT_TRUE(sent(mission, go_to, ++goals));
+  go_to.finish(goals - 1, go_to.kSucceeded, ending<GoTo>(Code::WRONG_PHASE));
+  EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(mission.code(), Code::WRONG_PHASE);
+}
+
+TEST(FlightNodeTest, OwnNodeSeesTheClockTheResultAndTheCode)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  Mission mission(R"(<RelativeGoTo action_name="/mock/go_to"/>)", 300ms);
+  auto result = ending<GoTo>(Code::OK);
+  result.final_pose.pose.position.x = 4;
+  ASSERT_TRUE(sent(mission, go_to));
+  EXPECT_GT(rclcpp::Time(go_to.goal(0).target.header.stamp).nanoseconds(), 0);
+  go_to.finish(0, go_to.kSucceeded, result);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(RelativeGoTo::final_x, 4);
+  ASSERT_TRUE(sent(mission, go_to, 2));
+  go_to.finish(1, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS));
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  go_to.die();  // no answer, so no code either, and not the last one
+  EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(RelativeGoTo::codes, std::vector<int>({Code::OK, Code::OUTSIDE_LIMITS, -1}));
+}
+
+// The example is what students copy.
+TEST(ExampleTest, Airborne)
+{
+  auto node = std::make_shared<rclcpp::Node>("example_airborne");
+  auto publisher = node->create_publisher<VehicleState>("/mock/state", 10);
+  BT::BehaviorTreeFactory factory;
+  RegisterRosNode(factory, EXAMPLE_COPY_a, BT::RosNodeParams(node));
+  auto tree = factory.createTreeFromText(
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Test">
+         <Airborne topic_name="/mock/state" max_age_s="5"/></BehaviorTree></root>)");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  using V = VehicleState;
+  for (const auto & [phase, ground, armed, airborne] :
+       std::vector<std::tuple<int, int, bool, bool>>{
+         {V::PHASE_IDLE, V::GROUND_CAN_BE_PREPARED, false, false},
+         {V::PHASE_IDLE, V::GROUND_UNKNOWN, false, false},
+         {V::PHASE_TAKING_OFF, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_MOVING, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_LANDING, V::GROUND_UNKNOWN, true, true},
+         {V::PHASE_LANDING, V::GROUND_SAFE, false, false},
+         {V::PHASE_HANDED_OVER, V::GROUND_UNKNOWN, true, false}}) {
+    V state;
+    state.phase = phase;
+    state.ground = ground;
+    state.armed = armed;
+    ASSERT_TRUE(eventually(
+      [&] {
+        publisher->publish(state);
+        executor.spin_some();
+        return (tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS) == airborne;
+      },
+      1s))
+      << phase << " " << ground;
+    // Nothing left of the state before: the newest message decides, again.
+    std::this_thread::sleep_for(20ms);
+    executor.spin_some();
+    EXPECT_EQ(tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS, airborne)
+      << phase << " " << ground;
+  }
+}
+
+TEST(FlightNodeTest, NoAnswerHasNoCode)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", false, true);
+  Mission mission(goTo(1), 300ms);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(mission.code(), -1);
+  // Nobody knows whether the adapter has it, so it counts as cancelled.
+  EXPECT_EQ(mission.flight->cancelled_through, 1u);
+}
+
+TEST(FlightNodeTest, NumbersOfGoalsThatTheTreeGaveUp)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", false, true);
+  Mission mission(goTo(1));
+  ASSERT_TRUE(sent(mission, go_to));
+  EXPECT_EQ(mission.flight->cancelled_through, 0u);
+  mission.halt();  // before it was accepted
+  EXPECT_EQ(mission.flight->cancelled_through, 1u);
+  ASSERT_TRUE(sent(mission, go_to, 2));
+  EXPECT_EQ(go_to.goal(1).sequence, 2u);
+  go_to.answer(1, true);
+  ASSERT_TRUE(eventually([&] { return go_to.resultRequested(1); }));
+  EXPECT_EQ(mission.flight->cancelled_through, 1u);
+  mission.halt();  // while it runs
+  EXPECT_EQ(mission.flight->cancelled_through, 2u);
+  EXPECT_TRUE(eventually([&] { return go_to.cancelRequested(1); }));
+}
+
+TEST(FlightNodeTest, GoalReplacedByAnotherOneOfTheTree)
+{
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  StandInServer<Hold> hold("/mock/hold", true, true);
+  // Both run. A replaced goal fails, and the tree goes on with the other.
+  Mission mission(
+    "<Parallel success_count=\"1\" failure_count=\"2\">" + goTo(1) +
+    R"(<Hold action_name="/mock/hold" duration="1"/></Parallel>)");
+  ASSERT_TRUE(sent(mission, go_to));
+  ASSERT_TRUE(sent(mission, hold));
+  EXPECT_EQ(go_to.goal(0).sequence, 1u);
+  EXPECT_EQ(hold.goal(0).sequence, 2u);
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::REPLACED, "replaced by goal 2"));
+  mission.expect(BT::NodeStatus::RUNNING, 200ms);
+  EXPECT_EQ(mission.code(), Code::REPLACED);
+  EXPECT_FALSE(hold.cancelRequested(0));
+  hold.finish(0, hold.kSucceeded);
+  EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(mission.flight->cancelled_through, 0u);
+}
+
+TEST(FlightNodeTest, OnlyAMissionCanFly)
+{
+  // Such a tree can be created, to check it, and not flown.
+  auto node = std::make_shared<rclcpp::Node>("no_mission");
+  BT::RosNodeParams params(node);
+  BT::BehaviorTreeFactory factory;
+  RegisterRosNode(factory, FLIGHT_PLUGIN, params);
+  StandInServer<GoTo> go_to("/mock/go_to", true, true);
+  auto tree = factory.createTreeFromText(
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + goTo(1) + "</BehaviorTree></root>");
+  std::string error;
+  eventually([&] {
+    try {
+      tree.tickExactlyOnce();
+      return false;
+    } catch (const std::exception & caught) {
+      error = caught.what();
+      return true;
+    }
+  });
+  EXPECT_NE(error.find("only a mission can fly"), std::string::npos) << error;
+  EXPECT_EQ(go_to.goals(), 0u);
 }
 
 TEST(FailureReasonTest, NoServer)
@@ -626,12 +961,11 @@ TEST(FailureReasonTest, TimedOutAndCancelledWhenAcceptedLater)
 TEST(FailureReasonTest, EndedByTheServer)
 {
   StandInServer<GoTo> server("/mock/go_to", true, true);
-  GoTo::Result result;
-  result.message = "position lost";
+  const auto result = ending<GoTo>(Code::POSITION_LOST, "position lost");
   const std::vector<std::pair<int8_t, std::string>> endings = {
     {server.kAborted, "failed: aborted: position lost"},
     {server.kCanceled, "failed: cancelled by the server: position lost"},
-    {server.kSucceeded, "failed: position lost"},  // finished, but success=false
+    {server.kSucceeded, "failed: position lost"},  // finished, but not with OK
   };
   Mission mission(goTo(1));
   for (size_t i = 0; i < endings.size(); ++i) {
@@ -651,9 +985,7 @@ TEST(FailureReasonTest, MissingPortIsNamed)
 {
   LogCapture log;
   StandInServer<GoTo> server("/mock/go_to", true, true);
-  Mission mission(
-    R"(<GoTo action_name="/mock/go_to" execution_id="test" x="{pad_x}" y="0" z="2"
-             tolerance_m="0.3" hold_s="1" timeout_s="30"/>)");
+  Mission mission(R"(<GoTo action_name="/mock/go_to" frame="mission" x="{pad_x}" y="0" z="2"/>)");
   EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
   EXPECT_TRUE(log.contains("pad_x")) << log.all();
   EXPECT_EQ(server.goals(), 0u);
@@ -701,8 +1033,8 @@ TEST(UndecidedHookTest, OnResultAndOnFailure)
 TEST(UndecidedHookTest, OnResponse)
 {
   auto node = std::make_shared<rclcpp::Node>("begin_server");
-  auto service = node->create_service<BeginExecution>(
-    "/mock/begin", [](BeginExecution::Request::SharedPtr, BeginExecution::Response::SharedPtr) {});
+  auto service = node->create_service<BeginMission>(
+    "/mock/begin", [](BeginMission::Request::SharedPtr, BeginMission::Response::SharedPtr) {});
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   std::thread thread([&] { executor.spin(); });

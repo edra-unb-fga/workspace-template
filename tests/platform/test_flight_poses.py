@@ -9,7 +9,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import rclpy
-from flight_interfaces_next.action import GoTo, Hold
+from flight_interfaces.action import GoTo, Hold
 from flight_stand_in import STEP, StandIn, ft
 from flight_world import Px4, Rig
 from geometry_msgs.msg import TransformStamped
@@ -84,6 +84,16 @@ def inside(request):
         yield made
     finally:
         made.close()
+
+
+def test_every_px4_topic_of_the_node_carries_its_message_version(inside):
+    ends = [(end.topic_name, end.msg_type) for end in (*inside.node.publishers, *inside.node.subscriptions)]
+    ends = [(topic, kind) for topic, kind in ends if topic.startswith('/fmu/')]
+    assert len(ends) == 12
+    for topic, kind in ends:
+        name = re.sub('(?<!^)(?=[A-Z])', '_', kind.__name__).lower()
+        version = getattr(kind, 'MESSAGE_VERSION', 0)
+        assert topic.split('/')[3] == name + (f'_v{version}' if version else '')
 
 
 def test_a_pose_waits_until_px4_says_whether_the_map_jumped(inside):

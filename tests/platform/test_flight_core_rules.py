@@ -153,6 +153,28 @@ def test_an_order_to_end_that_comes_with_the_start_of_a_mission_ends_it(order, f
     assert r.phase == Phase.IDLE and not r.sent(ft.Arm)
 
 
+@pytest.mark.parametrize('lost', ['nothing', 'data', 'landed'])
+def test_land_now_without_a_mission_says_what_is_true(lost):
+    r = Rig().to(Phase.IDLE)
+    assert r.core.vehicle_state().detail == 'landed and disarmed'  # it does not wait for that any more
+    if lost == 'data':
+        r.paused = True
+        r.run(10.2)
+    elif lost == 'landed':
+        r.give(r.landed(False))
+    reply = r.ask(ft.LandNow('test'))
+    assert (reply.accepted, reply.code, r.phase) == (True, Code.OK, Phase.IDLE)
+    unknown = {'data': 'clock', 'landed': 'PX4 does not report landed and disarmed'}.get(lost, '')
+    assert reply.message.startswith('no mission is running, so there is nothing to land')
+    assert ('nobody knows whether the drone is on the ground: ' in reply.message) == (lost != 'nothing')
+    assert unknown in reply.message
+
+
+def test_land_now_that_ends_a_waiting_mission_says_so():
+    r = Rig().to(Phase.WAITING)
+    assert r.ask(ft.LandNow('test')).message == 'land now: test' and r.phase == Phase.IDLE
+
+
 def test_a_dead_program_is_seen_before_a_long_hover():
     r = Rig().to(Phase.HOVERING)
     r.run(24.0)
