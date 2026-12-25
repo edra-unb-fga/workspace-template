@@ -1157,6 +1157,19 @@ def test_a_vehicle_with_another_supervisor_does_not_start(supervisor):
         Rig(ft.Numbers(supervisor=supervisor))
 
 
+@pytest.mark.parametrize(
+    ('numbers', 'message'),
+    [
+        ({'tolerance': 1.1}, 'tolerance is 1.1: it must not be above max_tolerance, which is 1'),
+        ({'max_tolerance': 0.3}, 'tolerance is 0.4: it must not be above max_tolerance, which is 0.3'),
+        ({'hover_limit': 15.0}, 'hover_warning is 20: it must not be above hover_limit, which is 15'),
+    ],
+)
+def test_a_vehicle_with_two_numbers_that_do_not_fit_together_does_not_start(numbers, message):
+    with pytest.raises(ValueError, match=message):
+        Rig(ft.Numbers(**numbers))
+
+
 # ---- frames and heading ----
 def test_frames():
     r = Rig().to(Phase.HOVERING)  # the drone faces 0.5 rad, in every one of these
@@ -1288,12 +1301,22 @@ def test_arriving_means_slow_as_well():
         ((0.0, 0.0, 9.0), {'max_vertical_speed': 2.1}, 'vertical'),
         ((0.0, 0.0, 2.0), {'max_vertical_speed': 1.6}, 'vertical'),
         ((9.0, 0.0, 5.0), {'max_yaw_rate': 1.1}, 'turning'),
+        ((9.0, 0.0, 5.0), {'tolerance': 1.1}, 'a tolerance of 1.1 m is above the limit of 1 m'),
     ],
 )
 def test_the_vehicles_limits(target, fields, word):
     r = Rig().to(Phase.HOVERING)
     r.goto(*target, **fields)
     assert r.code() == Code.OUTSIDE_LIMITS and word in r.answers()[0].message
+
+
+def test_a_goal_may_ask_for_the_loosest_tolerance_of_the_vehicle():
+    r = Rig(ft.Numbers(max_tolerance=2.0)).to(Phase.HOVERING)
+    r.goto(9.0, 0.0, 5.0, tolerance=2.0)
+    r.run(20.0)
+    assert r.code() == Code.OK
+    r.goto(0.0, 0.0, 5.0, tolerance=2.1)
+    assert r.code() == Code.OUTSIDE_LIMITS
 
 
 def test_the_missions_limits_are_stricter_and_never_quietly_lowered():

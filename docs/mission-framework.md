@@ -30,9 +30,10 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   never began has nothing to end.
 - **The adapter can end the mission too**, for example when a pilot takes over. The program sees
   that in `/flight/state` and stops the tree, whatever it was doing. It does the same when the
-  adapter is silent for 3 s, or has started again and no longer knows the mission.
+  adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, or has started
+  again and no longer knows the mission.
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
-  and after 5 s the adapter lands the drone.
+  and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
   `EndMission`: an error that the tree threw, or the first failure of a flight node with its code,
   such as `GoTo (flight/go_to) failed: aborted: 60.0 m from the start, max_radius is 50 m (code 105)`.

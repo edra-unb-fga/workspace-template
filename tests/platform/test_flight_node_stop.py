@@ -45,6 +45,17 @@ def test_a_stop_under_traffic_ends_without_an_error(world, how, group):
     assert not any(word in log for _, log in ends for word in ('Error', 'Exception', 'FATAL'))
 
 
+@pytest.mark.parametrize(
+    ('parameter', 'message'),
+    [('max_radios:=5.0', 'unknown parameters: max_radios'), ('tolerance:=1.5', 'must not be above max_tolerance')],
+)
+def test_a_wrong_number_ends_the_node_at_once(world, parameter, message):
+    node = NodeProcess(world.domain, parameter)
+    world.run(20.0, until=lambda: node.process.poll() is not None)
+    code, log = node.stop(signal.SIGKILL)
+    assert code == 1 and message in log
+
+
 # The signal comes while the core works out the step that arms.
 STOPPED_WHILE_ARMING = """
 import os, signal

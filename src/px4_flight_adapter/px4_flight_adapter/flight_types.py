@@ -21,7 +21,10 @@ Vector = tuple[float, float, float]
 
 @dataclass(frozen=True)
 class Numbers:
-    """Every limit and default of the contract, for the x500. A vehicle replaces what differs."""
+    """Every limit and default of the contract, for the x500. A vehicle replaces what differs, see vehicle.py.
+
+    The same values are in vehicles/x500.yaml, and a test compares the two.
+    """
 
     # Speeds of a goal that names none (m/s, rad/s).
     default_horizontal_speed: float = 2.0
@@ -40,6 +43,7 @@ class Numbers:
 
     # Arriving.
     tolerance: float = 0.4
+    max_tolerance: float = 1.0  # the loosest that a goal may ask for
     slow: float = 0.3
     settle_time: float = 1.0
     heading_tolerance: float = math.radians(6)
@@ -79,6 +83,13 @@ class Numbers:
     hover_limit: float | None = 30.0
     hover_warning: float = 20.0
     supervisor: str = 'nobody'
+
+    CAN_BE_OFF: ClassVar[tuple[str, ...]] = ('mission_dead_after', 'hover_limit')
+
+    @classmethod
+    def of(cls, parameters):
+        """From ROS parameters. One of those cannot be empty, so 0 turns a waiting limit off."""
+        return cls(**parameters | {name: parameters[name] or None for name in cls.CAN_BE_OFF})
 
 
 class Phase(IntEnum):

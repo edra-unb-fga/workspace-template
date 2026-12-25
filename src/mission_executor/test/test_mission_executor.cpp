@@ -1050,6 +1050,22 @@ TEST(MissionExecutorFlightTest, AdapterThatDisappearsEndsTheMission)
   EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
 }
 
+TEST(MissionExecutorFlightTest, TheVehicleSaysHowLongTheAdapterMayBeSilent)
+{
+  ExecutorHarness h(
+    sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 0.5}, {"adapter_silence_s", 0.8}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  h.adapter.reset();
+  EXPECT_TRUE(h.waitForState("recovering", 2s));  // with the default 3 s it would still fly
+  const auto result = h.finish(handle, 3s);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
+    << result->result->return_message;
+}
+
 TEST(MissionExecutorFlightTest, AdapterThatStartsAgainDoesNotKnowTheMission)
 {
   ExecutorHarness h(sequence({kBegin, goTo(1)}));

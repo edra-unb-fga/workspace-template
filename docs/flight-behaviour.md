@@ -320,6 +320,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 | Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
+| Loosest arrival tolerance that a goal may ask for, per vehicle | 1 m | Chosen. A looser one is refused, like a speed that is too high |
 | Distance from the line, level leg | At most 0.4 m | Trials: 0.20 m at 2 m/s, 0.23 m at 3 m/s |
 | Distance from the line, sloped leg: one that climbs or descends on its way | At most 0.5 m | Trials at the default speeds: 0.31 m up and 0.17 m down with 5 m of height over 12 m, 0.23 m with 5 m over 40 m, 0.15 m with 8 m over 4 m. At 3.2 m/s 0.37 m. **Not always met when a goal replaces another one in flight:** the drone does not stop, so it begins with a curve. 0.70 m when it was still climbing and had to descend |
 | Requested heading | Within 6° of PX4's own estimate | Measure |
@@ -333,6 +334,8 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 | PX4 answers the arm command | 5 s | Chosen |
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
 | Clock has stopped | 10 s on the computer's own clock | Chosen |
+
+The defaults and limits of the drone are in the [vehicle file](vehicles.md#numbers-for-flying). What the flight report judges is fixed in its code.
 
 **Time.** All limits use the flight clock, and that is PX4's own: a time stamp of PX4 counts as it is. What this clock shows now is the simulator's clock in simulation. On a real drone it is worked out from the computer's steady clock and the message that arrived with the smallest delay. So data that is delayed later looks as old as it is. A delay that has been there since the start stays invisible, and so does up to 0.24 s that builds up slowly over a flight of 20 minutes. The [flight node](flight-node.md#time) says why. A slow simulator changes nothing. Only the last row uses real time, and so do the 5 s of silence after a start of the adapter, because "now" can still move forward then.
 
