@@ -1,13 +1,7 @@
 schema: 2
 name: landing_raised_pad
-vehicle: gz_x500_mono_cam_down
+vehicle: x500_down
 arena: pads
-camera:
-  kind: mono
-  gazebo_rgb_sensor: camera
-  expected_frame: camera_optical_frame
-  image_topic: /camera/image_raw
-  info_topic: /camera/camera_info
 mission:
   name: waypoint
   package: reference_missions

@@ -38,6 +38,7 @@ COPY src/aruco_perception /opt/reference/src/aruco_perception
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
     colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
+COPY vehicles /opt/reference/vehicles
 COPY profiles /opt/reference/profiles
 COPY tests/conftest.py /opt/reference/tests/
 COPY tests/platform /opt/reference/tests/platform
@@ -45,7 +46,7 @@ COPY tests/reference /opt/reference/tests/reference
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py tools/benchmark_sample.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py tools/benchmark_sample.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt

@@ -17,7 +17,7 @@ import edra_pytest
 
 pytestmark = pytest.mark.repo
 ROOT = edra_pytest.repo_root()
-VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'camera', 'mission', 'graphics')))
+VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission', 'graphics')))
 
 
 def _install_launcher(tools):
@@ -71,7 +71,7 @@ sim}";;
     ;;
   *"/prepare_sim.py "*)
     test -s .runtime/scenario.json.tmp || exit 90
-    echo -n "${SIM_RECORD:-}"
+    echo -n "${SIM_RECORD-edra-record: $(cat .runtime/scenario.json.tmp)}"
     exit "${SIM_PREFLIGHT_RC:-0}";;
   *" run "*) echo -n "$PREFLIGHT"; exit "$PREFLIGHT_RC";;
   *" up "*) echo "${REFERENCE_RENDER_GID:-}" > gid; ${UP_STARTS_SIM:-touch sim_started}; exit "${UP_RC:-0}";;
@@ -230,14 +230,16 @@ def test_failed_sim_check_leaves_running_stack_untouched(launch, tmp_path):
 
 
 @pytest.mark.parametrize('noise', ['', 'sourced my overlay\n', 'no newline: '])
-def test_marker_pose_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
+def test_the_run_record_is_read_from_its_own_line_of_the_sim_preflight(launch, tmp_path, noise):
     scenario = json.loads(VALID) | {'marker': {'id': 7}}
-    pose = {'translation': [6.0, 3.0, 1.5], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
-    record = f'{noise}edra-marker-pose: {json.dumps(pose)}\n'
+    filled = scenario | {
+        'marker': {'id': 7, 'world_pose_enu': {'translation': [6.0, 3.0, 1.5]}},
+        'vehicle': {'cameras': {'front': {'extrinsics': {'translation': [0.1, 0.0, 0.0]}}}},
+    }
+    record = f'{noise}edra-record: {json.dumps(filled)}\n'
     result = launch(output=json.dumps(scenario), extra_env={'SIM_RECORD': record})
     assert result.returncode == 0, result.stderr
-    written = json.loads((tmp_path / '.runtime/scenario.json').read_text())
-    assert written['marker'] == {'id': 7, 'world_pose_enu': pose}
+    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == filled
     assert noise.strip() in result.stderr
 
 
@@ -291,10 +293,15 @@ def test_missions_get_the_name_of_the_arena_and_checks_get_its_objects(launch, t
     assert not truth.exists()
 
 
-def test_other_output_of_the_sim_preflight_does_not_stop_startup(launch, tmp_path):
-    result = launch(extra_env={'SIM_RECORD': 'sourced my overlay\n'})
-    assert result.returncode == 0, result.stderr
-    assert json.loads((tmp_path / '.runtime/scenario.json').read_text()) == json.loads(VALID)
+@pytest.mark.parametrize('output', ['', 'sourced my overlay\n', 'edra-marker-pose: {}\n'])
+def test_a_sim_preflight_without_a_run_record_stops_startup(launch, tmp_path, output):
+    result = launch(extra_env={'SIM_RECORD': output})
+    assert result.returncode == 2 and not (tmp_path / 'sim_started').exists()
+    assert result.stderr.endswith(
+        'The simulator image is older than tools/demo: its check returned no edra-record. '
+        'Run tools/demo build --sim, or use the image of this release.\n'
+    )
+    assert 'Traceback' not in result.stderr
 
 
 def test_other_output_of_the_core_preflight_does_not_stop_startup(launch, tmp_path):
@@ -413,6 +420,7 @@ case " $* " in
     fi
     printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -457,6 +465,7 @@ case " $* " in
     if [[ "$FAIL_MODE" == legacy || "$FAIL_MODE" == both ]]; then exit 1; fi
     exit 0
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -491,6 +500,7 @@ case " $* " in
   *" inspect "*)
     printf '%s\n' "${STUB_DOCKER_INSPECT:-}"
     ;;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -559,6 +569,7 @@ case " $* " in
   *" compose "*" ps --services "*) echo core; echo sim;;
   *" compose "*" ps -q sim core"*) echo "";;
   *" ps -a -q --filter label=com.docker.compose.project="*) echo "";;
+  *"/prepare_sim.py "*) echo "edra-record: $PREFLIGHT"; exit 0;;
   *" run "*) echo -n "$PREFLIGHT"; exit 0;;
 esac
 """)
@@ -1074,6 +1085,36 @@ def test_verify_shell_and_logs_dispatch_to_split_services(tmp_path, monkeypatch)
     assert bad.returncode == 2
 
 
+def test_camera_checks_every_camera_and_fails_if_one_does(tmp_path, monkeypatch):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    _install_launcher(tools)
+    docker = tools / 'docker'
+    # Reads its input like the real one, which would swallow the list of cameras.
+    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\ncat > /dev/null\n[[ "$*" != *"--camera $BAD"* ]]\n')
+    docker.chmod(0o755)
+    monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
+    (tmp_path / '.runtime').mkdir()
+    record = tmp_path / '.runtime/scenario.json'
+
+    def run(cameras, bad='none'):
+        (tmp_path / 'calls').unlink(missing_ok=True)
+        record.write_text(json.dumps({'vehicle': {'cameras': cameras}}))
+        command = [tools / 'demo', 'camera', '--seconds', '3']
+        env = os.environ | {'BAD': bad}
+        result = subprocess.run(command, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+        calls = (tmp_path / 'calls').read_text().splitlines()
+        return result, [call.partition('camera_probe ')[2] for call in calls if 'camera_probe' in call]
+
+    cameras = {'camera': {}, 'front': {'depth_topic': '/front/depth/image_raw'}}
+    result, probes = run(cameras)
+    assert result.returncode == 0 and probes == ['--camera camera --seconds 3', '--camera front --depth --seconds 3']
+    result, probes = run(cameras, bad='camera')
+    assert result.returncode == 1 and len(probes) == 2
+    result, probes = run({})
+    assert result.returncode == 0 and probes == [] and 'selected vehicle has no camera' in result.stdout
+
+
 @pytest.mark.parametrize(
     'inspect_env',
     [
@@ -1101,7 +1142,9 @@ esac
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     (tmp_path / '.runtime').mkdir()
-    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'camera': {'kind': 'rgb'}, 'world': 'marker'}))
+    (tmp_path / '.runtime/scenario.json').write_text(
+        json.dumps({'vehicle': {'cameras': {'camera': {}}}, 'world': 'marker'})
+    )
     env = os.environ | {'COMPOSE_PROJECT_NAME': 'proj'} | inspect_env
 
     for cmd in (
@@ -1457,6 +1500,8 @@ elif 'colcon' in args:
     sys.exit(int(env.get('COLCON_RC', 0)))
 elif '/opt/reference/tools/scenario.py' in args:
     print(env['PREFLIGHT'])
+elif '--check' in args:
+    print('edra-record: ' + env['PREFLIGHT'])
 elif '-ec' in args:
     print('base-overlay')
 """)
@@ -1522,6 +1567,21 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'
     assert launch['platform_digest'] == os.environ['CONTRACT']
     assert launch['sim_overlays'] == ''
+
+
+@pytest.mark.parametrize('folders', [('vehicles',), ('scenarios', 'vehicles')])
+def test_consumer_vehicles_are_found_with_and_without_scenarios_of_its_own(consumer, folders):
+    _, project, run = consumer
+    shutil.rmtree(project / 'scenarios', ignore_errors=True)
+    for folder in folders:
+        (project / folder).mkdir()
+    launched, calls = run('up', '--software')
+    assert launched.returncode == 0, launched.stderr
+    args, env = next((a, e) for a, e in calls if '/opt/reference/tools/scenario.py' in a)
+    assert {arg for arg in args if ':/workspace/' in arg} == {
+        f'{project}/{folder}:/workspace/{folder}:ro' for folder in folders
+    }
+    assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
 
 
 def test_consumer_clean_rebuild_and_invalidation(consumer):

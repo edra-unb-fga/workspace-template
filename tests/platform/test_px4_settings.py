@@ -13,7 +13,7 @@ import pytest
 
 import edra_pytest
 import px4_settings
-import yamlio
+import scenario
 
 pytestmark = pytest.mark.sim
 ROOT = edra_pytest.repo_root()
@@ -47,7 +47,7 @@ CASES = [(who, name) for who, extra in SUPERVISED.items() for name in X500 | FAI
 
 
 def settings_for(supervisor='nobody'):
-    return px4_settings.px4_settings(px4_settings.load_vehicle() | {'supervisor': supervisor})
+    return px4_settings.px4_settings(scenario.load_vehicle('x500') | {'supervisor': supervisor})
 
 
 class FakePx4:
@@ -68,6 +68,13 @@ class FakePx4:
         if value is None:
             return 1, ''
         return 0, value if isinstance(value, str) else f'{value:.4f}' if isinstance(value, float) else str(value)
+
+
+@pytest.fixture
+def record(tmp_path):
+    path = tmp_path / 'record.json'
+    path.write_text(json.dumps({'vehicle': scenario.load_vehicle('x500')}))
+    return str(path)
 
 
 @pytest.fixture
@@ -129,16 +136,16 @@ def test_small_and_strange_differences():
             px4_settings.check(settings, right | {'MPC_ACC_HOR': value})
 
 
-def test_startup_writes_every_setting_it_checks(running, capsys):
+def test_startup_writes_every_setting_it_checks(running, capsys, record):
     running()
-    px4_settings.main(['env'])
+    px4_settings.main(['env', record])
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
     assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
         'UXRCE_DDS_SYNCT': 0,
         'SENS_GPS0_DELAY': 0,
     }
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
-    px4_settings.main(['check'])
+    px4_settings.main(['check', record])
     assert f'all {len(written)} agreed settings' in capsys.readouterr().out
 
 
@@ -151,10 +158,10 @@ def test_startup_writes_every_setting_it_checks(running, capsys):
         ({'MPC_ACC_HOR': 'nan'}, "cannot read sideways acceleration (MPC_ACC_HOR) from PX4: 'nan'"),
     ],
 )
-def test_a_failed_check_stops_startup_with_labelled_lines(running, capsys, changed, message):
+def test_a_failed_check_stops_startup_with_labelled_lines(running, capsys, record, changed, message):
     running(**changed)
     with pytest.raises(SystemExit) as stop:
-        px4_settings.main(['check'])
+        px4_settings.main(['check', record])
     error = capsys.readouterr().err
     assert stop.value.code == 1 and message in error
     assert all(line.startswith(px4_settings.ERROR_LABEL) for line in error.splitlines())
@@ -206,44 +213,6 @@ def test_px4_that_does_not_answer_blocks(monkeypatch, tmp_path):
         px4_settings.read(settings_for())
 
 
-def edit(**changes):
-    vehicle = yamlio.load_unique((ROOT / 'vehicles/x500.yaml').read_text())
-    limits = vehicle['limits'] | changes.pop('limits', {})
-    return {k: v for k, v in (vehicle | {'limits': limits} | changes).items() if v is not None}
-
-
-@pytest.mark.parametrize(
-    ('changes', 'message'),
-    [
-        ({'supervisor': 'radio'}, 'supervisor: radio cannot take over yet. Only nobody is supported'),
-        ({'supervisor': 'ground_station'}, 'supervisor: ground_station cannot take over yet'),
-        ({'supervisor': 'pilot'}, 'supervisor: pilot cannot take over yet'),
-        ({'supervisor': None}, 'supervisor: missing'),
-        ({'schema': 2}, 'schema must be 1'),
-        ({'mass_kg': 2}, 'mass_kg: unknown field'),
-        ({'limits': {'tilt': 30}}, 'limits.tilt: unknown field'),
-        ({'limits': {'tilt_deg': 0}}, 'limits.tilt_deg must be a number above 0, not 0'),
-        ({'limits': {'tilt_deg': True}}, 'limits.tilt_deg must be a number'),
-        ({'limits': {'tilt_deg': float('nan')}}, 'limits.tilt_deg must be a number'),
-    ],
-)
-def test_a_vehicle_mistake_is_refused_and_named(tmp_path, changes, message):
-    path = tmp_path / 'x500.yaml'
-    path.write_text(yamlio.yaml.safe_dump(edit(**changes)))
-    with pytest.raises(px4_settings.SettingsError) as error:
-        px4_settings.load_vehicle(path)
-    assert str(error.value).startswith('vehicles/x500.yaml: ') and message in str(error.value)
-
-
-def test_an_unreadable_vehicle_file_is_refused(tmp_path):
-    for text in (None, 'limits: [', '- a list'):
-        path = tmp_path / 'x500.yaml'
-        if text is not None:
-            path.write_text(text)
-        with pytest.raises(px4_settings.SettingsError, match=r'^vehicles/x500\.yaml: '):
-            px4_settings.load_vehicle(path)
-
-
 # Stands in for every program that the startup script runs. $FAKE holds what happened.
 FAKE_PROGRAM = r"""#!/usr/bin/env bash
 note() {
@@ -253,6 +222,7 @@ note() {
 case "${0##*/} $*" in
   'px4 '*)
     note PX4
+    echo "$PX4_SIM_MODEL $PX4_SYS_AUTOSTART" > "$FAKE/model"
     env | sed -n 's/^PX4_PARAM_//p' > "$FAKE/settings"
     if [[ "$PROBLEM" == 'PX4 dies' ]]; then exit 1; fi
     if [[ "$PROBLEM" == 'script hangs' ]]; then sleep 1000; fi
@@ -267,7 +237,7 @@ case "${0##*/} $*" in
     if mkdir "$FAKE/pgrep-failed" 2>/dev/null; then exit 3; fi
     exec /usr/bin/pgrep "$@";;
   'MicroXRCEAgent '*) if [[ "$PROBLEM" != 'no link' ]]; then note agent; fi; exec sleep 1000;;
-  'ros2 topic list '*) echo /clock;;
+  'ros2 topic list '*) echo /clock; if [[ -e "$FAKE/topics" ]]; then cat "$FAKE/topics"; fi;;
   *) exec sleep 1000;; # Gazebo and the bridges
 esac
 """
@@ -277,9 +247,9 @@ esac
 def startup(tmp_path):
     """Runs the real docker/entrypoint-sim.sh with fake programs, in a folder of its own."""
     fake, root = tmp_path / 'fake', tmp_path / 'root'
-    for name in ('docker', 'tools/bin', 'vehicles'):
+    for name in ('docker', 'tools/bin'):
         shutil.copytree(ROOT / name, root / name)
-    for name in ('px4_settings.py', 'yamlio.py', 'platform_meta.py'):  # the last one with a development build
+    for name in ('px4_settings.py', 'platform_meta.py'):  # the last one with a development build
         shutil.copy2(ROOT / 'tools' / name, root / 'tools')
     for folder in ('px4/bin', 'px4/rootfs'):
         (fake / folder).mkdir(parents=True)
@@ -288,6 +258,7 @@ def startup(tmp_path):
     for path in [*programs, *(fake / 'px4/bin' / name for name in modules)]:
         path.write_text(FAKE_PROGRAM)
         path.chmod(0o755)
+    (root / 'tools/bridge.py').write_text('import time\ntime.sleep(1000)\n')
     (root / 'tools/prepare_sim.py').write_text(
         'import pathlib\n'
         f'assets = pathlib.Path("{fake}/reference-assets")\n'
@@ -310,15 +281,16 @@ def startup(tmp_path):
     script.write_text(text)
     settings = root / 'tools/px4_settings.py'
     settings.write_text(settings.read_text().replace('/opt/px4/build/px4_sitl_default', f'{fake}/px4'))
-    (fake / 'scenario.json').write_text(
-        json.dumps({'vehicle': 'gz_x500', 'world': 'default', 'camera': {'kind': 'none'}, 'graphics': {'rviz': False}})
-    )
+    vehicle = scenario.load_vehicle('x500')
+    record = {'vehicle': vehicle, 'world': 'default', 'graphics': {'rviz': False}}
+    (fake / 'scenario.json').write_text(json.dumps(record))
     (fake / 'events').touch()
     ready = fake / 'reference-sim-ready'
     ready.touch()  # left behind by an earlier start
 
     def run(problem='', **env):
         env = os.environ | {'REFERENCE_PLATFORM_ROOT': str(root), 'FAKE': str(fake), 'PROBLEM': problem} | env
+        env['EDRA_SKIP_DEV_OVERLAY'] = '1'  # Its check needs tools that this folder does not have.
         with (fake / 'output').open('w') as output:
             process = subprocess.Popen(['bash', script], env=env, stdout=output, stderr=output, start_new_session=True)
         try:
@@ -335,7 +307,7 @@ def startup(tmp_path):
         run.output = (fake / 'output').read_text()
         return code
 
-    run.script = script
+    run.script, run.fake, run.record = script, fake, record
     return run
 
 
@@ -349,8 +321,38 @@ def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
     )
-    written = (startup.script.parents[2] / 'fake/settings').read_text()
+    written = (startup.fake / 'settings').read_text()
     assert 'MPC_Z_VEL_ALL' not in written and 'MPC_ACC_HOR=3.0\n' in written
+
+
+def test_the_numbers_model_and_airframe_of_the_run_record_reach_px4(startup):
+    vehicle = startup.record['vehicle'] | {'model': 'my_drone', 'airframe': 4002}
+    vehicle['limits'] = vehicle['limits'] | {'climb_speed_m_s': 1.25}
+    (startup.fake / 'scenario.json').write_text(json.dumps(startup.record | {'vehicle': vehicle}))
+    startup()
+    assert startup.ready, startup.output
+    assert 'MPC_Z_V_AUTO_UP=1.25\n' in (startup.fake / 'settings').read_text()
+    assert (startup.fake / 'model').read_text() == 'gz_my_drone 4002\n'
+
+
+@pytest.mark.parametrize('complete', [False, True])
+def test_startup_waits_for_every_camera_topic(startup, complete):
+    vehicle = scenario.load_vehicle('x500_depth')
+    (startup.fake / 'scenario.json').write_text(json.dumps(startup.record | {'vehicle': vehicle}))
+    (startup.fake / 'reference-bridge.yaml').write_text('there')
+    text = startup.script.read_text()
+    # The script removes what an earlier start left, and the fake bridge writes nothing.
+    text = text.replace(f'rm -rf {startup.fake}/reference-bridge.yaml', 'rm -rf')
+    assert 'SECONDS + 90' in text
+    startup.script.write_text(text.replace('SECONDS + 90', 'SECONDS + 3'))
+    camera = vehicle['cameras']['camera']
+    topics = sorted(value for field, value in camera.items() if field.endswith('_topic'))
+    assert len(topics) == 4
+    (startup.fake / 'topics').write_text('\n'.join(topics if complete else topics[1:]) + '\n')
+    startup()
+    assert startup.ready is complete, startup.output
+    missing = f'Simulator bridges did not become ready (missing: {topics[0]})'
+    assert (missing in startup.output) is not complete
 
 
 @pytest.mark.parametrize(

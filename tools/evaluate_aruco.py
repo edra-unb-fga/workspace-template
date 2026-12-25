@@ -310,7 +310,7 @@ def evaluate_marker_visibility(
         return False, 'invalid_geometry'
 
     # Pinned x500_base's merged model pose puts base_link 0.24 m above root-model origin.
-    # cameras.yaml stores base_link -> camera_optical_frame (p_body = t_bo + R_bo @ p_opt).
+    # The run record has base_link -> camera_optical_frame (p_body = t_bo + R_bo @ p_opt).
     body_p = model_pos + r_wb @ np.array([0.0, 0.0, body_offset_z_m], dtype=np.float64)
     cam_p_w = body_p + r_wb @ t_bo
     r_wo = r_wb @ r_bo
@@ -639,7 +639,7 @@ def main():
         world_marker_rotation = rotation(pose['rotation_xyzw'])
         marker_size_m = float(marker.get('size_m', data['perception'].get('marker_size_m', 0.5)))
 
-    camera_cfg = data.get('camera', {})
+    camera_cfg = data['vehicle']['cameras'].get('camera', {})
     extrinsics = camera_cfg.get('extrinsics')
     camera_offset = np.asarray((extrinsics or {}).get('translation', [0.0] * 3), dtype=np.float64)
     min_visible_recall = args.min_visible_recall

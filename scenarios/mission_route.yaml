@@ -1,13 +1,7 @@
 schema: 2
 name: mission_route
-vehicle: gz_x500_mono_cam_down
+vehicle: x500_down
 world: marker
-camera:
-  kind: mono
-  gazebo_rgb_sensor: camera
-  expected_frame: camera_optical_frame
-  image_topic: /camera/image_raw
-  info_topic: /camera/camera_info
 mission:
   name: route
   package: reference_missions

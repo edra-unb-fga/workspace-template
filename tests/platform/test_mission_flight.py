@@ -96,7 +96,7 @@ spec.loader.exec_module(demo)
 demo.Path = lambda _: Path({scenario!r})
 generate_launch_description = demo.generate_launch_description
 """
-CAMERA = {'kind': 'mono', 'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
+CAMERA = {'expected_frame': 'camera_optical_frame', 'extrinsics': {'translation': [0.0, 0.0, -0.1]}}
 
 
 class Demo(Program):
@@ -105,7 +105,8 @@ class Demo(Program):
     def __init__(self, world, mission, folder, *arguments):
         self.world, self.tree = world, mission['tree']
         scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
-        scenario.write_text(json.dumps({'mission': mission, 'camera': CAMERA, 'perception': {'kind': 'none'}}))
+        vehicle = {'cameras': {'camera': CAMERA}}
+        scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'perception': {'kind': 'none'}}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario)))
         self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])

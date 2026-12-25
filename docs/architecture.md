@@ -57,10 +57,10 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `px4_flight_adapter` | `core` | `platform` | The [flight node](flight-node.md): sole PX4 Offboard owner, flight decisions, frames, heartbeat | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe`, and what every detector shares | Single source for camera topics and [detections](detections.md) |
-| `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`), camera extrinsics | `ament_cmake` in late core layer |
+| `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations and an example detector; no flight control | Non-critical respawned observer |
-| `reference_sim` | `sim` | `template` | Project Gazebo worlds and marker model templates | `sim` sidecar only |
+| `reference_sim` | `sim` | `template` | Project Gazebo worlds, the `x500_depth_down` vehicle model and marker model templates | `sim` sidecar only |
 | `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 
 This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).

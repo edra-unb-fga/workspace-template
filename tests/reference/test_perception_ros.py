@@ -311,11 +311,10 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
     from geometry_msgs.msg import TransformStamped
     from sensor_msgs.msg import CameraInfo
 
-    import yamlio
     from aruco_perception.geometry import object_corners
 
-    cameras = yamlio.load_unique((edra_pytest.repo_root() / 'src/reference_missions/config/cameras.yaml').read_text())
-    mount = cameras['gz_x500_mono_cam_down']
+    # The camera of x500_down.
+    mount = {'translation': [0.0, 0.0, -0.14], 'rotation_xyzw': [-0.7071067, 0.7071067, -3.405673e-5, 3.405673e-5]}
 
     rclpy.init(domain_id=180)
     node = ArucoNode()
