@@ -561,3 +561,46 @@ TEST_F(MissionLoaderTest, LibraryThatRegistersNothing)
   workspace.plugin("places", NO_PLUGIN);
   EXPECT_EQ(loadPatrol(kSearch).rfind("places/plugins/libno_nodes.so: registers no nodes", 0), 0u);
 }
+
+TEST_F(MissionLoaderTest, InvalidFlightPortCombinationsAreRefusedBeforeArming)
+{
+  const std::string line = "team/trees/patrol.xml:3: ";
+  EXPECT_EQ(
+    loadPatrol("<Hold/>"),
+    line + "Hold needs either a positive duration or until_replaced=\"true\"");
+  EXPECT_EQ(
+    loadPatrol(R"(<Hold duration="5" until_replaced="true"/>)"),
+    line + "Hold cannot use both duration and until_replaced");
+  EXPECT_EQ(loadPatrol(R"(<Hold duration="-1"/>)"), line + "Hold needs a non-negative duration");
+  EXPECT_EQ(loadPatrol(R"(<Hold duration="5"/>)"), "");
+  EXPECT_EQ(loadPatrol(R"(<Hold until_replaced="true"/>)"), "");
+
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="enu"/>)"),
+    line + "GoTo has unknown frame 'enu': use mission, takeoff or body_level");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="north"/>)"),
+    line + "GoTo has unknown heading_mode 'north': use keep, angle, face_point or face_path");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="angle"/>)"),
+    line + "GoTo with heading_mode 'angle' needs heading");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading="1.0"/>)"),
+    line + "GoTo with heading_mode 'keep' does not use heading");
+  EXPECT_NE(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="face_point"/>)")
+      .find("GoTo with heading_mode 'face_point' needs face_x"),
+    std::string::npos);
+  EXPECT_EQ(
+    loadPatrol(
+      R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="face_point" face_x="1" face_y="2" face_frame="mission"/>)"),
+    "");
+
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="1"/>)"),
+    line + "BeginMission needs both min_height and max_height, or neither");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="5" max_height="2"/>)"),
+    line + "BeginMission min_height must not be above max_height");
+  EXPECT_EQ(loadPatrol(R"(<BeginMission min_height="1" max_height="5"/>)"), "");
+}

@@ -635,6 +635,135 @@ void MissionLoader::check(
           problems.insert(problem + "value for " + port);
         }
       }
+      // Static port combinations that the flight adapter always refuses in flight.
+      const auto static_port = [&](const std::string & port) -> std::optional<std::string> {
+        const auto used = given.find(port);
+        if (used == given.end()) {
+          return std::nullopt;
+        }
+        if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
+          const auto source = entry({scope, node, std::string(key.value())});
+          if (source->value.empty() || written.count(source) != 0) {
+            return std::nullopt;
+          }
+          const auto parameter = texts.find(source);
+          if (parameter != texts.end()) {
+            return parameter->second;
+          }
+          return source->value.isString() ? std::optional(source->value.cast<std::string>())
+                                          : std::nullopt;
+        }
+        return used->second;
+      };
+      const auto static_number = [&](const std::string & port) -> std::optional<double> {
+        const auto used = given.find(port);
+        if (used == given.end() || used->second.empty()) {
+          return std::nullopt;
+        }
+        if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
+          const auto source = entry({scope, node, std::string(key.value())});
+          if (source->value.empty() || written.count(source) != 0) {
+            return std::nullopt;
+          }
+        }
+        const auto number = self.getInput<double>(port);
+        return number ? std::optional(number.value()) : std::nullopt;
+      };
+      const auto valid_frame = [](const std::string & f) {
+        return f == "mission" || f == "takeoff" || f == "body_level";
+      };
+      const auto & reg = self.registrationName();
+      if (reg == "Hold") {
+        const auto dur = static_number("duration");
+        std::optional<bool> until;
+        if (given.count("until_replaced") != 0) {
+          const auto & raw = given.at("until_replaced");
+          bool dynamic = false;
+          if (const auto key = BT::TreeNode::getRemappedKey("until_replaced", raw)) {
+            const auto source = entry({scope, node, std::string(key.value())});
+            dynamic = source->value.empty() || written.count(source) != 0;
+          }
+          if (!dynamic) {
+            if (const auto parsed = self.getInput<bool>("until_replaced")) {
+              until = parsed.value();
+            } else {
+              problems.insert(
+                where({scope, node, ""}) + ": Hold needs true or false for until_replaced, not " +
+                raw);
+            }
+          }
+        }
+        if (dur && std::isfinite(*dur) && *dur < 0.0) {
+          problems.insert(where({scope, node, ""}) + ": Hold needs a non-negative duration");
+        } else if (dur && std::isfinite(*dur) && until) {
+          if (*until && *dur > 0.0) {
+            problems.insert(
+              where({scope, node, ""}) + ": Hold cannot use both duration and until_replaced");
+          } else if (!*until && *dur == 0.0) {
+            problems.insert(
+              where({scope, node, ""}) +
+              ": Hold needs either a positive duration or until_replaced=\"true\"");
+          }
+        }
+      } else if (reg == "GoTo") {
+        if (const auto frame = static_port("frame");
+            frame && !frame->empty() && !valid_frame(*frame)) {
+          problems.insert(
+            where({scope, node, ""}) + ": GoTo has unknown frame '" + *frame +
+            "': use mission, takeoff or body_level");
+        }
+        const auto mode = given.count("heading_mode") ? static_port("heading_mode")
+                                                      : std::optional<std::string>("keep");
+        if (mode) {
+          if (
+            *mode != "keep" && *mode != "angle" && *mode != "face_point" && *mode != "face_path") {
+            problems.insert(
+              where({scope, node, ""}) + ": GoTo has unknown heading_mode '" + *mode +
+              "': use keep, angle, face_point or face_path");
+          } else {
+            if (*mode == "angle" && !given.count("heading")) {
+              problems.insert(
+                where({scope, node, ""}) + ": GoTo with heading_mode 'angle' needs heading");
+            }
+            if (*mode == "face_point") {
+              for (const char * p : {"face_x", "face_y", "face_frame"}) {
+                if (!given.count(p)) {
+                  problems.insert(
+                    where({scope, node, ""}) + ": GoTo with heading_mode 'face_point' needs " + p);
+                }
+              }
+              if (const auto ff = static_port("face_frame");
+                  ff && !ff->empty() && !valid_frame(*ff)) {
+                problems.insert(
+                  where({scope, node, ""}) + ": GoTo has unknown face_frame '" + *ff +
+                  "': use mission, takeoff or body_level");
+              }
+            }
+            for (const auto & [p, owner_mode] :
+                 std::initializer_list<std::pair<const char *, const char *>>{
+                   {"heading", "angle"},
+                   {"face_x", "face_point"},
+                   {"face_y", "face_point"},
+                   {"face_frame", "face_point"}}) {
+              if (given.count(p) && *mode != owner_mode) {
+                problems.insert(
+                  where({scope, node, ""}) + ": GoTo with heading_mode '" + *mode +
+                  "' does not use " + p);
+              }
+            }
+          }
+        }
+      } else if (reg == "BeginMission") {
+        if (given.count("min_height") != given.count("max_height")) {
+          problems.insert(
+            where({scope, node, ""}) +
+            ": BeginMission needs both min_height and max_height, or neither");
+        } else if (const auto low = static_number("min_height"), high = static_number("max_height");
+                   low && high && *low > *high) {
+          problems.insert(
+            where({scope, node, ""}) + ": BeginMission min_height must not be above max_height");
+        }
+      }
       // Not from the node itself: a subtree has no pointer to its manifest.
       const auto manifest = factory.manifests().find(self.registrationName());
       if (manifest == factory.manifests().end()) {
