@@ -54,6 +54,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | Package | Service (`edra_service`) | Owner | Purpose | Notes |
 | --- | --- | --- | --- | --- |
 | `flight_interfaces` | `core` | `platform` | Messages of the [flight behaviour](flight-behaviour.md): goals, services, vehicle state, mission state and transitions | C++ interface package |
+| `target_interfaces` | `core` | `platform` | Messages of the [target map](target-map.md): the target list and the mark service | C++ interface package |
 | `px4_flight_adapter` | `core` | `platform` | The [flight node](flight-node.md): sole PX4 Offboard owner, flight decisions, frames, heartbeat | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `target_map` | `core` | `platform` | [One entry for each real target](target-map.md), from any detector's sightings; says whether a landing is allowed | Python node; runs when a scenario asks |

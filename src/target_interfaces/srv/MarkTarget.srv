@@ -1,0 +1,9 @@
+# The service `targets/mark`. Only the current mission sets marks.
+
+string mission_id
+uint32 id
+uint8 mark                      # a Target.MARK_ value. MARK_NONE takes a skip back
+---
+bool accepted
+uint32 revision                 # of the list that contains the mark
+string message                  # why it was not accepted
