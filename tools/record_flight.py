@@ -6,7 +6,13 @@ import math
 import time
 from pathlib import Path
 
-from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
+from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, check_localization, report, streams_ready
+from px4_settings import (
+    VISION_FORBIDDEN_ESTIMATOR,
+    VISION_FORBIDDEN_LOCAL,
+    VISION_REQUIRED_ESTIMATOR,
+    VISION_REQUIRED_FAILSAFE,
+)
 
 OWN_CASES = ('tour', 'replace', 'takeover', 'killed')  # see flight_trial.py
 
@@ -63,34 +69,17 @@ def record(node, data, body_height):
                 'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
                 'valid': m.xy_valid and m.z_valid and m.v_xy_valid and m.v_z_valid,
-                'xy_global': bool(m.xy_global),
-                'z_global': bool(m.z_global),
+                **{flag: bool(getattr(m, flag)) for flag in VISION_FORBIDDEN_LOCAL},
             }
         )
 
     def estimator(m):
-        data['estimator'].append(
-            {
-                't': m.timestamp / 1e6,
-                'ev_pos': bool(m.cs_ev_pos),
-                'ev_hgt': bool(m.cs_ev_hgt),
-                'ev_vel': bool(m.cs_ev_vel),
-                'ev_yaw': bool(m.cs_ev_yaw),
-                'gnss_pos': bool(m.cs_gnss_pos),
-                'gnss_vel': bool(m.cs_gnss_vel),
-                'gps_hgt': bool(m.cs_gps_hgt),
-                'gnss_yaw': bool(m.cs_gnss_yaw),
-                'aux_gpos': bool(m.cs_aux_gpos),
-            }
-        )
+        flags = (*VISION_REQUIRED_ESTIMATOR, *VISION_FORBIDDEN_ESTIMATOR)
+        data['estimator'].append({'t': m.timestamp / 1e6, **{flag: bool(getattr(m, flag)) for flag in flags}})
 
     def failsafe_flags(m):
         data['failsafe_flags'].append(
-            {
-                't': m.timestamp / 1e6,
-                'global_position_invalid': bool(m.global_position_invalid),
-                'global_position_invalid_relaxed': bool(m.global_position_invalid_relaxed),
-            }
+            {'t': m.timestamp / 1e6, **{flag: bool(getattr(m, flag)) for flag in VISION_REQUIRED_FAILSAFE}}
         )
 
     def status(m):
@@ -179,7 +168,13 @@ def main():
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
-    return 0 if case in OWN_CASES else report(data)  # its own cases have judged themselves
+    if case in OWN_CASES:
+        failures = check_localization(data, data['takeoff'], data['end'])
+        if failures:
+            print('FAIL', *failures)
+            return 1
+        return 0
+    return report(data)
 
 
 if __name__ == '__main__':

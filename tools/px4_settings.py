@@ -6,6 +6,7 @@
 """
 
 import argparse
+import itertools
 import json
 import math
 import re
@@ -109,6 +110,67 @@ SIMULATION_VISION = (
 VISION_REQUIRED_ESTIMATOR = ('cs_ev_pos', 'cs_ev_hgt', 'cs_ev_vel', 'cs_ev_yaw')
 VISION_FORBIDDEN_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel', 'cs_gps_hgt', 'cs_gnss_yaw', 'cs_aux_gpos')
 VISION_REQUIRED_LOCAL = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
+VISION_FORBIDDEN_LOCAL = ('xy_global', 'z_global')
+VISION_REQUIRED_FAILSAFE = ('global_position_invalid', 'global_position_invalid_relaxed')
+VISION_MAX_GAP_S = 2.5
+
+
+def _vision_stream_window(rows, start, end, max_gap, label):
+    """Return samples in [start, end] and a gap/missing error message, if any."""
+    if not (
+        isinstance(start, int | float)
+        and not isinstance(start, bool)
+        and isinstance(end, int | float)
+        and not isinstance(end, bool)
+        and math.isfinite(start)
+        and math.isfinite(end)
+        and end > start
+    ):
+        return [], f'{label}: invalid flight window'
+    in_window = []
+    for row in rows:
+        t = row.get('t')
+        if not isinstance(t, int | float) or isinstance(t, bool) or not math.isfinite(t):
+            return [], f'{label}: non-finite timestamp'
+        if start <= t <= end:
+            in_window.append(row)
+    if not in_window:
+        return [], f'{label}: no samples during flight'
+    stamps = [row['t'] for row in in_window]
+    if stamps[0] - start > max_gap + 1e-9:
+        return in_window, f'{label}: {stamps[0] - start:.2f} s gap at start (limit {max_gap:g} s)'
+    for a, b in itertools.pairwise(stamps):
+        if b < a:
+            return in_window, f'{label}: timestamps moved backwards'
+        if b - a > max_gap + 1e-9:
+            return in_window, f'{label}: {b - a:.2f} s gap during flight (limit {max_gap:g} s)'
+    if end - stamps[-1] > max_gap + 1e-9:
+        return in_window, f'{label}: {end - stamps[-1]:.2f} s gap at end (limit {max_gap:g} s)'
+    return in_window, None
+
+
+def check_vision_flight(estimator, position, failsafe, start, end, max_gap=VISION_MAX_GAP_S):
+    """Verify continuous PX4 vision aiding without GPS or global position across [start, end]."""
+    failures = []
+    est, err = _vision_stream_window(estimator, start, end, max_gap, 'estimator_status_flags')
+    if err:
+        failures.append(err)
+    if est and any(row.get(flag) is not True for row in est for flag in VISION_REQUIRED_ESTIMATOR):
+        failures.append('vision aiding')
+    if est and any(row.get(flag) is not False for row in est for flag in VISION_FORBIDDEN_ESTIMATOR):
+        failures.append('no GPS')
+
+    pos, err = _vision_stream_window(position, start, end, max_gap, 'vehicle_local_position')
+    if err:
+        failures.append(err)
+    flags, err = _vision_stream_window(failsafe, start, end, max_gap, 'failsafe_flags')
+    if err:
+        failures.append(err)
+    if (pos and any(row.get(flag) is not False for row in pos for flag in VISION_FORBIDDEN_LOCAL)) or (
+        flags and any(row.get(flag) is not True for row in flags for flag in VISION_REQUIRED_FAILSAFE)
+    ):
+        failures.append('no global position')
+    return failures
 
 
 def simulation_settings(vehicle):
@@ -233,11 +295,9 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
                 raise SettingsError(
                     f'PX4 is fusing GPS or global position ({", ".join(forbidden)}), not vision without GPS'
                 )
-        if local is not None and (local.get('xy_global') is True or local.get('z_global') is True):
+        if local is not None and any(local.get(flag) is True for flag in VISION_FORBIDDEN_LOCAL):
             raise SettingsError('PX4 reports a global local-position reference (xy_global/z_global)')
-        if failsafe is not None and (
-            failsafe.get('global_position_invalid') is False or failsafe.get('global_position_invalid_relaxed') is False
-        ):
+        if failsafe is not None and any(failsafe.get(flag) is False for flag in VISION_REQUIRED_FAILSAFE):
             raise SettingsError('PX4 failsafe_flags reports a valid global position, but this vehicle must have no GPS')
 
         waiting = []
@@ -256,14 +316,11 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
             missing = [flag for flag in VISION_REQUIRED_LOCAL if local.get(flag) is not True]
             if missing:
                 waiting.append(f'local position not valid ({", ".join(missing)})')
-            if local.get('xy_global') is not False or local.get('z_global') is not False:
+            if any(local.get(flag) is not False for flag in VISION_FORBIDDEN_LOCAL):
                 waiting.append('xy_global/z_global missing or not False')
         if failsafe is None:
             waiting.append('failsafe_flags not yet published')
-        elif (
-            failsafe.get('global_position_invalid') is not True
-            or failsafe.get('global_position_invalid_relaxed') is not True
-        ):
+        elif any(failsafe.get(flag) is not True for flag in VISION_REQUIRED_FAILSAFE):
             waiting.append('failsafe_flags.global_position_invalid(_relaxed) not True')
         elif any(
             failsafe.get(flag) is not False

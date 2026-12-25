@@ -23,6 +23,13 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
+from px4_settings import (
+    VISION_FORBIDDEN_ESTIMATOR,
+    VISION_FORBIDDEN_LOCAL,
+    VISION_REQUIRED_ESTIMATOR,
+    VISION_REQUIRED_FAILSAFE,
+    check_vision_flight,
+)
 from scenario import (
     MISSION_CANCEL_TIMEOUT_S,
     MISSION_GOAL_ACCEPT_TIMEOUT_S,
@@ -43,8 +50,6 @@ SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
-VISION_REQUIRED_ESTIMATOR = ('cs_ev_pos', 'cs_ev_hgt', 'cs_ev_vel', 'cs_ev_yaw')
-VISION_FORBIDDEN_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel', 'cs_gps_hgt', 'cs_gnss_yaw', 'cs_aux_gpos')
 
 
 def check_interrupt(token, *, dispatched=False):
@@ -96,6 +101,8 @@ def record_flight_state(state, msg):
     state['seq'] = state.get('seq', 0) + 1
     if 'evidence' in state:
         state['evidence'].observe(msg, state['at'])
+    if 'vision' in state:
+        state['vision'].observe_state(msg)
 
 
 def record_height(state, msg):
@@ -235,55 +242,49 @@ class FlightEvidence:
 class VisionEvidence:
     """Verify from PX4's own ROS telemetry that the flight used vision, no GPS and no global position."""
 
-    def __init__(self, state):
+    def __init__(self, state=None):
         self.state = state
-        self.estimator_airborne = 0
-        self.position_airborne = 0
-        self.failsafe_airborne = 0
-        self.error = None
+        self.estimator = []
+        self.position = []
+        self.failsafe = []
+        self.start = None
+        self.end = None
 
-    def _airborne(self):
-        evidence = self.state.get('evidence')
-        return evidence is not None and evidence.since is not None
-
-    def _fail(self, reason):
-        if self.error is None:
-            self.error = reason
+    def observe_state(self, msg):
+        stamp = state_stamp(msg)
+        if not stamp or not msg.mission_id:
+            return
+        if msg.armed or msg.phase in (
+            VehicleState.PHASE_TAKING_OFF,
+            VehicleState.PHASE_MOVING,
+            VehicleState.PHASE_HOLDING,
+            VehicleState.PHASE_HOVERING,
+            VehicleState.PHASE_LANDING,
+        ):
+            t = stamp / 1e9
+            if self.start is None:
+                self.start = t
+            self.end = max(self.end, t) if self.end is not None else t
 
     def observe_estimator(self, msg):
-        forbidden = [flag for flag in VISION_FORBIDDEN_ESTIMATOR if getattr(msg, flag)]
-        if forbidden:
-            self._fail(f'PX4 reported GNSS/global fusion during mission ({", ".join(forbidden)})')
-        missing = [flag for flag in VISION_REQUIRED_ESTIMATOR if not getattr(msg, flag)]
-        if missing:
-            self._fail(f'PX4 did not fuse vision during mission (missing {", ".join(missing)})')
-        if self._airborne():
-            self.estimator_airborne += 1
+        flags = (*VISION_REQUIRED_ESTIMATOR, *VISION_FORBIDDEN_ESTIMATOR)
+        self.estimator.append({'t': msg.timestamp / 1e6, **{f: bool(getattr(msg, f)) for f in flags}})
 
     def observe_local_position(self, msg):
-        if msg.xy_global or msg.z_global:
-            self._fail('PX4 reported global reference on vehicle_local_position during mission')
-        if self._airborne():
-            self.position_airborne += 1
+        self.position.append({'t': msg.timestamp / 1e6, **{f: bool(getattr(msg, f)) for f in VISION_FORBIDDEN_LOCAL}})
 
     def observe_failsafe(self, msg):
-        if not msg.global_position_invalid or not msg.global_position_invalid_relaxed:
-            self._fail('PX4 reported valid global position on failsafe_flags during mission')
-        if self._airborne():
-            self.failsafe_airborne += 1
+        self.failsafe.append({'t': msg.timestamp / 1e6, **{f: bool(getattr(msg, f)) for f in VISION_REQUIRED_FAILSAFE}})
 
     def confirm(self, run_id):
-        if self.error:
-            raise RuntimeError(f'{run_id}: {self.error}')
-        if not (self.estimator_airborne and self.position_airborne and self.failsafe_airborne):
-            raise RuntimeError(
-                f'{run_id}: missing airborne PX4 vision telemetry '
-                f'(estimator={self.estimator_airborne}, position={self.position_airborne}, '
-                f'failsafe={self.failsafe_airborne})'
-            )
+        failures = check_vision_flight(self.estimator, self.position, self.failsafe, self.start, self.end)
+        if failures:
+            raise RuntimeError(f'{run_id}: {"; ".join(failures)}')
+        est = sum(1 for r in self.estimator if self.start <= r['t'] <= self.end)
+        pos = sum(1 for r in self.position if self.start <= r['t'] <= self.end)
+        fs = sum(1 for r in self.failsafe if self.start <= r['t'] <= self.end)
         print(
-            f'{run_id}: PX4 reported vision aiding ({self.estimator_airborne} estimator, '
-            f'{self.position_airborne} position, {self.failsafe_airborne} failsafe samples airborne), '
+            f'{run_id}: PX4 reported vision aiding ({est} estimator, {pos} position, {fs} failsafe samples in flight), '
             'no GPS and no global position',
             flush=True,
         )

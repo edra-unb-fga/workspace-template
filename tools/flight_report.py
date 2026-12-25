@@ -7,6 +7,8 @@ import math
 import statistics
 from pathlib import Path
 
+from px4_settings import check_vision_flight
+
 # Flight behaviour §§3, 7. All durations except the clock watchdog are simulated.
 TEST_LEG_PEAK = 2.4
 TEST_LEG_TILT = 20
@@ -187,19 +189,7 @@ def check_localization(data, start, end):
     """For a vision-only vehicle, verify PX4 reported vision aiding, no GPS and no global position throughout."""
     if data.get('localization') != 'vision':
         return []
-    failures = []
-    est = window(data['estimator'], start, end)
-    if not all(r['ev_pos'] and r['ev_hgt'] and r['ev_vel'] and r['ev_yaw'] for r in est):
-        failures.append('vision aiding')
-    if any(r['gnss_pos'] or r['gnss_vel'] or r['gps_hgt'] or r['gnss_yaw'] or r['aux_gpos'] for r in est):
-        failures.append('no GPS')
-    pos = window(data['estimate'], start, end)
-    flags = window(data['failsafe_flags'], start, end)
-    if any(r.get('xy_global', True) or r.get('z_global', True) for r in pos) or not all(
-        r.get('global_position_invalid', False) and r.get('global_position_invalid_relaxed', False) for r in flags
-    ):
-        failures.append('no global position')
-    return failures
+    return check_vision_flight(data['estimator'], data['estimate'], data['failsafe_flags'], start, end)
 
 
 def judge(data):

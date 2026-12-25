@@ -531,3 +531,59 @@ def test_startup_checks_vision_reports_before_agent_connects(startup, gps_leaked
         assert 'PX4 has all 26 agreed settings' in startup.output
         assert 'PX4 reports vision aiding active, no GPS and no global position' in startup.output
         assert startup.events[-1] == 'agent'
+
+
+def _vision_flight_streams(times=(10.0, 12.0, 14.0, 16.0, 18.0, 20.0)):
+    est = [
+        {
+            't': t,
+            **dict.fromkeys(px4_settings.VISION_REQUIRED_ESTIMATOR, True),
+            **dict.fromkeys(px4_settings.VISION_FORBIDDEN_ESTIMATOR, False),
+        }
+        for t in times
+    ]
+    pos = [{'t': t, **dict.fromkeys(px4_settings.VISION_FORBIDDEN_LOCAL, False)} for t in times]
+    fs = [{'t': t, **dict.fromkeys(px4_settings.VISION_REQUIRED_FAILSAFE, True)} for t in times]
+    return est, pos, fs
+
+
+def test_check_vision_flight_passes_within_max_gap():
+    est, pos, fs = _vision_flight_streams((12.5, 15.0, 17.5))
+    assert px4_settings.check_vision_flight(est, pos, fs, 10.0, 20.0) == []
+
+
+@pytest.mark.parametrize('stream_idx', [0, 1, 2])
+@pytest.mark.parametrize(
+    ('times', 'match'),
+    [
+        ((), 'no samples during flight'),
+        ((15.0,), 'gap at start'),
+        ((12.6, 15.0, 17.5, 19.5), 'gap at start'),
+        ((10.5, 12.0, 14.6, 17.0, 19.5), 'gap during flight'),
+        ((10.5, 13.0, 15.5, 17.4), 'gap at end'),
+        ((10.5, 12.5, 12.0, 14.5, 17.0, 19.0), 'timestamps moved backwards'),
+        ((10.5, float('nan'), 15.0, 19.0), 'non-finite timestamp'),
+    ],
+)
+def test_check_vision_flight_rejects_gaps_and_bad_timestamps(stream_idx, times, match):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx] = _vision_flight_streams(times)[stream_idx]
+    failures = px4_settings.check_vision_flight(*streams, 10.0, 20.0)
+    assert any(match in item for item in failures), failures
+
+
+@pytest.mark.parametrize(
+    ('stream_idx', 'patch', 'expected'),
+    [
+        (0, {'cs_ev_pos': False}, 'vision aiding'),
+        (0, {'cs_ev_vel': False}, 'vision aiding'),
+        (0, {'cs_gnss_pos': True}, 'no GPS'),
+        (1, {'xy_global': True}, 'no global position'),
+        (2, {'global_position_invalid': False}, 'no global position'),
+        (2, {'global_position_invalid_relaxed': False}, 'no global position'),
+    ],
+)
+def test_check_vision_flight_rejects_bad_flags(stream_idx, patch, expected):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx][2] = streams[stream_idx][2] | patch
+    assert expected in px4_settings.check_vision_flight(*streams, 10.0, 20.0)
