@@ -38,7 +38,7 @@ cameras:
 | `supervisor` | Who can take over from the mission. Only `nobody` exists |
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
-| `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
+| `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), how high above it (`min_height_m`, `max_height_m`), and how far sideways a `GoTo` may move when it begins or ends below `low_height_m` (`low_sideways_m`). Only the vehicle file sets `low_height_m` and `low_sideways_m` |
 | `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model, 0 if it is the origin. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
 | `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
 | `cameras` | Each camera's name, and its sensors in the model. `{}` for none |
@@ -78,7 +78,7 @@ Only then does it start the mission program. If one differs, or there is no answ
 
 ```text
 flight_node runs with: supervisor nobody, max_horizontal_speed 5, ...
-the flight node has all 42 numbers of the vehicle x500_down
+the flight node has all 44 numbers of the vehicle x500_down
 [mission_executor]: runs with: adapter_silence_s 3
 ```
 

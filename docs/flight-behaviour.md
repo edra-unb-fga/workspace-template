@@ -117,6 +117,7 @@ Four layers: PX4, vehicle, mission, goal. Each may only be stricter than the one
 
 - A target outside the allowed space, or a speed above the limit, is **refused** and the message names the limit. The same holds for a mission that asks for more than the vehicle allows. Nothing is quietly reduced.
 - The allowed space is a cylinder around the start point with a lowest and highest height, so a straight line between two allowed points stays inside. `Takeoff` is checked against the highest height too.
+- A `GoTo` that begins or ends below `low_height` (1 m by default) may go at most `low_sideways` (1 m by default) sideways, measured from where the drone is when the goal is accepted, also when it replaces another goal in flight. Otherwise it is refused with `OUTSIDE_LIMITS`, and the message says to climb first or come closer first. Both are vehicle safety settings that a mission cannot change.
 - If a `GoTo` changes height by no more than its arrival tolerance, its vertical speed must respect both the climb and the descent limit.
 - A goal without a speed gets the default speed, or the mission's limit if that is lower.
 - The limit is what we command. A small overshoot is allowed and measured. The adapter never asks for more speed while braking; section 7 gives the tolerance for the measured speed.
@@ -317,7 +318,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 |---|---|---|
 | Default speed | 2 m/s sideways, 1 m/s up and down, 45°/s turning | Chosen. 2 m/s peaked at 2.1 m/s in trials |
 | Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down, 60°/s turning | Measure. The turning speed is PX4's default |
-| Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
+| Allowed space, default | 50 m around the start, 0.3 m to 20 m above it; below 1 m (`low_height`), at most 1 m (`low_sideways`) sideways in a `GoTo` | Chosen. Near 0.3 m, a mission that needs a tight height passes a smaller tolerance; a small height jump still shifts the stored goal as usual |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
 | Loosest arrival tolerance that a goal may ask for, per vehicle | 1 m | Chosen. A looser one is refused, like a speed that is too high |
