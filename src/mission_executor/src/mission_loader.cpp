@@ -1,6 +1,8 @@
 #include "mission_executor/mission_loader.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <regex>
@@ -151,6 +153,14 @@ bool definesNode(const fs::path & share, const std::string & name, const BT::Ros
   }
   return false;
 }
+
+// The ports that our own nodes cannot work without. BehaviorTree.CPP says nothing when a tree leaves
+// one out, and the node would only find out in flight.
+const std::map<std::string, std::vector<std::string>> kNeeded = {
+  {"GoTo", {"x", "y", "z", "frame"}},
+  {"Takeoff", {"height"}},
+  {"TimeLimit", {"seconds"}},
+  {"Wait", {"seconds"}}};
 
 // How a script uses the blackboard entry `key`.
 struct ScriptUse
@@ -599,6 +609,51 @@ void MissionLoader::check(
   std::set<std::shared_ptr<BT::Blackboard::Entry>> written;
   for (const auto & use : writes) {
     written.insert(entry(use));
+  }
+
+  for (size_t scope = 0; scope < scopes.size(); ++scope) {
+    for (size_t node = 0; node < scopes[scope]->nodes.size(); ++node) {
+      const BT::TreeNode & self = *scopes[scope]->nodes[node];
+      const auto & given = self.config().input_ports;
+      const auto problem = where({scope, node, ""}) + ": " + self.registrationName() + " needs a ";
+      const auto known = kNeeded.find(self.registrationName());
+      const auto needed = known == kNeeded.end() ? std::vector<std::string>{} : known->second;
+      for (const auto & port : needed) {
+        const auto value = given.find(port);
+        if (value == given.end() || value->second.empty()) {
+          problems.insert(problem + "value for " + port);
+        }
+      }
+      // Not from the node itself: a subtree has no pointer to its manifest.
+      const auto manifest = factory.manifests().find(self.registrationName());
+      if (manifest == factory.manifests().end()) {
+        continue;
+      }
+      for (const auto & [port, info] : manifest->second.ports) {
+        const auto used = given.find(port);
+        if (info.type() != typeid(double) || used == given.end() || used->second.empty()) {
+          continue;
+        }
+        const std::string & value = used->second;
+        bool complete = true;
+        if (const auto key = BT::TreeNode::getRemappedKey(port, value)) {
+          const auto source = entry({scope, node, std::string(key.value())});
+          if (source->value.empty() || written.count(source) != 0) {
+            continue;  // nobody sets it, see below, or it comes in flight
+          }
+        } else {
+          // BehaviorTree.CPP takes "3 s" for 3, and "0,5" for 0.
+          char * end = nullptr;
+          std::strtod(value.c_str(), &end);
+          complete = *end == '\0';
+        }
+        const auto number = self.getInput<double>(port);
+        const bool must = std::find(needed.begin(), needed.end(), port) != needed.end();
+        if (!complete || !number || (must && std::isnan(number.value()))) {
+          problems.insert(problem + "number for " + port + ", not " + value);
+        }
+      }
+    }
   }
 
   for (const auto & read : reads) {
