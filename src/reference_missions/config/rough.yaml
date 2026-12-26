@@ -2,6 +2,13 @@ tree: Rough
 package: reference_missions
 parameters:
   takeoff_m: 3.0
+  min_x_m: 0.0
+  max_x_m: 5.0
+  min_y_m: -2.0
+  max_y_m: 4.0
+  lane_spacing_m: 3.0
+  stop_early: false
+  target_count: 1
   watch_s: 7.0
   max_sighting_age_s: 1.0
   max_shift_m: 0.15

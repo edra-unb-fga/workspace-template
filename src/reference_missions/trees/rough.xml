@@ -5,13 +5,12 @@
       <TargetMapUsable/>
       <Script code="found := false; ready := false; visited := false"/>
       <Takeoff height="{takeoff_m}"/>
-      <!-- Fixed lanes over an area. The mission does not know where the pad is. -->
-      <GoTo frame="mission" x="0" y="-2" z="{takeoff_m}"/>
-      <GoTo frame="mission" x="5" y="-2" z="{takeoff_m}"/>
-      <GoTo frame="mission" x="5" y="1" z="{takeoff_m}"/>
-      <GoTo frame="mission" x="0" y="1" z="{takeoff_m}"/>
-      <GoTo frame="mission" x="0" y="4" z="{takeoff_m}"/>
-      <GoTo frame="mission" x="5" y="4" z="{takeoff_m}"/>
+      <SearchArea min_x="{min_x_m}" max_x="{max_x_m}" min_y="{min_y_m}" max_y="{max_y_m}"
+                  spacing="{lane_spacing_m}" along="x" stop_early="{stop_early}" target_count="{target_count}"
+                  x="{lane_x}" y="{lane_y}" stopped_early="{stopped_early}" count="{count}">
+        <GoTo frame="mission" x="{lane_x}" y="{lane_y}" z="{takeoff_m}"/>
+        <Hold duration="1"/>
+      </SearchArea>
       <!-- No pad on the list: only the way home is left. -->
       <Fallback>
         <Sequence>
