@@ -51,13 +51,14 @@ ORDER = {
     'new goal': Code.REPLACED,
 }
 # One message of PX4 is one step, so events of two different messages cannot happen together.
-MESSAGE = {'takeover': 1, 'landed': 1, 'battery critical': 2, 'position lost': 3, 'large jump': 3}
+MESSAGE = {'takeover': 1, 'landed': 1, 'battery critical': 2, 'position lost': 3, 'large jump': 3, 'succeeds': 3}
 IMPOSSIBLE = [
     {'takeover', 'landed'},  # one status cannot say both
     {'data lost', 'position lost'},  # no position message, or one that says "invalid"
     {'data lost', 'large jump'},
+    {'data lost', 'succeeds'},
     {'land now', 'mission end'},  # equal: the first one names the reason
-    {'succeeds', 'too long'},  # a Hold has no timeout
+    {'succeeds', 'too long'},  # only after wind, see the tests of Hold
 ]
 PAIRS = [
     pair
@@ -74,7 +75,7 @@ def together(events, *, backwards=False):
         r.run(3.0)
     # What is due after 2 s, or 5 s after the program died, is due in the last step.
     if 'succeeds' in events:
-        r.hold(2.0)
+        r.hold(1.9)
     else:
         r.goto(30.0, 0.0, 5.0, timeout=2.0 if 'too long' in events else 0.0)
     goal, inputs = r.last, []
@@ -95,7 +96,7 @@ def together(events, *, backwards=False):
         inputs.append(r.battery(ft.BatteryLevel.CRITICAL))
     if 'large jump' in events:
         r.px4.jump((3.0, 0.0))
-    if {'large jump', 'position lost'} & set(events):
+    if {'large jump', 'position lost', 'succeeds'} & set(events):
         inputs.append(r.position(valid='position lost' not in events))
     if 'land now' in events:
         inputs.append(ft.LandNow())
@@ -1943,13 +1944,65 @@ def test_hold_for_a_time_counts_from_when_the_drone_is_slow():
     assert values[0] == 3.0 and 0 <= values[-1] < 0.2
 
 
-def test_hold_counts_from_the_braking_limit_at_the_latest():
-    r = Rig().to(Phase.MOVING)
+def test_a_gust_starts_the_time_of_a_hold_afresh():
+    r = Rig().to(Phase.HOVERING)
     r.hold(3.0)
-    blow(r, 12.8)
+    r.run(2.8)
+    blow(r, 0.4)  # it is fast when the time would have been over
     assert r.code() is None
-    blow(r, 0.4)
+    calm = r.now
+    r.run(10.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK and r.now - calm >= 3.0
+
+
+def test_only_measured_time_counts_for_a_hold():
+    r = Rig().to(Phase.HOVERING)
+    r.hold(0.4)
+    r.down.cut = {ft.Position}
+    r.run(0.45)  # not long enough to call the data lost
+    assert r.code() is None
+    r.down.cut = set()
+    r.run(1.0, until=lambda: r.code() is not None)
     assert r.code() == Code.OK
+
+
+def test_a_hold_that_is_done_at_its_limit_has_succeeded():
+    r = Rig().to(Phase.HOVERING)
+    r.hold(2.0)
+    r.run(1.9)
+    r.core.state.give_up_at = r.now + 0.1
+    r.px4.time += 0.2
+    r.give(r.position())
+    assert r.code() == Code.OK
+
+
+def test_a_hold_of_a_slow_drone_gets_no_time_for_braking():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(10.0, 0.0, 5.0)
+    r.hold(3.0)
+    assert r.core.state.give_up_at - r.now == pytest.approx(16.0)
+
+
+def test_a_drone_that_gets_fast_at_the_last_moment_has_not_held():
+    r = Rig().to(Phase.HOVERING)
+    r.hold(3.0)
+    r.run(2.9)
+    r.px4.time += 0.2
+    r.px4.velocity[0] = 1.0
+    r.give(r.position())  # the first word of it comes when the time is over
+    assert r.code() is None
+
+
+@pytest.mark.parametrize('braking', [True, False])
+def test_a_hold_in_wind_that_never_stops_fails_and_the_drone_hovers(braking):
+    r = Rig().to(Phase.MOVING if braking else Phase.HOVERING)
+    r.hold(3.0)
+    limit = 16.0 + (10.0 if braking else 0.0)  # twice the duration and 10 s, after the braking
+    blow(r, limit - 0.3)
+    assert r.code() is None
+    blow(r, 0.5)
+    assert (r.code(), r.phase) == (Code.TIMEOUT, Phase.HOVERING)
+    assert not r.sent(ft.AskToLand) and r.sent(ft.Heartbeat)
 
 
 def test_a_hold_takes_over_the_braking_with_its_point_and_limit():
@@ -1965,10 +2018,9 @@ def test_a_hold_takes_over_the_braking_with_its_point_and_limit():
     assert r.aimed_at() == point  # still braking, 9.9 s after the cancel
     blow(r, 0.3)
     assert r.aimed_at() != point
-    blow(r, 1.5)
-    assert r.code() is None
-    blow(r, 0.5)
-    assert r.code() == Code.OK
+    calm = r.now
+    r.run(10.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK and r.now - calm >= 2.0
 
 
 def test_repeating_hold_does_not_creep():

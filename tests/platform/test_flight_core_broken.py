@@ -497,6 +497,21 @@ BROKEN = {
         'Holding(goal, Stop(self._stopping_point(), self.now + self.numbers.brake_limit))',
         rules.test_a_hold_takes_over_the_braking_with_its_point_and_limit,
     ),
+    'a gust does not start the time of a Hold afresh': (
+        'slow = state.stop.until is None and self._slow()',
+        'slow = state.stop.until is None and (self._slow() or state.settled_since is not None)',
+        rules.test_a_gust_starts_the_time_of_a_hold_afresh,
+    ),
+    'a Hold counts while it brakes': (
+        'slow = state.stop.until is None and self._slow()',
+        'slow = True',
+        rules.test_hold_for_a_time_counts_from_when_the_drone_is_slow,
+    ),
+    'a Hold in wind has no limit': (
+        'case Holding() if self.now > state.give_up_at',
+        'case Holding() if False',
+        partial(rules.test_a_hold_in_wind_that_never_stops_fails_and_the_drone_hovers, False),
+    ),
     'arrived does not mean slow': (
         'return self._slow() and math.dist',
         'return math.dist',
@@ -601,7 +616,7 @@ SEEDS = {
     'the heartbeat goes on while PX4 lands': 0,
     'the landing is asked again half a second later': 0,
     'the landing is asked with an old status': 233,
-    'an open arm command is forgotten after a while': 377,
+    'an open arm command is forgotten after a while': 425,
     'a pilot who arms settles our arm command': 86,
     'a disarm is sent after a pilot was involved': 113,
     'each request to begin causes a disarm at once': 0,
@@ -625,6 +640,7 @@ SEEDS = {
     'a clock that runs backwards is not noticed': 22,
     'our arm command explains any end': 86,
     'the quiet time goes on after a flight that no status showed': 30,
+    'a gust does not start the time of a Hold afresh': 43,
     'a low goal ignores the height it starts from': 275,
     'a low goal ignores the height it ends at': 4,
 }
