@@ -66,6 +66,37 @@ def test_shipped_mission_can_fly(name):
     scenario.validate_mission(scenario.load_scenario(name)['mission'])
 
 
+MISSION_NUMBERS = {'target_map': {'targets': {'default': {'sideways_m': 0.3, 'watch_s': 8.0}}}}
+
+
+def test_the_run_record_has_every_number_of_the_target_map_if_the_scenario_asks_for_one():
+    given = scenario.load_scenario('target_map')['target_map']
+    assert given['targets']['default']['watch_s'] == 5.0 and given['position_errors']['jump_m'] == 0.5
+    assert 'target_map' not in scenario.load_scenario('x500_down')
+
+
+def test_the_target_map_numbers_of_scenario_and_mission_file_are_merged_and_looser_ones_named(capsys):
+    data = {'target_map': {'targets': {'default': {'watch_s': 9.0}}}}
+    scenario.resolve_target_map(data, MISSION_NUMBERS, 'own/config/m.yaml')
+    full = data['target_map']['targets']['default']
+    assert (full['sideways_m'], full['watch_s']) == (0.3, 9.0)  # the scenario wins
+    assert 'sideways_m is 0.3, looser than the default 0.15' in capsys.readouterr().err
+
+
+def test_target_map_numbers_of_a_mission_without_a_map_are_named(capsys):
+    data = {}
+    scenario.resolve_target_map(data, MISSION_NUMBERS, 'own/config/m.yaml')
+    assert data == {} and 'own/config/m.yaml' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    'data, definition', [({'target_map': {'target': {}}}, {}), ({}, {'target_map': {'target': {}}})]
+)
+def test_a_misspelled_target_map_block_stops_the_scenario(data, definition):
+    with pytest.raises(scenario.ScenarioError, match='did you mean targets'):
+        scenario.resolve_target_map(data, definition, 'own/config/m.yaml')
+
+
 def test_mission_switch_replaces_scenario_mission_parameters():
     switched = scenario.load_scenario('x500_down', mission='hover')
     assert switched['mission']['tree'] == 'Hover'

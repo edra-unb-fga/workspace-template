@@ -31,6 +31,7 @@ simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s a
 | `x500_down` | `x500_down` | downward RGB |
 | `x500_depth` | `x500_depth` | forward RGB and depth |
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
+| `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
 
 ## Arenas
 
@@ -89,6 +90,8 @@ published images, arenas go into its own `scenarios/arenas/`; those of the platf
 
 `landing_flat_pad` and `landing_raised_pad` land on the two pads of `pads`, which carry the same
 marker. The mission's waypoints count from the takeoff point, not from the arena's origin.
+
+A `target_map` block in a scenario runs the [target map](target-map.md) and holds its numbers.
 
 ### True positions
 

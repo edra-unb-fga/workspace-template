@@ -258,6 +258,19 @@ def _launch_nodes(context):
                 respawn_delay=2.0,
             )
         )
+    # Not a critical node: without the map the flight goes on, and the mission is told that the map is not usable.
+    map_nodes = []
+    if 'target_map' in scenario:
+        map_nodes.append(
+            Node(
+                package='target_map',
+                executable='target_map',
+                output='screen',
+                parameters=[{'settings': json.dumps(scenario['target_map']), 'use_sim_time': use_sim_time}],
+                respawn=True,
+                respawn_delay=2.0,
+            )
+        )
     handlers = [
         RegisterEventHandler(
             OnProcessExit(
@@ -281,4 +294,4 @@ def _launch_nodes(context):
     )
     read_back = OpaqueFunction(function=_ReadBack(context, vehicle['name'], numbers, [mission_runner]).ask)
     at_once = [node for node in critical_nodes.values() if node is not mission_runner]
-    return handlers + at_once + perception_nodes + [read_back]
+    return handlers + at_once + perception_nodes + map_nodes + [read_back]

@@ -1,0 +1,25 @@
+# Positions are metres in the arena's own frame: x east, y north, 0 on the ground.
+# Three pads with the same marker, at least 4 m apart, for the target map.
+schema: 1
+name: three_pads
+world: default
+takeoff:
+  position_enu_m: [0.0, 0.0]
+objects:
+  - name: pad_east
+    position_enu_m: [4.0, 0.0]
+    yaw_rad: 0.5
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}
+  - name: pad_north
+    position_enu_m: [0.0, 4.0]
+    height_m: 0.5
+    yaw_rad: -0.8
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}
+  - name: pad_south_west
+    position_enu_m: [-3.0, -3.0]
+    height_m: 0.3
+    yaw_rad: 2.0
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}

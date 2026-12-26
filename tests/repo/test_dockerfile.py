@@ -224,10 +224,17 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert len(core_layers) == 2
     assert set(core_layers[0][1]) == {
         'flight_interfaces',
+        'target_interfaces',
         'mission_executor',
         'downstream_example',
     }
-    assert set(core_layers[1][1]) == {'px4_flight_adapter', 'reference_missions', 'camera_tools', 'aruco_perception'}
+    assert set(core_layers[1][1]) == {
+        'px4_flight_adapter',
+        'reference_missions',
+        'camera_tools',
+        'aruco_perception',
+        'target_map',
+    }
     core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
     core_set = {pkg.name for pkg in core_pkgs}
     core_paths = {pkg.path for pkg in core_pkgs}
@@ -599,7 +606,10 @@ exit 1
 
 def test_cpp_warnings_are_private_to_owned_targets_and_werror_is_opt_in():
     for package, targets in (
-        ('mission_executor', ('mission_runner', 'flight_nodes', 'mission_nodes', 'test_mission_executor')),
+        (
+            'mission_executor',
+            ('mission_runner', 'flight_nodes', 'mission_nodes', 'target_nodes', 'test_mission_executor'),
+        ),
         ('downstream_example', ('example_nodes',)),
     ):
         cmake = (ROOT / 'src' / package / 'CMakeLists.txt').read_text()

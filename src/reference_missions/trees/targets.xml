@@ -1,0 +1,32 @@
+<root BTCPP_format="4">
+  <BehaviorTree ID="Targets">
+    <Sequence>
+      <BeginMission/>
+      <TargetMapUsable/>
+      <Takeoff height="{takeoff_m}"/>
+      <!-- Past the three pads of the arena three_pads, so that the map learns where they are. -->
+      <GoTo frame="mission" x="4" y="0" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="0" y="4" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="-3" y="-3" z="{takeoff_m}"/>
+      <!-- To each of them again, 2 m above. A closer look from there, then over it once more: a place seen in
+           passing can be some way off. Then watch it, and only then take its place for good. -->
+      <Repeat num_cycles="3">
+        <Sequence>
+          <NextTarget target="{pad}"/>
+          <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+          <Script code="above := z + 2"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+          <Hold duration="2"/>
+          <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+          <Script code="above := z + 2"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+          <Hold duration="{watch_s}"/>
+          <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
+          <MarkTarget target="{pad}" mark="visited"/>
+        </Sequence>
+      </Repeat>
+      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
+      <Land/>
+    </Sequence>
+  </BehaviorTree>
+</root>

@@ -147,8 +147,8 @@ corrects action-handle initialization/assignment. The execution server remains i
 skips a file that fails. Nodes derive from [our own base classes](#write-a-node), not from the upstream
 `RosActionNode` and `RosServiceNode`: those wait inside a tick, up to twice the server timeout when
 they are stopped, and a result that arrives after that wait calls into the deleted node.
-`mission_executor/plugins` holds the flight nodes, and the target conditions and timers
-(`mission_nodes`); XML uses
+`mission_executor/plugins` holds the flight nodes, the target conditions and timers
+(`mission_nodes`), and the nodes of the [target map](target-map.md) (`target_nodes`); XML uses
 explicit ROS action/service names. `/mission/execute` is the upstream ExecuteTree action.
 The active scenario permits only its selected tree and an empty payload; it rejects overlap.
 The launch file sets `ros_plugins_timeout: 5000` (milliseconds) for ROS action and service

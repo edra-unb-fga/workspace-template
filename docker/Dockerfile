@@ -27,16 +27,18 @@ RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-c
 
 FROM core-base AS core
 COPY src/flight_interfaces /opt/reference/src/flight_interfaces
+COPY src/target_interfaces /opt/reference/src/target_interfaces
 COPY src/mission_executor /opt/reference/src/mission_executor
 COPY src/downstream_example /opt/reference/src/downstream_example
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select flight_interfaces mission_executor downstream_example --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select flight_interfaces target_interfaces mission_executor downstream_example --symlink-install --event-handlers console_direct+
 COPY src/px4_flight_adapter /opt/reference/src/px4_flight_adapter
 COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
+COPY src/target_map /opt/reference/src/target_map
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions camera_tools aruco_perception target_map --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
 COPY vehicles /opt/reference/vehicles
 COPY profiles /opt/reference/profiles

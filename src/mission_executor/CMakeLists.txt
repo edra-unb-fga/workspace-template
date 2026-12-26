@@ -7,6 +7,7 @@ find_package(Boost CONFIG REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(flight_interfaces REQUIRED)
+find_package(target_interfaces REQUIRED)
 find_package(behaviortree_ros2 REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(vision_msgs REQUIRED)
@@ -54,16 +55,23 @@ target_compile_options(mission_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:$
 target_compile_definitions(mission_nodes PRIVATE BT_PLUGIN_EXPORT)
 target_link_libraries(mission_nodes ros_nodes ${vision_msgs_TARGETS})
 
+add_library(target_nodes SHARED src/target_nodes.cpp)
+target_compile_options(target_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
+target_compile_definitions(target_nodes PRIVATE BT_PLUGIN_EXPORT)
+target_link_libraries(target_nodes ros_nodes ${target_interfaces_TARGETS})
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(rosgraph_msgs REQUIRED)
   ament_add_gtest(test_mission_executor
-    test/test_mission_executor.cpp test/test_mission_loader.cpp test/test_ros_nodes.cpp)
+    test/test_mission_executor.cpp test/test_mission_loader.cpp test/test_ros_nodes.cpp
+    test/test_target_nodes.cpp)
   target_compile_options(test_mission_executor PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
   target_include_directories(test_mission_executor PRIVATE include)
-  add_dependencies(test_mission_executor flight_nodes mission_nodes)
+  add_dependencies(test_mission_executor flight_nodes mission_nodes target_nodes)
   target_compile_definitions(test_mission_executor PRIVATE
-    FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>" MISSION_PLUGIN="$<TARGET_FILE:mission_nodes>")
+    FLIGHT_PLUGIN="$<TARGET_FILE:flight_nodes>" MISSION_PLUGIN="$<TARGET_FILE:mission_nodes>"
+    TARGET_PLUGIN="$<TARGET_FILE:target_nodes>")
   add_library(place_nodes SHARED test/place_nodes.cpp)
   target_compile_definitions(place_nodes PRIVATE BT_PLUGIN_EXPORT)
   target_link_libraries(place_nodes ros_nodes)
@@ -88,6 +96,7 @@ if(BUILD_TESTING)
     rclcpp::rclcpp
     rclcpp_action::rclcpp_action
     ${flight_interfaces_TARGETS}
+    ${target_interfaces_TARGETS}
     ${vision_msgs_TARGETS}
     ${rosgraph_msgs_TARGETS}
     behaviortree_ros2::behaviortree_ros2
@@ -96,7 +105,7 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS mission_runner DESTINATION lib/${PROJECT_NAME})
-install(TARGETS flight_nodes mission_nodes LIBRARY DESTINATION share/${PROJECT_NAME}/plugins)
+install(TARGETS flight_nodes mission_nodes target_nodes LIBRARY DESTINATION share/${PROJECT_NAME}/plugins)
 install(TARGETS ros_nodes EXPORT ${PROJECT_NAME}Targets)
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 ament_export_targets(${PROJECT_NAME}Targets)
