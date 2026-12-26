@@ -589,6 +589,96 @@ def test_images_that_arrive_late_are_named_as_the_reason():
     assert m.judge(1, t)[0] == core.NOT_WATCHED and 'images arrive 3.0 s after they were taken' in why(m, 1, t)
 
 
+# ---- watching starts again when what was watched is no proof
+def test_a_drone_that_is_no_longer_above_must_watch_again():
+    m, t = ready()
+    m.drone_at((0.9, 0, 2))  # no image since
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+    m.drone_at((0, 0, 2))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED  # back again is not enough
+
+
+def test_without_a_present_place_no_landing():
+    m, t = ready()
+    m.drone_at(None)
+    assert m.judge(1, t)[0] == core.NOT_WATCHED and 'where the drone is now' in why(m, 1, t)
+
+
+@pytest.mark.parametrize(
+    'now_by, stamp_by',  # by how much the map's clock and the drone's are off at the next news, in seconds
+    [(-0.02, -0.02), (-0.15, 0.0), (0.0, -0.15), (0.1, 0.4)],
+)
+def test_any_clock_that_goes_back_or_runs_ahead_ends_the_watch(now_by, stamp_by):
+    m, t = ready()
+    now = t + 0.01 + now_by
+    m.state(now, core.Drone('one', airborne=True, stamp=t + 0.01 + stamp_by))
+    assert m.judge(1, max(now, t))[0] == core.NOT_WATCHED
+
+
+def test_bad_news_in_a_state_with_an_older_stamp_counts():
+    m, t = ready()
+    m.state(t + 0.01, core.Drone('one', airborne=False, closed=True, stamp=t - 0.2))
+    assert m.usable(t + 0.01) == core.MISSION_OVER and m.mark('one', 1, core.MARK_VISITED)[0] == 0
+
+
+def test_a_clock_step_leaves_no_time_below_zero_and_no_repeat_to_divide_by():
+    m, t = ready()
+    state(m, t + 5)  # the target was seen longer ago than the clock then shows
+    state(m, 0.05)  # a simulator that was reset
+    assert m.find(1).t >= 0
+    m, t = ready()
+    state(m, t - 0.7)
+    state(m, t + 0.03)
+    see(m, t, (0, 0))  # the stamp of an image from before the step
+
+
+def seen_then(rights, wrong, falses, start=1.1):
+    """5 images a second of a target at 0, then `falses` of them at `wrong`. Returns the judgements on those."""
+    m, out = begin(), []
+    for i in range(rights + falses):
+        t = start + i / 5
+        state(m, t)
+        x, z = (0.0, 0.0) if i < rights else wrong
+        m.image(core.Image(t, (0, 0, 2), (core.Detection('A', (x, 0, z), (0.0004, 0, 0.0004), 0.0004),)))
+        m.drone_at((0, 0, 2))
+        if i >= rights:
+            out.append(m.judge(1, t)[0])
+    return m, t, out
+
+
+@pytest.mark.parametrize('wrong', [(0.6, 0.0), (0.0, 0.6)])  # sideways, and in height
+def test_false_sightings_do_not_move_a_target_under_a_permission(wrong):
+    _, _, judged = seen_then(40, wrong, 10)
+    assert core.OK not in judged
+
+
+@pytest.mark.parametrize('wrong', [(0.6, 0.0), (0.0, 0.6)])
+def test_one_false_sighting_costs_a_watch_and_no_more(wrong):
+    m, t, judged = seen_then(40, wrong, 1)
+    assert judged == [core.NOT_WATCHED]
+    for i in range(1, 30):
+        state(m, t + i / 5)
+        see(m, t + i / 5, (0, 0), at=(0, 0, 2))
+    assert m.judge(1, t + 29 / 5)[0] == core.OK
+
+
+@pytest.mark.parametrize(
+    'wrong, noticed', [((0.25, 0.0), False), ((0.4, 0.0), True), ((0.0, 0.18), False), ((0.0, 0.3), True)]
+)
+def test_how_far_off_a_sighting_must_be_to_be_noticed(wrong, noticed):
+    # What the two 95 % bounds and the drift over one watch explain is no contradiction.
+    assert (seen_then(40, wrong, 1)[2] == [core.NOT_WATCHED]) == noticed
+
+
+def test_readings_that_disagree_never_allow_a_landing():
+    m = begin()
+    for i in range(60):
+        t = 1.1 + i / 5
+        state(m, t)
+        see(m, t, (0.8 if i % 2 == 0 else 0.0, 0), at=(0.4, 0, 2))
+        assert m.judge(1, t)[0] != core.OK
+
+
 # ---- how often a visible target is found: 0
 @pytest.mark.parametrize('rate, every, first', [(10, 2, 1), (30, 6, 1)])
 def test_looks_that_show_it_count_on_their_own(rate, every, first):
@@ -700,7 +790,8 @@ def test_a_gap_just_before_the_question_counts():
 def test_the_shipped_mission_arrives_close_enough_to_be_above():
     text = (edra_pytest.repo_root() / 'src/reference_missions/trees/targets.xml').read_text()
     approaches = [line for line in text.splitlines() if 'GoTo' in line and '{above}' in line]
-    assert approaches and all('tolerance="0.15"' in line for line in approaches)
+    assert len(approaches) == 2  # the second to the place as it is known from close by
+    assert all('tolerance="0.15"' in line for line in approaches)
 
 
 # ---- the settings
@@ -766,6 +857,7 @@ def test_the_scenario_wins_over_the_mission_and_a_class_over_the_default():
         ({'targets': {'default': {'sideways_m': 0}}}, 'sideways_m: must be above 0'),
         ({'targets': {'default': {'watch_looks': 2.5}}}, 'watch_looks: must be a whole number'),
         ({'targets': {'default': {'found_share': 70}}}, 'found_share: must be between 0 and 1'),
+        ({'targets': {'default': {'found_share': 0}}}, 'found_share: 0 is refused: an image without the target'),
         ({'targets': {'default': {'near_m': 7}}}, 'near_m: must be below far_m'),
         ({'targets': {'default': {'watch_looks_found': 11}}}, 'must not be above watch_looks'),
         ({'targets': {'default': {'sideways_m': math.inf}}}, 'sideways_m: must be above 0'),

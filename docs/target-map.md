@@ -33,7 +33,9 @@ target_map: {}   # the default numbers
 
 The whole mission is [`targets.xml`](../src/reference_missions/trees/targets.xml). Run it with `tools/demo up target_map`, then `tools/demo mission`.
 
-**Arrive closely.** `GoTo` is content 0.4 m from its goal unless it says otherwise, and the drone must be within `above_m` (0.5 m) of the target to watch it. A remembered place can be 0.3 m off, so approach it with a `tolerance` of 0.15 m. With a place more than 0.35 m off, the watch may not count: read the place again after a short hold and go there once more.
+**Arrive closely.** `GoTo` is content 0.4 m from its goal unless it says otherwise, and the drone must be within `above_m` (0.5 m) of the target to watch it. A remembered place can be 0.3 m off, so approach it with a `tolerance` of 0.15 m. With a place further off, the watch may not count. So the whole mission reads the place again after 2 s above it and goes there once more.
+
+A pad that stays refused is not handled here: the mission then fails, and the drone lands where it is.
 
 Mark a target that was landed on before the next takeoff. A position jump during the landing is noted with such a mark, as not `verified`.
 
@@ -57,9 +59,20 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 
 ## When may a landing begin
 
-All of this: the target was watched from above for about 5 s since the drone arrived over it and since the last position jump; it was seen in enough images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one. No time involved is from the future.
+All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is above it and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
 
-**Clocks.** The camera, the drone and the map should run on one clock, or on clocks that are kept equal. A time more than 0.25 s after the map's clock never allows a landing. If a clock is set back, every target must be watched again, and the map goes on by itself.
+**Watching starts again** whenever what was watched is no longer proof:
+
+- the drone is no longer above the target (within `above_m`), judged by where it is now, not where it was in the last image. Without a present place there is no permission;
+- the drone takes off, its position jumps, or it is lost or guessed for a moment;
+- a clock goes back, by however little: the map's, the drone's or the camera's;
+- the drone's time lies more than 0.25 s ahead of the map's clock;
+- a sighting lies farther from the place than its uncertainty and the sighting's explain, sideways or in height;
+- no image arrives for `watch_gap_s`.
+
+**What it cannot notice.** A sighting contradicts the place only if it is farther off than the 95 % bounds of both, plus what the position may drift during one watch (`drift_m`). With the default numbers and a good detector, seen from 2 m, false sightings less than about 0.33 m off sideways or 0.24 m in height are taken for the target and move its place.
+
+**Clocks.** The camera, the drone and the map should run on one clock, or on clocks that are kept equal. A time more than 0.25 s after the map's clock never allows a landing. After a clock was set back, the map goes on by itself. On a real drone the flight node can move its estimate of PX4's time back a little, which starts a watch again.
 
 ## Settings
 
@@ -81,7 +94,7 @@ target_map:
 | `confirm_looks`, `confirm_within_s`, `look_apart_s` | 4, 3.0, 0.2 | A target is listed after this many looks in this time, each this far apart |
 | `forget_after_s` | 30 | Something seen less often than that is forgotten |
 | `watch_s`, `watch_looks`, `watch_looks_found`, `watch_gap_s` | 5.0, 10, 7, 1.5 | How long to watch (80 % of it is enough), how many looks, how many must show it, and the longest pause |
-| `found_share` | 0.7 | In how many images a visible target is found. `0`: an image without it means nothing, which gives up most of the protection against things that are only now and then taken for a target |
+| `found_share` | 0.7 | In how many images a visible target is found. Above 0: with 0, things that are only now and then taken for a target would be landed on |
 | `above_m` | 0.5 | Sideways distance within which the drone is above a target |
 | `last_seen_s` | 1.0 | Oldest last sighting for a landing |
 | `sideways_m`, `height_m` | 0.15, 0.15 | Largest 95 % error for a landing |
@@ -113,7 +126,11 @@ The mission log and the mission's failure reason have the text.
 | nothing heard from the drone | `flight/state` is missing: is the flight node running? |
 | the mission is over | Marks and landings end with the mission. The list can still be read |
 | there is no target / no target is left | Fly where it can be seen. It needs 4 looks in 3 s to be listed. Check `target_map.detections` and that the detector runs |
-| not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s` |
+| not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it |
+| nobody knows where the drone is now | `/tf` has no `mission` to `base_link` from the last second: is the flight node running? |
+| the position was lost, or a clock was wrong, a moment ago | Ask again after a new list, about a quarter of a second |
+| the list is stamped after this moment | Set the computers to the same clock |
+| the map does not allow it | The map refused without a reason: read its log |
 | images arrive … s after they were taken | Use a faster detector or a smaller image, or set the clocks alike |
 | not seen often enough | Look at the camera image: light, size of the marker, something in the way |
 | the drone is … m from it | Watch from between `near_m` and `far_m` |
@@ -124,7 +141,7 @@ The mission log and the mission's failure reason have the text.
 
 ## What it cannot do
 
-It cannot tell that a detector's stated uncertainty is too small, reject what looks like a target from everywhere, follow a target that moves, or notice that the position is off by a whole distance between two targets. Two confirmed entries close to each other stay two: merging them, for identical pads close together, is not built.
+It cannot tell that a detector's stated uncertainty is too small, reject what looks like a target from everywhere, tell a false sighting close beside a target from the target itself (see above), follow a target that moves, or notice that the position is off by a whole distance between two targets. Two confirmed entries close to each other stay two: merging them, for identical pads close together, is not built.
 
 ## What carries over to a real drone
 

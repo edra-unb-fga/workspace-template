@@ -121,6 +121,9 @@ def _consistent(kind, path):
         raise ValueError(f'{path}.near_m: must be below far_m, which is {kind.far_m:g}')
     if kind.watch_looks_found > kind.watch_looks:
         raise ValueError(f'{path}.watch_looks_found: must not be above watch_looks, which is {kind.watch_looks}')
+    if kind.found_share == 0:
+        why = 'an image without the target must count, or what only now and then looks like one is landed on'
+        raise ValueError(f'{path}.found_share: 0 is refused: {why}')
     if kind.found_share > 1:
         raise ValueError(f'{path}.found_share: must be between 0 and 1, not {kind.found_share:g}')
 
