@@ -3,6 +3,8 @@
 import argparse
 import json
 import math
+import select
+import sys
 import time
 from pathlib import Path
 
@@ -34,12 +36,19 @@ def wait_until(now, spin, predicate, seconds):
             raise RuntimeError('trial timeout')
 
 
+def observe(data, now, wait):
+    """Only the operator ends the recording. A first disarm need not be the last."""
+    wait(lambda: streams_ready(data, now()) and not data['status'][-1]['armed'] and data['landed'][-1]['value'], 60)
+    data['start'] = max(now(), *(data[k][-1]['t'] for k in GAPS))
+    print('Ready. Run the mission separately, then press Enter here to finish recording.', flush=True)
+    wait(lambda: bool(select.select([sys.stdin], [], [], 0)[0]), 600)
+
+
 def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
     from rclpy.qos import qos_profile_sensor_data
 
-    from flight_trial import fly
     from px4_flight_adapter import topics
 
     def now():
@@ -135,7 +144,12 @@ def record(node, data, body_height):
     def wait(predicate, seconds):
         wait_until(now, lambda: rclpy.spin_once(node, timeout_sec=0.1), predicate, seconds)
 
-    fly(node, data, now, wait, lambda: streams_ready(data, now()))
+    if data.get('case') == 'round-trip':
+        observe(data, now, wait)
+    else:
+        from flight_trial import fly
+
+        fly(node, data, now, wait, lambda: streams_ready(data, now()))
     data['end'] = now()
 
 
@@ -145,7 +159,7 @@ def main():
     from rclpy.parameter import Parameter
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('case', nargs='?', default='leg', choices=(*ROUTES, *OWN_CASES))
+    parser.add_argument('case', nargs='?', default='leg', choices=(*ROUTES, *OWN_CASES, 'round-trip'))
     case = parser.parse_args().case
     path = Path(f'/artifacts/flight-{case}.json')
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
@@ -159,6 +173,17 @@ def main():
         estimator=[],
         failsafe_flags=[],
     )
+    if case == 'round-trip':
+        if 'arena' not in scenario:
+            raise SystemExit('Recording a round trip needs an arena')
+        data['arena'] = json.loads(Path('/run/reference/evaluation/arena.json').read_text())
+        data['feet_m'] = scenario['vehicle']['shape']['feet_m']
+        perception = scenario['perception']
+        if perception['kind'] == 'aruco':
+            data['target_marker'] = {'id': perception['target_id'], 'dictionary': perception['dictionary']}
+        mission = scenario['mission']
+        if mission['package'] == 'reference_missions' and mission['tree'] == 'MultiFlight':
+            data['multi_flight'] = {key: mission['parameters'][key] for key in ('takeoff_m', 'waypoint_enu_m')}
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
@@ -168,6 +193,8 @@ def main():
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
+    if case == 'round-trip':
+        return 0
     if case in OWN_CASES:
         failures = check_localization(data, data['takeoff'], data['end'])
         if failures:

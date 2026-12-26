@@ -31,6 +31,7 @@ simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s a
 | `x500_down` | `x500_down` | downward RGB |
 | `x500_depth` | `x500_depth` | forward RGB and depth |
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
+| `round_trip` | `x500_down` | [Two-flight check](verification.md#pad-landing-and-return-home) with a fixed waypoint in `pads` |
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
 
 ## Arenas
@@ -90,6 +91,13 @@ published images, arenas go into its own `scenarios/arenas/`; those of the platf
 
 `landing_flat_pad` and `landing_raised_pad` land on the two pads of `pads`, which carry the same
 marker. The mission's waypoints count from the takeoff point, not from the arena's origin.
+
+The optional arena field `landing_pad` names a pad with a marker for the
+[round-trip judge](verification.md#pad-landing-and-return-home). It goes in the same
+evaluation file as the objects. Name it when several pads have markers, even if they have
+the same ID. With just one matching marked pad the judge can infer its name.
+For ArUco scenarios the marker must match the configured dictionary and ID. The field does not
+select a detector target or change a waypoint.
 
 A `target_map` block in a scenario runs the [target map](target-map.md) and holds its numbers.
 

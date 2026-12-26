@@ -1,0 +1,328 @@
+"""Synthetic Gazebo and PX4 samples. No mission results or target map required."""
+
+import math
+
+import pytest
+
+from round_trip import report
+
+
+def recording(pad=(3, 0), home=(0, 0), second=True):
+    data = {
+        'arena': {
+            'takeoff': {'height_m': 0},
+            'landing_pad': 'east',
+            'objects': [
+                {
+                    'name': name,
+                    'position_enu_m': xy,
+                    'pad_size_m': 1.2,
+                    'yaw_rad': 0,
+                    'height_m': 0.02,
+                    'marker': {'id': 7},
+                }
+                for name, xy in [('east', [3, 0]), ('north', [0, 3])]
+            ],
+        },
+        'feet_m': 0.2,
+        'start': 0.5,
+        'end': 18 if second else 9,
+        'truth': [],
+        'estimate': [],
+        'status': [],
+        'landed': [],
+        'commands': [],
+    }
+    for i in range(data['end'] * 10 + 1):
+        t = i / 10
+        u = t if t < 9 or not second else t - 9
+        start, end = ((0, 0), pad) if t < 9 or not second else (pad, home)
+        fraction = min(1, max(0, (u - 3) / 2))
+        xy = [a + fraction * (b - a) for a, b in zip(start, end, strict=True)]
+        height = max(0, min(1, u - 1.5, 7 - u))
+        if math.dist(xy, (3, 0)) <= 0.6 or math.dist(xy, (0, 3)) <= 0.6:
+            height += 0.02
+        data['truth'].append({'t': t, 'p': [*xy, height + 0.23], 'q': [0, 0, 0, 1], 'v': [0, 0, 0]})
+        data['estimate'].append({'t': t, 'valid': True, 'speed': 0, 'vz': 0, 'heading': 0})
+        data['landed'].append({'t': t, 'value': not 1.5 <= u < 7.3})
+        data['status'].append(
+            {'t': t, 'seen': t, 'armed': 1 <= u < 8, 'offboard': u < 6, 'landing': u >= 6, 'failsafe': False}
+        )
+        if 0.8 <= u < 6:
+            data['commands'].extend({'kind': k, 't': t, 'seen': t} for k in ('heartbeat', 'goto'))
+        if u == 6:
+            data['commands'].append({'kind': 'command', 'code': 21, 't': t, 'seen': t})
+    return data
+
+
+def test_round_trip(capsys):
+    assert report(recording()) == 0
+    out = capsys.readouterr().out
+    assert 'first touchdown' in out and 'second takeoff' in out and 'home disarmed' in out
+    assert 'flight 1 touchdown_down_m_s' in out and 'flight 2 touchdown_down_m_s' in out
+
+
+def test_missing_second_takeoff(capsys):
+    assert report(recording(second=False)) == 1
+    out = capsys.readouterr().out
+    assert 'missing second takeoff' in out and 'home touchdown' not in out
+
+
+def test_no_pad_return_is_distinct(capsys):
+    data = recording(pad=(0.2, 0), second=False)
+    data['arena']['objects'] = []
+    data['arena'].pop('landing_pad')
+    assert report(data) == 2
+    assert 'came home safely, no pad visited' in capsys.readouterr().out
+    data['status'][-1]['armed'] = True
+    assert report(data) == 1
+
+
+@pytest.mark.parametrize('second', [True, False])
+def test_the_recording_may_end_right_after_the_disarm(second):
+    data = recording(second=True) if second else recording(pad=(0.2, 0), second=False)
+    disarm = 17 if second else 8
+    data['truth'] = [r for r in data['truth'] if r['t'] < disarm]  # the last position came just before it
+    for stream in ('status', 'landed', 'estimate', 'commands'):
+        data[stream] = [r for r in data[stream] if r['t'] <= disarm]
+    data['truth'].append(data['truth'][-1] | {'t': disarm - 0.05})
+    data['end'] = disarm + 0.01
+    assert report(data) == (0 if second else 2)
+
+
+def from_a_pad(size=1.2, **places):
+    """The drone starts on a pad of its own, 0.5 m high."""
+    data = recording(**places)
+    data['arena']['takeoff']['height_m'] = 0.5
+    data['arena']['objects'].append(
+        {'name': 'base', 'position_enu_m': [0, 0], 'pad_size_m': size, 'yaw_rad': 0, 'height_m': 0.5}
+    )
+    for r in data['truth']:
+        if math.dist(r['p'][:2], (0, 0)) <= size / 2:
+            r['p'][2] += 0.5
+    return data
+
+
+def test_home_can_be_a_raised_pad(capsys):
+    assert report(from_a_pad()) == 0
+    assert report(from_a_pad(pad=(0.2, 0), second=False)) == 2
+    assert report(from_a_pad(size=0.6, home=(0.4, 0))) == 1  # beside it, on the ground
+    assert 'FAIL home touchdown height' in capsys.readouterr().out
+
+
+def test_first_contact_beside_pad_then_hop(capsys):
+    data = recording()
+    for r in data['truth'][70:74]:
+        r['p'] = [2, 0, 0.23]
+    data['truth'][74]['p'][2] += 0.25
+    assert report(data) == 1
+    assert 'FAIL first touchdown' in capsys.readouterr().out
+
+
+def test_wrong_pad(capsys):
+    data = recording(pad=(0, 3))
+    data.update(visited=True, verified=True)
+    assert report(data) == 1
+    assert 'FAIL right pad' in capsys.readouterr().out
+
+
+def test_feet_and_rotated_edges(capsys):
+    data = recording(pad=(3.25, 0))
+    pad = data['arena']['objects'][0]
+    pad.update(pad_size_m=0.8, yaw_rad=math.pi / 4)
+    assert report(data) == 0
+    pad.update(yaw_rad=0)
+    assert report(data) == 1
+    assert 'FAIL feet' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('pad', 'home', 'reason'),
+    [
+        ((3.31, 0), (0, 0), 'first touchdown'),
+        ((3, 0), (1, 0), 'home touchdown'),
+    ],
+)
+def test_distance_limits(capsys, pad, home, reason):
+    assert report(recording(pad, home)) == 1
+    assert 'FAIL ' + reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('start', 'reason'), [(80, 'first disarmed'), (170, 'home disarmed')])
+def test_disarm_before_leaving(capsys, start, reason):
+    data = recording()
+    for row in data['status'][start : start + 20]:
+        row['armed'] = True
+    assert report(data) == 1
+    assert 'missing ' + reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('start', 'reason'), [(73, 'first landed'), (163, 'home landed')])
+def test_landed_at_contact(capsys, start, reason):
+    data = recording()
+    for row in data['landed'][start : start + 32]:
+        row['value'] = False
+    assert report(data) == 1
+    assert 'missing ' + reason in capsys.readouterr().out
+
+
+def test_armed_again_but_still_on_pad(capsys):
+    data = recording()
+    for r in data['truth'][90:]:
+        r['p'] = [3, 0, 0.25]
+    assert report(data) == 1
+    assert 'missing second takeoff' in capsys.readouterr().out
+
+
+def test_leaves_without_rearming(capsys):
+    data = recording()
+    for r in data['status'][90:]:
+        r['armed'] = False
+    assert report(data) == 1
+    assert 'missing second arm' in capsys.readouterr().out
+
+
+def test_ended_in_air(capsys):
+    data = recording()
+    data['end'] = 14
+    for key in ('status', 'landed', 'truth', 'estimate', 'commands'):
+        data[key] = [r for r in data[key] if r['t'] <= 14]
+    assert report(data) == 1
+    assert 'missing home touchdown' in capsys.readouterr().out
+
+
+def test_truth_gap(capsys):
+    data = recording()
+    del data['truth'][70:76]
+    assert report(data) == 1
+    assert 'interrupted truth' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('flight', [1, 2])
+@pytest.mark.parametrize(
+    ('stream', 'i', 'patch', 'reason'),
+    [
+        ('truth', 70, {'v': [0, 0, -1.01]}, 'touchdown_down_m_s'),
+        ('truth', 70, {'v': [0.31, 0, 0]}, 'touchdown_side_m_s'),
+        ('truth', 40, {'v': [2.41, 0, 0]}, 'speed_m_s'),
+        ('truth', 40, {'q': [0.5, 0, 0, math.sqrt(0.75)]}, 'tilt_deg'),
+        ('status', 40, {'offboard': False}, 'lost control'),
+    ],
+)
+def test_flight_report_on_both_flights(capsys, flight, stream, i, patch, reason):
+    data = recording()
+    data[stream][i + 90 * (flight - 1)].update(patch)
+    assert report(data) == 1
+    assert f'FAIL flight {flight} {reason}' in capsys.readouterr().out
+
+
+def test_landing_below_the_pad_surface(capsys):
+    data = recording()
+    for row in data['truth'][70:106]:
+        row['p'][2] = 0.23
+    assert report(data) == 1
+    assert 'FAIL feet top' in capsys.readouterr().out
+
+
+def test_cannot_lose_landed_before_disarm(capsys):
+    data = recording()
+    data['landed'][76]['value'] = False
+    assert report(data) == 1
+    assert 'lost first landed' in capsys.readouterr().out
+
+
+def test_cannot_rise_again_outside_the_pad(capsys):
+    data = recording()
+    for row in data['truth'][87:108]:
+        row['p'][0] = 3.5
+    assert report(data) == 1
+    assert 'FAIL second takeoff feet' in capsys.readouterr().out
+
+
+def test_observe_the_whole_contact_even_on_an_early_second_arm(capsys):
+    data = recording()
+    data['status'][78]['armed'] = False
+    assert report(data) == 1
+    assert 'unexpected rearm' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('flight', [1, 2])
+@pytest.mark.parametrize(
+    ('stream', 'i', 'patch', 'reason'),
+    [
+        ('truth', 40, {'p': [1.5, 1, 1.23]}, 'level_leg_m'),
+        ('truth', 40, {'v': [1, 0, 1.21]}, 'vertical_m_s'),
+        ('truth', 54, {'p': [1.5, 0, 1.23]}, 'arrival_m'),
+        ('truth', 60, {'v': [0.3, 0, 0]}, 'settle_m_s'),
+        ('estimate', 54, {'speed': 0.31}, 'settle_estimate_m_s'),
+        ('estimate', 58, {'heading': 7}, 'heading_deg'),
+    ],
+)
+def test_fixed_waypoint_checks(capsys, flight, stream, i, patch, reason):
+    data = recording()
+    data['multi_flight'] = {'takeoff_m': 1, 'waypoint_enu_m': [3, 0, 1]}
+    for r in data['truth']:
+        if 3 < r['t'] % 9 < 5:
+            r['v'][0] = 1.5 if r['t'] < 9 else -1.5
+    assert report(data) == 0
+    data[stream][i + 90 * (flight - 1)].update(patch)
+    assert report(data) == 1
+    assert f'FAIL flight {flight} {reason}' in capsys.readouterr().out
+
+
+def test_report_includes_gap_values_and_limits(capsys):
+    assert report(recording()) == 0
+    assert 'truth gap_s 0.1000 <= 0.1' in capsys.readouterr().out
+
+
+def test_missing_end_is_explicit(capsys):
+    data = recording()
+    del data['end']
+    assert report(data) == 1
+    assert 'missing end' in capsys.readouterr().out
+
+
+def test_reject_home_landed_flicker(capsys):
+    data = recording()
+    data['landed'][175]['value'] = False
+    assert report(data) == 1
+    assert 'did not stay landed' in capsys.readouterr().out
+
+
+def test_stale_armed_status_is_not_another_arm(capsys):
+    data = recording()
+    data['status'][100]['t'] = 7.9
+    assert report(data) == 1
+    assert 'interrupted status' in capsys.readouterr().out
+
+
+def test_a_distractor_is_not_the_expected_marker(capsys):
+    data = recording()
+    del data['arena']['landing_pad']
+    del data['arena']['objects'][1]
+    data['arena']['objects'][0]['marker'] = {'dictionary': 'DICT_4X4_50', 'id': 8}
+    data['target_marker'] = {'dictionary': 'DICT_4X4_50', 'id': 7}
+    assert report(data) == 1
+    assert 'FAIL right pad' in capsys.readouterr().out
+
+
+def test_departure_height_counts_from_rest_not_the_last_millimetres_of_contact():
+    data = recording()
+    data['truth'][105]['p'][2] += 0.004
+    for row in data['truth'][106:160]:
+        row['p'][2] = min(row['p'][2], 0.75)
+    assert report(data) == 0
+
+
+def test_first_sustained_contact_in_a_gazebo_descent():
+    import json
+    from pathlib import Path
+
+    from round_trip import contacts
+
+    sample = Path(__file__).parent / 'fixtures/pad_touchdown.jsonl'
+    poses = [json.loads(line) for line in sample.read_text().splitlines()]
+    pad = {'position_enu_m': [3.266, -1.978], 'yaw_rad': 1.004, 'height_m': 0.02, 'pad_size_m': 1.2}
+    # Model origin at rest is 13 mm below its feet. Keep the first impact, before settling.
+    (landing,) = contacts(poses, [pad], ground=-0.013, feet=0.2)
+    assert landing[0]['t'] == 78.644

@@ -283,3 +283,14 @@ def test_arenas_are_found_beside_the_scenarios_of_every_workspace(tmp_path, monk
     (tmp_path / 'mine/arenas/field.yaml').write_text(yaml.safe_dump(ARENA))
     with pytest.raises(scenario.ScenarioError, match="Duplicate arena name 'field'"):
         scenario.load_scenario('find')
+
+
+def test_judge_distinguishes_pads_with_the_same_marker(resolve):
+    data = resolve(ARENA | {'landing_pad': 'far'})
+    assert data['arena']['landing_pad'] == 'far'
+    assert 'landing_pad' not in data['evaluation']
+
+
+@pytest.mark.parametrize('name', ['missing', 'bare', 'painted'])
+def test_expected_landing_needs_a_marked_pad(resolve, name):
+    assert 'landing_pad: expected a pad with a marker' in _error(resolve, ARENA | {'landing_pad': name})

@@ -107,6 +107,62 @@ All four trials passed, each in a fresh simulator at full speed with software re
 
 The leg ended 0.07 m from its target with a heading error of 0.3°. No output followed Land.
 
+## Pad landing and return home
+
+`round_trip` runs the existing `MultiFlight` tree on the x500 with the downward camera.
+It flies a fixed waypoint to test the judge. It does no search or visual guidance.
+
+```bash
+tools/demo up round_trip --software
+tools/demo record-round-trip
+# Wait for Ready. In another terminal run tools/demo verify (or tools/demo mission).
+# After it finishes, press Enter in the recorder terminal.
+tools/demo down
+python3 tools/round_trip.py artifacts/flight-round-trip.json
+```
+
+The recorder starts no mission and sends no commands. It waits for advancing streams
+and a landed, disarmed drone. It records until Enter, including the quiet time between
+flights. Allow up to 600 simulated seconds. Copy the JSON before the next recording.
+Replay needs Python and PyYAML, without ROS or a running simulator.
+
+The report uses simulator time, the Gazebo body position and attitude, direct PX4
+telemetry and observed commands. It ignores the target map, mission results and flight
+node reports. The [arena](scenarios.md#true-positions) supplies the marked pad and
+its geometry separately from the waypoint. The usual application launch receives
+neither the answer nor a remap to a truth topic. As elsewhere, this protects against
+accidental inputs. It does not sandbox code in the shared container or ROS domain.
+
+- **0** means both flights passed. **1** means a failed check or missing evidence.
+  Missing stages stop the report. **2** means one flight came home safely without a
+  pad landing, for example after a refused approach. The recording cannot say why.
+  A cancellation near home can produce the same physical result as a planned
+  landing. Check the mission result separately to tell them apart.
+- **Takeoff** requires arming and a true rise of at least 0.5 m. Home is where the
+  drone stood at the first arm. Its resting body height relative to the arena takeoff
+  surface sets the height reference.
+- **Touchdown** uses the start of the first continuous 0.2 s within 5 mm of resting
+  height on the ground or a nearby pad. A later hop cannot replace that contact.
+  This is a pose-based approximation. A 5 cm band would include the ground under a
+  2 cm pad. The flight report still measures impact speed on approach at 5 cm.
+- **Pad** requires at most 0.3 m horizontal error from the marker centre, the right
+  object name, and the whole foot radius inside the rotated square on its top.
+  PX4 must report landed and then disarmed during the contact, before another arm
+  and departure. **Home** requires touchdown within 0.5 m, at the height of the start, and
+  staying landed and disarmed. If home is itself a pad, coming back to it is no pad landing.
+- **Each flight** reuses the flight report's stream, control, movement, landing and
+  localization checks. The first disarm separates command windows. For `MultiFlight`
+  the recorder also saves the configured route, independently of the arena. Horizontal
+  speed reaching 0.3 m/s marks the start of travel. The judge checks the straight line
+  and vertical speed until the PX4 Land command. It checks arrival, settling and
+  heading in the final second before that command. For other trees there is no assumed straight route or cancellation trial.
+
+The contact band, duration, rise and home radius are proposed simulation criteria.
+To reproduce a miss in a source overlay, change the waypoint east from 3.0 to 3.6
+in `scenarios/round_trip.yaml`, leave the arena alone, and repeat with
+`tools/demo up round_trip --platform-dev --software`. Restore the waypoint afterwards.
+The mission can finish successfully while the first touchdown fails.
+
 ## What a headless run verifies
 
 Run `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.

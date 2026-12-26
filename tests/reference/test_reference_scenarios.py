@@ -334,3 +334,27 @@ def test_aruco_absent_scenario_and_distractor_collision_rejection(tmp_path):
                 {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5, 'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0}
             ],
         )
+
+
+def test_arena_answer_and_truth_are_not_inputs_to_any_application_node(monkeypatch):
+    spec = importlib.util.spec_from_file_location('demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py')
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    data = scenario.load_scenario('round_trip')
+    assert data['arena']['landing_pad'] == 'pad_flat'
+    # Even if a launcher reads the complete scenario, only application inputs go to nodes.
+    data['arena']['landing_pad'] = 'answer_only'
+    data['evaluation']['topic'] = '/evaluation/vehicle_pose'
+    data['vehicle']['cameras']['camera']['extrinsics'] = {'translation': [0.0, 0.0, -0.1]}
+    monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
+    monkeypatch.setattr(app, '_write_executor_params_file', Mock(wraps=app._write_executor_params_file))
+    monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    context = LaunchContext()
+    for action in app.generate_launch_description().entities:
+        action.execute(context)
+    calls = [call.kwargs for call in app.Node.call_args_list]
+    assert {'mission_runner', 'flight_node', 'camera_frames'} <= {c['executable'] for c in calls}
+    inputs = [*calls, app._write_executor_params_file.call_args.args]
+    for forbidden in ('answer_only', 'landing_pad', 'pad_flat', 'pad_raised', '/evaluation'):
+        assert forbidden not in str(inputs)

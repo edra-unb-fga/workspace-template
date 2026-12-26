@@ -1,0 +1,12 @@
+schema: 2
+name: round_trip
+vehicle: x500_down
+arena: pads
+mission:
+  name: multi_flight
+  package: reference_missions
+  parameters:
+    # Fixed route for testing the judge. The arena independently defines the right landing.
+    waypoint_enu_m: [3.0, 0.0, 2.0]
+evaluation:
+  ground_truth: true

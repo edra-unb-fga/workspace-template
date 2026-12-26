@@ -2,6 +2,7 @@
 schema: 1
 name: pads
 world: default
+landing_pad: pad_flat
 takeoff:
   position_enu_m: [0.0, 0.0]
 objects:
