@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -18,6 +23,7 @@
 #include <vector>
 
 #include <behaviortree_cpp/action_node.h>
+#include <behaviortree_ros2/bt_action_node.hpp>
 #include <behaviortree_ros2/plugins.hpp>
 #include <boost/uuid/string_generator.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>
@@ -31,6 +37,7 @@
 #include <rclcpp/wait_for_message.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rcutils/logging.h>
+#include <vision_msgs/msg/detection3_d_array.hpp>
 
 #include "mission_executor/mission_executor.hpp"
 #include "mission_executor/ros_nodes.hpp"
@@ -95,6 +102,30 @@ private:
 };
 
 // A plugin with a mistake: onResult() must decide between SUCCESS and FAILURE.
+// Like a node of another package that keeps the name of its server to itself.
+class PrivateServerName : public BT::RosActionNode<Takeoff>
+{
+public:
+  PrivateServerName(
+    const std::string & name, const BT::NodeConfig & config, BT::RosNodeParams params)
+  : RosActionNode(name, config, withServer(params))
+  {
+  }
+  bool setGoal(Goal &) override { return true; }
+  BT::NodeStatus onResultReceived(const WrappedResult &) override
+  {
+    return BT::NodeStatus::SUCCESS;
+  }
+
+private:
+  static BT::RosNodeParams withServer(BT::RosNodeParams params)
+  {
+    params.default_port_value = "flight/missing";
+    params.wait_for_server_timeout = std::chrono::milliseconds(100);
+    return params;
+  }
+};
+
 class UndecidedTakeoff : public mission_executor::ActionNode<Takeoff>
 {
 public:
@@ -163,6 +194,7 @@ protected:
     RegisterRosNode(factory, FLIGHT_PLUGIN, params);
     RegisterRosNode(factory, MISSION_PLUGIN, params);
     factory.registerNodeType<UndecidedTakeoff>("UndecidedTakeoff", params);
+    factory.registerNodeType<PrivateServerName>("PrivateServerName", params);
     factory.registerNodeType<Freeze>("Freeze");
     factory.registerBehaviorTreeFromText(tree_xml_);
   }
@@ -205,7 +237,8 @@ struct ExecutorHarness
   // Without a body, the mission comes from the packages in the parameters.
   explicit ExecutorHarness(
     const std::string & body, const std::vector<rclcpp::Parameter> & more = {},
-    bool adapter_talks = true, const std::string & tree_id = "TestMission")
+    bool adapter_talks = true, const std::string & tree_id = "TestMission",
+    const std::vector<std::string> & arguments = {})
   : adapter(std::make_unique<StandInAdapter>(adapter_talks))
   {
     std::vector<rclcpp::Parameter> params = {
@@ -216,7 +249,7 @@ struct ExecutorHarness
       {"recovery_timeout_s", 5.0}};
     params.insert(params.end(), more.begin(), more.end());
     executor_node = std::make_shared<rclcpp::Node>(
-      "mission_executor", rclcpp::NodeOptions().parameter_overrides(params));
+      "mission_executor", rclcpp::NodeOptions().parameter_overrides(params).arguments(arguments));
     server = std::make_shared<TestableMissionExecutor>(
       executor_node,
       body.empty() ? ""
@@ -368,6 +401,44 @@ TEST(MissionExecutorLifecycleTest, DefaultReadyWaitExceedsFastDdsDiscoveryInterv
   EXPECT_DOUBLE_EQ(ready_wait_s, 4.5);
   EXPECT_GE(ready_wait_s, 4.0);
   EXPECT_LE(ready_wait_s, MissionExecutor::kMaxReadyWaitS);
+}
+
+static bool tcpPortListening(int port)
+{
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+  const bool connected =
+    ::connect(fd, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+  ::close(fd);
+  return connected;
+}
+
+TEST(MissionExecutorLifecycleTest, Groot2RemoteViewerPortIsOffByDefault)
+{
+  {
+    ExecutorHarness h(kSleep);
+    EXPECT_EQ(h.executor_node->get_parameter("groot2_port").as_int(), 0);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(h.waitForState("running"));
+    EXPECT_FALSE(tcpPortListening(1667));
+    h.action_client->async_cancel_goal(handle);
+    ASSERT_TRUE(h.finish(handle));
+  }
+  {
+    ExecutorHarness h(kSleep, {{"groot2_port", 1669}});
+    EXPECT_EQ(h.executor_node->get_parameter("groot2_port").as_int(), 1669);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(h.waitForState("running"));
+    EXPECT_TRUE(eventually([&] { return tcpPortListening(1669); }, 2s));
+    h.action_client->async_cancel_goal(handle);
+    ASSERT_TRUE(h.finish(handle));
+  }
 }
 
 TEST(
@@ -931,12 +1002,12 @@ TEST(MissionExecutorFlightTest, RefusedGoalFailsTheMissionWithItsOwnWords)
   EXPECT_TRUE(has(ends[0].reason, cause)) << ends[0].reason;
 }
 
-TEST(MissionExecutorFlightTest, FirstCauseSurvivesWhatTheTreeDoesAboutIt)
+TEST(MissionExecutorFlightTest, LastFailureThatLedToEndIsReportedAndOverCodeAlwaysWins)
 {
-  // The tree wants to go home after a failure, and that fails as well. A second failure is the
-  // cause only if it ends the mission.
+  // The Fallback tries a second goal after the first fails. The last failure that led to the end
+  // is reported; a code from 300 on always wins (also tested when first in MissionEndingCodeAlwaysWinsOverLaterFailure).
   const std::vector<std::tuple<uint16_t, std::string>> seconds = {
-    {Code::WRONG_PHASE, "it took too long (code 202)"}, {Code::LAND_NOW, "the second (code 306)"}};
+    {Code::WRONG_PHASE, "the second (code 103)"}, {Code::LAND_NOW, "the second (code 306)"}};
   for (const auto & [code, cause] : seconds) {
     ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(0) + "</Fallback>"}));
     StandInServer<GoTo> go_to("flight/go_to", true, true);
@@ -1029,6 +1100,346 @@ TEST(MissionExecutorFlightTest, MissionThatTheAdapterEndedStopsTheTree)
   EXPECT_TRUE(has(result->result->return_message, "a pilot took over (code 300)"))
     << result->result->return_message;
   EXPECT_TRUE(h.endedAs("failed"));
+}
+
+TEST(MissionExecutorFlightTest, MissingServerIsRefusedBeforeBeginWithoutArming)
+{
+  ExecutorHarness h(
+    sequence(
+      {kBegin, kTakeoff,
+       R"(<GoTo action_name="flight/missing" frame="mission" x="1" y="0" z="2"/>)"}),
+    {{"ros_plugins_timeout", 300}});
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+  const auto result = h.finish(h.sendGoal(), 5s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "missing server before takeoff"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "flight/missing"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.adapter->begun().empty());
+  EXPECT_EQ(takeoff.goals(), 0u);
+}
+
+TEST(MissionExecutorFlightTest, NothingFoundAndTimeLimitReportRealCause)
+{
+  {
+    ExecutorHarness h(sequence({kBegin, R"(<TargetVisible topic_name="/mock/none"/>)"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(
+      result->result->return_message,
+      "the tree failed; last condition not met: TargetVisible: no detections arrived on "
+      "/mock/none"))
+      << result->result->return_message;
+  }
+  {
+    ExecutorHarness h(
+      sequence({kBegin, R"(<TimeLimit seconds="0.2"><Wait seconds="60"/></TimeLimit>)"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "TimeLimit timed out after 0.2 s"))
+      << result->result->return_message;
+  }
+  {
+    // A hard failure beats a soft condition failure inside a ReactiveFallback.
+    ExecutorHarness h(sequence(
+      {kBegin, "<ReactiveFallback><TargetDetected topic_name=\"/mock/none\"/>" + goTo(60) +
+                 "</ReactiveFallback>"}));
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "60 m, max_radius is 50 m"));
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(has(result->result->return_message, "60 m, max_radius is 50 m (code 105)"))
+      << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, PilotTakeoverWithTersePx4DetailSaysPilotTookOver)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.adapter->endWith(Code::PILOT_TOOK_OVER, "PX4 is in mode 2");
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_HANDED_OVER;
+    s.mission_ending = true;
+    s.detail = "PX4 is in mode 2";
+  });
+  ASSERT_TRUE(h.waitForState("recovering", 1s));
+  h.adapter->touchDown();
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "a pilot took over"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "PX4 is in mode 2 (code 300)"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, CancelResultSaysMissionCancelled)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}));
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return h.adapter->begun().size() == 1; }));
+  h.action_client->async_cancel_goal(handle);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::CANCELED);
+  EXPECT_TRUE(has(result->result->return_message, "mission cancelled"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "landed and disarmed confirmed"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, CompletedMissionPublishesRecoveringBeforeEndMissionReply)
+{
+  ExecutorHarness h(sequence({kBegin, "<AlwaysSuccess/>"}), {{"finish_rpc_timeout_s", 1.5}});
+  h.adapter->ignoreEnds(1);
+  auto handle = h.sendGoal();
+  EXPECT_TRUE(h.waitForState("recovering", 1s));
+  const auto result = h.finish(handle, 10s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
+  EXPECT_TRUE(h.endedAs("succeeded"));
+}
+
+TEST(MissionExecutorFlightTest, MissingServerFromMissionParameterIsRefusedBeforeBegin)
+{
+  ExecutorHarness h(
+    sequence(
+      {kBegin, kTakeoff, R"(<GoTo action_name="{srv}" frame="mission" x="1" y="0" z="2"/>)"}),
+    {{"mission_string_keys", std::vector<std::string>{"srv"}},
+     {"mission_string_values", std::vector<std::string>{"flight/typo"}},
+     {"ros_plugins_timeout", 300}});
+  StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+  const auto result = h.finish(h.sendGoal(), 5s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "missing server before takeoff"))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "flight/typo")) << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
+    << result->result->return_message;
+  EXPECT_TRUE(h.adapter->begun().empty());
+  EXPECT_EQ(takeoff.goals(), 0u);
+}
+
+TEST(MissionExecutorFlightTest, ServerNameNotKnownBeforeTakeoffIsRefusedBeforeBegin)
+{
+  // A misspelled entry, and one that a step of the tree fills in only during the flight.
+  // Last, a node whose port is empty because it knows a name that the tree does not show.
+  const std::string go_to = R"(<GoTo action_name="{srv}" frame="mission" x="1" y="0" z="2"/>)";
+  const std::vector<std::pair<std::string, std::string>> trees = {
+    {sequence({kBegin, kTakeoff, go_to}), "action_name=\"{srv}\""},
+    {sequence({kBegin, kTakeoff, R"(<Script code="srv := 'flight/go_to'"/>)", go_to}),
+     "action_name=\"{srv}\""},
+    {sequence({kBegin, kTakeoff, "<PrivateServerName/>"}), "PrivateServerName (action_name=\"\")"}};
+  for (const auto & [tree, shown] : trees) {
+    ExecutorHarness h(tree, {{"ros_plugins_timeout", 300}});
+    StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+    const auto result = h.finish(h.sendGoal(), 5s);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "server name not known before takeoff"))
+      << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, shown)) << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
+      << result->result->return_message;
+    EXPECT_TRUE(h.adapter->begun().empty());
+    EXPECT_EQ(takeoff.goals(), 0u);
+  }
+}
+
+TEST(MissionExecutorFlightTest, CancelWhileWaitingForMissingServerEndsImmediately)
+{
+  ExecutorHarness h(
+    sequence({kBegin, R"(<GoTo action_name="flight/missing" frame="mission" x="1" y="0" z="2"/>)"}),
+    {{"ros_plugins_timeout", 5000}});
+  auto handle = h.sendGoal();
+  ASSERT_NE(handle, nullptr);
+  std::this_thread::sleep_for(150ms);
+  const auto cancelled_at = std::chrono::steady_clock::now();
+  h.action_client->async_cancel_goal(handle);
+  const auto result = h.finish(handle, 6s);
+  const auto elapsed = std::chrono::steady_clock::now() - cancelled_at;
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::CANCELED);
+  EXPECT_LT(elapsed, 1500ms);
+  EXPECT_TRUE(has(result->result->return_message, "mission cancelled; the mission had not begun"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, FallbackAfterTimeLimitReportsFinalRefusal)
+{
+  ExecutorHarness h(sequence(
+    {kBegin, "<Fallback><TimeLimit seconds=\"0.2\"><Wait seconds=\"60\"/></TimeLimit>" + goTo(60) +
+               "</Fallback>"}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "60 m, max_radius is 50 m"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "60 m, max_radius is 50 m (code 105)"))
+    << result->result->return_message;
+  EXPECT_FALSE(has(result->result->return_message, "TimeLimit")) << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, TimeLimitAroundRetryReportsTimeoutWithLastInnerCause)
+{
+  ExecutorHarness h(sequence(
+    {kBegin, "<TimeLimit seconds=\"0.6\"><RetryUntilSuccessful num_attempts=\"-1\">" + goTo(1) +
+               "</RetryUntilSuccessful></TimeLimit>"}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "an early, retried refusal"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(result->result->return_message, "TimeLimit timed out after 0.6 s ("))
+    << result->result->return_message;
+  EXPECT_TRUE(has(result->result->return_message, "an early, retried refusal (code 105)"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, ConditionUsedToChooseBranchIsNotBlamedForLaterFailure)
+{
+  {
+    ExecutorHarness h(sequence(
+      {kBegin,
+       "<IfThenElse><TargetVisible topic_name=\"/probe/a\"/><AlwaysSuccess/>"
+       "<Sequence><Wait seconds=\"0.1\"/><AlwaysFailure/></Sequence></IfThenElse>"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_FALSE(has(result->result->return_message, "TargetVisible"))
+      << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, "the tree failed"))
+      << result->result->return_message;
+  }
+  {
+    ExecutorHarness h(sequence(
+      {kBegin,
+       "<IfThenElse><TargetVisible topic_name=\"/probe/a\"/><AlwaysSuccess/>"
+       "<Sequence><Wait seconds=\"0.1\"/><ScriptCondition name=\"battery_ok\" code=\"1 == 2\"/>"
+       "</Sequence></IfThenElse>"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_FALSE(has(result->result->return_message, "/probe/a")) << result->result->return_message;
+    EXPECT_TRUE(
+      has(result->result->return_message, "the tree failed; last condition not met: battery_ok"))
+      << result->result->return_message;
+  }
+  {
+    ExecutorHarness h(sequence(
+      {kBegin,
+       "<IfThenElse><TargetVisible topic_name=\"/probe/a\"/><AlwaysSuccess/>"
+       "<TargetVisible topic_name=\"/probe/b\"/></IfThenElse>"}));
+    const auto result = h.finish(h.sendGoal());
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_FALSE(has(result->result->return_message, "/probe/a")) << result->result->return_message;
+    EXPECT_TRUE(has(
+      result->result->return_message,
+      "the tree failed; last condition not met: TargetVisible: no detections arrived on /probe/b"))
+      << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, RefusalStaysTheCauseWhateverTheTreeDoesAfterIt)
+{
+  const std::string code_example =
+    R"(<Fallback><GoTo frame="mission" x="60" y="0" z="2" code="{code}"/><Sequence>)"
+    R"(<ScriptCondition code="code == 999"/>)" +
+    goTo(40) + "</Sequence></Fallback>";
+  for (const auto & body : {
+         "<Fallback>" + goTo(60) +
+           R"(<Sequence><Wait seconds="0.1"/><AlwaysFailure/></Sequence></Fallback>)",
+         code_example,
+         R"(<TimeLimit seconds="0.6"><ReactiveFallback><TargetDetected topic_name="/probe/a"/>)"
+         R"(<RetryUntilSuccessful num_attempts="-1">)" +
+           goTo(60) + "</RetryUntilSuccessful></ReactiveFallback></TimeLimit>",
+       }) {
+    ExecutorHarness h(sequence({kBegin, body}));
+    StandInServer<GoTo> go_to("flight/go_to", true, true);
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(go_to.waitForGoals(1));
+    go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::OUTSIDE_LIMITS, "max_radius is 50 m"));
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "max_radius is 50 m (code 105)"))
+      << body << "\n"
+      << result->result->return_message;
+  }
+}
+
+TEST(MissionExecutorFlightTest, RemappedServerCountsAsThere)
+{
+  std::vector<std::string> remap = {"--ros-args"};
+  for (const char * part : {"send_goal", "cancel_goal", "get_result", "feedback", "status"}) {
+    remap.insert(
+      remap.end(),
+      {"-r", std::string("flight/go_to/_action/") + part + ":=other/go_to/_action/" + part});
+  }
+  ExecutorHarness h(
+    sequence({kBegin, goTo(1)}), {{"ros_plugins_timeout", 1000}}, true, "TestMission", remap);
+  StandInServer<GoTo> go_to("other/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kSucceeded, ending<GoTo>(Code::OK, "done"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED) << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, ConditionFailureTextUpdatesWhenDetectionsArriveLater)
+{
+  ExecutorHarness h(sequence(
+    {kBegin,
+     "<TimeLimit seconds=\"0.6\"><ReactiveFallback>"
+     "<TargetDetected topic_name=\"/mock/late\"/><Wait seconds=\"60\"/>"
+     "</ReactiveFallback></TimeLimit>"}));
+  auto pub = h.harness_node->create_publisher<vision_msgs::msg::Detection3DArray>("/mock/late", 10);
+  auto handle = h.sendGoal();
+  std::this_thread::sleep_for(150ms);
+  for (int i = 0; i < 5; ++i) {
+    pub->publish(vision_msgs::msg::Detection3DArray());
+    std::this_thread::sleep_for(20ms);
+  }
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(
+    result->result->return_message,
+    "TimeLimit timed out after 0.6 s (TargetDetected: no target found on /mock/late)"))
+    << result->result->return_message;
+}
+
+TEST(MissionExecutorFlightTest, MissionEndingCodeAlwaysWinsOverLaterFailure)
+{
+  ExecutorHarness h(sequence({kBegin, "<Fallback>" + goTo(1) + goTo(0) + "</Fallback>"}));
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::LAND_NOW, "emergency land"));
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  go_to.finish(1, go_to.kAborted, ending<GoTo>(Code::WRONG_PHASE, "wrong phase"));
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(has(result->result->return_message, "emergency land (code 306)"))
+    << result->result->return_message;
 }
 
 // ---- An adapter that disappears, and one that starts again ----

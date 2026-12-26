@@ -165,14 +165,15 @@ const std::map<std::string, std::vector<std::string>> kNeeded = {
 // How a script uses the blackboard entry `key`.
 struct ScriptUse
 {
-  enum Kind { kReads, kAssigns, kCreates } kind;
+  enum Kind { kReads, kAssigns, kCreates, kChanges } kind;  // the last one is += and the like
   std::string key;
 };
 
 std::vector<ScriptUse> usesOf(const std::string & script, const BT::NodeConfig & config)
 {
   // Text and numbers are matched first, so that nothing inside them looks like a name.
-  static const std::regex token(R"('[^']*'|"[^"]*"|\d\w*|([A-Za-z_@]\w*)(?:\s*(:=|=(?!=)))?)");
+  static const std::regex token(
+    R"('[^']*'|"[^"]*"|\d\w*|([A-Za-z_@]\w*)(?:\s*(:=|[-+*/]=|=(?!=)))?)");
   std::vector<ScriptUse> uses;
   for (std::sregex_iterator it(script.begin(), script.end(), token), end; it != end; ++it) {
     const auto name = (*it)[1].str();
@@ -183,9 +184,10 @@ std::vector<ScriptUse> usesOf(const std::string & script, const BT::NodeConfig &
     }
     const auto assignment = (*it)[2].str();
     uses.push_back(
-      {assignment == ":="  ? ScriptUse::kCreates
-       : assignment == "=" ? ScriptUse::kAssigns
-                           : ScriptUse::kReads,
+      {assignment == ":="   ? ScriptUse::kCreates
+       : assignment == "="  ? ScriptUse::kAssigns
+       : assignment.empty() ? ScriptUse::kReads
+                            : ScriptUse::kChanges,
        name});
   }
   return uses;
@@ -538,7 +540,7 @@ void MissionLoader::check(
   const auto & scopes = tree.subtrees;
   std::vector<std::vector<const XMLElement *>> elements;
   std::map<const BT::TreeNode *, Use> callers;
-  std::vector<Use> reads, assignments, writes;
+  std::vector<Use> reads, assignments, changes, writes;
   const auto where = [&](const Use & use) {
     return position(trees_.at(scopes[use.scope]->tree_ID).file, *elements[use.scope][use.node]);
   };
@@ -586,6 +588,11 @@ void MissionLoader::check(
       }
       for (const auto & script : scripts) {
         for (const auto & use : usesOf(script, config)) {
+          if (use.kind == ScriptUse::kChanges) {  // needs a value first, and changes it
+            reads.push_back({scope, node, use.key});
+            changes.push_back({scope, node, use.key});
+            continue;
+          }
           (use.kind == ScriptUse::kReads     ? reads
            : use.kind == ScriptUse::kAssigns ? assignments
                                              : writes)
@@ -610,6 +617,15 @@ void MissionLoader::check(
   for (const auto & use : writes) {
     written.insert(entry(use));
   }
+  auto changing = written;  // what need not keep the value that it has before takeoff
+  for (const auto & use : changes) {
+    changing.insert(entry(use));
+  }
+
+  const auto keyOf = [](const std::string & port, const std::string & value) {
+    const auto key = BT::TreeNode::getRemappedKey(port, value);
+    return key ? std::optional(std::string(key.value())) : std::nullopt;
+  };
 
   // BehaviorTree.CPP takes "3 s" for 3 and "0,5" for 0, so look at every text that becomes a number.
   // Those of the mission's own parameters are numbers in the tree already.
@@ -635,6 +651,175 @@ void MissionLoader::check(
           problems.insert(problem + "value for " + port);
         }
       }
+      // The check before takeoff can only look for a server whose name stays the same.
+      for (const std::string port : {"action_name", "service_name"}) {
+        const auto value = given.find(port);
+        const auto key = value == given.end() ? std::nullopt : keyOf(port, value->second);
+        if (key && changing.count(entry({scope, node, *key})) != 0) {
+          problems.insert(
+            where({scope, node, ""}) + ": the server of " + self.registrationName() + " is {" +
+            *key + "}, which the tree changes; every server must be known before takeoff");
+        }
+      }
+      // Static port combinations that the flight adapter always refuses in flight.
+      const auto static_port = [&](const std::string & port) -> std::optional<std::string> {
+        const auto used = given.find(port);
+        if (used == given.end()) {
+          return std::nullopt;
+        }
+        if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
+          const auto source = entry({scope, node, std::string(key.value())});
+          if (source->value.empty() || changing.count(source) != 0) {
+            return std::nullopt;
+          }
+          const auto parameter = texts.find(source);
+          if (parameter != texts.end()) {
+            return parameter->second;
+          }
+          return source->value.isString() ? std::optional(source->value.cast<std::string>())
+                                          : std::nullopt;
+        }
+        return used->second;
+      };
+      const auto static_number = [&](const std::string & port) -> std::optional<double> {
+        const auto used = given.find(port);
+        if (used == given.end() || used->second.empty()) {
+          return std::nullopt;
+        }
+        if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
+          const auto source = entry({scope, node, std::string(key.value())});
+          if (source->value.empty() || changing.count(source) != 0) {
+            return std::nullopt;
+          }
+        }
+        const auto number = self.getInput<double>(port);
+        return number ? std::optional(number.value()) : std::nullopt;
+      };
+      const auto valid_frame = [](const std::string & f) {
+        return f == "mission" || f == "takeoff" || f == "body_level";
+      };
+      const auto & reg = self.registrationName();
+      const auto require_non_negative = [&](const std::string & port) {
+        if (const auto v = static_number(port); v && std::isfinite(*v) && *v < 0.0) {
+          problems.insert(where({scope, node, ""}) + ": " + reg + " needs a non-negative " + port);
+        }
+      };
+      const auto require_positive = [&](const std::string & port) {
+        if (const auto v = static_number(port); v && std::isfinite(*v) && *v <= 0.0) {
+          problems.insert(where({scope, node, ""}) + ": " + reg + " needs a positive " + port);
+        }
+      };
+      if (reg == "Hold") {
+        const auto dur = static_number("duration");
+        std::optional<bool> until;
+        if (given.count("until_replaced") != 0) {
+          const auto & raw = given.at("until_replaced");
+          bool dynamic = false;
+          if (const auto key = BT::TreeNode::getRemappedKey("until_replaced", raw)) {
+            const auto source = entry({scope, node, std::string(key.value())});
+            dynamic = source->value.empty() || changing.count(source) != 0;
+          }
+          if (!dynamic) {
+            if (const auto parsed = self.getInput<bool>("until_replaced")) {
+              until = parsed.value();
+            } else {
+              problems.insert(
+                where({scope, node, ""}) + ": Hold needs true or false for until_replaced, not " +
+                raw);
+            }
+          }
+        }
+        if (dur && std::isfinite(*dur) && *dur < 0.0) {
+          problems.insert(where({scope, node, ""}) + ": Hold needs a non-negative duration");
+        } else if (dur && std::isfinite(*dur) && until) {
+          if (*until && *dur > 0.0) {
+            problems.insert(
+              where({scope, node, ""}) + ": Hold cannot use both duration and until_replaced");
+          } else if (!*until && *dur == 0.0) {
+            problems.insert(
+              where({scope, node, ""}) +
+              ": Hold needs either a positive duration or until_replaced=\"true\"");
+          }
+        }
+      } else if (reg == "Takeoff") {
+        require_positive("height");
+        require_non_negative("max_climb_speed");
+        require_non_negative("timeout");
+      } else if (reg == "GoTo") {
+        for (const char * p :
+             {"max_horizontal_speed", "max_vertical_speed", "max_yaw_rate", "tolerance",
+              "settle_time", "timeout"}) {
+          require_non_negative(p);
+        }
+        if (const auto frame = static_port("frame");
+            frame && !frame->empty() && !valid_frame(*frame)) {
+          problems.insert(
+            where({scope, node, ""}) + ": GoTo has unknown frame '" + *frame +
+            "': use mission, takeoff or body_level");
+        }
+        const auto mode = given.count("heading_mode") ? static_port("heading_mode")
+                                                      : std::optional<std::string>("keep");
+        if (mode) {
+          if (
+            *mode != "keep" && *mode != "angle" && *mode != "face_point" && *mode != "face_path") {
+            problems.insert(
+              where({scope, node, ""}) + ": GoTo has unknown heading_mode '" + *mode +
+              "': use keep, angle, face_point or face_path");
+          } else {
+            if (*mode == "angle" && !given.count("heading")) {
+              problems.insert(
+                where({scope, node, ""}) + ": GoTo with heading_mode 'angle' needs heading");
+            }
+            if (*mode == "face_point") {
+              for (const char * p : {"face_x", "face_y", "face_frame"}) {
+                if (!given.count(p)) {
+                  problems.insert(
+                    where({scope, node, ""}) + ": GoTo with heading_mode 'face_point' needs " + p);
+                }
+              }
+              if (const auto ff = static_port("face_frame");
+                  ff && !ff->empty() && !valid_frame(*ff)) {
+                problems.insert(
+                  where({scope, node, ""}) + ": GoTo has unknown face_frame '" + *ff +
+                  "': use mission, takeoff or body_level");
+              }
+            }
+            for (const auto & [p, owner_mode] :
+                 std::initializer_list<std::pair<const char *, const char *>>{
+                   {"heading", "angle"},
+                   {"face_x", "face_point"},
+                   {"face_y", "face_point"},
+                   {"face_frame", "face_point"}}) {
+              if (given.count(p) && *mode != owner_mode) {
+                problems.insert(
+                  where({scope, node, ""}) + ": GoTo with heading_mode '" + *mode +
+                  "' does not use " + p);
+              }
+            }
+          }
+        }
+      } else if (reg == "BeginMission") {
+        for (const char * p :
+             {"max_horizontal_speed", "max_climb_speed", "max_descent_speed", "max_yaw_rate",
+              "max_radius", "min_height", "max_height"}) {
+          require_non_negative(p);
+        }
+        if (given.count("min_height") != given.count("max_height")) {
+          problems.insert(
+            where({scope, node, ""}) +
+            ": BeginMission needs both min_height and max_height, or neither");
+        } else if (const auto low = static_number("min_height"), high = static_number("max_height");
+                   low && high && *low > *high) {
+          problems.insert(
+            where({scope, node, ""}) + ": BeginMission min_height must not be above max_height");
+        }
+      } else if (reg == "TimeLimit") {
+        require_positive("seconds");
+      } else if (reg == "Wait") {
+        require_non_negative("seconds");
+      } else if (reg == "TargetVisible") {
+        require_non_negative("max_age_s");
+      }
       // Not from the node itself: a subtree has no pointer to its manifest.
       const auto manifest = factory.manifests().find(self.registrationName());
       if (manifest == factory.manifests().end()) {
@@ -649,7 +834,7 @@ void MissionLoader::check(
         std::string text = value;
         if (const auto key = BT::TreeNode::getRemappedKey(port, value)) {
           const auto source = entry({scope, node, std::string(key.value())});
-          if (source->value.empty() || written.count(source) != 0) {
+          if (source->value.empty() || changing.count(source) != 0) {
             continue;  // nobody sets it, see below, or it comes in flight
           }
           const auto parameter = texts.find(source);

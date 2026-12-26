@@ -5,6 +5,7 @@
 // A tick never waits. Answers arrive in callbacks on the threads that spin the ROS node, and
 // the next tick picks them up. All methods you override run in the tick, on the tree's thread.
 
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -37,6 +38,21 @@ enum class Failure {
 
 namespace detail
 {
+
+using FailureReporter = std::function<void(uint16_t, const std::string &, bool)>;
+constexpr const char * kFailureReporterKey = "__edra_failure_reporter";
+
+inline void reportFailure(
+  const BT::NodeConfig & config, uint16_t uid, const std::string & text, bool condition = false)
+{
+  if (!config.blackboard) {
+    return;
+  }
+  FailureReporter report;
+  if (config.blackboard->rootBlackboard()->get(kFailureReporterKey, report) && report) {
+    report(uid, text, condition);
+  }
+}
 
 inline const char * toString(Failure failure)
 {
@@ -158,7 +174,10 @@ protected:
   /// Like every hook with a status, it must return SUCCESS or FAILURE.
   virtual BT::NodeStatus onFailure(Failure) { return BT::NodeStatus::FAILURE; }
   /// For base classes: the node failed, for this reason. It is in the log already.
-  virtual void onFailed(const std::string &) {}
+  virtual void onFailed(const std::string & reason)
+  {
+    reportFailure(config(), UID(), reason, false);
+  }
 
   /// The mission's clock, for the stamp of a message.
   rclcpp::Time now() const { return lockNode(params_)->now(); }
@@ -541,14 +560,16 @@ public:
   /// For a topic that no port names.
   template <class CallbackT>
   TopicInput(const rclcpp::Node::SharedPtr & node, const std::string & topic, CallbackT callback)
-  : group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive))
+  : topic_(topic), group_(node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive))
   {
     rclcpp::SubscriptionOptions options;
     options.callback_group = group_;
     // This quality of service accepts every publisher, reliable or not.
     subscription_ =
-      node->create_subscription<MessageT>(topic, rclcpp::SensorDataQoS(), callback, options);
+      node->create_subscription<MessageT>(topic_, rclcpp::SensorDataQoS(), callback, options);
   }
+
+  const std::string & topic() const { return topic_; }
 
 private:
   static std::string named(const BT::TreeNode & owner)
@@ -561,6 +582,7 @@ private:
     return *topic;
   }
 
+  std::string topic_;
   rclcpp::CallbackGroup::SharedPtr group_;
   typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
 };
@@ -600,6 +622,13 @@ public:
 protected:
   /// Decides whether this message makes the condition true.
   virtual bool check(const MessageT & message) = 0;
+  /// Plain-English reason when this condition returns FAILURE.
+  virtual std::string failureDetail(bool has_fresh_message) const
+  {
+    return has_fresh_message ? name() + ": condition not met on " + topic_.topic()
+                             : name() + ": no fresh message arrived on " + topic_.topic();
+  }
+  const std::string & topicName() const { return topic_.topic(); }
 
 private:
   struct Inbox
@@ -626,7 +655,11 @@ private:
       }
       message = inbox_->newest;
     }
-    return message && check(*message) ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    if (message && check(*message)) {
+      return BT::NodeStatus::SUCCESS;
+    }
+    detail::reportFailure(config(), UID(), failureDetail(static_cast<bool>(message)), true);
+    return BT::NodeStatus::FAILURE;
   }
 
   rclcpp::Clock::SharedPtr clock_;
