@@ -476,15 +476,22 @@ def test_land_now_ends_a_mission_that_does_not_look(world, program):
     assert message.endswith('landed and disarmed confirmed')
 
 
+# A program that starts can hold the flight node off the processor. At this world's usual speed, PX4 lands when it has
+# heard nothing for a third of a real second. So a flight goes on as fast as real life when another program starts.
+REAL_TIME = 1.0
+
+
 def demo_land(world):
     """What tools/demo land runs in the core container."""
     script = edra_pytest.repo_root() / 'tools/land_now.py'
+    fast, world.speed = world.speed, REAL_TIME
     process = subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         world.run(60.0, until=lambda: process.poll() is not None)
         return process.returncode, process.stdout.read()
     finally:
         process.kill()
+        world.speed = fast
 
 
 def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
@@ -632,6 +639,7 @@ def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, bo
     armed_ever = []
     world.on_step = lambda: world.px4.armed and armed_ever.append(True)
     world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+    world.speed = REAL_TIME
     cli = _start_run_mission(scen)
     try:
         world.run(60.0, until=lambda: cli.poll() is not None)
@@ -660,6 +668,7 @@ def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp
     scen = _write_scenario(tmp_path, mission)
     world.run(60.0, until=lambda: world.state and world.state.ground == ready)
 
+    world.speed = REAL_TIME
     # 1. Pilot takeover
     cli = _start_run_mission(scen)
     try:
@@ -697,6 +706,7 @@ def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp
 def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(world, program, tmp_path):
     demo = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>', launched=[])
     world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+    world.speed = REAL_TIME
     cli = _start_run_mission(tmp_path / 'scenario.json')
     try:
         world.run(60.0, until=world.phase('HOLDING'))
