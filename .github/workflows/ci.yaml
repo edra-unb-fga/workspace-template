@@ -160,6 +160,12 @@ jobs:
           tools/demo verify > artifacts/mission_multi_flight.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/mission_multi_flight-container.log || true
           tools/demo down
+      - name: Check PX4 landing after heartbeat loss
+        run: |
+          tools/demo up x500
+          tools/demo failsafe > artifacts/failsafe.log 2>&1
+          tools/demo logs --no-follow --no-color > artifacts/failsafe-container.log || true
+          tools/demo down
       - name: Logs and cleanup
         if: always()
         run: |
@@ -265,6 +271,12 @@ jobs:
           wait "$evaluation_pid"
           evaluation_pid=""
           tools/demo logs --no-follow --no-color > artifacts/aruco_absent-container.log || true
+          tools/demo down
+      - name: Fly the target map example
+        run: |
+          tools/demo up target_map --camera-resolution 360p
+          tools/demo verify > artifacts/target_map.log 2>&1
+          tools/demo logs --no-follow --no-color > artifacts/target_map-container.log || true
           tools/demo down
       - name: Logs and cleanup
         if: always()

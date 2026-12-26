@@ -527,6 +527,23 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'platform_index=' in pub_runs
 
 
+@pytest.mark.parametrize(
+    ('job', 'scenario', 'check'),
+    [('desktop-aruco', 'target_map', 'verify'), ('desktop-core', 'x500', 'failsafe')],
+)
+def test_desktop_flight_failure_stops_the_step(tmp_path, job, scenario, check):
+    steps = _workflow('ci')['jobs'][job]['steps']
+    (flight,) = [step for step in steps if re.match(rf'tools/demo up {scenario}\b', step.get('run', ''))]
+    assert not {'if', 'continue-on-error'} & flight.keys()
+    (tmp_path / 'artifacts').mkdir()
+    demo = tmp_path / 'tools/demo'
+    demo.parent.mkdir()
+    demo.write_text(f'#!/bin/bash\nif [[ "$1" == {check} ]]; then exit 42; fi\n')
+    demo.chmod(0o755)
+    result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path)
+    assert result.returncode == 42
+
+
 def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):
     images = tmp_path / 'images'
     images.mkdir()
