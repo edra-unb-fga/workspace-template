@@ -56,6 +56,8 @@ class Flight:
         self.mission, self.goals, self.phase, self.epoch = 'm1', 0, VehicleState.PHASE_HOLDING, 1
         self.sees = True
         self.late = 0.0  # how long after its time each image is sent
+        self.at = DRONE  # where the drone is, in mission
+        self.camera = self.placed = True  # does the detector send, and TF?
         self.off = ()  # by how much the times of further images are wrong, in seconds
         self.dead_reckoning = self.ending = False
         self.silent = False
@@ -80,21 +82,24 @@ class Flight:
             return
         t = time.time()
         north = level(math.pi / 2)
-        drone = tuple(o + d for o, d in zip(ORIGIN, DRONE, strict=True))
-        self.tf.publish(
-            TFMessage(
-                transforms=[
-                    transform('base_link', t, drone, north),
-                    transform('mission', t, ORIGIN, level(0.0)),
-                    transform('takeoff', t, ORIGIN, north),
-                ]
+        drone = tuple(o + d for o, d in zip(ORIGIN, self.at, strict=True))
+        if self.placed:
+            self.tf.publish(
+                TFMessage(
+                    transforms=[
+                        transform('base_link', t, drone, north),
+                        transform('mission', t, ORIGIN, level(0.0)),
+                        transform('takeoff', t, ORIGIN, north),
+                    ]
+                )
             )
-        )
         state = VehicleState(mission_id=self.mission, last_sequence=self.goals, phase=self.phase, position_valid=True)
         state.estimate_epoch = self.epoch
         state.dead_reckoning, state.mission_ending = self.dead_reckoning, self.ending
         state.header.stamp = time_msg(t)
         self.states.publish(state)
+        if not self.camera:
+            return
         for off in self.off:
             self.seen.publish(detections(t + off, (PAD, SEEN)))
         self.seen.publish(detections(t - self.late, *([(PAD, SEEN)] if self.sees else [])))
@@ -127,7 +132,7 @@ def flight():
         until(lambda _: future.done())
         return future.result()
 
-    flight.until, flight.mark = until, mark
+    flight.until, flight.mark, flight.map = until, mark, target_map
     try:
         yield flight
     finally:
@@ -257,3 +262,33 @@ def test_images_that_arrive_late_are_named_to_the_mission(flight):
     flight.late = 2.0
     named = flight.until(lambda m: 'images arrive 2.0 s after they were taken' in m.targets[0].reason).targets[0]
     assert named.code == Target.CODE_NOT_WATCHED and not named.may_land
+
+
+def test_a_drone_that_is_no_longer_above_may_not_land_whatever_the_camera_says(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    flight.camera, flight.at = False, (4.0, 0.0, 2.0)  # 0.8 m beside the pad, and no image since
+    beside = flight.until(lambda m: not m.targets[0].may_land, timeout=0.7).targets[0]
+    assert beside.code == Target.CODE_NOT_WATCHED
+
+
+def test_without_a_present_place_no_landing(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    flight.placed = False  # TF stops; flight/state goes on
+    flight.until(lambda m: 'where the drone is now' in m.targets[0].reason, timeout=3.0)
+
+
+def test_a_camera_whose_clock_goes_back_is_watched_again(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    flight.off = (-0.2,)  # before each image, one that is older than the one before it
+    flight.until(lambda m: not m.targets[0].may_land, timeout=0.7)
+
+
+def test_a_lost_position_is_published_at_once(flight):
+    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    published = []
+    flight.map.publisher.publish = published.append
+    state = VehicleState(mission_id='m1', phase=VehicleState.PHASE_HOLDING, position_valid=True)
+    state.estimate_epoch, state.dead_reckoning = 1, True
+    state.header.stamp = time_msg(time.time())
+    flight.map.on_state(state)  # no timer runs in between
+    assert published and not published[-1].targets[0].may_land

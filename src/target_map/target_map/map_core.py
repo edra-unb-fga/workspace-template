@@ -130,7 +130,7 @@ class TargetMap:
         return self.settings.kind(cls)
 
     # ---- watching
-    def _watch_again(self, *targets):
+    def watch_again(self, *targets):
         """What was watched of these, or of every target, is no proof any more."""
         for e in targets or self.targets:
             e.above.clear()
@@ -143,7 +143,7 @@ class TargetMap:
         self.here = here
         for e in self.targets:
             if not self._above(e, here):
-                self._watch_again(e)
+                self.watch_again(e)
 
     # ---- life cycle, from flight/state
     def state(self, now, drone):
@@ -187,7 +187,7 @@ class TargetMap:
                     e.var += self.settings.errors.jump_m**2  # the place may be wrong now by this much
                     e.var_z += self.settings.errors.jump_m**2
         if unproven or takeoff or unsure:
-            self._watch_again()
+            self.watch_again()
         self.flying, self.landing = drone.airborne, drone.landing
         self.epoch, self.guessing = drone.epoch, drone.guessing
 
@@ -257,7 +257,7 @@ class TargetMap:
             if e.seen and e.seen[-1] == img.t:
                 return e
             if self._contradicts(e, s, img.t):  # asked before the sighting may move the place
-                self._watch_again(e)
+                self.watch_again(e)
             self._update(e, s, img.t, rate)
         else:
             self.count += 1
@@ -278,9 +278,9 @@ class TargetMap:
         """The sighting lies farther from the place than the 95 % bounds of both explain, sideways or in height."""
         sideways, height = self.errors(e, t)
         drift = self.settings.errors.drift_m * math.sqrt(self.kind(e.cls).watch_s)  # the position moves while watching
-        return self._apart(e, s) > sideways + 2.45 * (math.hypot(s.noise, s.view) + drift) or abs(
-            e.z - s.z
-        ) > height + 1.96 * (math.hypot(s.noise_z, s.view_z) + drift)
+        sideways += 2.45 * (math.hypot(s.noise, s.view) + drift)
+        height += 1.96 * (math.hypot(s.noise_z, s.view_z) + drift)
+        return self._apart(e, s) > sideways or abs(e.z - s.z) > height
 
     def _update(self, e, s, t, rate):
         drift = self.settings.errors.drift_m**2 * (t - e.t)
@@ -301,7 +301,7 @@ class TargetMap:
         kind = self.kind(e.cls)
         above = self._above(e, img.at)
         if not above or (e.above and img.t - e.above[-1][0] > kind.watch_gap_s):
-            self._watch_again(e)
+            self.watch_again(e)
         if above:
             e.above.append((img.t, e.t == img.t))
         while e.above and e.above[0][0] < img.t - max(HISTORY, kind.watch_s):

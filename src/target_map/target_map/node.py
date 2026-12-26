@@ -92,6 +92,7 @@ class TargetMapNode(Node):
         self.poses = ImagePose(self)
         self.pending = deque(maxlen=200)  # images that wait for the pose of their time
         self.answered = 0.0  # when the detector last sent something
+        self.seen_t = 0.0  # the stamp of its newest message
         self.named = set()  # classes that the log has said something about
         self.published = None  # what the last list said about the map itself
         self.publisher = self.create_publisher(TargetList, 'targets', 10)
@@ -111,8 +112,12 @@ class TargetMapNode(Node):
         self.map.state(self.now(), drone(msg))
         if open_before and (self.map.why or self.map.mission != mission):
             self.report_unused(seen)
-        if self.published != (self.map.mission, self.map.why, self.map.epoch, self.map.flying):
+        if self.published != self.news():
             self.publish()
+
+    def news(self):
+        """What a list has to say at once when it changes."""
+        return self.map.mission, self.map.why, self.map.epoch, self.map.flying, self.map.guessing
 
     def report_unused(self, seen):
         """A class that has settings and was never seen is often a mistake in its name."""
@@ -124,7 +129,9 @@ class TargetMapNode(Node):
             )
 
     def on_detections(self, msg):
-        self.answered = self.now()
+        if seconds(msg.header.stamp) < self.seen_t:  # one detector sends in order: its camera's clock went back
+            self.map.watch_again()
+        self.answered, self.seen_t = self.now(), seconds(msg.header.stamp)
         self.pending.append(msg)
 
     def take_images(self):
@@ -175,24 +182,29 @@ class TargetMapNode(Node):
         return response
 
     def here(self):
+        """Where the drone is now in mission, or None if TF has nothing from just now."""
         try:
-            t = self.poses.buffer.lookup_transform('mission', 'base_link', Time()).transform.translation
+            found = self.poses.buffer.lookup_transform('mission', 'base_link', Time())
         except TransformException:
             return None
-        return t.x, t.y
+        if not -map_core.AHEAD <= self.now() - seconds(found.header.stamp) <= map_core.STATE_MAX_AGE:
+            return None
+        t = found.transform.translation
+        return t.x, t.y, t.z
 
     def publish(self):
         now, here = self.now(), self.here()
+        self.map.drone_at(here)  # a landing is judged by where the drone is now, not where it was in the last image
         msg = TargetList(mission_id=self.map.mission, estimate_epoch=self.map.epoch, revision=self.map.revision)
         msg.header.stamp, msg.header.frame_id = stamp(now), 'mission'
         msg.reason = self.map.usable(now)
         msg.usable = not msg.reason
         found = self.map.confirmed()
         if here:
-            found.sort(key=lambda e: math.dist(e.place[:2], here))
+            found.sort(key=lambda e: math.dist(e.place[:2], here[:2]))
         msg.targets = [self.entry(e, now) for e in found]
         self.publisher.publish(msg)
-        self.published = (self.map.mission, self.map.why, self.map.epoch, self.map.flying)
+        self.published = self.news()
 
     def entry(self, e, now):
         out = Target(id=e.id, class_id=e.cls, mark=e.mark, verified=e.verified, heading=math.nan)
