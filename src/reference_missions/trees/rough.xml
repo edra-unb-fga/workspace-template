@@ -1,0 +1,39 @@
+<root BTCPP_format="4">
+  <BehaviorTree ID="Rough">
+    <Sequence>
+      <BeginMission/>
+      <TargetMapUsable/>
+      <Takeoff height="{takeoff_m}"/>
+      <!-- Fixed lanes over an area. The mission does not know where the pad is. -->
+      <GoTo frame="mission" x="0" y="-2" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="5" y="-2" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="5" y="1" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="0" y="1" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="0" y="4" z="{takeoff_m}"/>
+      <GoTo frame="mission" x="5" y="4" z="{takeoff_m}"/>
+      <NextTarget target="{pad}"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+      <Hold duration="2"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+      <Hold duration="{watch_s}"/>
+      <!-- May a landing begin? Then down in two steps, each to the newest place. -->
+      <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 1.2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <Hold duration="1"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 0.6"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <Land/>
+      <MarkTarget target="{pad}" mark="visited"/>
+      <Takeoff height="{takeoff_m}"/>
+      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
+      <Hold duration="2"/>
+      <Land/>
+    </Sequence>
+  </BehaviorTree>
+</root>
