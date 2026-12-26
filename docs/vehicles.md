@@ -82,7 +82,7 @@ Only then does it start the mission program. If one differs, or there is no answ
 
 ```text
 flight_node runs with: supervisor nobody, max_horizontal_speed 5, ...
-the flight node has all 44 numbers of the vehicle x500_down
+the flight node has all 45 numbers of the vehicle x500_down
 [mission_executor]: runs with: adapter_silence_s 3
 ```
 

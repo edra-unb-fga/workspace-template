@@ -270,7 +270,7 @@ def test_the_vehicle_file_decides_what_the_demo_may_fly(world, program, monkeypa
     assert 0.8 < max(speeds) < 1.2
     said = ''.join(path.read_text() for path in (tmp_path / 'log').rglob('*.log'))
     assert 'max_radius 10, ' in said and '[mission_executor]: runs with: adapter_silence_s 4.5' in said
-    assert 'the flight node has all 44 numbers of the vehicle x500' in said
+    assert 'the flight node has all 45 numbers of the vehicle x500' in said
 
 
 # The flight node is started without one of its numbers, so it uses its own default.
