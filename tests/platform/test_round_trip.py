@@ -78,6 +78,38 @@ def test_no_pad_return_is_distinct(capsys):
     assert report(data) == 1
 
 
+@pytest.mark.parametrize('second', [True, False])
+def test_the_recording_may_end_right_after_the_disarm(second):
+    data = recording(second=True) if second else recording(pad=(0.2, 0), second=False)
+    disarm = 17 if second else 8
+    data['truth'] = [r for r in data['truth'] if r['t'] < disarm]  # the last position came just before it
+    for stream in ('status', 'landed', 'estimate', 'commands'):
+        data[stream] = [r for r in data[stream] if r['t'] <= disarm]
+    data['truth'].append(data['truth'][-1] | {'t': disarm - 0.05})
+    data['end'] = disarm + 0.01
+    assert report(data) == (0 if second else 2)
+
+
+def from_a_pad(size=1.2, **places):
+    """The drone starts on a pad of its own, 0.5 m high."""
+    data = recording(**places)
+    data['arena']['takeoff']['height_m'] = 0.5
+    data['arena']['objects'].append(
+        {'name': 'base', 'position_enu_m': [0, 0], 'pad_size_m': size, 'yaw_rad': 0, 'height_m': 0.5}
+    )
+    for r in data['truth']:
+        if math.dist(r['p'][:2], (0, 0)) <= size / 2:
+            r['p'][2] += 0.5
+    return data
+
+
+def test_home_can_be_a_raised_pad(capsys):
+    assert report(from_a_pad()) == 0
+    assert report(from_a_pad(pad=(0.2, 0), second=False)) == 2
+    assert report(from_a_pad(size=0.6, home=(0.4, 0))) == 1  # beside it, on the ground
+    assert 'FAIL home touchdown height' in capsys.readouterr().out
+
+
 def test_first_contact_beside_pad_then_hop(capsys):
     data = recording()
     for r in data['truth'][70:74]:

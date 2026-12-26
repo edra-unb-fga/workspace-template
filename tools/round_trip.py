@@ -34,6 +34,14 @@ def contacts(truth, pads, ground, feet):
                 yield run
 
 
+def pad_under(place, pads, ground):
+    x, y, z = place
+    for pad in pads:
+        if pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 and abs(z - ground - pad['height_m']) <= CONTACT_M:
+            return pad['name']
+    return None
+
+
 def required(rows, name):
     row = next(rows, None)
     if row is None:
@@ -134,20 +142,16 @@ def flights(data, check):
             raise ValueError(f'missing {name} airborne evidence')
         if any(not r['armed'] and arm <= r['t'] < at for r in status):
             raise ValueError(f'{name} disarmed before touchdown')
-        actual = next(
-            (
-                p['name']
-                for p in pads
-                if pad_offset(p, xy) <= p['pad_size_m'] / 2 and abs(touch['p'][2] - ground - p['height_m']) <= CONTACT_M
-            ),
-            None,
-        )
+        actual = pad_under(touch['p'], pads, ground)
         distance = math.dist(home[:2], xy)
-        no_pad = number == 1 and distance <= HOME_M and actual is None and until == truth[-1]['t']
+        last = until == truth[-1]['t']
+        # The drone may have started on a pad, so coming back to that one is no landing on a pad either.
+        no_pad = number == 1 and distance <= HOME_M and actual in (None, pad_under(home, pads, ground)) and last
         final = number == 2 or no_pad
         label = 'home' if final else 'first'
         if final:
             check('home touchdown distance_m', distance, HOME_M)
+            check('home touchdown height error_m', abs(touch['p'][2] - home[2]), CONTACT_M)
         else:
             pad = expected_pad(data, pads)
             check('first touchdown distance_m', math.dist(pad['position_enu_m'], xy), PAD_M)
@@ -155,6 +159,8 @@ def flights(data, check):
             check('feet top error_m', abs(touch['p'][2] - ground - pad['height_m']), CONTACT_M)
             check('right pad', actual, pad['name'], '==')
 
+        if last:  # PX4's report can come after the last position, and still belongs to this contact
+            until = end
         down = required((r for r in landed if at <= r['t'] <= until and r['value']), label + ' landed')
         print(f'PASS {label} landed at {down["t"]:.3f} s')
         disarm = required((s for s in status if at <= s['t'] <= until and not s['armed']), label + ' disarmed')
@@ -166,7 +172,7 @@ def flights(data, check):
         yield number, start, end if final else disarm['t'], up, touch, home
         if final:
             if (
-                until != truth[-1]['t']
+                not last
                 or any(s['armed'] for s in status if s['t'] > disarm['t'])
                 or any(not r['value'] for r in landed if r['t'] > disarm['t'])
             ):
@@ -174,16 +180,16 @@ def flights(data, check):
             return
 
         start = disarm['t']
-        if until == truth[-1]['t']:
+        if last:
             raise ValueError('missing second takeoff')
         arm = required((s for s in status if start < s['t'] <= until and s['armed']), 'second arm')['t']
         print(f'PASS second arm at {arm:.3f} s')
         if any(not s['armed'] and arm <= s['t'] <= until for s in status):
             raise ValueError('unexpected rearm and disarm before second takeoff')
         origin = next(r['p'] for r in reversed(run) if r['t'] <= arm)
-        last = run[-1]['p']
-        check('second takeoff feet extent_m', pad_offset(pad, last[:2]) + feet, pad['pad_size_m'] / 2)
-        check('second takeoff feet top error_m', abs(last[2] - ground - pad['height_m']), CONTACT_M)
+        stood = run[-1]['p']
+        check('second takeoff feet extent_m', pad_offset(pad, stood[:2]) + feet, pad['pad_size_m'] / 2)
+        check('second takeoff feet top error_m', abs(stood[2] - ground - pad['height_m']), CONTACT_M)
 
 
 def judge(data):

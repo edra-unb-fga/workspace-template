@@ -148,7 +148,8 @@ accidental inputs. It does not sandbox code in the shared container or ROS domai
 - **Pad** requires at most 0.3 m horizontal error from the marker centre, the right
   object name, and the whole foot radius inside the rotated square on its top.
   PX4 must report landed and then disarmed during the contact, before another arm
-  and departure. **Home** requires touchdown within 0.5 m and staying landed and disarmed.
+  and departure. **Home** requires touchdown within 0.5 m, at the height of the start, and
+  staying landed and disarmed. If home is itself a pad, coming back to it is no pad landing.
 - **Each flight** reuses the flight report's stream, control, movement, landing and
   localization checks. The first disarm separates command windows. For `MultiFlight`
   the recorder also saves the configured route, independently of the arena. Horizontal
