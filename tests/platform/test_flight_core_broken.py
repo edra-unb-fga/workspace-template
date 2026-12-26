@@ -398,9 +398,19 @@ BROKEN = {
         partial(rules.test_no_messages_in_quick_succession_hold_up_a_landing, True),
     ),
     'a clock that stops alone is not noticed': (
-        'alone = self.clock_behind and',
-        'alone = False and',
+        'return self.clock_behind and',
+        'return False and',
         partial(rules.test_a_clock_that_stops_alone_does_not_hide_that_px4_flies_on, ft.Phase.MOVING),
+    ),
+    'what was known before the clock stopped alone still counts': (
+        'if moved and self._clock_fell_behind():',
+        'if False:',
+        partial(rules.test_after_a_clock_that_stopped_alone_only_new_reports_count, ft.Phase.IDLE),
+    ),
+    'one message from the future counts as a clock that stopped': (
+        'self.clock_behind and self.real - self.real_when_moved > self.numbers.position_max_age',
+        'self.clock_behind',
+        rules.test_one_message_from_the_future_changes_nothing,
     ),
     'an end that overtakes its begin is forgotten': (
         'self.used_ids.add(item.mission_id)',
@@ -691,6 +701,7 @@ LOW_SEEDS = {
 BAD_SEEDS = {
     'a clock that stops alone is not noticed': 2,
     'an end that overtakes its begin is forgotten': 0,
+    'what was known before the clock stopped alone still counts': 3,
 }
 
 

@@ -2730,11 +2730,45 @@ def test_a_clock_that_stops_alone_on_the_ground_is_no_time_for_a_mission():
     assert r.begin().code == Code.NOT_READY
 
 
+@pytest.mark.parametrize('phase', [Phase.IDLE, Phase.WAITING, Phase.TAKING_OFF])
+def test_after_a_clock_that_stopped_alone_only_new_reports_count(phase):
+    r = Rig().to(phase, on_ground=True, armed=False)
+    r.held = r.now
+    r.run(0.3)
+    r.px4.answers_commands = True
+    if phase != Phase.TAKING_OFF:
+        r.px4.arm(STICK)
+        r.px4.pilot_takes()
+    r.run(0.6)
+    assert r.px4.armed
+    r.held = None
+    since = r.mark()
+    r.give(r.position())  # comes before the status that shows it
+    r.give(ft.Tick())
+    assert r.core.vehicle_state().ground == ft.Ground.UNKNOWN and not r.sent(since=since)
+    assert r.phase == (Phase.HANDED_OVER if phase == Phase.TAKING_OFF else phase)
+    if phase == Phase.IDLE:
+        assert not r.begin('m2').accepted
+    elif phase == Phase.WAITING:
+        r.land()
+        assert r.code() != Code.OK
+
+
 def test_one_message_from_the_future_changes_nothing():
     r = Rig().to(Phase.MOVING)
+    r.slow = 4
     r.give(replace(r.px4.position(), stamp=r.now + 5.0))
-    r.run(2.0)
+    r.down.cut = {ft.Position}
+    r.run(0.8)  # 0.2 s of flight
     assert r.phase == Phase.MOVING
+
+
+def test_a_drone_on_the_ground_needs_no_position_after_a_message_from_the_future():
+    r = Rig().to(Phase.IDLE)
+    r.give(replace(r.px4.position(), stamp=r.now + 5.0))
+    r.down.cut = {ft.Position}
+    r.run(5.0)
+    assert r.core.vehicle_state().ground == ft.Ground.SAFE
 
 
 def test_nothing_is_valid_while_the_clock_stands_still():

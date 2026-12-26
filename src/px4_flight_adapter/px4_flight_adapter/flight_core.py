@@ -302,8 +302,7 @@ class FlightCore:
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
-        self.position_at = -math.inf  # real time: the newest position with a usable stamp
-        self.clock_behind = False  # since then, PX4 has sent something from the future
+        self.clock_behind = False  # since "now" last moved, PX4 has sent something from the future
         self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
@@ -351,6 +350,10 @@ class FlightCore:
         return self.real - self.command_at < APART
 
     def _watch_clock(self, clock):
+        moved = self.now is None or clock.now != self.now
+        if moved and self._clock_fell_behind():
+            # What PX4 said meanwhile was dropped. So what is here can be wrong by now, however fresh it looks.
+            self.status = self.landed = self.position = self.battery = None
         if self.now is not None and clock.now < self.now:
             # What was measured before cannot be compared with what comes. Forgetting it is "data lost" for the
             # whole step, because a step brings back one message at most.
@@ -363,8 +366,8 @@ class FlightCore:
                 sent_at, due = self.flight.sent_at + by, self.flight.disarm_due + by
                 self.flight = replace(self.flight, sent_at=sent_at, after=math.inf, disarm_due=due)
                 self._forget_disarm()
-        if self.now is None or clock.now != self.now:
-            self.real_when_moved = clock.real
+        if moved:
+            self.real_when_moved, self.clock_behind = clock.real, False
         self.now, self.real, self.unreadable = clock.now, clock.real, clock.unreadable
 
     def _watch_link(self):
@@ -397,7 +400,6 @@ class FlightCore:
                 self._settle_arm()
             case Position() if self._is_new(self.position, item):
                 self.position, new_position = item, True
-                self.position_at, self.clock_behind = self.real, False
                 self._correct_jump(item)
             case Battery() if self._is_new(self.battery, item):
                 low = item.level == BatteryLevel.LOW and (self.battery is None or self.battery.level != item.level)
@@ -666,7 +668,7 @@ class FlightCore:
         """
         n = self.numbers
         if self._clock_stopped():
-            return 'the flight clock has stopped'
+            return "the flight clock is behind PX4's" if self._clock_fell_behind() else 'the flight clock has stopped'
         if self.unreadable:
             return self.unreadable
         if self._age(self.position) > n.position_max_age:
@@ -678,10 +680,11 @@ class FlightCore:
         return ''
 
     def _clock_stopped(self):
-        """With PX4, or alone. Then PX4 flies on, and all it says is from the future."""
-        n = self.numbers
-        alone = self.clock_behind and self.real - self.position_at > n.position_max_age
-        return alone or self.real - self.real_when_moved >= n.clock_stopped_after
+        return self._clock_fell_behind() or self.real - self.real_when_moved >= self.numbers.clock_stopped_after
+
+    def _clock_fell_behind(self):
+        """It stopped alone, or this program was frozen. PX4 flies on, and all it says is from the future."""
+        return self.clock_behind and self.real - self.real_when_moved > self.numbers.position_max_age
 
     def _safe(self):
         """Landed and disarmed, from fresh data alone. A position is not needed."""

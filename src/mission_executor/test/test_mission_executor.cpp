@@ -1494,6 +1494,24 @@ TEST(MissionExecutorFlightTest, AFrozenProgramDoesNotTakeTheAdapterForSilent)
   EXPECT_EQ(result->code, ResultCode::SUCCEEDED) << result->result->return_message;
 }
 
+TEST(MissionExecutorFlightTest, ATreeWithSlowTicksNoticesADeadAdapter)
+{
+  ExecutorHarness h(
+    sequence(
+      {kBegin, R"(<Repeat num_cycles="5"><Sequence><Freeze/>)"
+               R"(<Wait seconds="0.05"/></Sequence></Repeat>)"}),
+    {{"adapter_silence_s", 0.8}, {"recovery_timeout_s", 0.5}});
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return !h.adapter->progress().empty(); }));
+  h.adapter.reset();
+  EXPECT_TRUE(h.waitForState("recovering", 4s));  // the tree itself takes more than 5 s
+  const auto result = h.finish(handle, 5s);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(has(result->result->return_message, "the flight adapter has gone silent"))
+    << result->result->return_message;
+}
+
 TEST(MissionExecutorFlightTest, AdapterThatStartsAgainDoesNotKnowTheMission)
 {
   ExecutorHarness h(sequence({kBegin, goTo(1)}));

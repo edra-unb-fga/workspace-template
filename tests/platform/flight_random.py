@@ -92,7 +92,7 @@ class Judge:
         self.progress = 0
         self.mission_id = None
         self.ended_ids = set()  # missions that it was asked to end in an earlier step
-        self.ahead, self.position_at = False, 0.0  # PX4 goes on without the flight clock. The last position before
+        self.ahead, self.moved_at = False, 0.0  # PX4 goes on without the flight clock, which moved then
 
     def fail(self, rule, detail=''):
         entry = f'{rule} {detail}'.strip()
@@ -131,6 +131,12 @@ class Judge:
         now = self.world.now
         if now < self.seen_at:
             self._clock_went_back(now)
+        elif now > self.seen_at and self._blind_for(0.5 + DT):
+            # What came meanwhile could not be read, so nobody knows what is true now.
+            self.told.clear()
+            self.quiet_since = self.disarm_sent = self.disarm_done = None
+        if now != self.seen_at:
+            self.ahead, self.moved_at = False, self.world.real
         self.seen_at = now
         ages = [now - self.told[kind].stamp if kind in self.told else 0.0 for kind in (ft.Status, ft.Landed)]
         if self.world.paused or self._blind_for(0.5) or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
@@ -206,13 +212,11 @@ class Judge:
 
     def _blind_for(self, seconds):
         """Only the flight clock stands still, so what the core has looks new and is old."""
-        return self.ahead and self.world.real - self.position_at > seconds
+        return self.ahead and self.world.real - self.moved_at > seconds
 
     def _hear(self, item, now):
         if isinstance(item, ft.FROM_PX4) and item.stamp > now + 0.25:
             self.ahead = True
-        elif isinstance(item, ft.Position) and item.stamp > getattr(self.told.get(ft.Position), 'stamp', -math.inf):
-            self.ahead, self.position_at = False, self.world.real
         if isinstance(item, ft.FROM_PX4) and item.stamp <= now + 0.25:
             self.newest = max(self.newest, item.stamp)
         if isinstance(item, TELEMETRY):
