@@ -45,6 +45,7 @@ SCENARIO_FIELDS = (
     'distractors',
     'perception',
     'target_map',
+    'detection_errors',
     'verification',
     'evaluation',
     'graphics',
@@ -308,6 +309,48 @@ def validate_mission(mission):
     if result.returncode:
         reason = result.stderr.strip() or f'mission_runner --check ended with {result.returncode}'
         raise ScenarioError(f'{mission["package"]}/config/{mission["name"]}.yaml: the mission cannot fly\n{reason}')
+
+
+def check_detection_errors(data):
+    if 'detection_errors' not in data:
+        return
+    if 'target_map' not in data:
+        raise ScenarioError('detection_errors requires target_map')
+    if data['launch'] != {'package': 'reference_missions', 'file': 'demo.launch.py'}:
+        raise ScenarioError('detection_errors requires reference_missions/demo.launch.py')
+    plan = data['detection_errors']
+    if not isinstance(plan, dict):
+        raise ScenarioError('detection_errors must be a mapping')
+    kind = plan.get('kind')
+    kinds = ('offset', 'drift', 'duplicate', 'drop', 'no_orientation')
+    if kind not in kinds:
+        raise ScenarioError(f'detection_errors.kind: expected one of {", ".join(kinds)}')
+    allowed = ['kind', 'between_s']
+    if kind in ('offset', 'duplicate', 'drift'):
+        allowed.append('x_m_s' if kind == 'drift' else 'x_m')
+    allowed.extend(('share', 'seed') if 'share' in plan else ('every', 'burst'))
+    known_fields(plan, allowed, 'detection_errors.')
+
+    def number(x):
+        return type(x) in (float, int) and math.isfinite(x)
+
+    for key in ('x_m', 'x_m_s'):
+        if key in allowed and (not number(plan.get(key)) or plan[key] == 0):
+            raise ScenarioError(f'detection_errors.{key}: expected a finite nonzero number')
+    if 'share' in plan:
+        if not number(plan['share']) or not 0 < plan['share'] <= 1:
+            raise ScenarioError('detection_errors.share: expected a fraction above 0 and at most 1')
+        if type(plan.get('seed', 0)) is not int:
+            raise ScenarioError('detection_errors.seed: expected an integer')
+    every, burst = plan.get('every', 1), plan.get('burst', 1)
+    if type(every) is not int or every < 1:
+        raise ScenarioError('detection_errors.every: expected a positive integer')
+    if type(burst) is not int or not 1 <= burst <= every:
+        raise ScenarioError('detection_errors.burst: expected an integer from 1 to every')
+    times = plan.get('between_s', [0, 1])
+    if not isinstance(times, list) or len(times) != 2 or not all(map(number, times)) or not 0 <= times[0] < times[1]:
+        raise ScenarioError('detection_errors.between_s: expected [start, end] with 0 <= start < end')
+    print(f'WARNING: adding simulated detection errors: {plan}', file=sys.stderr)
 
 
 def resolve_target_map(data, definition, mission_label):
@@ -1075,6 +1118,7 @@ def _resolve(
     launch_file = data['launch'].get('file')
     if not isinstance(launch_file, str) or '/' in launch_file or not launch_file.endswith('.launch.py'):
         raise ScenarioError('launch file must be a package-local .launch.py resource')
+    check_detection_errors(data)
     spawn = data.setdefault('spawn_pose_enu', [0, 0, 0, 0, 0, 0])
     if (
         not isinstance(spawn, list)
