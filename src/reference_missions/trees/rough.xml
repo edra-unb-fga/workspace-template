@@ -3,6 +3,7 @@
     <Sequence>
       <BeginMission/>
       <TargetMapUsable/>
+      <Script code="visited := false"/>
       <Takeoff height="{takeoff_m}"/>
       <!-- Fixed lanes over an area. The mission does not know where the pad is. -->
       <GoTo frame="mission" x="0" y="-2" z="{takeoff_m}"/>
@@ -11,7 +12,41 @@
       <GoTo frame="mission" x="0" y="1" z="{takeoff_m}"/>
       <GoTo frame="mission" x="0" y="4" z="{takeoff_m}"/>
       <GoTo frame="mission" x="5" y="4" z="{takeoff_m}"/>
-      <NextTarget target="{pad}"/>
+      <!-- No pad, or one that stays refused: fly home anyway. A takeover or a lost position ends the whole
+           mission, so this cannot start a flight home then. -->
+      <Fallback>
+        <Sequence>
+          <NextTarget target="{pad}"/>
+          <RetryUntilSuccessful num_attempts="2">
+            <SubTree ID="WatchFromAbove" _autoremap="true"/>
+          </RetryUntilSuccessful>
+          <!-- Down in two steps, each to the newest place. -->
+          <Script code="above := z + 1.2"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+          <Hold duration="1"/>
+          <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+          <Script code="above := z + 0.6"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+          <Land/>
+          <Script code="visited := true"/>
+          <MarkTarget target="{pad}" mark="visited"/>
+          <Takeoff height="{takeoff_m}"/>
+        </Sequence>
+        <!-- Straight up first: below 1 m a long way sideways is refused. On the ground this fails, and the
+             mission ends there. -->
+        <GoTo frame="body_level" x="0" y="0" z="1"/>
+      </Fallback>
+      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
+      <Hold duration="2"/>
+      <Land/>
+      <!-- Home and safe is not the same as a finished job, so the result says so. -->
+      <ScriptCondition name="landed on a pad" code="visited"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- Go above the pad, correct once, watch it, and ask whether a landing may begin. -->
+  <BehaviorTree ID="WatchFromAbove">
+    <Sequence>
       <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
       <Script code="above := z + 2"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
@@ -20,20 +55,7 @@
       <Script code="above := z + 2"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
       <Hold duration="{watch_s}"/>
-      <!-- May a landing begin? Then down in two steps, each to the newest place. -->
       <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 1.2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
-      <Hold duration="1"/>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 0.6"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
-      <Land/>
-      <MarkTarget target="{pad}" mark="visited"/>
-      <Takeoff height="{takeoff_m}"/>
-      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
-      <Hold duration="2"/>
-      <Land/>
     </Sequence>
   </BehaviorTree>
 </root>
