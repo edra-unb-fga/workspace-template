@@ -353,6 +353,8 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
             'bounded Micro-XRCE-DDS-Agent build instruction',
         )
     ]
+    patch = '&& git apply /opt/reference/docker/patches/agent-send-order.patch &&'
+    assert agent_instr.index('git checkout') < agent_instr.index(patch) < agent_instr.index('cmake -S')
     assert '-DUAGENT_SUPERBUILD=ON' in agent_instr
     assert '-DCMAKE_INSTALL_PREFIX=/opt/microxrce-install' in agent_instr
     assert '/usr/local/bin/MicroXRCEAgent' in agent_instr

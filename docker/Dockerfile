@@ -16,7 +16,7 @@ RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git
 RUN source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --packages-select px4_msgs --symlink-install --event-handlers console_direct+
 COPY docker/application-dependencies.sh docker/bt-source.sh /tmp/reference-build/
-COPY docker/patches /tmp/reference-build/patches
+COPY docker/patches/bt-lifecycle.patch /tmp/reference-build/patches/
 RUN bash /tmp/reference-build/application-dependencies.sh && \
     bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
     source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
@@ -102,9 +102,11 @@ RUN git clone --filter=blob:none --no-checkout https://github.com/PX4/PX4-Autopi
 FROM sim-px4 AS sim-agent
 # PX4 v1.18 SITL still builds XRCE client v2.x, which requires Agent 2.4.x.
 # Build Agent 2.4.x with its bundled FastDDS 2.x/FastCDR into an isolated prefix so ROS 2 Lyrical's FastDDS 3.x is never shadowed.
+COPY docker/patches/agent-send-order.patch /opt/reference/docker/patches/
 RUN git clone https://github.com/eProsima/Micro-XRCE-DDS-Agent.git /opt/microxrce && \
     cd /opt/microxrce && git checkout a8653414cd039df90b6f4916be91f7443e6ab894 && \
     test "$(git rev-parse HEAD)" = a8653414cd039df90b6f4916be91f7443e6ab894 && \
+    git apply /opt/reference/docker/patches/agent-send-order.patch && \
     sed -i \
       -e 's/set(_fastcdr_tag 2\.2\.x)/set(_fastcdr_tag 04073a5edf29fc27715281a2e603ed8d941e0134)/' \
       -e 's/set(_fastdds_tag 2\.14\.x)/set(_fastdds_tag 31319a188b5f7c3b08813bfc7fd75ad8b5f842ea)/' \

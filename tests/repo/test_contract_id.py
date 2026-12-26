@@ -81,6 +81,7 @@ def test_contract_id_deterministic_and_cli_matches_library():
         'src/flight_interfaces/srv/BeginMission.srv',
         'src/flight_interfaces/action/Takeoff.action',
         'docker/patches/bt-lifecycle.patch',
+        'docker/patches/agent-send-order.patch',
         'docker/bt-source.sh',
         'docker/application-dependencies.sh',
     ],
