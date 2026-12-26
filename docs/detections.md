@@ -29,6 +29,36 @@ Their uncertainty does not include the camera mount. While the mount transform i
 topic is silent, also for an image with nothing in it. `optical` goes on, at up to 10 images a
 second because each one waits for the mount.
 
+## Deliberate errors in simulation
+
+Run `tools/demo up target_map_errors`, then `tools/demo mission`. In every hundredth
+image that shows a pad, the pad appears 40 cm further along the camera's x axis. That can restart
+the watch and make the mission fail.
+See `tools/demo logs --no-follow core` for each change: image time, number of the
+image, marker in it, error and shift.
+
+```yaml
+target_map: {}   # or set detections to another detector's Detection3DArray topic
+detection_errors: {kind: offset, x_m: 0.4, every: 100}
+```
+
+Only this optional block starts the relay. The map reads the same topic with `/with_errors`
+appended. The original stays available. Use the default launch and an isolated simulator.
+The relay requires simulated time and a clock reading. ROS cannot prove that no real vehicle
+shares that clock.
+
+- Use `offset` with `x_m` (use `every: 2` to alternate between two places), `duplicate` with
+  `x_m` for a second sighting, `drift` with `x_m_s` from the start of the window, `drop` or
+  `no_orientation`. A dropped last sighting leaves an empty array.
+- By default every image changes. `every: 100, burst: 5` selects the images 96–100, 196–200, and
+  so on; only images that show something count, and all markers in one change together. For a
+  random share of the sightings use `share: 0.01, seed: 42` instead (default seed 0).
+- `between_s: [2, 5]` limits changes to seconds 2 through just before 5. Time, also that of
+  `drift`, starts with the first sighting. The log says when that was, and warns if the window
+  ended with nothing changed. If image time goes back, counting starts again, with a warning.
+- For replay, feed the same arrays in the same order to `Errors(plan, print).change(message)` in
+  `tools/detection_errors.py`. It returns the array and the changes.
+
 ## Write a detector
 
 `camera_tools.detector.DetectorNode` takes care of time, frame, calibration, stale images,

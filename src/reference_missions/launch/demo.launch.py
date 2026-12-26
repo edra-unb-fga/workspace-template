@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 from flight_interfaces.msg import VehicleState
 from flight_interfaces.srv import LandNow
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, RegisterEventHandler, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, RegisterEventHandler, TimerAction
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -261,12 +261,22 @@ def _launch_nodes(context):
     # Not a critical node: without the map the flight goes on, and the mission is told that the map is not usable.
     map_nodes = []
     if 'target_map' in scenario:
+        settings = scenario['target_map'].copy()
+        if 'detection_errors' in scenario:
+            if not use_sim_time:
+                raise ValueError('detection_errors requires use_sim_time:=true')
+            source = settings['detections']
+            settings['detections'] = source + '/with_errors'
+            root = os.environ.get('REFERENCE_PLATFORM_ROOT', '/opt/reference')
+            plan = json.dumps(scenario['detection_errors'])
+            cmd = ['python3', f'{root}/tools/detection_errors.py', source, settings['detections'], plan]
+            map_nodes.append(ExecuteProcess(cmd=[*cmd, '--ros-args', '-p', 'use_sim_time:=true'], output='screen'))
         map_nodes.append(
             Node(
                 package='target_map',
                 executable='target_map',
                 output='screen',
-                parameters=[{'settings': json.dumps(scenario['target_map']), 'use_sim_time': use_sim_time}],
+                parameters=[{'settings': json.dumps(settings), 'use_sim_time': use_sim_time}],
                 respawn=True,
                 respawn_delay=2.0,
             )
