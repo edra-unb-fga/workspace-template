@@ -996,3 +996,58 @@ def test_critical_exit_message_names_restart_command():
     ending = object.__new__(app._Ending)
     with pytest.raises(RuntimeError, match=r'mission_runner has exited.*tools/demo restart-core'):
         ending.at_once(context, 'mission_runner')
+
+
+@pytest.mark.parametrize(
+    'plan,field',
+    [
+        ({'kind': 'drop', 'evry': 5}, 'evry: unknown field'),
+        ({'kind': 'drpo'}, 'kind'),
+        ({'kind': 'drop', 'share': 0.5, 'every': 5}, 'every'),
+        ({'kind': 'drop', 'every': True}, 'every'),
+        ({'kind': 'drop', 'every': 3, 'burst': 4}, 'burst'),
+        ({'kind': 'drop', 'share': 1.1}, 'share'),
+        ({'kind': 'drop', 'between_s': [2, 1]}, 'between_s'),
+        ({'kind': 'drift', 'x_m_s': float('nan')}, 'x_m_s'),
+        ({'kind': 'offset'}, 'x_m'),
+    ],
+)
+def test_detection_error_plan_must_make_sense(tmp_path, plan, field):
+    with pytest.raises(scenario.ScenarioError, match=f'detection_errors[.]{field}'):
+        _variant(tmp_path, target_map={}, detection_errors=plan)
+
+
+def test_only_an_explicit_plan_routes_the_map_through_the_simulator_relay(tmp_path, monkeypatch, capsys):
+    spec = importlib.util.spec_from_file_location('demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py')
+    app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app)
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
+    monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
+    relay = Mock()
+    monkeypatch.setattr(app, 'ExecuteProcess', relay, raising=False)
+
+    def launch(data, sim=True):
+        monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
+        context = LaunchContext()
+        context.launch_configurations['use_sim_time'] = 'true' if sim else 'false'
+        for action in app.generate_launch_description().entities:
+            action.execute(context)
+        call = app.Node.call_args.kwargs
+        assert call['executable'] == 'target_map'
+        return json.loads(call['parameters'][0]['settings'])['detections']
+
+    source = {'detections': '/other/observer'}
+    clean = _variant(tmp_path, target_map=source)
+    assert 'detection_errors' not in clean
+    assert launch(clean, sim=False) == launch(clean) == source['detections']
+    relay.assert_not_called()
+    data = _variant(tmp_path, target_map=source, detection_errors={'kind': 'drop', 'every': 10})
+    assert 'WARNING' in capsys.readouterr().err
+    with pytest.raises(ValueError, match='use_sim_time'):
+        launch(data, sim=False)
+    relay.assert_not_called()
+    output = launch(data)
+    relay.assert_called_once()
+    assert output != source['detections']
+    cmd = relay.call_args.kwargs['cmd']
+    assert source['detections'] in cmd and output in cmd
