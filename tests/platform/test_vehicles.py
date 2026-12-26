@@ -70,6 +70,7 @@ MISTAKES = [
         'allowed_space.low_sideways_m must be a number above 0',
     ),
     ({'based_on': 'x500', 'supervisor': 'radio'}, 'supervisor: radio cannot take over yet. Only nobody is supported'),
+    ({'based_on': 'x500', 'localization': 'lidar'}, "localization: must be gps or vision, not 'lidar'"),
     ({'based_on': 'x500', 'cameras': {'Front': {'image_sensor': 'c'}}}, 'cameras.Front: a camera name has small'),
     ({'based_on': 'x500', 'cameras': {'front': {'sensor': 'c'}}}, 'cameras.front.sensor: unknown field'),
     ({'based_on': 'x500', 'cameras': {'front': {}}}, 'cameras.front.image_sensor: must be the name of a sensor'),
@@ -95,7 +96,9 @@ def test_a_wrong_vehicle_file_is_refused_in_one_line(load, tmp_path, fields, mes
     assert message in str(error.value)
 
 
-@pytest.mark.parametrize('field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight')])
+@pytest.mark.parametrize(
+    'field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight', 'localization')]
+)
 def test_a_vehicle_on_its_own_has_to_say_everything(load, field):
     fields = copy() | {'name': 'mine'}
     assert load(dict(fields))['name'] == 'mine'
@@ -256,7 +259,7 @@ def test_every_number_of_a_vehicle_arrives(block, name):
 def test_every_number_of_the_flight_node_comes_from_the_vehicle():
     assert flight_parameters(X500).keys() == {field.name for field in fields(Numbers)}
     # Every entry of the file is in one of the two lists above, or serves startup itself.
-    startup = {'schema', 'name', 'model', 'airframe', 'supervisor', 'cameras', 'shape'}
+    startup = {'schema', 'name', 'model', 'airframe', 'supervisor', 'localization', 'cameras', 'shape'}
     assert X500.keys() == startup | {block for block, _ in NUMBERS}
 
 
@@ -271,6 +274,19 @@ def test_low_flight_settings_and_high_min_height_vehicle(load):
     below = load({'based_on': 'x500', 'allowed_space': {'low_height_m': 0.2}}, name='below')
     scenario.validate_flight(below, 'vehicle')
     assert flight_parameters(below)['low_height'] == 0.2
+
+
+def test_x500_vision_uses_vision_localization_and_airframe_4005(load):
+    vehicle = scenario.load_vehicle('x500_vision')
+    assert (vehicle['model'], vehicle['airframe'], vehicle['localization'], vehicle['cameras']) == (
+        'x500_vision',
+        4005,
+        'vision',
+        {},
+    )
+    assert scenario.load_vehicle('x500')['localization'] == 'gps'
+    # A standalone vehicle file written before localization existed still loads and defaults to gps.
+    assert load(copy(name='mine', localization=None))['localization'] == 'gps'
 
 
 def test_a_number_that_only_one_side_knows_is_named():

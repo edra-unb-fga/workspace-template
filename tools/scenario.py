@@ -56,6 +56,7 @@ VEHICLE_FIELDS = (
     'model',
     'airframe',
     'supervisor',
+    'localization',
     'limits',
     'braking',
     'allowed_space',
@@ -609,6 +610,7 @@ def _read_vehicle(name, above=()):
     try:
         base, vehicle = _merge_vehicle(name, given, (*above, name))
         vehicle.setdefault('flight', {})
+        vehicle.setdefault('localization', 'gps')
         same_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'], '')
         if isinstance(vehicle['model'], dict):
             package_resource(vehicle['model'], 'model')
@@ -618,6 +620,8 @@ def _read_vehicle(name, above=()):
             raise ScenarioError("airframe: must be the number of one of PX4's airframes, such as 4001")
         if vehicle['supervisor'] != 'nobody':
             raise ScenarioError(f'supervisor: {vehicle["supervisor"]} cannot take over yet. Only nobody is supported')
+        if vehicle['localization'] not in ('gps', 'vision'):
+            raise ScenarioError(f'localization: must be gps or vision, not {vehicle["localization"]!r}')
         positive_fields(vehicle['limits'], LIMITS, 'limits.')
         check_braking(vehicle, base, 'braking' in given)
         space = vehicle['allowed_space']
