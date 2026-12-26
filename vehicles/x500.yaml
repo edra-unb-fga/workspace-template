@@ -5,6 +5,7 @@ name: x500
 model: x500 # the Gazebo model
 airframe: 4001 # PX4's own startup settings for this drone
 supervisor: nobody # who can take over from the mission; the only choice so far
+localization: gps # position source PX4 fuses: gps or vision (no GPS)
 limits: # what PX4 may do; written to PX4 and checked at every start
   sideways_speed_m_s: 5.0
   climb_speed_m_s: 2.0

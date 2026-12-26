@@ -7,6 +7,8 @@ import math
 import statistics
 from pathlib import Path
 
+from px4_settings import check_vision_flight
+
 # Flight behaviour §§3, 7. All durations except the clock watchdog are simulated.
 TEST_LEG_PEAK = 2.4
 TEST_LEG_TILT = 20
@@ -183,6 +185,13 @@ def check_control(data, check, failures):
     return sent
 
 
+def check_localization(data, start, end):
+    """For a vision-only vehicle, verify PX4 reported vision aiding, no GPS and no global position throughout."""
+    if data.get('localization') != 'vision':
+        return []
+    return check_vision_flight(data['estimator'], data['estimate'], data['failsafe_flags'], start, end)
+
+
 def judge(data):
     failures = []
     metrics = {}
@@ -320,6 +329,7 @@ def judge(data):
             failures.append('stay airborne')
 
     sent = check_control(data, check, failures)
+    failures.extend(check_localization(data, start, end))
     if (
         data['status'][-1]['armed']
         or not data['landed'][-1]['value']

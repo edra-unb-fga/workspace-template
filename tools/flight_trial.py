@@ -35,6 +35,7 @@ from flight_report import (
     SETTLE,
     STOP_DISTANCE,
     TEST_LEG_PEAK,
+    check_localization,
     from_line,
     hold_error,
     speed_now,
@@ -235,6 +236,8 @@ def judge_tour(data):
     }
     print(' '.join(f'{name}={value:.3f}' for name, (value, _) in numbers.items()))
     outside = [name for name, (value, limit) in numbers.items() if not value <= limit]
+    end = data.get('end', data['estimate'][-1]['t'] if data.get('estimate') else data['land'])
+    outside.extend(check_localization(data, data['takeoff'], end))
     if outside:
         raise RuntimeError(f'outside the limits: {", ".join(outside)}')
 
