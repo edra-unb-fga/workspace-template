@@ -64,6 +64,10 @@ MISTAKES = [
         'braking: no numbers that were measured with this sideways_speed_m_s. Measure where the drone stops',
     ),
     ({'based_on': 'x500', 'allowed_space': {'min_height_m': 30}}, 'allowed_space.max_height_m: must be above'),
+    (
+        {'based_on': 'x500', 'allowed_space': {'low_speed_m_s': 0}},
+        'allowed_space.low_speed_m_s must be a number above 0',
+    ),
     ({'based_on': 'x500', 'allowed_space': {'low_height_m': 0}}, 'allowed_space.low_height_m must be a number above 0'),
     (
         {'based_on': 'x500', 'allowed_space': {'low_sideways_m': -1}},
@@ -267,13 +271,15 @@ def test_low_flight_settings_and_high_min_height_vehicle(load):
     assert X500['allowed_space']['min_height_m'] == 0.3
     assert X500['allowed_space']['low_height_m'] == 1.0
     assert X500['allowed_space']['low_sideways_m'] == 1.0
+    assert X500['allowed_space']['low_speed_m_s'] == 0.5
     vehicle = load({'based_on': 'x500', 'allowed_space': {'min_height_m': 2.0}})
     scenario.validate_flight(vehicle, 'vehicle')
     params = flight_parameters(vehicle)
     assert (params['min_height'], params['low_height'], params['low_sideways']) == (2.0, 1.0, 1.0)
-    below = load({'based_on': 'x500', 'allowed_space': {'low_height_m': 0.2}}, name='below')
+    below = load({'based_on': 'x500', 'allowed_space': {'low_height_m': 0.2, 'low_speed_m_s': 0.4}}, name='below')
     scenario.validate_flight(below, 'vehicle')
     assert flight_parameters(below)['low_height'] == 0.2
+    assert flight_parameters(below)['low_speed'] == 0.4
 
 
 def test_x500_vision_uses_vision_localization_and_airframe_4005(load):

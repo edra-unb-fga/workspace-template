@@ -542,6 +542,21 @@ BROKEN = {
         'heading = self._heading_to_command()',
         rules.test_a_takeoff_does_not_turn_on_the_ground,
     ),
+    'a low goal starts too fast': (
+        'elif above(speed, n.low_speed):',
+        'elif False:',
+        rules.test_low_goal_checks_horizontal_speed_only,
+    ),
+    'a low goal interrupts braking': (
+        'if isinstance(self.state, Holding | Hovering) and self.state.stop.until is not None:',
+        'if False:',
+        rules.test_low_goal_waits_for_braking,
+    ),
+    'a low goal replaces a distant target': (
+        'elif isinstance(self.state, Moving) and above(math.dist(here[:2], self.state.target[:2]), n.low_sideways):',
+        'elif False:',
+        rules.test_low_goal_checks_running_target_before_speed_builds,
+    ),
     'a low goal ignores the height it starts from': (
         'if (low_start or low_end) and above(math.hypot(x, y), n.low_sideways):',
         'if low_end and above(math.hypot(x, y), n.low_sideways):',
@@ -615,6 +630,13 @@ SEEDS = {
 }
 
 
+LOW_SEEDS = {
+    'a low goal starts too fast': 902,
+    'a low goal interrupts braking': 44,
+    'a low goal replaces a distant target': 392,
+}
+
+
 # These only cost the mission something. The drone stays safe.
 LATE_SEEDS = {
     'an armed status with the stamp of the command is not ours': 480,
@@ -625,14 +647,15 @@ LATE_SEEDS = {
 @pytest.mark.parametrize('name', LATE_SEEDS)
 def test_the_judge_sees_what_costs_a_mission(name, monkeypatch):
     right, wrong, _ = BROKEN[name]
-    assert not flight_random.fly(LATE_SEEDS[name]).availability
+    assert not flight_random.fly(LATE_SEEDS[name], low_flight=False).availability
     monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
-    assert flight_random.fly(LATE_SEEDS[name]).availability
+    assert flight_random.fly(LATE_SEEDS[name], low_flight=False).availability
 
 
-@pytest.mark.parametrize('name', SEEDS)
+@pytest.mark.parametrize('name', SEEDS | LOW_SEEDS)
 def test_the_judge_of_the_random_flights_sees_it(name, monkeypatch):
     right, wrong, _ = BROKEN[name]
-    assert not flight_random.fly(SEEDS[name]).safety
+    seed = (SEEDS | LOW_SEEDS)[name]
+    assert not flight_random.fly(seed, low_flight=name in LOW_SEEDS).safety
     monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
-    assert flight_random.fly(SEEDS[name]).safety
+    assert flight_random.fly(seed, low_flight=name in LOW_SEEDS).safety

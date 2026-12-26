@@ -41,6 +41,7 @@ class Numbers:
     max_height: float = 20.0
     low_height: float = 1.0
     low_sideways: float = 1.0
+    low_speed: float = 0.5
     min_takeoff_height: float = 1.0
 
     # Arriving.

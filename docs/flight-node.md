@@ -97,7 +97,7 @@ An exception in any callback is logged and ends the process at once, without tid
 
 ## Numbers of a vehicle
 
-Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. In the demo they come from the [vehicle file](vehicles.md#numbers-for-flying): `flight_parameters()` in [`vehicle.py`](../src/px4_flight_adapter/px4_flight_adapter/vehicle.py) makes the parameters from it and has the table of the names. In `allowed_space`, `low_height_m` and `low_sideways_m` become `low_height` and `low_sideways`; both are vehicle safety limits that `BeginMission` cannot change. The node uses SI units, so degrees become radians there. A launch file of your own can call the same function.
+Each field of `Numbers` in `flight_types.py` is a ROS parameter with the same name, fixed at the start. In the demo they come from the [vehicle file](vehicles.md#numbers-for-flying): `flight_parameters()` in [`vehicle.py`](../src/px4_flight_adapter/px4_flight_adapter/vehicle.py) makes the parameters from it and has the table of the names. In `allowed_space`, `low_height_m`, `low_sideways_m` and `low_speed_m_s` become `low_height`, `low_sideways` and `low_speed`. All three are vehicle safety limits that `BeginMission` cannot change. The node uses SI units, so degrees become radians there. A launch file of your own can call the same function.
 
 Without a vehicle, the node has the numbers of the x500, so pass only what differs. An unknown name is refused. For `mission_dead_after` and `hover_limit`, 0 turns the limit off. A number that is negative or not finite is refused, and so is a speed of 0, or a `tolerance` above `max_tolerance`: the node ends at once and names it. `use_sim_time` is fixed at the start, too.
 

@@ -31,6 +31,7 @@ allowed_space: # where a goal may be, seen from the takeoff point
   max_height_m: 20.0
   low_height_m: 1.0 # below this, a GoTo may go at most low_sideways_m sideways
   low_sideways_m: 1.0
+  low_speed_m_s: 0.5 # maximum sideways speed when accepting a goal that ends low
 shape: # seen from the centre of the body
   radius_m: 0.4 # to the ends of the propellers
   feet_m: 0.2 # sideways to the ends of the feet

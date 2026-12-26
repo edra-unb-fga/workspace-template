@@ -882,12 +882,20 @@ class FlightCore:
         self._check_space(target)
         x, y, z = sub(target, here)
         low_start, low_end = above(n.low_height, here[2]), above(n.low_height, target[2])
+        speed = math.hypot(*self.position.velocity[:2])
+        reason = ''
         if (low_start or low_end) and above(math.hypot(x, y), n.low_sideways):
             advice = 'climb first' if low_start else 'come closer first'
-            text = (
-                f'{math.hypot(x, y):.1f} m sideways below low_height ({n.low_height:g} m), '
-                f'low_sideways is {n.low_sideways:g} m: {advice}'
-            )
+            reason = f'{math.hypot(x, y):.2f} m sideways exceeds low_sideways ({n.low_sideways:.2f} m): {advice}'
+        elif low_end:
+            if isinstance(self.state, Holding | Hovering) and self.state.stop.until is not None:
+                reason = 'still braking: wait until steady'
+            elif above(speed, n.low_speed):
+                reason = f'above low_speed ({n.low_speed:.2f} m/s): send Hold and wait until steady'
+            elif isinstance(self.state, Moving) and above(math.dist(here[:2], self.state.target[:2]), n.low_sideways):
+                reason = f'running GoTo still far away: come closer above {n.low_height:.2f} m first'
+        if reason:
+            text = f'height {here[2]:.2f} m, {speed:.2f} m/s sideways: {reason}'
             raise Refused(Code.OUTSIDE_LIMITS, text)
         if above(goal.tolerance, n.max_tolerance):
             text = f'a tolerance of {goal.tolerance:g} m is above the limit of {n.max_tolerance:g} m'

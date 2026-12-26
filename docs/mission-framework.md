@@ -62,6 +62,12 @@ out is the adapter's business: it uses its default, or works it out. Each node k
 | `Hold` | `duration` or `until_replaced="true"` | |
 | `Land` | | |
 
+Before descending below 1 m after travel, send `Hold` and wait for the drone to stay steady before
+sending the low `GoTo`. Check speed in `flight/odometry` even after a timed `Hold` finishes. A
+refusal leaves the old goal running. Approach within 1 m sideways above the pad first. For a long
+leg allow about 1.4 m height (the default low height plus arrival tolerance). A goal at 1 m can
+finish just below it. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
+
 `heading_mode` is `keep` (the default), `angle` with `heading` in radians, `face_point` with
 `face_x`, `face_y` and `face_frame`, or `face_path`. The drone does not turn north by itself. A
 mission with a front camera asks for it, as `hover` and `waypoint` do. In your own C++ node set both

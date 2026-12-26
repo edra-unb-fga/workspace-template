@@ -1394,6 +1394,7 @@ def test_flying_low_exact_limits_and_takeoff_minimum():
     r.give(r.position())
     r.goto(5.0, 0.0, 1.0)
     assert r.code() is None
+    r.hold(until_replaced=True)  # end the distant leg before asking to descend
     # Descending to exactly min_height (0.3 m) at exactly low_sideways (1.0 m, diagonal 0.6/0.8) is allowed.
     r.px4.place = [0.0, 0.0, 2.0]
     r.px4.velocity = [0.0, 0.0, 0.0]
@@ -1420,10 +1421,74 @@ def test_flying_low_when_replacing_a_goal_in_flight():
     r.goto(0.8, 0.0, 0.6, tolerance=0.1)
     assert r.code(first) == Code.REPLACED and r.code() is None
     r.run(10.0, until=lambda: r.here[0] > 0.6)
-    # Once closer than 1 m sideways to x=1.5, a replacement to x=1.5 is allowed from where the drone is now.
+    # Once close enough, wait until the drone is also slow enough to accept another low step.
     second = r.last
     r.goto(1.5, 0.0, 0.6, tolerance=0.1)
+    assert r.code() == Code.OUTSIDE_LIMITS and r.code(second) is None
+    r.run(3.0, until=lambda: math.hypot(*r.px4.velocity[:2]) <= 0.5)
+    r.goto(1.5, 0.0, 0.6, tolerance=0.1)
     assert r.code(second) == Code.REPLACED and r.code() is None
+
+
+def test_low_goal_checks_horizontal_speed_only():
+    r = Rig().to(Phase.HOVERING)
+    r.px4.place[2] = 0.72
+    r.give(r.position(velocity=(0.3, 0.4, -0.9)))
+    old = r.goto(0.0, 0.0, 0.5)
+    assert r.code() is None
+    r.give(r.position(velocity=(-0.4, 0.4, 0.0)))
+    r.goto(0.0, 0.0, 0.6)
+    assert r.code() == Code.OUTSIDE_LIMITS and r.code(old) is None
+    text = r.answers()[0].message
+    assert '0.72 m' in text and '0.57 m/s' in text and 'low_speed' in text and 'Hold' in text
+    r.goto(0.0, 0.0, 1.0)
+    assert r.code() is None and r.code(old) == Code.REPLACED
+
+
+def test_low_goal_checks_running_target_before_speed_builds():
+    r = Rig().to(Phase.HOVERING)
+    old = r.goto(0.8, 0.61, 5.0)
+    r.goto(0.0, 0.0, -4.5, frame='body_level', stamp=r.now)
+    assert r.code() == Code.OUTSIDE_LIMITS and r.code(old) is None
+    text = r.answers()[0].message
+    assert 'running' in text and 'come closer' in text and '1.00 m' in text
+    r.goto(0.6, 0.8, 1.0)
+    assert r.code() is None and r.code(old) == Code.REPLACED
+    r.goto(0.0, 0.0, 0.3)
+    assert r.code() is None  # old target exactly 1 m away, height difference does not count
+
+
+def test_low_goal_waits_for_braking():
+    for cause in ('hold', 'cancel', 'timeout'):
+        r = Rig().to(Phase.HOVERING)
+        r.goto(6.0, 0.0, 5.0, timeout=0.1)
+        r.give(r.position(velocity=(0.0, 0.0, -0.6)))
+        if cause == 'hold':
+            r.hold(until_replaced=True)
+        elif cause == 'cancel':
+            r.cancel()
+        else:
+            r.px4.time += 0.11
+            r.give(r.position(velocity=(0.0, 0.0, -0.6)))
+            assert r.code() == Code.TIMEOUT
+        old = r.last
+        r.goto(0.0, 0.0, 0.4)
+        assert r.code() == Code.OUTSIDE_LIMITS
+        assert 'braking' in r.answers()[0].message and 'wait' in r.answers()[0].message
+        if cause == 'hold':
+            assert r.code(old) is None
+            r.give(r.position(velocity=(0.0, 0.0, 0.0)))
+            r.goto(0.0, 0.0, 0.4)
+        else:
+            r.goto(0.0, 0.0, 1.0)
+        assert r.code() is None
+
+
+def test_vehicle_low_speed_applies_at_its_own_height():
+    r = Rig(ft.Numbers(low_height=2.0, low_speed=0.25)).to(Phase.HOVERING)
+    r.give(r.position(velocity=(0.26, 0.0, 0.0)))
+    r.goto(0.0, 0.0, 1.5)
+    assert r.code() == Code.OUTSIDE_LIMITS and '0.25 m/s' in r.answers()[0].message
 
 
 def test_flying_low_with_body_level_targets():

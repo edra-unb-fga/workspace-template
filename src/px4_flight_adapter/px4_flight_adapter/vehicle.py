@@ -24,6 +24,7 @@ NAMES = {
         'max_height_m': 'max_height',
         'low_height_m': 'low_height',
         'low_sideways_m': 'low_sideways',
+        'low_speed_m_s': 'low_speed',
     },
 }
 # In the block `flight`, an entry has the node's own name and its unit.
