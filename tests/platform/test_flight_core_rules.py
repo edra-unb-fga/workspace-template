@@ -51,13 +51,14 @@ ORDER = {
     'new goal': Code.REPLACED,
 }
 # One message of PX4 is one step, so events of two different messages cannot happen together.
-MESSAGE = {'takeover': 1, 'landed': 1, 'battery critical': 2, 'position lost': 3, 'large jump': 3}
+MESSAGE = {'takeover': 1, 'landed': 1, 'battery critical': 2, 'position lost': 3, 'large jump': 3, 'succeeds': 3}
 IMPOSSIBLE = [
     {'takeover', 'landed'},  # one status cannot say both
     {'data lost', 'position lost'},  # no position message, or one that says "invalid"
     {'data lost', 'large jump'},
+    {'data lost', 'succeeds'},
     {'land now', 'mission end'},  # equal: the first one names the reason
-    {'succeeds', 'too long'},  # the time of a Hold is over long before its limit
+    {'succeeds', 'too long'},  # only after wind, see the tests of Hold
 ]
 PAIRS = [
     pair
@@ -74,7 +75,7 @@ def together(events, *, backwards=False):
         r.run(3.0)
     # What is due after 2 s, or 5 s after the program died, is due in the last step.
     if 'succeeds' in events:
-        r.hold(2.0)
+        r.hold(1.9)
     else:
         r.goto(30.0, 0.0, 5.0, timeout=2.0 if 'too long' in events else 0.0)
     goal, inputs = r.last, []
@@ -95,7 +96,7 @@ def together(events, *, backwards=False):
         inputs.append(r.battery(ft.BatteryLevel.CRITICAL))
     if 'large jump' in events:
         r.px4.jump((3.0, 0.0))
-    if {'large jump', 'position lost'} & set(events):
+    if {'large jump', 'position lost', 'succeeds'} & set(events):
         inputs.append(r.position(valid='position lost' not in events))
     if 'land now' in events:
         inputs.append(ft.LandNow())
@@ -1952,6 +1953,34 @@ def test_a_gust_starts_the_time_of_a_hold_afresh():
     calm = r.now
     r.run(10.0, until=lambda: r.code() is not None)
     assert r.code() == Code.OK and r.now - calm >= 3.0
+
+
+def test_only_measured_time_counts_for_a_hold():
+    r = Rig().to(Phase.HOVERING)
+    r.hold(0.4)
+    r.down.cut = {ft.Position}
+    r.run(0.45)  # not long enough to call the data lost
+    assert r.code() is None
+    r.down.cut = set()
+    r.run(1.0, until=lambda: r.code() is not None)
+    assert r.code() == Code.OK
+
+
+def test_a_hold_that_is_done_at_its_limit_has_succeeded():
+    r = Rig().to(Phase.HOVERING)
+    r.hold(2.0)
+    r.run(1.9)
+    r.core.state.give_up_at = r.now + 0.1
+    r.px4.time += 0.2
+    r.give(r.position())
+    assert r.code() == Code.OK
+
+
+def test_a_hold_of_a_slow_drone_gets_no_time_for_braking():
+    r = Rig().to(Phase.HOVERING)
+    r.goto(10.0, 0.0, 5.0)
+    r.hold(3.0)
+    assert r.core.state.give_up_at - r.now == pytest.approx(16.0)
 
 
 def test_a_drone_that_gets_fast_at_the_last_moment_has_not_held():

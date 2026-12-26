@@ -158,7 +158,7 @@ class Holding:
     goal: Hold
     stop: Stop
     give_up_at: float = math.inf
-    ends_at: float | None = None  # None: braking, not slow, or no time limit
+    settled_since: float | None = None  # slow since then
 
 
 @dataclass
@@ -758,7 +758,8 @@ class FlightCore:
                 turned = keeps or abs(wrap(heading - self.position.heading)) <= self.numbers.heading_tolerance
                 return self._settled(turned and self._near(state.target, state.tolerance), state.settle_time)
             case Holding():
-                return state.ends_at is not None and self._slow() and self.now >= state.ends_at
+                slow = state.stop.until is None and self._slow()
+                return not state.goal.until_replaced and self._settled(slow, state.goal.duration)
         return False
 
     def _near(self, target, tolerance):
@@ -944,16 +945,9 @@ class FlightCore:
         # The point it already has, and a braking limit that is running, stay.
         state = Holding(goal, getattr(self.state, 'stop', None) or self._stop())
         if not goal.until_replaced:
-            slow_by = self.now if state.stop.until is None else state.stop.until
+            slow_by = self.now if state.stop.until is None or self._slow() else state.stop.until
             state.give_up_at = slow_by + self._time_for(goal.duration, 0.0)
         return state
-
-    def _count_slow_time(self, state):
-        """A drone that gets fast again starts the time of its Hold afresh."""
-        if not self._slow():
-            state.ends_at = None
-        elif state.ends_at is None:
-            state.ends_at = self.now + state.goal.duration
 
     def _time_for(self, seconds, settle_time):
         # INTERPRETED: the times for distance, climb and turn are added up, not run side by side.
@@ -1151,8 +1145,6 @@ class FlightCore:
             return
         if stop.until is not None and (self._slow() or self.now >= stop.until):
             stop.point, stop.until = self._here(), None
-        if isinstance(state, Holding) and stop.until is None and not state.goal.until_replaced:
-            self._count_slow_time(state)
         if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self._is_ours():
             self._ask_to_land(state)
 
@@ -1260,7 +1252,8 @@ class FlightCore:
             case Moving():
                 values = {'distance_remaining': math.dist(self._here(), state.target), 'speed': speed}
             case Holding():
-                left = state.goal.duration if state.ends_at is None else state.ends_at - self.now
+                done = 0.0 if state.settled_since is None else self.position.stamp - state.settled_since
+                left = state.goal.duration - done
                 values = {'remaining': -1.0 if state.goal.until_replaced else left, 'speed': speed}
             case Landing():
                 values = {'height': height, 'descent_speed': -self.position.velocity[2]}

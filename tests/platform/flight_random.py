@@ -82,7 +82,7 @@ class Judge:
         self.low_height, self.low_sideways, self.low_speed = numbers.low_height, numbers.low_sideways, numbers.low_speed
         self.running = self.target = None  # live action and, for a GoTo, its fixed target in mission
         self.braking_until = -math.inf
-        self.fast_at = -math.inf  # when it was last told that the drone is not slow
+        self.fast_at = -math.inf  # the newest position with a drone that is not slow, or from before the goal
         self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
@@ -192,7 +192,7 @@ class Judge:
                 self.target = self._low_step(item) if isinstance(item, ft.GoTo) else None
                 if not isinstance(item, ft.Hold):
                     self.braking_until = -math.inf
-                self.running = item
+                self.running, self.fast_at = item, max(self.fast_at, self.told[ft.Position].stamp)
         # Braking ends after requests in this step have been decided.
         if ft.Position in self.told and (
             now >= self.braking_until or math.hypot(*self._true(ft.Position).velocity) < 0.3
@@ -217,7 +217,7 @@ class Judge:
                     # PX4 takes commands in their order, so the arm command from before is not on its way.
                     self.arm_sent, self.mixed, self.disarm_done, self.settled = None, False, None, True
             elif isinstance(item, ft.Position) and math.hypot(*item.velocity) >= 0.3:
-                self.fast_at = now
+                self.fast_at = item.stamp
             if isinstance(item, ft.Position) and old:
                 steps = [(getattr(item, n) - getattr(old, n)) % 256 for n in ('sideways_resets', 'height_resets')]
                 self.map_known &= max(steps) < 2
@@ -433,7 +433,7 @@ class Judge:
             self.fail('a goal succeeded that the adapter did not fly', goal)
         if isinstance(goal, ft.Takeoff) and self.told[ft.Landed].landed:
             self.fail('a takeoff succeeded on the ground', goal)
-        if isinstance(goal, ft.Hold) and self.world.now - self.fast_at < goal.duration - 1e-6:
+        if isinstance(goal, ft.Hold) and self.told[ft.Position].stamp - self.fast_at < goal.duration - 1e-6:
             self.fail('a hold is over that the drone did not hold', goal)
         if not self.map_known or isinstance(goal, ft.Hold):
             return
