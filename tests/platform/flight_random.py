@@ -92,7 +92,7 @@ class Judge:
         self.progress = 0
         self.mission_id = None
         self.ended_ids = set()  # missions that it was asked to end in an earlier step
-        self.ahead, self.moved_at = False, 0.0  # PX4 goes on without the flight clock, which moved then
+        self.missed = {}  # kinds whose newest message came from the future: the real times of the first and the last
 
     def fail(self, rule, detail=''):
         entry = f'{rule} {detail}'.strip()
@@ -101,6 +101,7 @@ class Judge:
 
     def _clock_went_back(self, now):
         self.told.clear()
+        self.missed.clear()
         self.quiet_since, self.newest, self.commanded_at, self.fast_at = None, -math.inf, -math.inf, -math.inf
         self.refused = self.disarm_sent = self.disarm_done = None
         self.steered_at = self.asked_at = -math.inf
@@ -131,18 +132,14 @@ class Judge:
         now = self.world.now
         if now < self.seen_at:
             self._clock_went_back(now)
-        elif now > self.seen_at and self._blind_for(0.5 + DT):
-            # What came meanwhile could not be read, so nobody knows what is true now.
-            self.told.clear()
-            self.quiet_since = self.disarm_sent = self.disarm_done = None
-        if now != self.seen_at:
-            self.ahead, self.moved_at = False, self.world.real
         self.seen_at = now
         ages = [now - self.told[kind].stamp if kind in self.told else 0.0 for kind in (ft.Status, ft.Landed)]
-        if self.world.paused or self._blind_for(0.5) or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
+        if self.world.paused or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
             self.disarm_sent = self.disarm_done = None  # after a gap, the disarm is sent and answered again
         for item in inputs:
             self._hear(item, now)
+        if {ft.Status, ft.Landed} & self.missed.keys():
+            self.disarm_sent = self.disarm_done = None
         if not self._told_down():
             self.quiet_since = None
         elif self.quiet_since is None:
@@ -210,13 +207,9 @@ class Judge:
         self.ended_ids |= {item.mission_id for item in inputs if isinstance(item, ft.EndMission)}
         self._time(now)
 
-    def _blind_for(self, seconds):
-        """Only the flight clock stands still, so what the core has looks new and is old."""
-        return self.ahead and self.world.real - self.moved_at > seconds
-
     def _hear(self, item, now):
-        if isinstance(item, ft.FROM_PX4) and item.stamp > now + 0.25:
-            self.ahead = True
+        if isinstance(item, TELEMETRY) and item.stamp > now + 0.25:
+            self.missed[type(item)] = self.missed.get(type(item), (self.world.real,))[0], self.world.real
         if isinstance(item, ft.FROM_PX4) and item.stamp <= now + 0.25:
             self.newest = max(self.newest, item.stamp)
         if isinstance(item, TELEMETRY):
@@ -224,6 +217,7 @@ class Judge:
             if (old and item.stamp <= old.stamp) or item.stamp > now + 0.25:
                 return
             self.told[type(item)] = item
+            self.missed.pop(type(item), None)
             if isinstance(item, ft.Status):
                 self._hear_status(item, now)
             if isinstance(item, ft.Status | ft.Landed) and self.disarm_done is not None and self._told_down():
@@ -321,7 +315,8 @@ class Judge:
 
     def _told_down(self):
         status, landed = self.told.get(ft.Status), self.told.get(ft.Landed)
-        return bool(status and landed and not status.armed and landed.landed)
+        known = status and landed and not {ft.Status, ft.Landed} & self.missed.keys()
+        return bool(known and not status.armed and landed.landed)
 
     def _command(self, item, now, asked_to_begin):
         status, landed, told_down = self.told.get(ft.Status), self.told.get(ft.Landed), self._told_down()
@@ -351,7 +346,8 @@ class Judge:
         ages = [(ft.Position, 0.5), (ft.Status, 2.5), (ft.Landed, 3.5)]
         if any(kind not in self.told or now - self.told[kind].stamp > limit + 1.5 * DT for kind, limit in ages):
             self.fail('a command without fresh data', type(item).__name__)
-        if self._blind_for(0.5 + 1.5 * DT):
+        first, last = self.missed.get(ft.Position, (0.0, 0.0))
+        if last - first > 0.5:
             self.fail('a command while the clock stands still and PX4 goes on', type(item).__name__)
         if self.ended and self.was_down and not status.armed:  # an armed one still has to land and disarm
             self.fail('a command after the mission ended on the ground', type(item).__name__)
@@ -371,7 +367,7 @@ class Judge:
             if self.asked_at > -math.inf:
                 self.fail('it asked to land twice')
             self.asked_at = now
-            if not self.ours or now - status.stamp > 1.0:
+            if not self.ours or now - status.stamp > 1.0 or ft.Status in self.missed:
                 self.fail('it asked to land without knowing that it was in control')
         elif self.asked_at > -math.inf:
             self.fail('a command after asking to land', type(item).__name__)

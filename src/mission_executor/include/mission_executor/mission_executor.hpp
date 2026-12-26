@@ -344,7 +344,6 @@ protected:
     busy_ = true;
     ever_admitted_ = true;
     seen_in_state_ = false;
-    silent_since_.reset();
     stop_reason_.clear();
     preflight_error_.clear();
     cancel_requested_ = false;
@@ -587,17 +586,15 @@ private:
   /// Why the mission cannot go on although the tree still runs, or an empty string.
   std::string whyMissionIsOver()
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto now = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(mutex_);
     if (flight_->begin != FlightMission::Begin::kAccepted && !seen_in_state_) {
       return "";
     }
-    if (isFreshLocked(now)) {
-      silent_since_.reset();
-    } else {
-      // Perhaps this program itself was frozen, and what the adapter said meanwhile still waits.
-      silent_since_ = silent_since_.value_or(now);
-      return now - *silent_since_ < kReadUp ? "" : "the flight adapter has gone silent";
+    // Perhaps this program itself was frozen, and what the adapter said meanwhile still waits to be read.
+    if (!cv_.wait_for(lock, kReadUp, [this] {
+          return stopping() || isFreshLocked(std::chrono::steady_clock::now());
+        })) {
+      return "the flight adapter has gone silent";
     }
     const bool current = state_.mission_id == id_;
     if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
@@ -776,7 +773,6 @@ private:
   std::vector<std::pair<std::string, bool>> bool_values_;
   mission_executor::MissionTimer mission_time_;
   std::chrono::steady_clock::time_point state_at_;
-  std::optional<std::chrono::steady_clock::time_point> silent_since_;  ///< as a tick first saw it
   std::mutex mutex_;
   std::condition_variable cv_;
   VehicleState state_;

@@ -302,7 +302,8 @@ class FlightCore:
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
-        self.clock_behind = False  # since "now" last moved, PX4 has sent something from the future
+        # Kinds of messages that last came from the future, so they were dropped: since when, and the last time.
+        self.early = {}
         self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
@@ -350,14 +351,11 @@ class FlightCore:
         return self.real - self.command_at < APART
 
     def _watch_clock(self, clock):
-        moved = self.now is None or clock.now != self.now
-        if moved and self._clock_fell_behind():
-            # What PX4 said meanwhile was dropped. So what is here can be wrong by now, however fresh it looks.
-            self.status = self.landed = self.position = self.battery = None
         if self.now is not None and clock.now < self.now:
             # What was measured before cannot be compared with what comes. Forgetting it is "data lost" for the
             # whole step, because a step brings back one message at most.
             self.status = self.landed = self.position = self.battery = None
+            self.early.clear()
             self.newest, by = clock.now, clock.now - self.now
             if self.mission:
                 self.mission.alive_at += by
@@ -366,15 +364,15 @@ class FlightCore:
                 sent_at, due = self.flight.sent_at + by, self.flight.disarm_due + by
                 self.flight = replace(self.flight, sent_at=sent_at, after=math.inf, disarm_due=due)
                 self._forget_disarm()
-        if moved:
-            self.real_when_moved, self.clock_behind = clock.real, False
+        if self.now is None or clock.now != self.now:
+            self.real_when_moved = clock.real
         self.now, self.real, self.unreadable = clock.now, clock.real, clock.unreadable
 
     def _watch_link(self):
         """A gap in PX4's reports, however short: an answered disarm proves nothing any more."""
         n, flight = self.numbers, self.flight
         lost = self._age(self.status) > n.status_max_age or self._age(self.landed) > n.landed_max_age
-        if isinstance(flight, Asked) and (lost or self._clock_stopped()):
+        if isinstance(flight, Asked) and (lost or self._clock_stopped() or self._told_too_early(Status, Landed)):
             self._forget_disarm()
 
     def _forget_disarm(self):
@@ -386,7 +384,8 @@ class FlightCore:
         if not isinstance(item, FROM_PX4):
             return False
         if item.stamp > self.now + self.numbers.stamp_max_lead:
-            self.clock_behind = True
+            # The flight clock stands still, or is behind. This one is newer than what we have, and we cannot use it.
+            self.early[type(item)] = self.early.get(type(item), (self.real,))[0], self.real
             return False
         new_position = False
         match item:
@@ -414,7 +413,10 @@ class FlightCore:
     def _is_new(self, old, item):
         # A repeated or older message must not make old news look fresh. It cannot hide a takeover either:
         # PX4's link delivers in order and drops what comes late.
-        return old is None or item.stamp > old.stamp
+        new = old is None or item.stamp > old.stamp
+        if new:
+            self.early.pop(type(item), None)
+        return new
 
     def _see_what_was_missed(self, new):
         """PX4 remembers why it last armed and disarmed. If a disarmed status shows that this changed, and our own
@@ -659,7 +661,13 @@ class FlightCore:
         return self.battery is not None and self.battery.level == BatteryLevel.CRITICAL
 
     def _age(self, item):
-        return math.inf if item is None else self.now - item.stamp
+        if item is None:
+            return math.inf
+        since, last = self.early.get(type(item), (0.0, 0.0))
+        return max(self.now - item.stamp, last - since)  # the clock can stand still while newer ones come
+
+    def _told_too_early(self, *kinds):
+        return any(kind in self.early for kind in kinds)
 
     def _data_lost(self):
         """Returns what is missing, or an empty string.
@@ -668,11 +676,12 @@ class FlightCore:
         """
         n = self.numbers
         if self._clock_stopped():
-            return "the flight clock is behind PX4's" if self._clock_fell_behind() else 'the flight clock has stopped'
+            return 'the flight clock has stopped'
         if self.unreadable:
             return self.unreadable
         if self._age(self.position) > n.position_max_age:
-            return 'no new position from PX4'
+            early = self._told_too_early(Position)
+            return "the flight clock is behind PX4's" if early else 'no new position from PX4'
         if self._age(self.status) > n.status_max_age:
             return 'no new status from PX4'
         if self._age(self.landed) > n.landed_max_age:
@@ -680,17 +689,14 @@ class FlightCore:
         return ''
 
     def _clock_stopped(self):
-        return self._clock_fell_behind() or self.real - self.real_when_moved >= self.numbers.clock_stopped_after
-
-    def _clock_fell_behind(self):
-        """It stopped alone, or this program was frozen. PX4 flies on, and all it says is from the future."""
-        return self.clock_behind and self.real - self.real_when_moved > self.numbers.position_max_age
+        return self.real - self.real_when_moved >= self.numbers.clock_stopped_after
 
     def _safe(self):
         """Landed and disarmed, from fresh data alone. A position is not needed."""
         n = self.numbers
         return (
             not self._clock_stopped()
+            and not self._told_too_early(Status, Landed)
             and self._age(self.status) <= n.status_max_age
             and self._age(self.landed) <= n.landed_max_age
             and not self.status.armed
@@ -1184,7 +1190,7 @@ class FlightCore:
 
     def _ask_to_land(self, state):
         """Once, and only while PX4 shows that we are in control. Otherwise our silence makes PX4 land."""
-        if self._age(self.status) < self.numbers.status_max_age_to_land:
+        if self._age(self.status) < self.numbers.status_max_age_to_land and not self._told_too_early(Status):
             self.out.append(AskToLand())
         state.asked_at = self.now
 
@@ -1194,8 +1200,8 @@ class FlightCore:
         if not tick or self._command_just_left():
             return
         if isinstance(self.state, Idle) and isinstance(self.flight, Asked):
-            # With somebody else around, a disarm of ours could stop a pilot who arms again.
-            if self._arm_overdue() and not self._data_lost() and not self.flight.others:
+            # With somebody else around, or a report we could not read, a disarm of ours could stop a pilot.
+            if self._arm_overdue() and self._safe() and not self._data_lost() and not self.flight.others:
                 self._send_disarm()
         elif isinstance(self.state, Preparing):
             self._prepare(self.state)

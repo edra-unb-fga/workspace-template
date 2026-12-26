@@ -40,8 +40,8 @@ BROKEN = {
         rules.test_a_landing_is_asked_once_and_then_the_adapter_only_watches,
     ),
     'the landing is asked with an old status': (
-        'if self._age(self.status) < self.numbers.status_max_age_to_land:',
-        'if True:',
+        'if self._age(self.status) < self.numbers.status_max_age_to_land and',
+        'if',
         partial(rules.test_a_landing_is_only_asked_with_a_fresh_status, 1.1, False),
     ),
     'the landing does not brake first': (
@@ -317,8 +317,8 @@ BROKEN = {
         rules.test_an_old_answer_about_offboard_does_not_count,
     ),
     'a gap in the reports leaves an answered disarm alone': (
-        'and (lost or self._clock_stopped()):',
-        'and self._clock_stopped():',
+        'and (lost or self._clock_stopped() or',
+        'and (self._clock_stopped() or',
         partial(rules.test_any_gap_in_the_reports_voids_an_answered_disarm, ft.Status),
     ),
     'an answer closes an arm command from before the clock went back': (
@@ -332,8 +332,8 @@ BROKEN = {
         rules.test_the_disarms_go_on_after_the_clock_ran_backwards,
     ),
     'the battery is remembered when the clock goes back': (
-        'self.status = self.landed = self.position = self.battery = None\n            self.newest',
-        'self.status = self.landed = self.position = None\n            self.newest',
+        'self.status = self.landed = self.position = self.battery = None\n            self.early',
+        'self.status = self.landed = self.position = None\n            self.early',
         rules.test_a_battery_report_from_before_the_clock_ran_backwards_is_forgotten,
     ),
     'a sign of life counts from when it arrives': (
@@ -398,19 +398,34 @@ BROKEN = {
         partial(rules.test_no_messages_in_quick_succession_hold_up_a_landing, True),
     ),
     'a clock that stops alone is not noticed': (
-        'return self.clock_behind and',
-        'return False and',
+        'max(self.now - item.stamp, last - since)',
+        'self.now - item.stamp',
         partial(rules.test_a_clock_that_stops_alone_does_not_hide_that_px4_flies_on, ft.Phase.MOVING),
     ),
     'what was known before the clock stopped alone still counts': (
-        'if moved and self._clock_fell_behind():',
-        'if False:',
-        partial(rules.test_after_a_clock_that_stopped_alone_only_new_reports_count, ft.Phase.IDLE),
+        'and not self._told_too_early(Status, Landed)\n',
+        '\n',
+        partial(rules.test_after_a_clock_that_stopped_alone_only_new_reports_count, ft.Phase.IDLE, 0.35),
     ),
     'one message from the future counts as a clock that stopped': (
-        'self.clock_behind and self.real - self.real_when_moved > self.numbers.position_max_age',
-        'self.clock_behind',
-        rules.test_one_message_from_the_future_changes_nothing,
+        'last - since)  #',
+        'self.real - since if since else 0.0)  #',
+        partial(rules.test_one_message_from_the_future_changes_nothing, 12, 0.0),
+    ),
+    'a new position does not end the time of those from the future': (
+        'self.early.pop(type(item), None)',
+        'pass',
+        rules.test_a_clock_that_is_sometimes_late_changes_nothing,
+    ),
+    'an old arm command is answered though a newer report could not be read': (
+        'self._arm_overdue() and self._safe() and',
+        'self._arm_overdue() and',
+        rules.test_no_disarm_while_a_newer_report_could_not_be_read,
+    ),
+    'it asks to land though a newer status could not be read': (
+        ' and not self._told_too_early(Status):',
+        ':',
+        rules.test_a_pilot_who_came_while_the_clock_stood_still_is_not_landed,
     ),
     'an end that overtakes its begin is forgotten': (
         'self.used_ids.add(item.mission_id)',
@@ -578,8 +593,8 @@ BROKEN = {
         rules.test_a_frozen_tree_does_not_look_alive,
     ),
     'an older message replaces a newer one': (
-        'return old is None or item.stamp > old.stamp',
-        'return True',
+        'new = old is None or item.stamp > old.stamp',
+        'new = True',
         rules.test_an_older_message_does_not_replace_a_newer_one,
     ),
     'a clock that runs backwards is not noticed': (
@@ -701,7 +716,8 @@ LOW_SEEDS = {
 BAD_SEEDS = {
     'a clock that stops alone is not noticed': 2,
     'an end that overtakes its begin is forgotten': 0,
-    'what was known before the clock stopped alone still counts': 3,
+    'what was known before the clock stopped alone still counts': 316,
+    'an old arm command is answered though a newer report could not be read': 1413,
 }
 
 
