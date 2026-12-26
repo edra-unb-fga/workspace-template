@@ -40,6 +40,8 @@ def recording(pad=(3, 0), home=(0, 0), second=True):
         fraction = min(1, max(0, (u - 3) / 2))
         xy = [a + fraction * (b - a) for a, b in zip(start, end, strict=True)]
         height = max(0, min(1, u - 1.5, 7 - u))
+        if math.dist(xy, (3, 0)) <= 0.6 or math.dist(xy, (0, 3)) <= 0.6:
+            height += 0.02
         data['truth'].append({'t': t, 'p': [*xy, height + 0.23], 'q': [0, 0, 0, 1], 'v': [0, 0, 0]})
         data['estimate'].append({'t': t, 'valid': True, 'speed': 0, 'vz': 0, 'heading': 0})
         data['landed'].append({'t': t, 'value': not 1.5 <= u < 7.3})
@@ -79,7 +81,7 @@ def test_no_pad_return_is_distinct(capsys):
 def test_first_contact_beside_pad_then_hop(capsys):
     data = recording()
     for r in data['truth'][70:74]:
-        r['p'][0] = 2
+        r['p'] = [2, 0, 0.23]
     data['truth'][74]['p'][2] += 0.25
     assert report(data) == 1
     assert 'FAIL first touchdown' in capsys.readouterr().out
@@ -177,6 +179,60 @@ def test_truth_gap(capsys):
 )
 def test_flight_report_on_both_flights(capsys, flight, stream, i, patch, reason):
     data = recording()
+    data[stream][i + 90 * (flight - 1)].update(patch)
+    assert report(data) == 1
+    assert f'FAIL flight {flight} {reason}' in capsys.readouterr().out
+
+
+def test_landing_below_the_pad_surface(capsys):
+    data = recording()
+    for row in data['truth'][70:106]:
+        row['p'][2] = 0.23
+    assert report(data) == 1
+    assert 'FAIL feet top' in capsys.readouterr().out
+
+
+def test_cannot_lose_landed_before_disarm(capsys):
+    data = recording()
+    data['landed'][76]['value'] = False
+    assert report(data) == 1
+    assert 'lost first landed' in capsys.readouterr().out
+
+
+def test_cannot_rise_again_outside_the_pad(capsys):
+    data = recording()
+    for row in data['truth'][87:108]:
+        row['p'][0] = 3.5
+    assert report(data) == 1
+    assert 'FAIL second takeoff feet' in capsys.readouterr().out
+
+
+def test_observe_the_whole_contact_even_on_an_early_second_arm(capsys):
+    data = recording()
+    data['status'][78]['armed'] = False
+    assert report(data) == 1
+    assert 'unexpected rearm' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('flight', [1, 2])
+@pytest.mark.parametrize(
+    ('stream', 'i', 'patch', 'reason'),
+    [
+        ('truth', 40, {'p': [1.5, 1, 1.23]}, 'level_leg_m'),
+        ('truth', 40, {'v': [1, 0, 1.21]}, 'vertical_m_s'),
+        ('truth', 54, {'p': [1.5, 0, 1.23]}, 'arrival_m'),
+        ('truth', 60, {'v': [0.3, 0, 0]}, 'settle_m_s'),
+        ('estimate', 54, {'speed': 0.31}, 'settle_estimate_m_s'),
+        ('estimate', 58, {'heading': 7}, 'heading_deg'),
+    ],
+)
+def test_fixed_waypoint_checks(capsys, flight, stream, i, patch, reason):
+    data = recording()
+    data['multi_flight'] = {'takeoff_m': 1, 'waypoint_enu_m': [3, 0, 1]}
+    for r in data['truth']:
+        if 3 < r['t'] % 9 < 5:
+            r['v'][0] = 1.5 if r['t'] < 9 else -1.5
+    assert report(data) == 0
     data[stream][i + 90 * (flight - 1)].update(patch)
     assert report(data) == 1
     assert f'FAIL flight {flight} {reason}' in capsys.readouterr().out

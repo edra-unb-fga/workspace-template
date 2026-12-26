@@ -24,6 +24,7 @@ SPEED_RISE = 0.2  # For a cancel at steady speed.
 LEVEL_LEG_M = 0.4
 SLOPED_LEG_M = 0.5  # A leg that climbs or descends on its way.
 BRAKING_LIMIT = 10
+TOUCHDOWN_BAND_M = 0.05
 TOUCHDOWN_DOWN = 1
 TOUCHDOWN_SIDEWAYS = 0.3
 CLOCK_STOPPED = 10
@@ -238,6 +239,42 @@ def check_landing(data, truth, sent, touch, check):
     check('touchdown_side_m_s', math.hypot(*impact[:2]), TOUCHDOWN_SIDEWAYS)
 
 
+def check_takeoff(truth, start, go, origin, check):
+    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), TAKEOFF_DRIFT_M)
+
+
+def motion(leg):
+    return {'speed_m_s': max(math.hypot(*r['v'][:2]) for r in leg), 'tilt_deg': max(map(tilt, leg))}
+
+
+def check_motion(metrics, check):
+    check('speed_m_s', metrics['speed_m_s'], TEST_LEG_PEAK)
+    check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
+
+
+def check_route(leg, estimate, go, cut, departure, target, sloped, cancel, check):
+    name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
+    check(name, max(from_line(r['p'], departure, target) for r in leg), limit)
+    vertical = max(abs(v) for v in (*(r['v'][2] for r in leg), *(r['vz'] for r in window(estimate, go, cut))))
+    check('vertical_m_s', vertical, (CANCEL_VERTICAL if cancel and sloped else DEFAULT_VERTICAL) * FASTER)
+
+
+def check_arrival(leg, estimate, go, cut, target, heading, check):
+    if cut - go < SETTLE:
+        raise ValueError('short leg')
+    settled = window(leg, cut - SETTLE, cut)
+    check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
+    # Slow at the moment it says so. PX4's own estimate was below the limit for the whole second.
+    check('settle_m_s', math.hypot(*settled[-1]['v']), math.nextafter(SLOW, 0))
+    thought = max(math.hypot(r['speed'], r['vz']) for r in window(estimate, cut - SETTLE, cut))
+    check('settle_estimate_m_s', thought, math.nextafter(SLOW, 0))
+    check(
+        'heading_deg',
+        max(abs(math.remainder(r['heading'] - heading, 360)) for r in window(estimate, cut - SETTLE, cut)),
+        REQUESTED_HEADING,
+    )
+
+
 def judge(data):
     failures = []
     metrics = {}
@@ -259,7 +296,7 @@ def judge(data):
     truth = data['truth']
     estimate = data['estimate']
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
-    check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), TAKEOFF_DRIFT_M)
+    check_takeoff(truth, start, go, origin, check)
     leg = window(truth, go, cut)
     x, y, z = origin
     dx, dy, dz = data['target']
@@ -273,33 +310,13 @@ def judge(data):
     if departure == list(target):
         raise ValueError('empty route')
 
-    metrics['speed_m_s'] = max(math.hypot(*r['v'][:2]) for r in leg)
-    metrics['tilt_deg'] = max(map(tilt, leg))
+    metrics.update(motion(leg))
     height, _, end_height = ROUTES[case]
     sloped = height != end_height
-    name, limit = ('sloped_leg_m', SLOPED_LEG_M) if sloped else ('level_leg_m', LEVEL_LEG_M)
-    check(name, max(from_line(r['p'], departure, target) for r in leg), limit)
-    vertical = max(abs(v) for v in (*(r['v'][2] for r in leg), *(r['vz'] for r in window(estimate, go, cut))))
-    check('vertical_m_s', vertical, (CANCEL_VERTICAL if cancel and sloped else DEFAULT_VERTICAL) * FASTER)
+    check_route(leg, estimate, go, cut, departure, target, sloped, cancel, check)
     if not cancel:
-        if cut - go < SETTLE:
-            raise ValueError('short leg')
-        check('speed_m_s', metrics['speed_m_s'], TEST_LEG_PEAK)
-        check('tilt_deg', metrics['tilt_deg'], TEST_LEG_TILT)
-        settled = window(leg, cut - SETTLE, cut)
-        check('arrival_m', max(math.dist(r['p'], target) for r in settled), ARRIVAL)
-        # Slow at the moment it says so. PX4's own estimate was below the limit for the whole second.
-        check('settle_m_s', math.hypot(*settled[-1]['v']), math.nextafter(SLOW, 0))
-        thought = max(math.hypot(r['speed'], r['vz']) for r in window(estimate, cut - SETTLE, cut))
-        check('settle_estimate_m_s', thought, math.nextafter(SLOW, 0))
-        check(
-            'heading_deg',
-            max(
-                abs(math.remainder(r['heading'] - data['heading_deg'], 360))
-                for r in window(estimate, cut - SETTLE, cut)
-            ),
-            REQUESTED_HEADING,
-        )
+        check_motion(metrics, check)
+        check_arrival(leg, estimate, go, cut, target, data['heading_deg'], check)
     else:
         brake_end = min(end, data.get('land', end), cut + BRAKING_LIMIT)
         brake = window(truth, cut, brake_end)
@@ -355,7 +372,7 @@ def judge(data):
         or not any(not r['value'] for r in window(data['landed'], go, end))
     ):
         raise ValueError('missing flight or landing evidence')
-    touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= z + 0.05), None)
+    touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= z + TOUCHDOWN_BAND_M), None)
     if touch is None:
         raise ValueError('missing touchdown')
     check_landing(data, truth, sent, touch, check)

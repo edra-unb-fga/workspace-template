@@ -11,7 +11,7 @@ from scenario import pad_offset
 
 PAD_M = 0.3
 HOME_M = 0.5
-CONTACT_M = 0.05
+CONTACT_M = 0.005
 CONTACT_S = 0.2
 TAKEOFF_M = 0.5
 
@@ -41,7 +41,7 @@ def required(rows, name):
     return row
 
 
-def check_flight(data, number, start, end, takeoff, touchdown, check):
+def check_flight(data, number, start, end, takeoff, touchdown, home, check):
     """Slice at disarm, before the next preparation starts sending heartbeats."""
     prefix = f'flight {number} '
 
@@ -59,12 +59,31 @@ def check_flight(data, number, start, end, takeoff, touchdown, check):
     failures.extend(flight.check_localization(part, start, end))
     for reason in failures:
         check(prefix + reason, True, False)
-    climb = flight.window(truth, start, takeoff['t'])
-    metric('takeoff_drift_m', max(math.dist(r['p'][:2], climb[0]['p'][:2]) for r in climb), flight.TAKEOFF_DRIFT_M)
     leg = flight.window(truth, takeoff['t'], land)
-    metric('speed_m_s', max(math.hypot(*r['v'][:2]) for r in leg), flight.TEST_LEG_PEAK)
-    metric('tilt_deg', max(map(flight.tilt, leg)), flight.TEST_LEG_TILT)
-    flight.check_landing(part, truth, sent, truth.index(touchdown), metric)
+    flight.check_motion(flight.motion(leg), metric)
+    go = takeoff['t']
+    if 'multi_flight' in data:
+        # MultiFlight flies one straight waypoint per flight. Infer the start of travel from truth.
+        route = data['multi_flight']
+        departure = required((r for r in leg if math.hypot(*r['v'][:2]) >= flight.SLOW), prefix + 'travel')
+        go = departure['t']
+        metric(
+            'takeoff_height_m', abs(departure['p'][2] - truth[0]['p'][2] - route['takeoff_m']), flight.TAKEOFF_HEIGHT_M
+        )
+        dx, dy, dz = route['waypoint_enu_m']
+        if number == 2:
+            dx, dy = 0, 0
+        target = [home[0] + dx, home[1] + dy, home[2] + dz]
+        leg = flight.window(leg, go, land)
+        estimate = flight.window(data['estimate'], start, land)
+        flight.check_route(leg, estimate, go, land, departure['p'], target, dz != route['takeoff_m'], False, metric)
+        flight.check_arrival(leg, estimate, go, land, target, estimate[0]['heading'], metric)
+    flight.check_takeoff(truth, start, go, truth[0]['p'], metric)
+    # Use #87's approach band for impact speed. At rest even a hard landing has zero speed.
+    impact = next(
+        i for i, r in enumerate(truth) if r['t'] > land and r['p'][2] <= touchdown['p'][2] + flight.TOUCHDOWN_BAND_M
+    )
+    flight.check_landing(part, truth, sent, impact, metric)
 
 
 def judge(data):
@@ -138,7 +157,9 @@ def judge(data):
         print(f'PASS {label} disarmed at {disarm["t"]:.3f} s')
         if disarm['t'] < down['t']:
             raise ValueError(label + ' disarmed before landed')
-        check_flight(data, number, start, end if final else disarm['t'], up, touch, check)
+        if any(not r['value'] and down['t'] <= r['t'] <= disarm['t'] for r in landed):
+            raise ValueError(f'lost {label} landed before disarm')
+        check_flight(data, number, start, end if final else disarm['t'], up, touch, home, check)
         if final:
             if (
                 until != truth[-1]['t']
@@ -155,7 +176,11 @@ def judge(data):
             raise ValueError('missing second takeoff')
         arm = required((s for s in status if start < s['t'] <= until and s['armed']), 'second arm')['t']
         print(f'PASS second arm at {arm:.3f} s')
+        if any(not s['armed'] and arm <= s['t'] <= until for s in status):
+            raise ValueError('unexpected rearm and disarm before second takeoff')
         origin = run[-1]['p']
+        check('second takeoff feet extent_m', pad_offset(pad, origin[:2]) + feet, pad['pad_size_m'] / 2)
+        check('second takeoff feet top error_m', abs(origin[2] - ground - pad['height_m']), CONTACT_M)
 
 
 def report(data):

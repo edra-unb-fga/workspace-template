@@ -178,6 +178,9 @@ def main():
             raise SystemExit('Recording a round trip needs an arena')
         data['arena'] = json.loads(Path('/run/reference/evaluation/arena.json').read_text())
         data['feet_m'] = scenario['vehicle']['shape']['feet_m']
+        mission = scenario['mission']
+        if mission['package'] == 'reference_missions' and mission['tree'] == 'MultiFlight':
+            data['multi_flight'] = {key: mission['parameters'][key] for key in ('takeoff_m', 'waypoint_enu_m')}
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
