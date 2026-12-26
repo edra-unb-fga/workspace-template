@@ -48,21 +48,24 @@ tools/demo down
 The [tree](../src/reference_missions/trees/rough.xml) flies all three lanes at 3 m before asking
 the [target map](target-map.md) for a pad. The lane ends are 0 and 5 m east of takeoff,
 at 2 m south, 1 m north and 4 m north. To change the pad without telling the mission where
-it is, copy [the arena](../scenarios/arenas/hidden_pad.yaml), change its name and the object's
-position and yaw, then add `--arena <name>` to `up`. Keep the 0.5 m marker with ID 7.
+it is, copy [the arena](../scenarios/arenas/hidden_pad.yaml) to `scenarios/arenas/<name>.yaml`,
+change its `name` and the object's position (inside the lanes) and yaw, then add `--arena <name>`
+to `up`. Keep the 0.5 m marker with ID 7.
 
 The drone approaches 2 m above the remembered place, watches for 2 s, centres again and
 watches for 7 s. With permission to land it flies to 1.2 m above the estimate, pauses,
 reads the remembered place again and descends to 0.6 m before asking PX4 to land.
 After the pause at 1.2 m and again at 0.6 m, the last sighting must be at most 1 s old
-(`max_sighting_age_s`).
+(`max_sighting_age_s`). At 0.6 m the pad must also still be within 0.15 m of where the drone went
+(`max_shift_m`), which a jump of the drone's own position would break.
 After disarm it marks the pad visited, takes off and lands at the original start.
 
-If the map refuses the landing or either sighting is too old, the drone goes back to 2 m
-above the pad and tries the whole approach once more. If both attempts fail or no pad was
-found, it flies home and lands there. The mission then ends as
+If the map refuses the landing or one of these checks fails, the drone goes back to 2 m
+above the pad and tries the whole approach once more. If both attempts fail, it climbs to the
+search height; then, or if no pad was found, it flies home and lands there. The mission then ends as
 failed with `last condition not met: landed on a pad`, although the drone is home and safe.
-A pilot takeover or a lost position ends the mission where it is, as in every mission.
+A pilot takeover or a lost position ends the mission where it is, as in every mission. So does
+anything that fails once the landing on the pad has begun, such as the second takeoff.
 
 The mark alone cannot prove where it touched down.
 
