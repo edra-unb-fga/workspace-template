@@ -206,7 +206,7 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
     {"does not allow it", [](auto & s) { s.list.targets[0].may_land = false; }},
     {"sent nothing", [](auto & s) { s.list_ago = 2; }},
     {"stamped after this moment", [](auto & s) { s.list_ago = -5; }},
-    {"a clock was wrong", [](auto & s) { s.state_ago = -5; }},
+    {"flight/state is stamped after", [](auto & s) { s.state_ago = -5; }},
     {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
     {"yes has run out", [](auto & s) { s.seen_ago = 0.28, s.allowed = 0.22; }},
     {"flight/state", [](auto & s) { s.state_ago = 2; }},

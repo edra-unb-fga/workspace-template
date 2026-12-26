@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -40,6 +41,13 @@ std::string seconds(double value)
   return text;
 }
 
+/// One moment on two clocks. The node's own one can be set back, the steady one cannot.
+struct Moment
+{
+  std::chrono::steady_clock::time_point steady;
+  int64_t ros{0};  // ns
+};
+
 /// Whether a message says by itself that what was known before is no proof any more.
 bool unsure(const VehicleState & state) { return !state.position_valid || state.dead_reckoning; }
 bool unsure(const TargetList &) { return false; }
@@ -62,8 +70,9 @@ public:
         // A clock that went back, this one or the sender's, a time still to come, or a lost position.
         const bool bad = now < inbox->now || (stamp != 0 && stamp < inbox->stamp) ||
                          static_cast<double>(stamp - now) * 1e-9 > kAhead || unsure(*message);
+        inbox->came = std::chrono::steady_clock::now();
         if (bad || inbox->bad) {  // the first good one after bad news is the recovery
-          inbox->lost = now;
+          inbox->lost = {inbox->came, now};
         }
         inbox->bad = bad;
         inbox->now = now;
@@ -74,11 +83,13 @@ public:
   {
   }
 
-  /// Null before the first one. age: in seconds, endless if nobody knows it. lost: when bad news
-  /// last came, in ns of the node's clock.
-  typename MessageT::ConstSharedPtr get(double & age, int64_t & lost) const
+  /// Null before the first one. age: in seconds, endless if nobody knows it. came: when it
+  /// did. lost: when bad news last came.
+  typename MessageT::ConstSharedPtr get(
+    double & age, std::chrono::steady_clock::time_point & came, Moment & lost) const
   {
     std::lock_guard<std::mutex> lock(inbox_->mutex);
+    came = inbox_->came;
     lost = inbox_->lost;
     const auto passed = mission_executor::missionTime(*clock_) - inbox_->received;
     age = inbox_->received == 0 || passed < 0 ? std::numeric_limits<double>::infinity()
@@ -93,7 +104,8 @@ private:
     typename MessageT::ConstSharedPtr newest;
     int64_t received{0};
     int64_t now{0}, stamp{0};  // this clock and the sender's, at the newest message
-    int64_t lost{0};
+    std::chrono::steady_clock::time_point came;
+    Moment lost;
     bool bad{false};
   };
 
@@ -136,7 +148,7 @@ public:
       throw BT::RuntimeError(name(), ": only a mission has targets");
     }
     double age;
-    const auto list = list_.get(age, lost_);
+    const auto list = list_.get(age, came_, lost_);
     std::string waiting;
     if (!list) {
       waiting = std::string("no target list has arrived. ") + kAdd;
@@ -182,7 +194,8 @@ protected:
   const std::shared_ptr<FlightMission> mission_;
   rclcpp::Logger logger_;
   rclcpp::Clock::SharedPtr clock_;
-  int64_t lost_{0};  // of the list
+  std::chrono::steady_clock::time_point came_;  // of the list
+  Moment lost_;
 
 private:
   mission_executor::MissionTimer timer_;
@@ -334,10 +347,14 @@ private:
              " ago: hover above it and watch it again";
     }
     double age;
-    int64_t lost;
-    const auto drone = drone_.get(age, lost);
+    std::chrono::steady_clock::time_point came;
+    Moment lost;
+    const auto drone = drone_.get(age, came, lost);
     if (!drone || !(age <= kMaxAge && since(drone->header.stamp) <= kMaxAge)) {
       return "nothing heard from the drone (flight/state) for more than 1 s";
+    }
+    if (since(drone->header.stamp) < -kAhead) {
+      return "flight/state is stamped after this moment: a clock was wrong, or two clocks differ";
     }
     if (drone->mission_id != mission_->id || drone->mission_ending) {
       return "the mission is over";
@@ -353,9 +370,13 @@ private:
     if (drone->estimate_epoch != list.estimate_epoch) {
       return "the position has jumped: watch the target again";
     }
-    // The map takes its yes back when it hears of such a thing, so only a list made after it counts.
+    // The map takes its yes back when it hears of such a thing, so only a list counts
+    // that was made and came after it: one can be late, and this node's clock can be set back.
     const auto made = rclcpp::Time(list.header.stamp).nanoseconds();
-    if (static_cast<double>(made - std::max(lost_, lost)) * 1e-9 < kAhead) {
+    const auto after = std::min(
+      std::chrono::duration<double>(came_ - std::max(lost_.steady, lost.steady)).count(),
+      static_cast<double>(made - std::max(lost_.ros, lost.ros)) * 1e-9);
+    if (after < kAhead) {
       return "the position was lost, or a clock was wrong, a moment ago: wait for the target map";
     }
     return "";
