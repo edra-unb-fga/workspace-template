@@ -19,7 +19,7 @@ The actions, services and topics are in [section 8 of the contract](flight-behav
 - **`flight/state`**: on every change, and at least five times a second, also when the simulator stands still. The header is **the time when PX4 measured the newest position in it**, the same as in `flight/odometry`, and not the time of publication. Without a position it is 0.
 - **`flight/odometry`**: PX4's pose, stamped with the moment PX4 measured it. Up to 100 a second.
 - **TF**: `map` → `base_link`, `body_level`, `mission` and `takeoff`, in one message with each pose. `mission` and `takeoff` exist only during a mission.
-- **To PX4**: the heartbeat, and either `goto_setpoint` or, for three messages after a position jump, `trajectory_setpoint`. PX4's heartbeat message has no value of its own for a goto: both kinds are position control, so both are announced as `position`.
+- **To PX4**: the heartbeat, and either `goto_setpoint` or, for three messages after a position jump, `trajectory_setpoint`. PX4's heartbeat message has no value of its own for a goto: both kinds are position control, so both are announced as `position`. A command (`vehicle_command`) never leaves within 0.03 s of anything else.
 
 What is not known is NaN or "not valid", never zero. A pose that PX4 marks as invalid is published with NaN and without TF. PX4 sends poses twice as often as the position message that reports a jump, so a pose waits for that message, up to 20 ms. If the map jumped between the two position messages around it, nobody can tell to which side it belongs, and it is dropped. If a mission began or ended between them, the pose is sent without `mission` and `takeoff`.
 

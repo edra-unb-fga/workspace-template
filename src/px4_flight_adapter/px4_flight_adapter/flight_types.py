@@ -173,7 +173,8 @@ class Code(IntEnum):
 # ---- time ----
 @dataclass(frozen=True)
 class Clock:
-    """now: flight time, for every limit. real: the computer's steady clock, only to see that now has stopped.
+    """now: flight time, for every limit. real: the computer's steady clock, to see that now has stopped, and for the
+    distance between a command and other messages.
 
     unreadable: why the shell cannot turn PX4's stamps into flight time, or empty. It gives none of them then.
     """
@@ -466,7 +467,8 @@ class AskToLand:
     sender: ClassVar[int] = Sender.LAND
 
 
-TO_PX4 = (Heartbeat, GotoSetpoint, RestartSetpoint, SelectOffboard, Arm, Disarm, AskToLand)
+PX4_COMMANDS = (SelectOffboard, Arm, Disarm, AskToLand)
+TO_PX4 = (Heartbeat, GotoSetpoint, RestartSetpoint, *PX4_COMMANDS)
 
 
 # ---- what the core answers ----

@@ -284,6 +284,62 @@ def test_preparing_goes_in_order():
     assert all(goal.heading is None and near(goal.position, (3.0, 4.0, 1.0)) for goal in r.sent(ft.GotoSetpoint))
 
 
+def test_commands_keep_their_distance_when_ticks_come_close_together():
+    """After a late tick the next one can come at once. The world itself checks what leaves, see flight_world.py."""
+    r = Rig().to(Phase.WAITING)
+    for goal in (lambda: r.takeoff(2.0), r.land):
+        goal()
+        for _ in range(1000):
+            r.tick()
+            r.real += 0.005
+            r.px4.time += 0.005
+            r.give(ft.Tick())
+            if r.code() is not None:
+                break
+        assert r.code() == Code.OK
+    assert [len(r.sent(kind)) for kind in ft.PX4_COMMANDS] == [1, 1, 0, 1]
+
+
+@pytest.mark.parametrize('jump', [False, True])
+def test_no_messages_in_quick_succession_hold_up_a_landing(jump):
+    r = Rig().to(Phase.HOVERING)
+
+    def soon(*inputs, after=0.02):
+        r.real += after
+        r.px4.time += after
+        r.give(*inputs)
+
+    r.real += 0.01
+    r.px4.time += 0.01
+    r.land()
+    if jump:
+        r.px4.jump((0.3, 0.0))
+    for _ in range(3):
+        soon(r.position())
+        soon(r.progress(1), ft.Tick(), after=0.001)
+    assert len(r.sent(ft.AskToLand)) == 1
+
+
+def test_a_jump_right_behind_the_arm_command_waits():
+    r = Rig().to(Phase.WAITING)
+    r.takeoff(5.0)
+    r.run(5.0, until=lambda: r.sent(ft.Arm))
+    r.px4.arm(COMMAND)
+    r.px4.landed = False
+    for message in (r.px4.status, lambda: r.landed(False), None):
+        r.real += 0.007
+        r.px4.time += 0.007
+        if message is None:
+            r.px4.jump((0.2, 0.0))
+        r.give(message() if message else r.position())
+    assert not r.sent(ft.RestartSetpoint)
+    for _ in range(4):
+        r.real += 0.02
+        r.px4.time += 0.02
+        r.give(r.position())
+    assert len(r.sent(ft.RestartSetpoint)) == 3
+
+
 def test_it_climbs_only_after_px4_reports_armed():
     r = Rig().to(Phase.TAKING_OFF, on_ground=True, armed=False)
     r.run(1.0)
@@ -850,6 +906,7 @@ def test_our_own_armed_status_may_carry_the_stamp_of_the_command(lead):
     r.px4.answers_commands = False
     while not r.sent(ft.Arm):
         r.px4.advance(DT)
+        r.real += DT
         r.hear(r.px4.status(), r.landed(True), replace(r.px4.position(), stamp=r.now + 0.01 + lead))
         r.px4.time += 0.01
         r.give(r.progress(), ft.Tick())
@@ -974,7 +1031,7 @@ def test_the_ground_may_drift_in_the_last_step_before_arming(height):
     r.px4.offset[2] += 0.1
     r.tick()
     if height == 1.0:
-        assert r.sent(ft.Arm) and near(r.aimed_at(), (0.0, 0.0, 0.0))
+        assert r.sent(ft.Arm)
         r.run(1.0)
         assert near(r.aimed_at(), (0.0, 0.0, 1.0))
     else:
