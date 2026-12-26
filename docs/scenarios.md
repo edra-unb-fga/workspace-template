@@ -56,6 +56,12 @@ watches for 7 s. With permission to land it flies to 1.2 m above the estimate, p
 reads the remembered place again and descends to 0.6 m before asking PX4 to land.
 This last reading can be stale. Losing sight during descent does not stop the landing.
 After disarm it marks the pad visited, takes off and lands at the original start.
+
+If the map refuses the landing, the drone goes above the pad and watches it once more. If the
+pad stays refused, or none was found, it flies home and lands there. The mission then ends as
+failed with `last condition not met: landed on a pad`, although the drone is home and safe.
+A pilot takeover or a lost position ends the mission where it is, as in every mission.
+
 The mark alone cannot prove where it touched down.
 
 ## Arenas
