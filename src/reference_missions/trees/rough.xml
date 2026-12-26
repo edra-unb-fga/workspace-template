@@ -18,15 +18,8 @@
         <Sequence>
           <NextTarget target="{pad}"/>
           <RetryUntilSuccessful num_attempts="2">
-            <SubTree ID="WatchFromAbove" _autoremap="true"/>
+            <SubTree ID="ApproachPad" _autoremap="true"/>
           </RetryUntilSuccessful>
-          <!-- Down in two steps, each to the newest place. -->
-          <Script code="above := z + 1.2"/>
-          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
-          <Hold duration="1"/>
-          <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-          <Script code="above := z + 0.6"/>
-          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
           <Land/>
           <Script code="visited := true"/>
           <MarkTarget target="{pad}" mark="visited"/>
@@ -45,7 +38,7 @@
   </BehaviorTree>
 
   <!-- Go above the pad, correct once, watch it, and ask whether a landing may begin. -->
-  <BehaviorTree ID="WatchFromAbove">
+  <BehaviorTree ID="ApproachPad">
     <Sequence>
       <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
       <Script code="above := z + 2"/>
@@ -56,6 +49,16 @@
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
       <Hold duration="{watch_s}"/>
       <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
+      <!-- Below the watch height, check the age of the sighting after each step. -->
+      <Script code="above := z + 1.2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <Hold duration="1"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}" age="{age}"/>
+      <ScriptCondition name="fresh sighting at 1.2 m" code="age &lt;= max_sighting_age_s"/>
+      <Script code="above := z + 0.6"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <TargetPlace target="{pad}" remembered="true" age="{age}"/>
+      <ScriptCondition name="fresh sighting at 0.6 m" code="age &lt;= max_sighting_age_s"/>
     </Sequence>
   </BehaviorTree>
 </root>
