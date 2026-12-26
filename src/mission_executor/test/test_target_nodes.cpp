@@ -504,6 +504,36 @@ TEST_F(SearchAreaTest, NarrowAreaOneLaneAndNothingFound)
   EXPECT_EQ(tree.board->get<int>("count"), 0);
 }
 
+TEST_F(SearchAreaTest, LastLaneCountsDespiteRounding)
+{
+  Tree tree(search(R"(min_x="0" max_x="5" min_y="0" max_y="0.3" spacing="0.1")"));
+  const double three = 0.1 * 3;
+  fly(tree, {{0, 0}, {5, 0}, {5, 0.1}, {0, 0.1}, {0, 0.2}, {5, 0.2}, {5, three}, {0, three}});
+}
+
+TEST_F(SearchAreaTest, AShortSilenceOfTheMapStopsNoLegAndALongOneDoes)
+{
+  Tree tree(search(kRough));
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) { s.map_sends = false; });
+  const auto begin = std::chrono::steady_clock::now();
+  const auto since = [&] { return std::chrono::steady_clock::now() - begin; };
+  while (since() < 1400ms) {
+    ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+    std::this_thread::sleep_for(20ms);
+  }
+  world.change([](auto & s) { s.map_sends = true; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, 0u);
+  world.change([](auto & s) { s.map_sends = false; });
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("sent nothing"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
 TEST_F(SearchAreaTest, EnoughBeforeTheFirstLeg)
 {
   Tree tree(search(kRough, R"(stop_early="true" target_count="2")"));

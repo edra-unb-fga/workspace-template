@@ -45,9 +45,10 @@ tools/demo mission
 tools/demo down
 ```
 
-The [tree](../src/reference_missions/trees/rough.xml) flies all three lanes at 3 m before asking
-the [target map](target-map.md) for a pad. The lane ends are 0 and 5 m east of takeoff,
-at 2 m south, 1 m north and 4 m north. To change the pad without telling the mission where
+The [tree](../src/reference_missions/trees/rough.xml) [searches](target-map.md#search-an-area) all three
+lanes at 3 m before asking the [target map](target-map.md) for a pad. The lane ends are 0 and 5 m
+east of takeoff, at 2 m south, 1 m north and 4 m north. The area, and `stop_early: true` to stop at
+the first pad, are [settings of the mission](../src/reference_missions/config/rough.yaml). To change the pad without telling the mission where
 it is, copy [the arena](../scenarios/arenas/hidden_pad.yaml) to `scenarios/arenas/<name>.yaml`,
 change its `name` and the object's position (inside the lanes) and yaw, then add `--arena <name>`
 to `up`. Keep the 0.5 m marker with ID 7.

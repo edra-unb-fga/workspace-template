@@ -224,6 +224,7 @@ public:
     logger_(mission_executor::detail::lockNode(params)->get_logger()),
     clock_(mission_executor::detail::lockNode(params)->get_clock()),
     timer_(clock_),
+    begun_(clock_),
     list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this)),
     tf_(
       mission_executor::detail::lockNode(params), "/tf",
@@ -257,6 +258,7 @@ public:
       leg_ = 0;
       braking_ = false;
       timer_.restart();
+      begun_.restart();
       setStatus(NodeStatus::RUNNING);
     }
     double age;
@@ -264,16 +266,19 @@ public:
     Moment lost;
     const auto list = list_.get(age, came, lost);
     const auto waiting = waitingForList(list, *mission_, clock_->now(), age, true);
-    if (!waiting.empty()) {
-      return leg_ == 0 && timer_.seconds() < kWait ? NodeStatus::RUNNING : fail(waiting);
+    if (waiting.empty()) {
+      if (!list->usable) {
+        return fail("the target map is not usable: " + list->reason);
+      }
+      timer_.restart();
+      count_ = std::count_if(list->targets.begin(), list->targets.end(), [](const Target & t) {
+        return t.mark == Target::MARK_NONE;
+      });
+    } else if (timer_.seconds() >= kWait) {
+      return fail(waiting);  // A shorter silence stops no leg, but the next one waits for a list.
     }
-    if (!list->usable) {
-      return fail("the target map is not usable: " + list->reason);
-    }
-    const int count = std::count_if(
-      list->targets.begin(), list->targets.end(),
-      [](const Target & t) { return t.mark == Target::MARK_NONE; });
-    const bool enough = settings_.stop_after > 0 && count >= settings_.stop_after;
+    const bool enough =
+      waiting.empty() && settings_.stop_after > 0 && count_ >= settings_.stop_after;
     auto & go = *children_nodes_.at(0);
     // Read an answer already received before deciding to cancel a running leg.
     if (go.status() == NodeStatus::RUNNING) {
@@ -281,9 +286,6 @@ public:
       if (result == NodeStatus::SUCCESS) {
         resetChildren();
         ++leg_;
-        if (finished()) {
-          return done(false, count);
-        }
       } else if (result == NodeStatus::RUNNING) {
         if (!enough) {
           return result;
@@ -300,13 +302,19 @@ public:
       if (result != NodeStatus::RUNNING) {
         resetChildren();
       }
-      return result == NodeStatus::SUCCESS ? done(true, count) : result;
+      return result == NodeStatus::SUCCESS ? done(true) : result;
+    }
+    if (!waiting.empty()) {
+      return NodeStatus::RUNNING;
+    }
+    if (leg_ > 0 && finished()) {
+      return done(false);
     }
     if (enough) {
-      return done(true, count);
+      return done(true);
     }
     if (leg_ == 0 && !startCorner()) {
-      return timer_.seconds() < kWait ? NodeStatus::RUNNING
+      return begun_.seconds() < kWait ? NodeStatus::RUNNING
                                       : fail("no recent mission to base_link transform");
     }
     const auto along = (leg_ % 4 == 0 || leg_ % 4 == 3) ? start_ : end_;
@@ -346,15 +354,15 @@ private:
     }
   }
 
-  bool finished() const { return settings_.spacing * (leg_ / 2) > std::abs(last_ - first_); }
+  bool finished() const { return settings_.spacing * (leg_ / 2) > std::abs(last_ - first_) + 1e-6; }
 
-  BT::NodeStatus done(bool early, int count)
+  BT::NodeStatus done(bool early)
   {
     setOutput("stopped_early", early);
-    setOutput("count", count);
+    setOutput("count", count_);
     RCLCPP_INFO(
       logger_, "%s: %s, %d unmarked targets", name().c_str(),
-      early ? "stopped early" : "area flown", count);
+      early ? "stopped early" : "area flown", count_);
     return BT::NodeStatus::SUCCESS;
   }
 
@@ -370,12 +378,14 @@ private:
   const std::shared_ptr<FlightMission> mission_;
   rclcpp::Logger logger_;
   rclcpp::Clock::SharedPtr clock_;
-  mission_executor::MissionTimer timer_;
+  mission_executor::MissionTimer timer_;  // since the last list that could be used
+  mission_executor::MissionTimer begun_;
   Newest<TargetList> list_;
   std::shared_ptr<tf2::BufferCore> buffer_ = std::make_shared<tf2::BufferCore>();
   mission_executor::detail::TopicInput<tf2_msgs::msg::TFMessage> tf_;
   mission_executor::SearchSettings settings_{};
   size_t leg_{0};
+  int count_{0};
   bool braking_{false};
   double start_{0}, end_{0}, first_{0}, last_{0};
 };
