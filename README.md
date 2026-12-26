@@ -25,7 +25,7 @@ Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are u
 
 | To change | Use |
 | --- | --- |
-| Drone | `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down`, or `--vehicle x500_depth_down` |
+| Drone | `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down`, or `--vehicle x500_depth_down` / `--vehicle x500_vision` (no GPS) |
 | World | `--world aruco` |
 | Mission | `--mission route` or `--mission hover` |
 | Graphics | `--software`, or `--nvidia` (never tried on hardware); see [graphics](docs/graphics.md) |
@@ -51,7 +51,7 @@ tools/demo down
 | [Builds](docs/building.md) | Building, editing code, which code runs |
 | [Scenarios](docs/scenarios.md) | World, mission and vehicle of a run. [Vehicles](docs/vehicles.md) has the drones, their cameras and limits |
 | [Missions](docs/mission-framework.md) | Writing trees and nodes. [Watching a tree](docs/behavior-tree-observability.md) |
-| [Flight control](docs/control-boundary.md) | Who may command the drone. [What it does](docs/flight-behaviour.md) in every situation, its [node](docs/flight-node.md) and [PX4 settings](docs/px4-settings.md) |
+| [Flight control](docs/control-boundary.md) | Who may command the drone. [What it does](docs/flight-behaviour.md) in every situation, its [node](docs/flight-node.md), [PX4 settings](docs/px4-settings.md) and [localization without GPS](docs/localization.md) |
 | [Camera](docs/camera.md) | Topics, calibration and ArUco markers |
 | [Graphics](docs/graphics.md), [performance](docs/performance.md) | Drivers, speed and measurements |
 | [Verification](docs/verification.md), [troubleshooting](docs/troubleshooting.md) | What the checks prove, and common problems |

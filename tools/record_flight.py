@@ -6,7 +6,13 @@ import math
 import time
 from pathlib import Path
 
-from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, report, streams_ready
+from flight_report import CLOCK_STOPPED, GAPS, ROUTES, body_position, check_localization, report, streams_ready
+from px4_settings import (
+    VISION_FORBIDDEN_ESTIMATOR,
+    VISION_FORBIDDEN_LOCAL,
+    VISION_REQUIRED_ESTIMATOR,
+    VISION_REQUIRED_FAILSAFE,
+)
 
 OWN_CASES = ('tour', 'replace', 'takeover', 'killed')  # see flight_trial.py
 
@@ -63,7 +69,17 @@ def record(node, data, body_height):
                 'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),
                 'valid': m.xy_valid and m.z_valid and m.v_xy_valid and m.v_z_valid,
+                **{flag: bool(getattr(m, flag)) for flag in VISION_FORBIDDEN_LOCAL},
             }
+        )
+
+    def estimator(m):
+        flags = (*VISION_REQUIRED_ESTIMATOR, *VISION_FORBIDDEN_ESTIMATOR)
+        data['estimator'].append({'t': m.timestamp / 1e6, **{flag: bool(getattr(m, flag)) for flag in flags}})
+
+    def failsafe_flags(m):
+        data['failsafe_flags'].append(
+            {'t': m.timestamp / 1e6, **{flag: bool(getattr(m, flag)) for flag in VISION_REQUIRED_FAILSAFE}}
         )
 
     def status(m):
@@ -89,6 +105,10 @@ def record(node, data, body_height):
     node.create_subscription(
         topics.VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, landed, qos_profile_sensor_data
     )
+    node.create_subscription(
+        topics.EstimatorStatusFlags, topics.ESTIMATOR_STATUS_FLAGS_TOPIC, estimator, qos_profile_sensor_data
+    )
+    node.create_subscription(topics.FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, failsafe_flags, qos_profile_sensor_data)
 
     def command(kind):
         def receive(m):
@@ -132,7 +152,13 @@ def main():
     if not scenario['evaluation']['ground_truth']:
         raise SystemExit('flight-report needs ground truth. Start flight_report')
     data = {k: [] for k in GAPS}
-    data.update(case=case, commands=[])
+    data.update(
+        case=case,
+        commands=[],
+        localization=scenario['vehicle'].get('localization', 'gps'),
+        estimator=[],
+        failsafe_flags=[],
+    )
     rclpy.init()
     node = Node('flight_report', parameter_overrides=[Parameter('use_sim_time', value=True)])
     try:
@@ -142,7 +168,13 @@ def main():
         rclpy.try_shutdown()
         path.write_text(json.dumps(data))
         print(path)
-    return 0 if case in OWN_CASES else report(data)  # its own cases have judged themselves
+    if case in OWN_CASES:
+        failures = check_localization(data, data['takeoff'], data['end'])
+        if failures:
+            print('FAIL', *failures)
+            return 1
+        return 0
+    return report(data)
 
 
 if __name__ == '__main__':

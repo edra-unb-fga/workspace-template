@@ -1471,3 +1471,213 @@ def test_recovering_mission_waits_past_dead_watch_for_slow_end_mission(monkeypat
 
     got = run_mission.execute_mission(Mock(), client, object(), {'mission_timeout_s': 60.0}, state)
     assert got is expected
+
+
+def _vision_msgs(t_s=10.0, **overrides):
+    stamp_us = round(t_s * 1e6)
+    est = SimpleNamespace(
+        timestamp=stamp_us,
+        cs_ev_pos=True,
+        cs_ev_hgt=True,
+        cs_ev_vel=True,
+        cs_ev_yaw=True,
+        cs_gnss_pos=False,
+        cs_gnss_vel=False,
+        cs_gps_hgt=False,
+        cs_gnss_yaw=False,
+        cs_aux_gpos=False,
+    )
+    pos = SimpleNamespace(timestamp=stamp_us, xy_global=False, z_global=False)
+    fs = SimpleNamespace(timestamp=stamp_us, global_position_invalid=True, global_position_invalid_relaxed=True)
+    for key, value in overrides.items():
+        for msg in (est, pos, fs):
+            if hasattr(msg, key):
+                setattr(msg, key, value)
+    return est, pos, fs
+
+
+def _flight_state_msg(t_s, *, phase=VehicleState.PHASE_MOVING, armed=True, mission_id=RUN, **extra):
+    msg = VehicleState(phase=phase, armed=armed, mission_id=mission_id, **extra)
+    msg.header.stamp.sec = int(t_s)
+    msg.header.stamp.nanosec = round((t_s - int(t_s)) * 1e9)
+    return msg
+
+
+def test_vision_evidence_confirms_continuous_vision_without_gps_during_flight(capsys):
+    vision = run_mission.VisionEvidence()
+    for t in (10.0, 12.0, 14.0, 16.0):
+        vision.observe_state(_flight_state_msg(t))
+        est, pos, fs = _vision_msgs(t)
+        vision.observe_estimator(est)
+        vision.observe_local_position(pos)
+        vision.observe_failsafe(fs)
+    vision.confirm(RUN)
+    assert (
+        'PX4 reported vision aiding (4 estimator, 4 position, 4 failsafe samples in flight)' in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'in_flight', 'match'),
+    [
+        ({}, False, 'invalid flight window'),
+        ({'cs_ev_pos': False}, True, 'vision aiding'),
+        ({'cs_ev_yaw': False}, True, 'vision aiding'),
+        ({'cs_gnss_pos': True}, True, 'no GPS'),
+        ({'cs_gps_hgt': True}, True, 'no GPS'),
+        ({'xy_global': True}, True, 'no global position'),
+        ({'z_global': True}, True, 'no global position'),
+        ({'global_position_invalid': False}, True, 'no global position'),
+        ({'global_position_invalid_relaxed': False}, True, 'no global position'),
+    ],
+)
+def test_vision_evidence_rejects_gps_global_or_missing_vision(overrides, in_flight, match):
+    vision = run_mission.VisionEvidence()
+    for i, t in enumerate((10.0, 12.0, 14.0)):
+        if in_flight:
+            vision.observe_state(_flight_state_msg(t))
+        est, pos, fs = _vision_msgs(t, **(overrides if i == 1 else {}))
+        vision.observe_estimator(est)
+        vision.observe_local_position(pos)
+        vision.observe_failsafe(fs)
+    with pytest.raises(RuntimeError, match=match):
+        vision.confirm(RUN)
+
+
+@pytest.mark.parametrize('drop', ['single', 'start', 'middle', 'end'])
+def test_vision_evidence_rejects_stopped_stream(drop):
+    vision = run_mission.VisionEvidence()
+    for t in (10.0, 12.0, 14.0, 16.0, 18.0):
+        vision.observe_state(_flight_state_msg(t))
+    est_times = {
+        'single': (14.0,),
+        'start': (14.0, 15.0, 17.0),
+        'middle': (10.5, 12.0, 16.0, 17.0),
+        'end': (10.5, 12.5, 14.0),
+    }[drop]
+    for t in est_times:
+        vision.observe_estimator(_vision_msgs(t)[0])
+    for t in (10.0, 12.0, 14.0, 16.0, 18.0):
+        _, pos, fs = _vision_msgs(t)
+        vision.observe_local_position(pos)
+        vision.observe_failsafe(fs)
+    with pytest.raises(RuntimeError, match=r'estimator_status_flags: .* gap'):
+        vision.confirm(RUN)
+
+
+@pytest.mark.parametrize(
+    ('problem', 'match'),
+    [
+        (None, None),
+        ('gnss', 'no GPS'),
+        ('gap', 'estimator_status_flags: .* gap'),
+        ('global', 'no global position'),
+    ],
+)
+def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, capsys, problem, match):
+    from px4_flight_adapter import topics
+
+    (tmp_path / 'scenario.json').write_text(
+        '{"vehicle": {"localization": "vision"}, "mission": {"tree": "Tree", "parameters": {"takeoff_m": 2.0}}}'
+    )
+    monkeypatch.setattr(run_mission, 'Path', lambda path: tmp_path / Path(path).relative_to('/run/reference'))
+    monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py', '--verify-flight'])
+    monkeypatch.setattr(run_mission, 'rclpy', Mock(**{'ok.return_value': True}))
+    monkeypatch.setattr(run_mission, 'ActionClient', Mock())
+    now = [100.0]
+    monkeypatch.setattr(run_mission.time, 'monotonic', lambda: now[0])
+
+    callbacks = {}
+
+    def subscribe(_type, topic, callback, _qos):
+        callbacks[topic] = callback
+
+    run_mission.rclpy.create_node.return_value.create_subscription.side_effect = subscribe
+
+    def odom(z):
+        msg = Odometry()
+        msg.pose.pose.position.z = z
+        return msg
+
+    stage = [0]
+
+    def spin_once(*_args, **_kwargs):
+        now[0] += 0.2
+        if stage[0] == 0:
+            callbacks['/mission/state'](SimpleNamespace(mission='Tree', state='ready'))
+            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/state'](
+                _flight_state_msg(
+                    10.0,
+                    phase=VehicleState.PHASE_IDLE,
+                    armed=False,
+                    mission_id='',
+                    ground=VehicleState.GROUND_CAN_BE_PREPARED,
+                )
+            )
+            stage[0] = 1
+        elif stage[0] == 1:
+            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/state'](
+                _flight_state_msg(
+                    10.5,
+                    phase=VehicleState.PHASE_IDLE,
+                    armed=False,
+                    mission_id='',
+                    ground=VehicleState.GROUND_CAN_BE_PREPARED,
+                )
+            )
+            stage[0] = 2
+        else:
+            callbacks['/flight/state'](
+                _flight_state_msg(
+                    18.5,
+                    phase=VehicleState.PHASE_IDLE,
+                    armed=False,
+                    mission_id='',
+                    ground=VehicleState.GROUND_CAN_BE_PREPARED,
+                    last_mission_id=RUN,
+                    last_mission_code=FlightCode.OK,
+                )
+            )
+
+    run_mission.rclpy.spin_once.side_effect = spin_once
+
+    def execute(_node, _client, _goal, _params, _state, **_kwargs):
+        for i, t in enumerate((11.0, 11.5, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0)):
+            now[0] += 0.5
+            callbacks['/flight/odometry'](odom(2.0 if t < 17.5 else 0.0))
+            callbacks['/flight/state'](
+                _flight_state_msg(
+                    t,
+                    phase=VehicleState.PHASE_LANDING if t >= 17.0 else VehicleState.PHASE_MOVING,
+                    armed=True,
+                    mission_id=RUN,
+                    ground=VehicleState.GROUND_UNKNOWN,
+                )
+            )
+            overrides = {}
+            if problem == 'gnss' and i == 4:
+                overrides['cs_gnss_pos'] = True
+            if problem == 'global' and i == 4:
+                overrides['xy_global'] = True
+            est, pos, fs = _vision_msgs(t, **overrides)
+            if topics.ESTIMATOR_STATUS_FLAGS_TOPIC in callbacks and not (problem == 'gap' and t > 13.0):
+                callbacks[topics.ESTIMATOR_STATUS_FLAGS_TOPIC](est)
+            if topics.VEHICLE_LOCAL_POSITION_TOPIC in callbacks:
+                callbacks[topics.VEHICLE_LOCAL_POSITION_TOPIC](pos)
+            if topics.FAILSAFE_FLAGS_TOPIC in callbacks:
+                callbacks[topics.FAILSAFE_FLAGS_TOPIC](fs)
+        return SimpleNamespace(
+            status=GoalStatus.STATUS_SUCCEEDED,
+            result=SimpleNamespace(return_message=f'{RUN} landed and disarmed confirmed'),
+        )
+
+    monkeypatch.setattr(run_mission, 'execute_mission', execute)
+
+    if match is None:
+        assert run_mission.main() == 0
+        assert 'PX4 reported vision aiding' in capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match=match):
+            run_mission.main()

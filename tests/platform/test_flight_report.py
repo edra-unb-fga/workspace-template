@@ -637,3 +637,174 @@ def test_a_tour_with_a_number_missing_is_no_recording(stream, change):
     data[stream][80].update(change)
     with pytest.raises(ValueError, match='not JSON compliant'):
         judge_tour(data)
+
+
+def _with_vision(data):
+    import px4_settings
+
+    data['localization'] = 'vision'
+    for row in data['estimate']:
+        row.update(dict.fromkeys(px4_settings.VISION_FORBIDDEN_LOCAL, False))
+    times = [row['t'] for row in data['estimate']]
+    data['estimator'] = [
+        {
+            't': t,
+            **dict.fromkeys(px4_settings.VISION_REQUIRED_ESTIMATOR, True),
+            **dict.fromkeys(px4_settings.VISION_FORBIDDEN_ESTIMATOR, False),
+        }
+        for t in times
+    ]
+    data['failsafe_flags'] = [{'t': t, **dict.fromkeys(px4_settings.VISION_REQUIRED_FAILSAFE, True)} for t in times]
+    return data
+
+
+def test_vision_flight_report_passes_and_catches_gps_gaps_or_missing_vision():
+    from flight_trial import judge_tour
+
+    good = _with_vision(trial('leg'))
+    assert judge(good)[1] == []
+    judge_tour(_with_vision(tour()))
+
+    for stream, patch, expected in (
+        ('estimator', {'cs_ev_pos': False}, 'vision aiding'),
+        ('estimator', {'cs_gnss_pos': True}, 'no GPS'),
+        ('estimate', {'xy_global': True}, 'no global position'),
+        ('failsafe_flags', {'global_position_invalid': False}, 'no global position'),
+    ):
+        bad = _with_vision(trial('leg'))
+        bad[stream][80].update(patch)
+        assert expected in judge(bad)[1]
+        bad_tour = _with_vision(tour())
+        bad_tour[stream][80].update(patch)
+        with pytest.raises(RuntimeError, match=expected):
+            judge_tour(bad_tour)
+
+    # A single sample, or a gap of more than 3.5 s at start, middle or end, must fail.
+    for slice_fn in (
+        lambda rows: [rows[80]],
+        lambda rows: [r for r in rows if r['t'] >= 5.0],
+        lambda rows: [r for r in rows if not (6.0 < r['t'] < 10.0)],
+        lambda rows: [r for r in rows if r['t'] <= 13.0],
+    ):
+        gapped = _with_vision(trial('leg'))
+        gapped['estimator'] = slice_fn(gapped['estimator'])
+        assert any('estimator_status_flags' in f for f in judge(gapped)[1])
+
+    missing = _with_vision(trial('leg'))
+    missing['estimator'] = []
+    assert report(missing) == 1
+
+
+@pytest.mark.parametrize('case', ['leg', 'tour', 'replace', 'takeover', 'killed'])
+@pytest.mark.parametrize('problem', [None, 'gnss', 'gap'])
+def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch, tmp_path, case, problem):
+    import json
+    from pathlib import Path
+
+    import rclpy
+
+    import flight_trial
+    import record_flight
+    from px4_flight_adapter import topics
+
+    (tmp_path / 'scenario.json').write_text(
+        json.dumps(
+            {
+                'evaluation': {'ground_truth': True},
+                'vehicle': {'localization': 'vision', 'shape': {'body_height_m': 0.24}},
+            }
+        )
+    )
+
+    def mapped_path(raw):
+        text = str(raw)
+        if text == '/run/reference/scenario.json':
+            return tmp_path / 'scenario.json'
+        if text.startswith('/artifacts/'):
+            return tmp_path / Path(text).name
+        return Path(raw)
+
+    monkeypatch.setattr(record_flight, 'Path', mapped_path)
+    monkeypatch.setattr(sys, 'argv', ['record_flight.py', case])
+    monkeypatch.setattr(rclpy, 'init', lambda: None)
+    monkeypatch.setattr(rclpy, 'try_shutdown', lambda: None)
+
+    callbacks = {}
+    sim_now = [17.0]
+
+    class FakeNode:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def create_subscription(self, _kind, topic, callback, _qos):
+            callbacks[topic] = callback
+
+        def get_clock(self):
+            return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=round(sim_now[0] * 1e9)))
+
+        def destroy_node(self):
+            pass
+
+    monkeypatch.setattr('rclpy.node.Node', FakeNode)
+
+    def fake_fly(_node, data, _now, _wait, _ready):
+        sample = trial('leg')
+        data.update(
+            takeoff=sample['takeoff'],
+            goto=sample['goto'],
+            land=sample['land'],
+            height=sample['height'],
+            target=sample['target'],
+            heading_deg=sample['heading_deg'],
+            truth=sample['truth'],
+            status=sample['status'],
+            landed=sample['landed'],
+            commands=sample['commands'],
+        )
+        for i, row in enumerate(sample['estimate']):
+            t = row['t']
+            stamp = round(t * 1e6)
+            callbacks[topics.VEHICLE_LOCAL_POSITION_TOPIC](
+                SimpleNamespace(
+                    timestamp=stamp,
+                    vx=0.0,
+                    vy=row['speed'],
+                    vz=-row['vz'],
+                    heading=math.radians(90 - row['heading']),
+                    xy_valid=True,
+                    z_valid=True,
+                    v_xy_valid=True,
+                    v_z_valid=True,
+                    xy_global=False,
+                    z_global=False,
+                )
+            )
+            if not (problem == 'gap' and t > 10.0):
+                callbacks[topics.ESTIMATOR_STATUS_FLAGS_TOPIC](
+                    SimpleNamespace(
+                        timestamp=stamp,
+                        cs_ev_pos=True,
+                        cs_ev_hgt=True,
+                        cs_ev_vel=True,
+                        cs_ev_yaw=True,
+                        cs_gnss_pos=(problem == 'gnss' and i == 80),
+                        cs_gnss_vel=False,
+                        cs_gps_hgt=False,
+                        cs_gnss_yaw=False,
+                        cs_aux_gpos=False,
+                    )
+                )
+            callbacks[topics.FAILSAFE_FLAGS_TOPIC](
+                SimpleNamespace(
+                    timestamp=stamp,
+                    global_position_invalid=True,
+                    global_position_invalid_relaxed=True,
+                )
+            )
+
+    monkeypatch.setattr(flight_trial, 'fly', fake_fly)
+    rc = record_flight.main()
+    saved = json.loads((tmp_path / f'flight-{case}.json').read_text())
+    assert saved['localization'] == 'vision'
+    assert saved['estimator'] and saved['failsafe_flags']
+    assert rc == (0 if problem is None else 1)
