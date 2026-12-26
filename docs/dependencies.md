@@ -38,6 +38,26 @@ safely before derived-executor teardown (and from its destructor), and corrects 
 flight recovery and land/rearm/takeoff sequences. Upstream source remains pinned; review
 the patch when changing that pin rather than silently applying it to a new revision.
 
+## XRCE Agent send order
+
+The Offboard heartbeat, position goal and arm command share one numbered best-effort
+stream to PX4. In the pinned Agent, one reader thread can take message N from the
+stream, pause, then queue it for transmission after another thread has queued N+1.
+PX4 silently discards N. If N was the arm command, PX4 never sees it and sends no
+answer. The flight adapter reports `ARM_NOT_ANSWERED` and does not repeat the command.
+
+[`agent-send-order.patch`](../docker/patches/agent-send-order.patch) serializes removal
+from the stream through insertion into the server queue for each session. This covers
+DATA and numbered STATUS replies. A writer waiting for reliable stream space holds
+no send-order lock. The change prevents this source of reordering. Best-effort
+delivery can still lose messages.
+
+**The Agent on a real drone's companion computer needs this fix too.** The `sim`
+build applies it after verifying the pin. The `core` image contains no Agent.
+Upstream [`master` at 5590884](https://github.com/eProsima/Micro-XRCE-DDS-Agent/blob/559088425736aaed5f835234e3668bb9c9fe7619/src/cpp/processor/Processor.cpp)
+still separates dequeue and enqueue. Remove the patch once a compatible pinned
+Agent preserves this order and passes concurrent publication and flight checks.
+
 ## Dependency selection policy
 
 Prefer the latest stable application release that passes our build, ABI and runtime
