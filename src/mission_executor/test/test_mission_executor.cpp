@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <behaviortree_cpp/action_node.h>
+#include <behaviortree_ros2/bt_action_node.hpp>
 #include <behaviortree_ros2/plugins.hpp>
 #include <boost/uuid/string_generator.hpp>
 #include <btcpp_ros2_interfaces/action/execute_tree.hpp>

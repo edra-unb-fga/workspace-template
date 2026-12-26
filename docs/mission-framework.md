@@ -157,7 +157,8 @@ does not require servers, but before the first tick of a mission the executor wa
 `ros_plugins_timeout` (stopping early on cancel) for every action or service server named in the
 finished tree—including names from mission parameters and in branches that may never run—and
 refuses the mission before arming if one is missing. A server name that is still unknown then,
-because its entry is misspelled or only filled in by a step of the tree, is refused too. So is a node
+because its entry is misspelled or only filled in by a step of the tree, is refused too, and
+`mission_runner --check` refuses a server name that a step of the tree changes. So is a node
 of another package that knows its server but leaves its `action_name` or `service_name` port empty:
 give the port a default value, or write the name in the tree. A mission that never began reports `the
 mission had not begun` and does not ask for a simulator restart.

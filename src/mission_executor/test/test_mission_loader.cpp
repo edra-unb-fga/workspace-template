@@ -562,6 +562,21 @@ TEST_F(MissionLoaderTest, LibraryThatRegistersNothing)
   EXPECT_EQ(loadPatrol(kSearch).rfind("places/plugins/libno_nodes.so: registers no nodes", 0), 0u);
 }
 
+TEST_F(MissionLoaderTest, ServerNameThatTheTreeChangesIsRefused)
+{
+  const std::string go_to = R"(<GoTo action_name="{there}" x="1" y="0" z="2" frame="mission"/>)";
+  const std::string wanted =
+    "team/trees/patrol.xml:3: the server of GoTo is {there}, which the tree changes; every server "
+    "must be known before takeoff";
+  for (const std::string step :
+       {R"(<Script code="there := 'flight/go_to'"/>)",
+        R"(<SetBlackboard output_key="there" value="flight/go_to"/>)"}) {
+    EXPECT_EQ(loadPatrol("<Sequence>" + step + go_to + "</Sequence>"), wanted);
+  }
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo action_name="flight/go_to" x="1" y="0" z="2" frame="mission"/>)"), "");
+}
+
 TEST_F(MissionLoaderTest, InvalidFlightPortCombinationsAreRefusedBeforeArming)
 {
   const std::string line = "team/trees/patrol.xml:3: ";

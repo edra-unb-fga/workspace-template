@@ -611,6 +611,11 @@ void MissionLoader::check(
     written.insert(entry(use));
   }
 
+  const auto keyOf = [](const std::string & port, const std::string & value) {
+    const auto key = BT::TreeNode::getRemappedKey(port, value);
+    return key ? std::optional(std::string(key.value())) : std::nullopt;
+  };
+
   // BehaviorTree.CPP takes "3 s" for 3 and "0,5" for 0, so look at every text that becomes a number.
   // Those of the mission's own parameters are numbers in the tree already.
   std::map<std::shared_ptr<BT::Blackboard::Entry>, std::string> texts;
@@ -633,6 +638,16 @@ void MissionLoader::check(
         const auto value = given.find(port);
         if (value == given.end() || value->second.empty()) {
           problems.insert(problem + "value for " + port);
+        }
+      }
+      // The check before takeoff can only look for a server whose name stays the same.
+      for (const std::string port : {"action_name", "service_name"}) {
+        const auto value = given.find(port);
+        const auto key = value == given.end() ? std::nullopt : keyOf(port, value->second);
+        if (key && written.count(entry({scope, node, *key})) != 0) {
+          problems.insert(
+            where({scope, node, ""}) + ": the server of " + self.registrationName() + " is {" +
+            *key + "}, which the tree changes; every server must be known before takeoff");
         }
       }
       // Static port combinations that the flight adapter always refuses in flight.
