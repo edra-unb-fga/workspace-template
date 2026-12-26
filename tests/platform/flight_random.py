@@ -40,6 +40,7 @@ class Truth:
     real: float
     place: tuple
     offset: tuple
+    velocity: tuple
     armed_by: str | None
     owner: str | None
     interventions: int
@@ -76,6 +77,11 @@ class Judge:
         self.restarts = 0  # of PX4, before the mission began
         self.arms = {}  # id of an arm command -> its number and the mission
         self.limits, self.start, self.ground, self.map_known = None, None, None, True
+        self.start_heading = 0.0
+        numbers = ft.Numbers()
+        self.low_height, self.low_sideways, self.low_speed = numbers.low_height, numbers.low_sideways, numbers.low_speed
+        self.running = self.target = None  # live action and, for a GoTo, its fixed target in mission
+        self.braking_until = -math.inf
         self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
@@ -102,7 +108,15 @@ class Judge:
         px4, truth = self.world.px4, self.truths
         place, offset = tuple(px4.place), tuple(px4.offset)
         truth[id(message)] = Truth(
-            message, self.world.real, place, offset, px4.armed_by, px4.owner, px4.interventions, px4.restarts
+            message,
+            self.world.real,
+            place,
+            offset,
+            tuple(px4.velocity),
+            px4.armed_by,
+            px4.owner,
+            px4.interventions,
+            px4.restarts,
         )
 
     def _true(self, kind):
@@ -135,6 +149,14 @@ class Judge:
                 self.ended |= item.code >= 300 and item.goal.mission_id == self.mission_id
                 if item.code == ft.Code.OK:
                     self._succeeded(item.goal)
+                if item.goal is self.running and item.code != ft.Code.REPLACED:
+                    if self.braking_until == -math.inf and item.code in (
+                        ft.Code.CANCELLED,
+                        ft.Code.TIMEOUT,
+                        ft.Code.POSITION_JUMP,
+                    ):
+                        self.braking_until = now + 10.0
+                    self.running = self.target = None
                 if (
                     item.code in (ft.Code.PILOT_TOOK_OVER, ft.Code.TAKEN_OVER)
                     and not self.foreign
@@ -157,10 +179,24 @@ class Judge:
         for item in outputs:
             if isinstance(item, ft.TO_PX4):
                 self._command(item, now, any(isinstance(order, ft.BeginMission) for order in inputs))
+        # Two requests can arrive together. Even the first must have been safe to accept.
+        replaced = {id(r.goal) for r in outputs if isinstance(r, ft.Result) and r.code == ft.Code.REPLACED}
         for item in inputs:
             new = isinstance(item, ft.Takeoff | ft.GoTo | ft.Hold | ft.Land)
             if new and (item.mission_id, item.sequence) in self.cancelled and id(item) not in self.results:
                 self.fail('a cancelled goal started', item)
+            if new and (id(item) not in self.results or id(item) in replaced):
+                if isinstance(item, ft.Hold) and isinstance(self.running, ft.GoTo):
+                    self.braking_until = now + 10.0
+                self.target = self._low_step(item) if isinstance(item, ft.GoTo) else None
+                if not isinstance(item, ft.Hold):
+                    self.braking_until = -math.inf
+                self.running = item
+        # Braking ends after requests in this step have been decided.
+        if ft.Position in self.told and (
+            now >= self.braking_until or math.hypot(*self._true(ft.Position).velocity) < 0.3
+        ):
+            self.braking_until = -math.inf
         self._time(now)
 
     def _hear(self, item, now):
@@ -253,6 +289,9 @@ class Judge:
         self.was_down, self.map_known = True, True
         self.limits, self.mission_id = reply.limits, reply.request.mission_id
         self.start, self.restarts = self._true(ft.Position).place, self._true(ft.Status).restarts
+        self.start_heading = self.told[ft.Position].heading
+        self.running = self.target = None
+        self.braking_until = -math.inf
         self.goal_at = self.progress_at = now
         self.progress = 0
 
@@ -348,6 +387,38 @@ class Judge:
         elif math.dist(target, place) > 10.0:  # it is 8.4 m at 6 m/s
             self.fail('a stopping point far away', item)
 
+    def _low_step(self, goal):
+        """Check an accepted goal against the last truth delivered and return its fixed mission target."""
+        if not self.map_known or self.start is None or ft.Position not in self.told:
+            return
+        pos = self.told[ft.Position]
+        here = [a - b for a, b in zip(self._true(ft.Position).place, self.start, strict=True)]
+        pt = goal.target
+        if pt.frame == 'mission':
+            target = (pt.x, pt.y, pt.z)
+        elif pt.frame == 'takeoff':
+            c, s = math.cos(self.start_heading), math.sin(self.start_heading)
+            target = (c * pt.x - s * pt.y, s * pt.x + c * pt.y, pt.z)
+        elif pt.frame == 'body_level':
+            c, s = math.cos(pos.heading), math.sin(pos.heading)
+            target = (here[0] + c * pt.x - s * pt.y, here[1] + s * pt.x + c * pt.y, here[2] + pt.z)
+        else:
+            return
+        slack = 1e-3
+        low = here[2] < self.low_height - slack or target[2] < self.low_height - slack
+        sideways = math.hypot(target[0] - here[0], target[1] - here[1])
+        if low and sideways > self.low_sideways + slack:
+            self.fail('a low goal moved too far sideways', goal)
+        if target[2] < self.low_height - slack:
+            self.seen['accepted a goal ending low'] += 1
+            if math.hypot(*self._true(ft.Position).velocity[:2]) > self.low_speed + slack:
+                self.fail('a low goal started too fast', goal)
+            if self.braking_until > self.world.now:
+                self.fail('a low goal interrupted braking', goal)
+            if self.target and math.dist(self.target[:2], here[:2]) > self.low_sideways + slack:
+                self.fail('a low goal replaced a distant target', goal)
+        return target
+
     def _succeeded(self, goal):
         """What the core reports as done must be true, whatever happened on the way."""
         if isinstance(goal, ft.Land):
@@ -406,10 +477,11 @@ class Judge:
 class Flight(World):
     """One random mission with random trouble."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, low_flight=None):
         super().__init__()
         self.rng = rng = random.Random(seed)
         self.judge = Judge(self)
+        self.low_flight = seed % 3 == 2 if low_flight is None else low_flight
         self.verdict = Verdict(seed, [])
         lost, delay = rng.choice([(0.0, 0.0), (0.0, 0.1), (0.02, 0.1), (0.1, 0.2)])
         self.down = Link(rng, lost, delay)
@@ -640,7 +712,7 @@ class Flight(World):
                 self.asks.send(self.real, ft.EndMission(self.mission_id))
             else:
                 self.flights += 1
-                self._ask(ft.Takeoff, rng.choice([1.5, 3.0, 6.0, 30.0]))
+                self._ask(ft.Takeoff, rng.choice([1.0 if self.low_flight else 1.5, 3.0, 6.0, 30.0]))
         elif state.phase == ft.Phase.HOVERING and not open_goal:
             if rng.random() < 0.04:
                 self.next_at = self.now + 40.0  # it forgets
@@ -654,6 +726,10 @@ class Flight(World):
         kind = rng.choice(['goto', 'goto', 'goto', 'goto', 'hold', 'hold', 'land'])
         if kind == 'land':
             self._ask(ft.Land)
+        elif self.low_flight and self.judge.start and rng.random() < 0.6:
+            x, y = (a - b for a, b in zip(self.px4.place[:2], self.judge.start[:2], strict=True))
+            step = rng.uniform(-1.2, 1.2)
+            self._ask(ft.GoTo, ft.Point('mission', x + step, y, rng.uniform(0.3, 1.5)))
         elif kind == 'hold':
             forever = rng.random() < 0.3
             self._ask(ft.Hold, 0.0 if forever else rng.uniform(0.5, 4.0), forever)
@@ -753,8 +829,9 @@ class Flight(World):
                     late.append(f'without any fault: {item.code.name}, {item.message}')
 
 
-def fly(seed):
-    return Flight(seed).fly()
+def fly(seed, *, low_flight=None):
+    # Keep the original mission generator available for replaying its exact fault sequences.
+    return Flight(seed, low_flight).fly()
 
 
 def main():

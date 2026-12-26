@@ -18,7 +18,14 @@ NAMES = {
         'turn_speed_deg_s': 'max_yaw_rate',
     },
     'braking': {'divisor_m_s2': 'brake_divisor', 'lead_s': 'brake_lead'},
-    'allowed_space': {'radius_m': 'max_radius', 'min_height_m': 'min_height', 'max_height_m': 'max_height'},
+    'allowed_space': {
+        'radius_m': 'max_radius',
+        'min_height_m': 'min_height',
+        'max_height_m': 'max_height',
+        'low_height_m': 'low_height',
+        'low_sideways_m': 'low_sideways',
+        'low_speed_m_s': 'low_speed',
+    },
 }
 # In the block `flight`, an entry has the node's own name and its unit.
 UNITS = {

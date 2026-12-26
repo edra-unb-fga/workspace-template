@@ -69,7 +69,7 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
   - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
   - facing as before.
 - **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
-- **A new goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
+- **A new accepted goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
 - **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking out of a climb or a descent took about as long: 3.7 and 3.4 m. In wind (steady 5 m/s, gusts of 2 to 8 m/s) it took 3.5 to 3.6 m, with up to 20° of tilt and up to 0.6 m off the line.
 - **Braking ends** the first moment the drone is slow, or after 10 s. Then it holds where it is, or the adapter asks PX4 to land if it was braking to land. Strong wind can delay that request but never prevent it.
 - **`Takeoff` needs a height of at least 1 m**, above the ground at this takeoff.
@@ -83,7 +83,7 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 
 ### Replacing and cancelling
 
-- A new `GoTo`, `Hold` or `Land` **replaces** the current motion. The old goal ends with `REPLACED`. The drone does not stop in between.
+- An accepted `GoTo`, `Hold` or `Land` **replaces** the current motion. The old goal ends with `REPLACED`. The drone does not stop in between.
 - `Takeoff` is replaced only by `Land`.
 - **Cancelling** uses the normal ROS action cancel. It belongs to one goal, so a late cancel cannot stop the goal that replaced it. It is answered **at once**, when braking begins, so the tree never waits. The next goal may arrive during the braking.
 - **Every goal carries the mission ID and a sequence number**, starting at 1 and always growing, shared by all four goal types. The adapter remembers the highest number it has seen in the current mission, also from refused goals, and refuses anything not higher. Only the goals of a flood do not count: more than 50 between two ticks are refused unread. A goal with another mission's ID does not count. A late goal therefore cannot win.
@@ -117,6 +117,9 @@ Four layers: PX4, vehicle, mission, goal. Each may only be stricter than the one
 
 - A target outside the allowed space, or a speed above the limit, is **refused** and the message names the limit. The same holds for a mission that asks for more than the vehicle allows. Nothing is quietly reduced.
 - The allowed space is a cylinder around the start point with a lowest and highest height, so a straight line between two allowed points stays inside. `Takeoff` is checked against the highest height too.
+- If a `GoTo` begins or ends below `low_height` (1 m), its target must be within `low_sideways` (1 m) horizontally of the drone at acceptance, even when replacing a goal. Otherwise climb first or come closer first. This limits the target distance. Momentum and wind can carry the drone farther.
+- If a `GoTo` **ends below** `low_height`, it is also refused while the drone moves sideways faster than `low_speed` (0.5 m/s), is braking, or has a running `GoTo` whose target is more than `low_sideways` away horizontally. These extra checks never prevent a climb to `low_height` or higher. The vehicle sets all three limits.
+- A refusal returns `OUTSIDE_LIMITS` and leaves the old motion running. Before going low from a fast leg, send `Hold`, wait until steady, then ask for the low goal. A timed `Hold` can finish while the drone is moving again. If the target is still too far away, approach above `low_height` first. For long legs allow about `low_height` plus arrival tolerance (1.4 m by default), because a goal at 1 m can succeed slightly below it.
 - If a `GoTo` changes height by no more than its arrival tolerance, its vertical speed must respect both the climb and the descent limit.
 - A goal without a speed gets the default speed, or the mission's limit if that is lower.
 - The limit is what we command. A small overshoot is allowed and measured. The adapter never asks for more speed while braking; section 7 gives the tolerance for the measured speed.
@@ -317,7 +320,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 |---|---|---|
 | Default speed | 2 m/s sideways, 1 m/s up and down, 45°/s turning | Chosen. 2 m/s peaked at 2.1 m/s in trials |
 | Vehicle maximum, x500 | 5 m/s sideways, 2 m/s up, 1.5 m/s down, 60°/s turning | Measure. The turning speed is PX4's default |
-| Allowed space, default | 50 m around the start, 1 m to 20 m above it | Chosen. 1 m leaves room for the arrival tolerance and small height jumps |
+| Allowed space, default | 50 m around the start, 0.3 m to 20 m above it; if either end is below 1 m, target within 1 m sideways at acceptance. To end below 1 m, sideways speed at most 0.5 m/s, no braking and any running `GoTo` target within 1 m sideways | Chosen. Near 0.3 m, a mission that needs a tight height passes a smaller tolerance; a small height jump still shifts the stored goal as usual |
 | Test leg, 12 m at 2 m/s | Peak at most 2.4 m/s, tilt at most 20° | Trials: 2.1 m/s, 13° |
 | Arrival | Within 0.4 m and slow, for 1 s. At the moment of arrival the true speed is below 0.3 m/s | Trials. Slow is what PX4 estimates. In that second the true speed was up to 0.4 m/s |
 | Loosest arrival tolerance that a goal may ask for, per vehicle | 1 m | Chosen. A looser one is refused, like a speed that is too high |

@@ -654,7 +654,11 @@ def _read_vehicle(name, above=()):
         positive_fields(vehicle['limits'], LIMITS, 'limits.')
         check_braking(vehicle, base, 'braking' in given)
         space = vehicle['allowed_space']
-        positive_fields(space, ('radius_m', 'min_height_m', 'max_height_m'), 'allowed_space.')
+        positive_fields(
+            space,
+            ('radius_m', 'min_height_m', 'max_height_m', 'low_height_m', 'low_sideways_m', 'low_speed_m_s'),
+            'allowed_space.',
+        )
         if space['min_height_m'] >= space['max_height_m']:
             raise ScenarioError('allowed_space.max_height_m: must be above min_height_m')
         same_fields(vehicle['shape'], SHAPE_FIELDS, 'shape.')

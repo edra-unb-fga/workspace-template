@@ -42,7 +42,7 @@ cameras:
 | `localization` | Optional. Which position source PX4 fuses: `gps` (default when omitted) or `vision` (GPS off, Gazebo vision odometry only; see [localization](localization.md)) |
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
-| `allowed_space` | How far from the takeoff point a goal may be (`radius_m`), and how high above it (`min_height_m`, `max_height_m`) |
+| `allowed_space` | Goal radius and heights from the start (`radius_m`, `min_height_m`, `max_height_m`). If either end is below `low_height_m`, the horizontal target distance is limited by `low_sideways_m`. To end low, any current target must also be within that distance, braking must be over and horizontal speed must be at most `low_speed_m_s`. Only the vehicle sets these three limits. With `low_height_m` below `min_height_m`, no allowed target ends low |
 | `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model, 0 if it is the origin. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
 | `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
 | `cameras` | Each camera's name, and its sensors in the model. `{}` for none |
@@ -82,7 +82,7 @@ Only then does it start the mission program. If one differs, or there is no answ
 
 ```text
 flight_node runs with: supervisor nobody, max_horizontal_speed 5, ...
-the flight node has all 42 numbers of the vehicle x500_down
+the flight node has all 45 numbers of the vehicle x500_down
 [mission_executor]: runs with: adapter_silence_s 3
 ```
 
