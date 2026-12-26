@@ -4,6 +4,7 @@ import json
 import math
 import random
 import sys
+from contextlib import suppress
 from copy import deepcopy
 
 
@@ -28,6 +29,7 @@ def apply_errors(message, plan, seen, elapsed_s):
         if 'share' in plan:
             selected = random.Random(f'{plan.get("seed", 0)}:{number}').random() < plan['share']
         else:
+            # Count back from each multiple of every, including that sighting.
             selected = -number % every < plan.get('burst', 1)
         if not selected or kind == 'duplicate':
             out.detections.append(original)
@@ -84,10 +86,8 @@ def main():
             publisher.publish(out)
 
         node.create_subscription(Detection3DArray, source, relay, qos_profile_sensor_data)
-        try:
+        with suppress(KeyboardInterrupt, ExternalShutdownException):
             rclpy.spin(node)
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass
 
 
 if __name__ == '__main__':

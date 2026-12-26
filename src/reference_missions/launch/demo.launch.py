@@ -269,15 +269,8 @@ def _launch_nodes(context):
             settings['detections'] = source + '/with_errors'
             root = os.environ.get('REFERENCE_PLATFORM_ROOT', '/opt/reference')
             plan = json.dumps(scenario['detection_errors'])
-            map_nodes.append(
-                ExecuteProcess(
-                    cmd=[
-                        'python3', f'{root}/tools/detection_errors.py', source, settings['detections'], plan,
-                        '--ros-args', '-p', 'use_sim_time:=true',
-                    ],
-                    output='screen',
-                )
-            )
+            cmd = ['python3', f'{root}/tools/detection_errors.py', source, settings['detections'], plan]
+            map_nodes.append(ExecuteProcess(cmd=[*cmd, '--ros-args', '-p', 'use_sim_time:=true'], output='screen'))
         map_nodes.append(
             Node(
                 package='target_map',
