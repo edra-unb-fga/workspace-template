@@ -101,6 +101,30 @@ private:
 };
 
 // A plugin with a mistake: onResult() must decide between SUCCESS and FAILURE.
+// Like a node of another package that keeps the name of its server to itself.
+class PrivateServerName : public BT::RosActionNode<Takeoff>
+{
+public:
+  PrivateServerName(
+    const std::string & name, const BT::NodeConfig & config, BT::RosNodeParams params)
+  : RosActionNode(name, config, withServer(params))
+  {
+  }
+  bool setGoal(Goal &) override { return true; }
+  BT::NodeStatus onResultReceived(const WrappedResult &) override
+  {
+    return BT::NodeStatus::SUCCESS;
+  }
+
+private:
+  static BT::RosNodeParams withServer(BT::RosNodeParams params)
+  {
+    params.default_port_value = "flight/missing";
+    params.wait_for_server_timeout = std::chrono::milliseconds(100);
+    return params;
+  }
+};
+
 class UndecidedTakeoff : public mission_executor::ActionNode<Takeoff>
 {
 public:
@@ -169,6 +193,7 @@ protected:
     RegisterRosNode(factory, FLIGHT_PLUGIN, params);
     RegisterRosNode(factory, MISSION_PLUGIN, params);
     factory.registerNodeType<UndecidedTakeoff>("UndecidedTakeoff", params);
+    factory.registerNodeType<PrivateServerName>("PrivateServerName", params);
     factory.registerNodeType<Freeze>("Freeze");
     factory.registerBehaviorTreeFromText(tree_xml_);
   }
@@ -1209,11 +1234,14 @@ TEST(MissionExecutorFlightTest, MissingServerFromMissionParameterIsRefusedBefore
 TEST(MissionExecutorFlightTest, ServerNameNotKnownBeforeTakeoffIsRefusedBeforeBegin)
 {
   // A misspelled entry, and one that a step of the tree fills in only during the flight.
+  // Last, a node whose port is empty because it knows a name that the tree does not show.
   const std::string go_to = R"(<GoTo action_name="{srv}" frame="mission" x="1" y="0" z="2"/>)";
-  const std::vector<std::string> trees = {
-    sequence({kBegin, kTakeoff, go_to}),
-    sequence({kBegin, kTakeoff, R"(<Script code="srv := 'flight/go_to'"/>)", go_to})};
-  for (const auto & tree : trees) {
+  const std::vector<std::pair<std::string, std::string>> trees = {
+    {sequence({kBegin, kTakeoff, go_to}), "action_name=\"{srv}\""},
+    {sequence({kBegin, kTakeoff, R"(<Script code="srv := 'flight/go_to'"/>)", go_to}),
+     "action_name=\"{srv}\""},
+    {sequence({kBegin, kTakeoff, "<PrivateServerName/>"}), "PrivateServerName (action_name=\"\")"}};
+  for (const auto & [tree, shown] : trees) {
     ExecutorHarness h(tree, {{"ros_plugins_timeout", 300}});
     StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
     const auto result = h.finish(h.sendGoal(), 5s);
@@ -1221,7 +1249,7 @@ TEST(MissionExecutorFlightTest, ServerNameNotKnownBeforeTakeoffIsRefusedBeforeBe
     EXPECT_EQ(result->code, ResultCode::ABORTED);
     EXPECT_TRUE(has(result->result->return_message, "server name not known before takeoff"))
       << result->result->return_message;
-    EXPECT_TRUE(has(result->result->return_message, "{srv}")) << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, shown)) << result->result->return_message;
     EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
       << result->result->return_message;
     EXPECT_TRUE(h.adapter->begun().empty());

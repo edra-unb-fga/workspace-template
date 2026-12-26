@@ -366,20 +366,20 @@ protected:
     };
     std::vector<Server> servers;
     BT::applyRecursiveVisitor(tree.rootNode(), [&](const BT::TreeNode * item) {
-      const auto & ports = item->config().input_ports;
+      const auto * manifest = item->config().manifest;
       for (const bool is_action : {true, false}) {
         const char * port = is_action ? "action_name" : "service_name";
-        if (ports.count(port) == 0) {
+        if (!manifest || manifest->ports.count(port) == 0) {
           continue;
         }
         const auto value = item->getInput<std::string>(port);
-        if (!value) {
-          preflight_error_ = "server name not known before takeoff: " + item->name() + " (" +
-                             ports.at(port) +
-                             "); check the spelling, or set it as a mission parameter";
-          continue;
-        }
-        if (value->empty()) {  // our own nodes refuse this already when the tree is created
+        if (!value || value->empty()) {
+          const auto & written = item->config().input_ports;
+          const auto entry = written.find(port);
+          preflight_error_ = "server name not known before takeoff: " + item->name() + " (" + port +
+                             "=\"" + (entry == written.end() ? "" : entry->second) +
+                             "\"); check the spelling, or write the name in the tree or as a " +
+                             "mission parameter";
           continue;
         }
         Server server{item->name() + " (" + *value + ")", {}};
