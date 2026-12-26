@@ -1,0 +1,15 @@
+schema: 2
+name: rough_mission
+vehicle: x500_down
+arena: hidden_pad
+mission:
+  name: rough
+  package: reference_missions
+perception:
+  kind: aruco
+  dictionary: DICT_4X4_50
+  target_id: 7
+  marker_size_m: 0.5
+target_map: {}
+evaluation:
+  ground_truth: true

@@ -1,0 +1,12 @@
+# One flat pad at a place that the mission does not know.
+schema: 1
+name: hidden_pad
+world: default
+takeoff:
+  position_enu_m: [0.0, 0.0]
+objects:
+  - name: pad_hidden
+    position_enu_m: [3.4, 2.1]
+    yaw_rad: 0.5
+    pad_size_m: 1.2
+    marker: {id: 7, size_m: 0.5}
