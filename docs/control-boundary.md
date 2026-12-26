@@ -55,3 +55,16 @@ python3 tests/platform/flight_random.py --flights 1 --first 7 # one of them agai
 
 A safety failure in a random flight is a fault in the core or in the simulated PX4.
 Find out which one, then keep that seed as a fixed test.
+
+### Whole-system random trouble
+
+[`system_random.py`](../tests/platform/system_random.py) generates a mission shape and random trouble from a seed — delayed, duplicated, swapped or missing topics in both directions, killed, frozen or restarted programs, position jumps, pilot takeover, `land_now` and battery failsafe — and checks the contract rules from [`flight-behaviour.md`](flight-behaviour.md) only on what the stand-in PX4 received, what the drone did and what the mission reported.
+
+It runs in two layers: a fast in-process layer (`FlightCore` and mission lifecycle in virtual time) for hundreds of seeds, and a real ROS layer (`flight_node` and `mission_runner` or `demo.launch.py` against `StandIn`) for a fixed set of seeds in CI.
+
+```bash
+python3 tests/platform/system_random.py --runs 500            # fast in-process layer
+python3 tests/platform/system_random.py --ros --runs 10       # real ROS programs (inside core)
+python3 tests/platform/system_random.py --seed 7 --ros --shrink
+python3 tests/platform/system_random.py --rules               # print the contract rules table
+```
