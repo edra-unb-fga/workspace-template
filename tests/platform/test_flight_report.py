@@ -808,3 +808,25 @@ def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch
     assert saved['localization'] == 'vision'
     assert saved['estimator'] and saved['failsafe_flags']
     assert rc == (0 if problem is None else 1)
+
+
+def test_passive_recorder_waits_for_ground_and_never_flies(monkeypatch, capsys):
+    import record_flight
+
+    data = trial()
+    data['case'] = 'round-trip'
+    del data['end']
+    waits = []
+
+    def wait(predicate, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            data['status'][-1]['armed'] = True
+            assert not predicate()
+            data['status'][-1]['armed'] = False
+        assert predicate()
+
+    monkeypatch.setattr('select.select', lambda *args: ([sys.stdin], [], []))
+    record_flight.observe(data, lambda: 17.0, wait)
+    assert data['start'] == 17.0 and len(waits) == 2
+    assert 'Ready' in capsys.readouterr().out

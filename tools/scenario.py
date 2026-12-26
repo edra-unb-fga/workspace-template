@@ -747,7 +747,7 @@ def arena_object(item, path):
 def _check_arena(name, arena):
     if not isinstance(arena, dict):
         raise ScenarioError('must be a mapping')
-    known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects'))
+    known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects', 'landing_pad'))
     if not schema_is(arena, 1):
         raise ScenarioError('schema: must be 1')
     if arena.get('name') != name:
@@ -765,6 +765,10 @@ def _check_arena(name, arena):
         if item['name'] in names:
             raise ScenarioError(f'objects[{index}].name: {item["name"]} is used twice')
         names.add(item['name'])
+    if 'landing_pad' in arena and not any(
+        item['name'] == arena['landing_pad'] and 'marker' in item and 'pad_size_m' in item for item in objects
+    ):
+        raise ScenarioError('landing_pad: expected a pad with a marker')
 
 
 def pad_offset(pad, position):

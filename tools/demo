@@ -1651,6 +1651,10 @@ PY
     _verify_project_ownership verify
     _run_flying_client verify.py --core-only "$@"
     ;;
+  record-round-trip)
+    _verify_project_ownership record-round-trip
+    "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/record_flight.py" round-trip
+    ;;
   flight-report)
     _verify_project_ownership flight-report
     "${compose[@]}" exec -T core bash "$root/tools/inside.sh" python3 "$root/tools/record_flight.py" "$@"
@@ -1754,6 +1758,7 @@ Usage (from repository root):
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
   tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
   tools/demo flight-report [leg|cancel|climb|descend]
+  tools/demo record-round-trip                Observe an arena mission until Enter, without starting it
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
   tools/demo shell [core|sim]                Interactive ROS/Gazebo shell (default: core)
 In a source checkout, --dev runs its source, scenarios, profiles, vehicles and tools over the built images
