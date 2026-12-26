@@ -13,9 +13,12 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <action_msgs/msg/goal_status.hpp>
+#include <action_msgs/msg/goal_status_array.hpp>
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <behaviortree_cpp/loggers/abstract_logger.h>
@@ -44,6 +47,18 @@ public:
     pub_(std::move(publisher)),
     mission_(std::move(mission))
   {
+    BT::applyRecursiveVisitor(tree.rootNode(), [this](const BT::TreeNode * item) {
+      if (const auto * ctrl = dynamic_cast<const BT::ControlNode *>(item)) {
+        const auto & children = ctrl->children();
+        for (size_t i = 0; i < children.size(); ++i) {
+          parent_[children[i]->UID()] = {ctrl, i};
+        }
+      } else if (const auto * dec = dynamic_cast<const BT::DecoratorNode *>(item)) {
+        if (const auto * child = dec->child()) {
+          parent_[child->UID()] = {dec, 0};
+        }
+      }
+    });
   }
 
   void callback(
@@ -52,6 +67,16 @@ public:
   {
     if (current == BT::NodeStatus::SUCCESS) {
       mission_->succeeded(node);
+    } else if (
+      (current == BT::NodeStatus::RUNNING || current == BT::NodeStatus::FAILURE) &&
+      mission_->cause && mission_->cause->condition &&
+      controlMovedOn(mission_->cause->node, node.UID())) {
+      mission_->forget();
+    }
+    if (
+      current == BT::NodeStatus::FAILURE && node.type() == BT::NodeType::CONDITION &&
+      (!mission_->cause || mission_->cause->node != node.UID())) {
+      mission_->failed(node.UID(), mission_executor::kNoCode, node.name(), true);
     }
     flight_interfaces::msg::BTTransition msg;
     msg.header.stamp = node_->now();
@@ -70,10 +95,34 @@ public:
   void flush() override {}
 
 private:
+  /// A control node above the failed condition is now at a later child: the condition only chose
+  /// the branch.
+  bool controlMovedOn(uint16_t failed_uid, uint16_t current_uid) const
+  {
+    std::unordered_map<uint16_t, size_t> path;
+    uint16_t cur = failed_uid;
+    for (auto it = parent_.find(cur); it != parent_.end(); it = parent_.find(cur)) {
+      path[it->second.first->UID()] = it->second.second;
+      cur = it->second.first->UID();
+    }
+    cur = current_uid;
+    for (auto it = parent_.find(cur); it != parent_.end(); it = parent_.find(cur)) {
+      const auto * anc = it->second.first;
+      if (const auto found = path.find(anc->UID()); found != path.end()) {
+        return anc->type() == BT::NodeType::CONTROL &&
+               anc->registrationName().rfind("Parallel", 0) != 0 &&
+               it->second.second > found->second;
+      }
+      cur = anc->UID();
+    }
+    return false;
+  }
+
   rclcpp::Node::SharedPtr node_;
   std::string id_, tree_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr pub_;
   std::shared_ptr<mission_executor::FlightMission> mission_;
+  std::unordered_map<uint16_t, std::pair<const BT::TreeNode *, size_t>> parent_;
 };
 
 class MissionExecutor : public BT::TreeExecutionServer
@@ -134,6 +183,28 @@ public:
         state_updates_.fetch_add(1, std::memory_order_release);
         maybePublishReadyLocked(state_at_);
         cv_.notify_all();
+      },
+      state_sub_opts);
+    const auto action_status_topic = rclcpp::expand_topic_or_service_name(
+                                       node->get_parameter("action_name").as_string(),
+                                       node->get_name(), node->get_namespace(), false) +
+                                     "/_action/status";
+    status_sub_ = node->create_subscription<action_msgs::msg::GoalStatusArray>(
+      action_status_topic, 10,
+      [this](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
+        if (!busy_.load()) {
+          return;
+        }
+        for (const auto & entry : msg->status_list) {
+          if (entry.status == action_msgs::msg::GoalStatus::STATUS_CANCELING) {
+            {
+              std::lock_guard<std::mutex> lock(mutex_);
+              cancel_requested_ = true;
+            }
+            cv_.notify_all();
+            return;
+          }
+        }
       },
       state_sub_opts);
     // Use the default callback group so registration, this check and goals are serialized.
@@ -273,6 +344,8 @@ protected:
     ever_admitted_ = true;
     seen_in_state_ = false;
     stop_reason_.clear();
+    preflight_error_.clear();
+    cancel_requested_ = false;
     stopped_ = false;
     ending_.reset();
     completed_ticks_ = 0;
@@ -286,9 +359,80 @@ protected:
   void onTreeCreated(BT::Tree & tree) override
   {
     setMissionValues(*tree.rootBlackboard());
+    struct Server
+    {
+      std::string label;
+      std::vector<std::string> services;
+    };
+    std::vector<Server> servers;
+    BT::applyRecursiveVisitor(tree.rootNode(), [&](const BT::TreeNode * item) {
+      const auto * manifest = item->config().manifest;
+      for (const bool is_action : {true, false}) {
+        const char * port = is_action ? "action_name" : "service_name";
+        if (!manifest || manifest->ports.count(port) == 0) {
+          continue;
+        }
+        const auto value = item->getInput<std::string>(port);
+        if (!value || value->empty()) {
+          const auto & written = item->config().input_ports;
+          const auto entry = written.find(port);
+          preflight_error_ = "server name not known before takeoff: " + item->name() + " (" + port +
+                             "=\"" + (entry == written.end() ? "" : entry->second) +
+                             "\"); check the spelling, or write the name in the tree or as a " +
+                             "mission parameter";
+          continue;
+        }
+        Server server{item->name() + " (" + *value + ")", {}};
+        const auto kinds =
+          is_action
+            ? std::vector<
+                std::string>{"/_action/send_goal", "/_action/cancel_goal", "/_action/get_result"}
+            : std::vector<std::string>{""};
+        for (const auto & kind : kinds) {
+          server.services.push_back(
+            node()->get_node_base_interface()->resolve_topic_or_service_name(*value + kind, true));
+        }
+        servers.push_back(std::move(server));
+      }
+    });
+    const auto server_deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
+    while (preflight_error_.empty() && !stopping() && !cancelRequested()) {
+      std::vector<std::string> missing;
+      for (const auto & server : servers) {
+        const bool ready = std::all_of(
+          server.services.begin(), server.services.end(),
+          [this](const std::string & name) { return node()->count_services(name) > 0; });
+        if (!ready && std::find(missing.begin(), missing.end(), server.label) == missing.end()) {
+          missing.push_back(server.label);
+        }
+      }
+      if (missing.empty()) {
+        break;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= server_deadline) {
+        std::string list;
+        for (const auto & item : missing) {
+          list += (list.empty() ? "" : ", ") + item;
+        }
+        preflight_error_ = "missing server before takeoff: " + list +
+                           (missing.size() == 1 ? " is not available" : " are not available") +
+                           "; check that the server is running and the name in the tree is right";
+        break;
+      }
+      const auto step = std::min(
+        std::chrono::steady_clock::duration(std::chrono::milliseconds(50)), server_deadline - now);
+      std::unique_lock<std::mutex> lock(mutex_);
+      cv_.wait_for(lock, step, [this] { return stopping() || cancel_requested_; });
+    }
     // onLoopAfterTick() is too late for a tick that begins after the deadline: it could still
     // start a new motion. Stop the tree instead of ticking it.
     tree.rootNode()->setPreTickFunction([this](BT::TreeNode & root) {
+      if (!preflight_error_.empty()) {
+        return BT::NodeStatus::FAILURE;
+      }
       if (mission_time_.seconds() <= deadline_s_) {
         return BT::NodeStatus::IDLE;
       }
@@ -308,8 +452,9 @@ protected:
     ++completed_ticks_;
     publishProgress();
 
-    stop_reason_ =
-      mission_time_.seconds() <= deadline_s_ ? whyMissionIsOver() : std::string("mission timeout");
+    stop_reason_ = !(mission_time_.seconds() <= deadline_s_) ? std::string("mission timeout")
+                   : !preflight_error_.empty()               ? preflight_error_
+                                                             : whyMissionIsOver();
     // The adapter has the last word on whether a finished tree is a completed mission.
     stopped_ = !stop_reason_.empty() ||
                (status == BT::NodeStatus::SUCCESS && !endMission(true, "the tree finished"));
@@ -342,7 +487,9 @@ protected:
                          : *ending_ == Ending::kDown
                            ? "landed and disarmed confirmed"
                            : "landing and disarming not confirmed; inspect /flight/state";
-    if (!succeeded && !cancelled) {
+    if (cancelled) {
+      detail = "mission cancelled; " + detail;
+    } else if (!succeeded) {
       detail = whyItFailed() + "; " + detail;
     }
     logger_.reset();
@@ -412,6 +559,12 @@ private:
 
   bool stopping() const { return shutting_down_.load() || !rclcpp::ok(); }
 
+  bool cancelRequested()
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return cancel_requested_;
+  }
+
   /// The program was asked to stop, and there is no time for another try.
   bool isTooLate() const
   {
@@ -451,18 +604,18 @@ private:
 
   std::string whyItFailed() const
   {
-    std::string cause;
     if (flight_->cause) {
-      cause = flight_->cause->text;
-      if (flight_->cause->code != mission_executor::kNoCode) {
-        cause += " (code " + std::to_string(flight_->cause->code) + ")";
+      const auto cause = FlightMission::formatCause(*flight_->cause);
+      if (flight_->cause->condition) {
+        return (stop_reason_.empty() ? "the tree failed" : stop_reason_) +
+               "; last condition not met: " + cause;
       }
       if (stop_reason_.empty() || FlightMission::isOver(flight_->cause->code)) {
         return cause;
       }
-      cause = "; before that: " + cause;
+      return stop_reason_ + "; before that: " + cause;
     }
-    return (stop_reason_.empty() ? "the tree failed" : stop_reason_) + cause;
+    return stop_reason_.empty() ? "the tree failed" : stop_reason_;
   }
 
   enum class Ending { kNotBegun, kDown, kUnconfirmed };
@@ -484,9 +637,7 @@ private:
     request->mission_id = id_;
     request->completed = completed;
     request->reason = reason;
-    if (!completed) {
-      publish("recovering", "confirming landed and disarmed");
-    }
+    publish("recovering", "confirming landed and disarmed");
     // Asking again is safe, so go on until there is an answer.
     EndMission::Response::SharedPtr reply;
     while (!(reply = askToEnd(request))) {
@@ -495,9 +646,6 @@ private:
       }
     }
     const auto states_before = stateUpdateCount();
-    if (completed && !reply->on_ground) {
-      publish("recovering", "confirming landed and disarmed");
-    }
     std::unique_lock<std::mutex> lock(mutex_);
     const auto down = [this, &reply, states_before] {
       // A state from before the mission says nothing about its end. An adapter that does not know
@@ -631,12 +779,15 @@ private:
   rclcpp::TimerBase::SharedPtr ready_timer_;
   std::shared_ptr<FlightMission> flight_;
   uint32_t completed_ticks_{0};
+  bool cancel_requested_{false};
+  std::string preflight_error_;
   bool stopped_{false};      ///< by onLoopAfterTick()
   std::string stop_reason_;  ///< other than a failed node
   std::optional<Ending> ending_;
   std::unique_ptr<TransitionLogger> logger_;
   rclcpp::CallbackGroup::SharedPtr state_group_;
   rclcpp::Subscription<VehicleState>::SharedPtr sub_;
+  rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr status_sub_;
   rclcpp::Publisher<flight_interfaces::msg::MissionState>::SharedPtr pub_;
   rclcpp::Publisher<flight_interfaces::msg::BTTransition>::SharedPtr transitions_;
   rclcpp::CallbackGroup::SharedPtr client_group_;
