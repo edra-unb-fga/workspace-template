@@ -397,6 +397,16 @@ BROKEN = {
         'isinstance(state, Landing) and state.asked_at is None',
         partial(rules.test_no_messages_in_quick_succession_hold_up_a_landing, True),
     ),
+    'a clock that stops alone is not noticed': (
+        'alone = self.clock_behind and',
+        'alone = False and',
+        partial(rules.test_a_clock_that_stops_alone_does_not_hide_that_px4_flies_on, ft.Phase.MOVING),
+    ),
+    'an end that overtakes its begin is forgotten': (
+        'self.used_ids.add(item.mission_id)',
+        'pass',
+        rules.test_an_end_that_overtakes_its_begin_still_ends_that_mission,
+    ),
     'a jump restarts close behind the arm command': (
         'new_position and not self._command_just_left():',
         'new_position:',
@@ -675,6 +685,22 @@ LOW_SEEDS = {
     'a low goal interrupts braking': 16,
     'a low goal replaces a distant target': 300,
 }
+
+
+# These need a bad connection.
+BAD_SEEDS = {
+    'a clock that stops alone is not noticed': 2,
+    'an end that overtakes its begin is forgotten': 0,
+}
+
+
+@pytest.mark.parametrize('name', BAD_SEEDS)
+def test_the_judge_sees_it_over_a_bad_connection(name, monkeypatch):
+    right, wrong, _ = BROKEN[name]
+    bad = partial(flight_random.fly, BAD_SEEDS[name], kind=flight_random.BadConnection)
+    assert not bad().safety
+    monkeypatch.setattr(flight_world, 'flight_core', broken_core(right, wrong))
+    assert bad().safety
 
 
 # These only cost the mission something. The drone stays safe.

@@ -1477,6 +1477,23 @@ TEST(MissionExecutorFlightTest, TheVehicleSaysHowLongTheAdapterMayBeSilent)
     << result->result->return_message;
 }
 
+TEST(MissionExecutorFlightTest, AFrozenProgramDoesNotTakeTheAdapterForSilent)
+{
+  // It hears nothing for 1.2 s. For 1 s of that it was frozen itself.
+  ExecutorHarness h(
+    sequence({kBegin, R"(<Wait seconds="0.5"/>)", "<Freeze/>", R"(<Wait seconds="0.5"/>)"}),
+    {{"adapter_silence_s", 0.8}});
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return !h.adapter->progress().empty(); }));
+  std::this_thread::sleep_for(400ms);
+  h.adapter->fallSilent();
+  std::this_thread::sleep_for(1200ms);
+  h.adapter->talk();
+  const auto result = h.finish(handle, 5s);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::SUCCEEDED) << result->result->return_message;
+}
+
 TEST(MissionExecutorFlightTest, AdapterThatStartsAgainDoesNotKnowTheMission)
 {
   ExecutorHarness h(sequence({kBegin, goTo(1)}));

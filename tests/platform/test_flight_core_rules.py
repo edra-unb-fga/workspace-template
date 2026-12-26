@@ -1057,6 +1057,14 @@ def test_only_the_present_mission_can_be_ended():
     assert (reply.accepted, reply.code, r.phase) == (False, Code.WRONG_MISSION, Phase.WAITING)
 
 
+def test_an_end_that_overtakes_its_begin_still_ends_that_mission():
+    r = Rig().to(Phase.IDLE)
+    assert r.ask(ft.EndMission('m1')).code == Code.WRONG_MISSION
+    reply = r.begin()
+    assert (reply.accepted, reply.code, r.phase) == (False, Code.WRONG_MISSION, Phase.IDLE)
+    assert r.begin('m2').accepted
+
+
 def test_goal_numbers_only_grow_also_after_a_refusal():
     r = Rig().to(Phase.HOVERING)
     r.sequence = 9
@@ -2698,6 +2706,35 @@ def test_px4_is_in_control_while_it_lands_for_us():
     r.run(5.0, until=lambda: r.px4.nav == LAND)
     r.run(0.2)
     assert (r.phase, r.core.vehicle_state().control) == (Phase.LANDING, ft.Control.PX4)
+
+
+@pytest.mark.parametrize('phase', [Phase.PREPARING, Phase.TAKING_OFF, Phase.MOVING, Phase.HOVERING])
+def test_a_clock_that_stops_alone_does_not_hide_that_px4_flies_on(phase):
+    r = Rig().to(phase)
+    goal = r.last
+    r.held = r.now
+    r.run(0.9)
+    assert r.phase == (Phase.WAITING if phase == Phase.PREPARING else Phase.HANDED_OVER)
+    assert phase == Phase.HOVERING or r.code(goal) == Code.PREPARATION_FAILED or r.code(goal) == Code.PX4_DATA_LOST
+    since = r.mark()
+    r.run(5.0)
+    assert not r.sent(since=since)
+    r.held = None
+    r.run(30.0, until=lambda: r.phase in (Phase.IDLE, Phase.WAITING))
+
+
+def test_a_clock_that_stops_alone_on_the_ground_is_no_time_for_a_mission():
+    r = Rig().to(Phase.IDLE)
+    r.held = r.now
+    r.run(0.9)
+    assert r.begin().code == Code.NOT_READY
+
+
+def test_one_message_from_the_future_changes_nothing():
+    r = Rig().to(Phase.MOVING)
+    r.give(replace(r.px4.position(), stamp=r.now + 5.0))
+    r.run(2.0)
+    assert r.phase == Phase.MOVING
 
 
 def test_nothing_is_valid_while_the_clock_stands_still():

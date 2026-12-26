@@ -341,7 +341,7 @@ Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
 | Touchdown | At most 1 m/s down, 0.3 m/s sideways | Measure |
 | PX4 answers the arm command | 5 s | Chosen |
 | PX4 is in Land mode after being asked | 3 s | PX4's failsafe needs about 1 s |
-| Clock has stopped | 10 s on the computer's own clock | Chosen |
+| Clock has stopped | 10 s on the computer's own clock. 0.5 s if PX4 goes on alone: no position with a usable stamp, and messages from the future | Chosen |
 
 The defaults and limits of the drone are in the [vehicle file](vehicles.md#numbers-for-flying). What the flight report judges is fixed in its code.
 

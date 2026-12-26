@@ -139,6 +139,7 @@ public:
   // A program that is asked to stop still tells the adapter, for this long. One try gets kLastTry.
   static constexpr std::chrono::milliseconds kLastWord{500};
   static constexpr std::chrono::milliseconds kLastTry{200};
+  static constexpr std::chrono::milliseconds kFrozen{1000};  ///< no tick for so long
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
   : TreeExecutionServer(node), mission_time_(node->get_clock())
@@ -343,6 +344,7 @@ protected:
     busy_ = true;
     ever_admitted_ = true;
     seen_in_state_ = false;
+    looked_at_ = std::chrono::steady_clock::now();
     stop_reason_.clear();
     preflight_error_.clear();
     cancel_requested_ = false;
@@ -586,10 +588,16 @@ private:
   std::string whyMissionIsOver()
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    // This program itself was frozen. What the adapter said meanwhile still waits to be read.
+    if (now - looked_at_ > kFrozen) {
+      state_at_ = std::min(now, state_at_ + (now - looked_at_));
+    }
+    looked_at_ = now;
     if (flight_->begin != FlightMission::Begin::kAccepted && !seen_in_state_) {
       return "";
     }
-    if (!isFreshLocked(std::chrono::steady_clock::now())) {
+    if (!isFreshLocked(now)) {
       return "the flight adapter has gone silent";
     }
     const bool current = state_.mission_id == id_;
@@ -769,6 +777,7 @@ private:
   std::vector<std::pair<std::string, bool>> bool_values_;
   mission_executor::MissionTimer mission_time_;
   std::chrono::steady_clock::time_point state_at_;
+  std::chrono::steady_clock::time_point looked_at_;  ///< when the last tick asked for state_at_
   std::mutex mutex_;
   std::condition_variable cv_;
   VehicleState state_;

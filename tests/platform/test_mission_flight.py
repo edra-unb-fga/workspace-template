@@ -455,8 +455,10 @@ def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, progra
     running.start_mission()
     world.run(60.0, until=world.phase('HOLDING'))
     running.process.send_signal(signal.SIGSTOP)
+    frozen = time.monotonic()
     try:
-        world.run(60.0, until=world.phase('IDLE'))
+        # Longer than adapter_silence_s: it must not think that the adapter was silent.
+        world.run(90.0, until=lambda: world.state.phase == world.state.PHASE_IDLE and time.monotonic() - frozen > 4.0)
     finally:
         running.process.send_signal(signal.SIGCONT)
     assert world.state.last_mission_code == ft.Code.MISSION_PROGRAM_DEAD

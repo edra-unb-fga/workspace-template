@@ -302,6 +302,8 @@ class FlightCore:
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
         self.now = self.real_when_moved = self.real = None
+        self.position_at = -math.inf  # real time: the newest position with a usable stamp
+        self.clock_behind = False  # since then, PX4 has sent something from the future
         self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
@@ -378,7 +380,10 @@ class FlightCore:
     # ---- 1. PX4's data ----
     def _take_in(self, item):
         """Returns True for a new position."""
-        if not isinstance(item, FROM_PX4) or item.stamp > self.now + self.numbers.stamp_max_lead:
+        if not isinstance(item, FROM_PX4):
+            return False
+        if item.stamp > self.now + self.numbers.stamp_max_lead:
+            self.clock_behind = True
             return False
         new_position = False
         match item:
@@ -392,6 +397,7 @@ class FlightCore:
                 self._settle_arm()
             case Position() if self._is_new(self.position, item):
                 self.position, new_position = item, True
+                self.position_at, self.clock_behind = self.real, False
                 self._correct_jump(item)
             case Battery() if self._is_new(self.battery, item):
                 low = item.level == BatteryLevel.LOW and (self.battery is None or self.battery.level != item.level)
@@ -672,7 +678,10 @@ class FlightCore:
         return ''
 
     def _clock_stopped(self):
-        return self.real - self.real_when_moved >= self.numbers.clock_stopped_after
+        """With PX4, or alone. Then PX4 flies on, and all it says is from the future."""
+        n = self.numbers
+        alone = self.clock_behind and self.real - self.position_at > n.position_max_age
+        return alone or self.real - self.real_when_moved >= n.clock_stopped_after
 
     def _safe(self):
         """Landed and disarmed, from fresh data alone. A position is not needed."""
@@ -1006,6 +1015,8 @@ class FlightCore:
         phase, down = self.phase, self._safe() and isinstance(self.state, Idle | Waiting)
         match item:
             case EndMission():
+                # It may overtake its BeginMission. That one must not start a mission that nobody runs any more.
+                self.used_ids.add(item.mission_id)
                 # Safe to repeat: without a mission, the last one may be ended again.
                 known = item.mission_id == (self.mission.id if self.mission else self.last_mission[0]) != ''
                 text = self.detail if known else f'{item.mission_id!r} is not the current mission'
