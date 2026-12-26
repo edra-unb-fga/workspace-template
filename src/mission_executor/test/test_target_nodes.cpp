@@ -48,7 +48,7 @@ public:
     VehicleState drone;
     bool map_sends{true};
     bool drone_sends{true};
-    double seen_ago{0};  // s, since each target was last seen
+    double seen_ago{0};                // s, since each target was last seen
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
   };
 
