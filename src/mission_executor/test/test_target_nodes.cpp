@@ -49,6 +49,7 @@ public:
     bool map_sends{true};
     bool drone_sends{true};
     double seen_ago{0};  // s, since each target was last seen
+    double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
   };
 
   World() : node_(std::make_shared<rclcpp::Node>("world"))
@@ -98,6 +99,7 @@ private:
       auto list = say_.list;
       const auto now = rclcpp::Clock().now();
       const auto seen = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+      list.header.stamp = now - rclcpp::Duration::from_seconds(say_.list_ago);
       for (auto & target : list.targets) {
         target.last_seen = seen;
         target.may_land_until = seen + rclcpp::Duration::from_seconds(1);
@@ -105,7 +107,9 @@ private:
       lists_->publish(list);
     }
     if (say_.drone_sends) {
-      states_->publish(say_.drone);
+      auto state = say_.drone;
+      state.header.stamp = rclcpp::Clock().now() - rclcpp::Duration::from_seconds(say_.state_ago);
+      states_->publish(state);
     }
   }
 
@@ -198,6 +202,10 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
      [](auto & s) {
        s.list.targets[0].may_land = false, s.list.targets[0].reason = "the map's own words";
      }},
+    {"does not allow it", [](auto & s) { s.list.targets[0].may_land = false; }},
+    {"sent nothing", [](auto & s) { s.list_ago = 2; }},
+    {"stamped after this moment", [](auto & s) { s.list_ago = -5; }},
+    {"a clock was wrong", [](auto & s) { s.state_ago = -5; }},
     {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
     {"two clocks differ", [](auto & s) { s.seen_ago = -5; }},
     {"the mission is over", [](auto & s) { s.drone.mission_ending = true; }},
@@ -225,6 +233,56 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
     settle();
     ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << words << ": " << tree.why();
   }
+}
+
+TEST(TargetPlaceTest, NothingFromBeforeALostPositionOrAClockStepCounts)
+{
+  World world;
+  Tree tree(kPlace);
+  settle();
+  // While no list arrives: the position is guessed for a moment, or a clock goes back a little.
+  const std::vector<std::pair<std::function<void(World::Say &)>, std::function<void(World::Say &)>>>
+    moments = {
+      {[](auto & s) { s.drone.dead_reckoning = true; },
+       [](auto & s) { s.drone.dead_reckoning = false; }},
+      {[](auto & s) { s.drone.position_valid = false; },
+       [](auto & s) { s.drone.position_valid = true; }},
+      {[](auto & s) { s.state_ago = 0.1; }, [](auto &) {}},
+    };
+  for (const auto & [begin, end] : moments) {
+    ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+    world.change([&](auto & s) { s.map_sends = false, begin(s); });
+    std::this_thread::sleep_for(150ms);
+    world.change(end);
+    std::this_thread::sleep_for(150ms);
+    tree.mission->cause.reset();
+    EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+    EXPECT_NE(tree.why().find("a moment ago"), std::string::npos) << tree.why();
+    world.change([](auto & s) { s.map_sends = true; });
+    settle();
+  }
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST(TargetPlaceTest, AStampOfTheListThatGoesBackCountsToo)
+{
+  World world;
+  Tree tree(kPlace);
+  settle();
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  world.change([](auto & s) { s.list_ago = 0.1; });
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("a moment ago"), std::string::npos) << tree.why();
+}
+
+TEST(TargetPlaceTest, TwoClocksMayDifferByLessThanAQuarterOfASecond)
+{
+  World world;
+  world.change([](auto & s) { s.seen_ago = -0.2; });
+  Tree tree(kPlace);
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
 }
 
 TEST(TargetPlaceTest, RemembersAPlaceThatIsNoPermission)
@@ -335,6 +393,11 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
   settle();
   EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
   EXPECT_NE(tree.why().find("started too late"), std::string::npos) << tree.why();
+  world.change([](auto & s) { s.list.usable = true, s.list_ago = 2; });
+  settle();
+  tree.mission->cause.reset();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("sent nothing"), std::string::npos) << tree.why();
 }
 
 }  // namespace
