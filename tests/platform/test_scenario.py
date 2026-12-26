@@ -1027,6 +1027,7 @@ def test_only_an_explicit_plan_routes_the_map_through_the_simulator_relay(tmp_pa
     monkeypatch.setattr(app, 'ExecuteProcess', relay, raising=False)
 
     def launch(data, sim=True):
+        data['vehicle']['cameras']['camera']['extrinsics'] = {'translation': [0.0, 0.0, -0.1]}
         monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
         context = LaunchContext()
         context.launch_configurations['use_sim_time'] = 'true' if sim else 'false'
