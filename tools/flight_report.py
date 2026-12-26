@@ -192,23 +192,7 @@ def check_localization(data, start, end):
     return check_vision_flight(data['estimator'], data['estimate'], data['failsafe_flags'], start, end)
 
 
-def judge(data):
-    failures = []
-    metrics = {}
-
-    def check(name, value, limit):
-        metrics[name] = value
-        if not value <= limit:
-            failures.append(name)
-
-    start, go, end = data['takeoff'], data['goto'], data['end']
-    case = data['case']
-    if case not in ROUTES:
-        raise ValueError('invalid trial')
-    cancel = case in CANCELLED
-    cut = data['cancel'] if cancel else data['land']
-    if not start < go < cut < end:
-        raise ValueError('invalid trial')
+def check_streams(data, start, end, estimate_start):
     for name, gap in GAPS.items():
         rows = data[name]
         # PX4 can resend an unchanged status. Receipt time never refreshes its source stamp.
@@ -228,7 +212,7 @@ def judge(data):
     estimate = data['estimate']
     if not all(
         r['valid'] and math.isfinite(r['speed']) and math.isfinite(r['vz'])
-        for r in window(estimate, go, data.get('land', end))
+        for r in window(estimate, estimate_start, data.get('land', end))
     ):
         raise ValueError('invalid estimate')
     for r in window(truth, start, end):
@@ -239,6 +223,41 @@ def judge(data):
             or not math.isclose(math.hypot(*r['q']), 1, abs_tol=1e-4)
         ):
             raise ValueError('invalid pose')
+
+
+def check_landing(data, truth, sent, touch, check):
+    if math.isfinite(sent):
+        requested = min(data.get('land', sent), sent)
+        at_land = next(r['p'] for r in reversed(truth) if r['t'] <= requested)
+        waiting = max((math.dist(at_land, r['p']) for r in truth if requested < r['t'] <= sent), default=0)
+        grounded = max(math.dist(at_land[:2], r['p'][:2]) for r in truth[touch:])
+        check('landing_error_m', max(waiting, grounded), LANDING_M)
+    check('final_tilt_deg', tilt(truth[-1]), math.nextafter(90, 0))
+    impact = truth[touch]['v']
+    check('touchdown_down_m_s', -impact[2], TOUCHDOWN_DOWN)
+    check('touchdown_side_m_s', math.hypot(*impact[:2]), TOUCHDOWN_SIDEWAYS)
+
+
+def judge(data):
+    failures = []
+    metrics = {}
+
+    def check(name, value, limit):
+        metrics[name] = value
+        if not value <= limit:
+            failures.append(name)
+
+    start, go, end = data['takeoff'], data['goto'], data['end']
+    case = data['case']
+    if case not in ROUTES:
+        raise ValueError('invalid trial')
+    cancel = case in CANCELLED
+    cut = data['cancel'] if cancel else data['land']
+    if not start < go < cut < end:
+        raise ValueError('invalid trial')
+    check_streams(data, start, end, go)
+    truth = data['truth']
+    estimate = data['estimate']
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
     check('takeoff_drift_m', max(math.dist(origin[:2], r['p'][:2]) for r in window(truth, start, go)), TAKEOFF_DRIFT_M)
     leg = window(truth, go, cut)
@@ -339,16 +358,7 @@ def judge(data):
     touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= z + 0.05), None)
     if touch is None:
         raise ValueError('missing touchdown')
-    if math.isfinite(sent):
-        requested = min(data.get('land', sent), sent)
-        at_land = next(r['p'] for r in reversed(truth) if r['t'] <= requested)
-        waiting = max((math.dist(at_land, r['p']) for r in truth if requested < r['t'] <= sent), default=0)
-        grounded = max(math.dist(at_land[:2], r['p'][:2]) for r in truth[touch:])
-        check('landing_error_m', max(waiting, grounded), LANDING_M)
-    check('final_tilt_deg', tilt(truth[-1]), math.nextafter(90, 0))
-    impact = truth[touch]['v']
-    check('touchdown_down_m_s', -impact[2], TOUCHDOWN_DOWN)
-    check('touchdown_side_m_s', math.hypot(*impact[:2]), TOUCHDOWN_SIDEWAYS)
+    check_landing(data, truth, sent, touch, check)
     return metrics, failures
 
 
