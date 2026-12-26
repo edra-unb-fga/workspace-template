@@ -155,6 +155,13 @@ def test_plain_test_refuses_an_image_older_than_the_edit(checkout, name):
     _refused(checkout('test', '-m', 'core'), name, 'tools/demo build --core')
 
 
+def test_agent_patch_edit_requires_rebuilding_sim_only(checkout):
+    name = 'docker/patches/agent-send-order.patch'
+    _edit(checkout, name)
+    _refused(checkout('test', '-m', 'sim'), name, 'tools/demo build --sim')
+    _passes(checkout('test', '-m', 'core'))
+
+
 def test_plain_test_reports_added_and_deleted_files(checkout):
     (checkout.root / 'scenarios/my_field.yaml').write_text((checkout.root / SCENARIO).read_text())
     (checkout.root / ADAPTER).unlink()
