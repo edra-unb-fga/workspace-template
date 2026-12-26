@@ -306,6 +306,9 @@ def test_accepted_goal_result_timeout_reconciles_cancel_and_fresh_state(monkeypa
                 def send_goal_async(self, _goal, goal_uuid=None):
                     return send_future
 
+                def server_is_ready(self):
+                    return True
+
             return AcceptedClient(), handle
 
         # Case A: ERROR_REJECTED emits unresolved warning even if state is already safe.
@@ -375,14 +378,14 @@ def test_accepted_goal_result_interrupt_cancels_and_warns_when_unconfirmed(monke
             def send_goal_async(self, _goal, goal_uuid=None):
                 return send_future
 
-        orig_wait = run_mission.wait
+            def server_is_ready(self):
+                return True
 
-        def selective_interrupt_wait(n, future, seconds, launcher_token=None):
-            if future is result_future:
-                raise KeyboardInterrupt()
-            return orig_wait(n, future, seconds)
+        def interrupting_result_wait(_n, _client, future, _seconds, _state, launcher_token=None):
+            assert future is result_future
+            raise KeyboardInterrupt()
 
-        monkeypatch.setattr(run_mission, 'wait', selective_interrupt_wait)
+        monkeypatch.setattr(run_mission, 'wait_for_result', interrupting_result_wait)
         with pytest.raises(KeyboardInterrupt):
             run_mission.execute_mission(
                 node,
@@ -1259,6 +1262,215 @@ def test_an_interrupted_flight_trial_ends_with_land_now(monkeypatch):
     assert stopped.value.code == 130
     trial.terminate.assert_called_once()
     assert Path(run.call_args.args[0][-1]).name == 'land_now.py'
+
+
+def test_pre_begin_abort_reconciles_without_asking_for_restart(terminal, capsys):
+    node, goal = Mock(), Mock()
+    terminal.return_value = SimpleNamespace(
+        status=GoalStatus.STATUS_ABORTED,
+        result=SimpleNamespace(return_message=RUN + ' missing server before takeoff; the mission had not begun'),
+    )
+    assert run_mission.reconcile_result(node, goal, _fresh_state(), 0.01)
+    err = capsys.readouterr().err
+    assert 'missing server before takeoff' in err
+    assert 'restart' not in err
+
+
+def test_aborted_mission_prints_plain_reason_without_status_code(capsys, monkeypatch):
+    import json
+    import sys
+
+    def aborted_dispatch(_node, _client, _goal, _params, _state, max_rtf):
+        return SimpleNamespace(
+            status=GoalStatus.STATUS_ABORTED,
+            result=SimpleNamespace(
+                return_message=f'{RUN} outside flight limits: GoTo (flight/go_to) failed (code 105); landed and disarmed confirmed'
+            ),
+        )
+
+    now = [10.0]
+    monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(sys, 'argv', ['run_mission.py'])
+    data = {'mission': {'parameters': {'takeoff_m': 2.0}, 'tree': 'Test'}}
+    path = Mock()
+    path.return_value.read_text.return_value = json.dumps(data)
+    monkeypatch.setattr(run_mission, 'Path', path)
+    ros = Mock()
+    monkeypatch.setattr(run_mission, 'rclpy', ros)
+    client = Mock()
+    client.server_is_ready.return_value = True
+    monkeypatch.setattr(run_mission, 'ActionClient', Mock(return_value=client))
+    node = ros.create_node.return_value
+    callbacks = {}
+    node.create_subscription.side_effect = lambda _t, topic, cb, _q: callbacks.update({topic: cb})
+
+    def spin(_node, timeout_sec):
+        now[0] += timeout_sec
+        callbacks['/mission/state'](SimpleNamespace(mission='Test', state='ready'))
+        callbacks['/flight/state'](_sample(now[0], owner='')[0])
+
+    ros.spin_once.side_effect = spin
+    monkeypatch.setattr(run_mission, 'execute_mission', Mock(side_effect=aborted_dispatch))
+    assert run_mission.main() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert RUN in captured.err
+    assert 'Mission failed' in captured.err
+    assert 'GoTo (flight/go_to) failed (code 105)' in captured.err
+    assert 'status=6' not in captured.err
+
+
+def test_cancel_cli_prints_words_with_code(monkeypatch, capsys):
+    import json
+    import sys
+
+    monkeypatch.setattr(sys, 'argv', ['run_mission.py', '--cancel'])
+    path = Mock()
+    path.return_value.read_text.return_value = json.dumps({'mission': {'parameters': {}, 'tree': 'Test'}})
+    monkeypatch.setattr(run_mission, 'Path', path)
+    ros = Mock()
+    monkeypatch.setattr(run_mission, 'rclpy', ros)
+    client = Mock()
+    client.wait_for_service.return_value = True
+    fut = Future()
+    fut.set_result(CancelGoal.Response(return_code=CancelGoal.Response.ERROR_NONE))
+    client.call_async.return_value = fut
+    ros.create_node.return_value.create_client.return_value = client
+    assert run_mission.main() == 0
+    out = capsys.readouterr().out
+    assert 'mission cancel accepted' in out and '(code 0)' in out
+
+
+@pytest.mark.parametrize('trigger', ['server_gone', 'flight_ending_unnoticed'])
+def test_killed_mission_runner_ends_quickly_with_reason_and_no_restart_warning(monkeypatch, capsys, trigger):
+    now = [100.0]
+    monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    ros = Mock()
+    ros.ok.return_value = True
+
+    def spin(_node, timeout_sec):
+        now[0] += timeout_sec
+
+    ros.spin_once.side_effect = spin
+    monkeypatch.setattr(run_mission, 'rclpy', ros)
+
+    handle = Mock(accepted=True)
+    handle.get_result_async.return_value = Future()
+    handle.cancel_goal_async.return_value = Future()
+    send_future = Future()
+    send_future.set_result(handle)
+    client = Mock()
+    client.send_goal_async.return_value = send_future
+    client.server_is_ready.return_value = trigger != 'server_gone'
+    cancel = Mock()
+
+    if trigger == 'server_gone':
+        # Pre-begin idle flight state: only client.server_is_ready() == False can trigger stop.
+        flight = VehicleState(phase=VehicleState.PHASE_IDLE, ground=VehicleState.GROUND_CAN_BE_PREPARED)
+        mstate = None
+    else:
+        flight = VehicleState(
+            mission_id=RUN,
+            phase=VehicleState.PHASE_LANDING,
+            mission_ending=True,
+            detail='land now: mission_runner has exited',
+        )
+        mstate = SimpleNamespace(mission_id=RUN, state='running')
+    state = {'msg': flight, 'at': now[0], 'seq': 1, 'mission_state': {'msg': mstate}}
+
+    with pytest.raises(run_mission.MissionProgramStopped) as caught:
+        run_mission.execute_mission(Mock(), client, object(), {'mission_timeout_s': 60.0}, state, cancel)
+    if trigger == 'flight_ending_unnoticed':
+        assert 'mission_runner has exited' in str(caught.value)
+    else:
+        assert 'stopped unexpectedly' in str(caught.value)
+    assert now[0] - 100.0 < 5.0
+    handle.cancel_goal_async.assert_called_once()
+    assert 'unresolved mission execution' not in capsys.readouterr().err
+
+
+def test_server_discovery_glitch_while_flying_does_not_give_up(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    ros = Mock()
+    ros.ok.return_value = True
+
+    flight = VehicleState(mission_id=RUN, phase=VehicleState.PHASE_HOLDING, detail='holding')
+    state = {
+        'msg': flight,
+        'at': now[0],
+        'seq': 1,
+        'mission_state': {'msg': SimpleNamespace(mission_id=RUN, state='running')},
+    }
+    result_future = Future()
+    expected = SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED,
+        result=SimpleNamespace(return_message=f'{RUN} landed and disarmed confirmed'),
+    )
+
+    def spin(_node, timeout_sec):
+        now[0] += timeout_sec
+        state['at'] = now[0]
+        if now[0] >= 104.0 and not result_future.done():
+            result_future.set_result(expected)
+
+    ros.spin_once.side_effect = spin
+    monkeypatch.setattr(run_mission, 'rclpy', ros)
+
+    handle = Mock(accepted=True)
+    handle.get_result_async.return_value = result_future
+    send_future = Future()
+    send_future.set_result(handle)
+    client = Mock()
+    client.send_goal_async.return_value = send_future
+    # Server disappears from discovery for 2.5 s while fresh /flight/state keeps flying normally.
+    client.server_is_ready.side_effect = lambda: not (100.5 <= now[0] <= 103.0)
+
+    got = run_mission.execute_mission(Mock(), client, object(), {'mission_timeout_s': 60.0}, state)
+    assert got is expected
+    handle.cancel_goal_async.assert_not_called()
+
+
+def test_recovering_mission_waits_past_dead_watch_for_slow_end_mission(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    ros = Mock()
+    ros.ok.return_value = True
+
+    flight = VehicleState(
+        mission_id='',
+        last_mission_id=RUN,
+        phase=VehicleState.PHASE_IDLE,
+        ground=VehicleState.GROUND_CAN_BE_PREPARED,
+        detail='landed and disarmed',
+    )
+    mstate = SimpleNamespace(mission_id=RUN, state='recovering')
+    state = {'msg': flight, 'at': now[0], 'seq': 1, 'mission_state': {'msg': mstate}}
+    result_future = Future()
+    expected = SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED,
+        result=SimpleNamespace(return_message=f'{RUN} landed and disarmed confirmed'),
+    )
+
+    def spin(_node, timeout_sec):
+        now[0] += timeout_sec
+        state['at'] = now[0]
+        if now[0] >= 103.5 and not result_future.done():
+            result_future.set_result(expected)
+
+    ros.spin_once.side_effect = spin
+    monkeypatch.setattr(run_mission, 'rclpy', ros)
+
+    handle = Mock(accepted=True)
+    handle.get_result_async.return_value = result_future
+    send_future = Future()
+    send_future.set_result(handle)
+    client = Mock()
+    client.send_goal_async.return_value = send_future
+    client.server_is_ready.return_value = True
+
+    got = run_mission.execute_mission(Mock(), client, object(), {'mission_timeout_s': 60.0}, state)
+    assert got is expected
 
 
 def _vision_msgs(t_s=10.0, **overrides):

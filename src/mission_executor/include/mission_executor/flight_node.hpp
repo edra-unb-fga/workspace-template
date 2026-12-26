@@ -24,6 +24,21 @@ namespace mission_executor
 using FlightCode = flight_interfaces::msg::FlightCode;
 constexpr int kNoCode = -1;  ///< the adapter gave no answer
 
+/// Plain-English prefix for FlightCodes whose adapter detail does not name who acted.
+inline std::string describeCode(int code)
+{
+  switch (code) {
+    case FlightCode::PILOT_TOOK_OVER:
+      return "a pilot took over";
+    case FlightCode::PX4_FAILSAFE:
+      return "PX4 failsafe";
+    case FlightCode::TAKEN_OVER:
+      return "another controller took over";
+    default:
+      return "";
+  }
+}
+
 /// One mission, as the mission program and its nodes know it. The program makes a new one for
 /// each mission. Only the thread that ticks the tree uses it.
 struct FlightMission
@@ -36,6 +51,7 @@ struct FlightMission
     uint16_t node;
     int code;
     std::string text;
+    bool condition{false};
   };
 
   explicit FlightMission(std::string mission_id) : id(std::move(mission_id)) {}
@@ -44,6 +60,11 @@ struct FlightMission
   static void share(const std::shared_ptr<FlightMission> & mission, BT::Blackboard & board)
   {
     board.set(kEntry, mission);
+    board.set(
+      detail::kFailureReporterKey,
+      detail::FailureReporter([mission](uint16_t uid, const std::string & text, bool condition) {
+        mission->failed(uid, kNoCode, text, condition);
+      }));
   }
   /// The mission of a node. Null in a tree that was created without one, for example to check it.
   static std::shared_ptr<FlightMission> of(const BT::NodeConfig & config)
@@ -58,13 +79,52 @@ struct FlightMission
   /// From 300 on, a code says that the mission is over.
   static bool isOver(int code) { return code >= FlightCode::PILOT_TOOK_OVER; }
 
-  /// Keeps the first failure, because later ones mostly follow from it. Only one that ends the
-  /// mission takes its place. A goal that the tree itself replaced is no failure to blame, unless
-  /// nothing else fails.
-  void failed(uint16_t node, int code, const std::string & text)
+  /// Formats one cause with plain words (where the code needs them) and its FlightCode.
+  static std::string formatCause(const Cause & c)
   {
-    if (!cause || cause->code == FlightCode::REPLACED || (isOver(code) && !isOver(cause->code))) {
-      cause = Cause{node, code, text};
+    std::string text = c.text;
+    if (c.code != kNoCode) {
+      const auto words = describeCode(c.code);
+      if (!words.empty() && text.find(words) == std::string::npos) {
+        text = words + ": " + text;
+      }
+      text += " (code " + std::to_string(c.code) + ")";
+    }
+    return text;
+  }
+
+  /// Keeps the last failure that led to the end. A code from 300 on always wins. A goal replaced by
+  /// the tree itself and a condition never hide another cause.
+  void failed(uint16_t node, int code, const std::string & text, bool condition = false)
+  {
+    if (cause && isOver(cause->code)) {
+      return;
+    }
+    if (cause && (code == FlightCode::REPLACED || (condition && !cause->condition))) {
+      return;
+    }
+    cause = Cause{node, code, text, condition};
+  }
+  /// Formatted last cause from inside `subtree` (excluding mission-ending codes), or empty.
+  std::string causeUnder(const BT::TreeNode & subtree) const
+  {
+    if (!cause || isOver(cause->code)) {
+      return "";
+    }
+    bool inside = false;
+    const auto failed_node = cause->node;
+    BT::applyRecursiveVisitor(&subtree, [&](const BT::TreeNode * child) {
+      if (child->UID() == failed_node) {
+        inside = true;
+      }
+    });
+    return inside ? formatCause(*cause) : "";
+  }
+  /// Drops the current cause unless it is a mission-ending code (>= 300).
+  void forget()
+  {
+    if (cause && !isOver(cause->code)) {
+      cause.reset();
     }
   }
   /// A node that succeeds has dealt with every failure below it: a Fallback that found another

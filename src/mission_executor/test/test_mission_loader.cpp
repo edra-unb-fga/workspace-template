@@ -561,3 +561,115 @@ TEST_F(MissionLoaderTest, LibraryThatRegistersNothing)
   workspace.plugin("places", NO_PLUGIN);
   EXPECT_EQ(loadPatrol(kSearch).rfind("places/plugins/libno_nodes.so: registers no nodes", 0), 0u);
 }
+
+TEST_F(MissionLoaderTest, ServerNameThatTheTreeChangesIsRefused)
+{
+  const std::string go_to = R"(<GoTo action_name="{there}" x="1" y="0" z="2" frame="mission"/>)";
+  const std::string wanted =
+    "team/trees/patrol.xml:3: the server of GoTo is {there}, which the tree changes; every server "
+    "must be known before takeoff";
+  for (const std::string step :
+       {R"(<Script code="there := 'flight/go_to'"/>)",
+        R"(<SetBlackboard output_key="there" value="flight/go_to"/>)"}) {
+    EXPECT_EQ(loadPatrol("<Sequence>" + step + go_to + "</Sequence>"), wanted);
+  }
+  // A mission parameter that is right before takeoff, and that += makes another server.
+  const std::string named = R"(<GoTo action_name="{word}" x="1" y="0" z="2" frame="mission"/>)";
+  EXPECT_EQ(loadPatrol(named), "");
+  EXPECT_NE(
+    loadPatrol("<Sequence><Script code=\"word += '_backup'\"/>" + named + "</Sequence>")
+      .find("the server of GoTo is {word}, which the tree changes"),
+    std::string::npos);
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo action_name="flight/go_to" x="1" y="0" z="2" frame="mission"/>)"), "");
+}
+
+TEST_F(MissionLoaderTest, InvalidFlightPortCombinationsAreRefusedBeforeArming)
+{
+  const std::string line = "team/trees/patrol.xml:3: ";
+  EXPECT_EQ(
+    loadPatrol("<Hold/>"),
+    line + "Hold needs either a positive duration or until_replaced=\"true\"");
+  EXPECT_EQ(
+    loadPatrol(R"(<Hold duration="5" until_replaced="true"/>)"),
+    line + "Hold cannot use both duration and until_replaced");
+  EXPECT_EQ(loadPatrol(R"(<Hold duration="-1"/>)"), line + "Hold needs a non-negative duration");
+  EXPECT_EQ(loadPatrol(R"(<Hold duration="5"/>)"), "");
+  EXPECT_EQ(loadPatrol(R"(<Hold until_replaced="true"/>)"), "");
+
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="enu"/>)"),
+    line + "GoTo has unknown frame 'enu': use mission, takeoff or body_level");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="north"/>)"),
+    line + "GoTo has unknown heading_mode 'north': use keep, angle, face_point or face_path");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="angle"/>)"),
+    line + "GoTo with heading_mode 'angle' needs heading");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading="1.0"/>)"),
+    line + "GoTo with heading_mode 'keep' does not use heading");
+  EXPECT_NE(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="face_point"/>)")
+      .find("GoTo with heading_mode 'face_point' needs face_x"),
+    std::string::npos);
+  EXPECT_EQ(
+    loadPatrol(
+      R"(<GoTo x="1" y="0" z="2" frame="mission" heading_mode="face_point" face_x="1" face_y="2" face_frame="mission"/>)"),
+    "");
+
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="1"/>)"),
+    line + "BeginMission needs both min_height and max_height, or neither");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="5" max_height="2"/>)"),
+    line + "BeginMission min_height must not be above max_height");
+  EXPECT_EQ(loadPatrol(R"(<BeginMission min_height="1" max_height="5"/>)"), "");
+
+  // Negative heights, speeds, timeouts, and durations are refused before arming.
+  EXPECT_EQ(loadPatrol(R"(<Takeoff height="-2"/>)"), line + "Takeoff needs a positive height");
+  EXPECT_EQ(loadPatrol(R"(<Takeoff height="0"/>)"), line + "Takeoff needs a positive height");
+  EXPECT_EQ(
+    loadPatrol(R"(<Takeoff height="2" max_climb_speed="-1"/>)"),
+    line + "Takeoff needs a non-negative max_climb_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<Takeoff height="2" timeout="-1"/>)"),
+    line + "Takeoff needs a non-negative timeout");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_horizontal_speed="-1"/>)"),
+    line + "GoTo needs a non-negative max_horizontal_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_vertical_speed="-1"/>)"),
+    line + "GoTo needs a non-negative max_vertical_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" max_yaw_rate="-0.5"/>)"),
+    line + "GoTo needs a non-negative max_yaw_rate");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" tolerance="-0.1"/>)"),
+    line + "GoTo needs a non-negative tolerance");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" settle_time="-0.5"/>)"),
+    line + "GoTo needs a non-negative settle_time");
+  EXPECT_EQ(
+    loadPatrol(R"(<GoTo x="1" y="0" z="2" frame="mission" timeout="-1"/>)"),
+    line + "GoTo needs a non-negative timeout");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission max_radius="-5"/>)"),
+    line + "BeginMission needs a non-negative max_radius");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission max_horizontal_speed="-1"/>)"),
+    line + "BeginMission needs a non-negative max_horizontal_speed");
+  EXPECT_EQ(
+    loadPatrol(R"(<BeginMission min_height="-1" max_height="5"/>)"),
+    line + "BeginMission needs a non-negative min_height");
+  EXPECT_EQ(
+    loadPatrol(R"(<TimeLimit seconds="-1"><Hold duration="1"/></TimeLimit>)"),
+    line + "TimeLimit needs a positive seconds");
+  EXPECT_EQ(
+    loadPatrol(R"(<TimeLimit seconds="0"><Hold duration="1"/></TimeLimit>)"),
+    line + "TimeLimit needs a positive seconds");
+  EXPECT_EQ(loadPatrol(R"(<Wait seconds="-1"/>)"), line + "Wait needs a non-negative seconds");
+  EXPECT_EQ(
+    loadPatrol(R"(<TargetVisible topic_name="/detections" max_age_s="-0.5"/>)"),
+    line + "TargetVisible needs a non-negative max_age_s");
+}

@@ -54,8 +54,27 @@ index a7e0a19..318c05a 100644
  protected:
    /**
     * @brief Callback invoked when a goal is received and before the tree is created.
+diff --git a/behaviortree_ros2/src/bt_executor_parameters.yaml b/behaviortree_ros2/src/bt_executor_parameters.yaml
+index b6c36c1..0bf09bf 100644
+--- a/behaviortree_ros2/src/bt_executor_parameters.yaml
++++ b/behaviortree_ros2/src/bt_executor_parameters.yaml
+@@ -16,11 +16,11 @@ bt_server:
+   }
+   groot2_port: {
+     type: int,
+-    default_value: 1667,
++    default_value: 0,
+     read_only: true,
+-    description: "Server port value to publish Groot2 messages on",
++    description: "Server port value to publish Groot2 messages on (0 disables)",
+     validation: {
+-      bounds<>: [1, 49151]
++      bounds<>: [0, 49151]
+     }
+   }
+   plugins: {
 diff --git a/behaviortree_ros2/src/tree_execution_server.cpp b/behaviortree_ros2/src/tree_execution_server.cpp
-index 6701eea..753b772 100644
+index 6701eea..baf2979 100644
 --- a/behaviortree_ros2/src/tree_execution_server.cpp
 +++ b/behaviortree_ros2/src/tree_execution_server.cpp
 @@ -14,9 +14,13 @@
@@ -179,7 +198,21 @@ index 6701eea..753b772 100644
  }
  
  void TreeExecutionServer::execute(
-@@ -230,7 +298,30 @@ void TreeExecutionServer::execute(
+@@ -199,8 +267,11 @@ void TreeExecutionServer::execute(
+     // call user defined function after the tree has been created
+     onTreeCreated(p_->tree);
+     p_->groot_publisher.reset();
+-    p_->groot_publisher =
+-        std::make_shared<BT::Groot2Publisher>(p_->tree, p_->params.groot2_port);
++    if(p_->params.groot2_port > 0)
++    {
++      p_->groot_publisher =
++          std::make_shared<BT::Groot2Publisher>(p_->tree, p_->params.groot2_port);
++    }
+ 
+     // Loop until the tree is done or a cancel is requested
+     const auto period =
+@@ -230,7 +301,30 @@ void TreeExecutionServer::execute(
        if(goal_handle->is_canceling())
        {
          stop_action(status, "Action Server canceling and halting Behavior Tree");
@@ -211,7 +244,7 @@ index 6701eea..753b772 100644
          return;
        }
  
-@@ -264,6 +355,13 @@ void TreeExecutionServer::execute(
+@@ -264,6 +358,13 @@ void TreeExecutionServer::execute(
    {
      action_result->return_message = std::string("Behavior Tree exception:") + ex.what();
      RCLCPP_ERROR(kLogger, action_result->return_message.c_str());
