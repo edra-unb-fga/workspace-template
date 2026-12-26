@@ -165,14 +165,15 @@ const std::map<std::string, std::vector<std::string>> kNeeded = {
 // How a script uses the blackboard entry `key`.
 struct ScriptUse
 {
-  enum Kind { kReads, kAssigns, kCreates } kind;
+  enum Kind { kReads, kAssigns, kCreates, kChanges } kind;  // the last one is += and the like
   std::string key;
 };
 
 std::vector<ScriptUse> usesOf(const std::string & script, const BT::NodeConfig & config)
 {
   // Text and numbers are matched first, so that nothing inside them looks like a name.
-  static const std::regex token(R"('[^']*'|"[^"]*"|\d\w*|([A-Za-z_@]\w*)(?:\s*(:=|=(?!=)))?)");
+  static const std::regex token(
+    R"('[^']*'|"[^"]*"|\d\w*|([A-Za-z_@]\w*)(?:\s*(:=|[-+*/]=|=(?!=)))?)");
   std::vector<ScriptUse> uses;
   for (std::sregex_iterator it(script.begin(), script.end(), token), end; it != end; ++it) {
     const auto name = (*it)[1].str();
@@ -183,9 +184,10 @@ std::vector<ScriptUse> usesOf(const std::string & script, const BT::NodeConfig &
     }
     const auto assignment = (*it)[2].str();
     uses.push_back(
-      {assignment == ":="  ? ScriptUse::kCreates
-       : assignment == "=" ? ScriptUse::kAssigns
-                           : ScriptUse::kReads,
+      {assignment == ":="   ? ScriptUse::kCreates
+       : assignment == "="  ? ScriptUse::kAssigns
+       : assignment.empty() ? ScriptUse::kReads
+                            : ScriptUse::kChanges,
        name});
   }
   return uses;
@@ -538,7 +540,7 @@ void MissionLoader::check(
   const auto & scopes = tree.subtrees;
   std::vector<std::vector<const XMLElement *>> elements;
   std::map<const BT::TreeNode *, Use> callers;
-  std::vector<Use> reads, assignments, writes;
+  std::vector<Use> reads, assignments, changes, writes;
   const auto where = [&](const Use & use) {
     return position(trees_.at(scopes[use.scope]->tree_ID).file, *elements[use.scope][use.node]);
   };
@@ -586,6 +588,11 @@ void MissionLoader::check(
       }
       for (const auto & script : scripts) {
         for (const auto & use : usesOf(script, config)) {
+          if (use.kind == ScriptUse::kChanges) {  // needs a value first, and changes it
+            reads.push_back({scope, node, use.key});
+            changes.push_back({scope, node, use.key});
+            continue;
+          }
           (use.kind == ScriptUse::kReads     ? reads
            : use.kind == ScriptUse::kAssigns ? assignments
                                              : writes)
@@ -609,6 +616,10 @@ void MissionLoader::check(
   std::set<std::shared_ptr<BT::Blackboard::Entry>> written;
   for (const auto & use : writes) {
     written.insert(entry(use));
+  }
+  auto changing = written;  // what need not keep the value that it has before takeoff
+  for (const auto & use : changes) {
+    changing.insert(entry(use));
   }
 
   const auto keyOf = [](const std::string & port, const std::string & value) {
@@ -644,7 +655,7 @@ void MissionLoader::check(
       for (const std::string port : {"action_name", "service_name"}) {
         const auto value = given.find(port);
         const auto key = value == given.end() ? std::nullopt : keyOf(port, value->second);
-        if (key && written.count(entry({scope, node, *key})) != 0) {
+        if (key && changing.count(entry({scope, node, *key})) != 0) {
           problems.insert(
             where({scope, node, ""}) + ": the server of " + self.registrationName() + " is {" +
             *key + "}, which the tree changes; every server must be known before takeoff");
@@ -658,7 +669,7 @@ void MissionLoader::check(
         }
         if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
           const auto source = entry({scope, node, std::string(key.value())});
-          if (source->value.empty() || written.count(source) != 0) {
+          if (source->value.empty() || changing.count(source) != 0) {
             return std::nullopt;
           }
           const auto parameter = texts.find(source);
@@ -677,7 +688,7 @@ void MissionLoader::check(
         }
         if (const auto key = BT::TreeNode::getRemappedKey(port, used->second)) {
           const auto source = entry({scope, node, std::string(key.value())});
-          if (source->value.empty() || written.count(source) != 0) {
+          if (source->value.empty() || changing.count(source) != 0) {
             return std::nullopt;
           }
         }
@@ -706,7 +717,7 @@ void MissionLoader::check(
           bool dynamic = false;
           if (const auto key = BT::TreeNode::getRemappedKey("until_replaced", raw)) {
             const auto source = entry({scope, node, std::string(key.value())});
-            dynamic = source->value.empty() || written.count(source) != 0;
+            dynamic = source->value.empty() || changing.count(source) != 0;
           }
           if (!dynamic) {
             if (const auto parsed = self.getInput<bool>("until_replaced")) {
@@ -823,7 +834,7 @@ void MissionLoader::check(
         std::string text = value;
         if (const auto key = BT::TreeNode::getRemappedKey(port, value)) {
           const auto source = entry({scope, node, std::string(key.value())});
-          if (source->value.empty() || written.count(source) != 0) {
+          if (source->value.empty() || changing.count(source) != 0) {
             continue;  // nobody sets it, see below, or it comes in flight
           }
           const auto parameter = texts.find(source);

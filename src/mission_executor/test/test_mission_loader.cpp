@@ -573,6 +573,13 @@ TEST_F(MissionLoaderTest, ServerNameThatTheTreeChangesIsRefused)
         R"(<SetBlackboard output_key="there" value="flight/go_to"/>)"}) {
     EXPECT_EQ(loadPatrol("<Sequence>" + step + go_to + "</Sequence>"), wanted);
   }
+  // A mission parameter that is right before takeoff, and that += makes another server.
+  const std::string named = R"(<GoTo action_name="{word}" x="1" y="0" z="2" frame="mission"/>)";
+  EXPECT_EQ(loadPatrol(named), "");
+  EXPECT_NE(
+    loadPatrol("<Sequence><Script code=\"word += '_backup'\"/>" + named + "</Sequence>")
+      .find("the server of GoTo is {word}, which the tree changes"),
+    std::string::npos);
   EXPECT_EQ(
     loadPatrol(R"(<GoTo action_name="flight/go_to" x="1" y="0" z="2" frame="mission"/>)"), "");
 }
