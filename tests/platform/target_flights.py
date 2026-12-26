@@ -321,6 +321,7 @@ class Flight:
         for img, truth in images:
             if self.m.image(img):
                 self.sight.update(dict.fromkeys(truth, img.t))
+        self.m.drone_at(w.drone())
 
     def go(self, goal, limit=30.0, speed=SPEED):
         start = self.w.t

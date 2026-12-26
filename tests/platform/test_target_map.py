@@ -38,7 +38,9 @@ def state(m, t, mission='one', phase='moving', **more):
 def see(m, t, *places, sigma=0.03, at=(0, 0, 3), cls='A', up=None):
     """One image with targets at these places (x, y). Returns whether the map used it."""
     found = tuple(core.Detection(cls, (x, y, 0.0), (sigma**2, 0.0, sigma**2), up or sigma**2) for x, y in places)
-    return m.image(core.Image(t, at, found))
+    used = m.image(core.Image(t, at, found))
+    m.drone_at(at)
+    return used
 
 
 def begin(phase='moving', m=None, **numbers):
@@ -204,8 +206,8 @@ def test_the_earliest_accepted_time_never_moves_back():
     state(m, 1.55, epoch=1)
     assert not see(m, 1.58, (0, 0))  # airborne, but within 0.1 s after the jump
     m, t = ready()
-    state(m, t - 0.03, epoch=1)  # older than the last state: nothing new
-    assert m.epoch == 0
+    state(m, t - 0.03, epoch=1)  # a clock went back: its bad news counts
+    assert m.epoch == 1
     m = begin()
     see(m, 5.0, (0, 0))
     state(m, 4.5, epoch=1)  # the news of the jump arrives after a newer image
@@ -583,6 +585,7 @@ def test_images_that_arrive_late_are_named_as_the_reason():
         t = 5.0 + i / 10
         state(m, t)
         m.image(core.Image(t - 3, (0, 0, 3), (core.Detection('A', (0, 0, 0), (0.001, 0, 0.001), 0.001),), late=3.0))
+        m.drone_at((0, 0, 3))
     assert m.judge(1, t)[0] == core.NOT_WATCHED and 'images arrive 3.0 s after they were taken' in why(m, 1, t)
 
 

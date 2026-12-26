@@ -89,7 +89,6 @@ class Target:
     t: float  # the newest image that showed it
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
-    range: float = 0.0  # from the drone, when it was last seen
     confirmed: bool = False
     mark: int = NO_MARK
     verified: bool = True
@@ -118,6 +117,7 @@ class TargetMap:
         self.classes = set()  # of all sightings of this mission
         self.flying = self.landing = self.guessing = False
         self.disturbed = False  # did the position jump during a landing, since the drone was last in the air?
+        self.here = None  # where the drone is now, as drone_at() said last
         self.epoch = 0
         self.stamp = 0.0  # of the newest state
         self.heard = -math.inf
@@ -129,22 +129,37 @@ class TargetMap:
     def kind(self, cls):
         return self.settings.kind(cls)
 
+    # ---- watching
+    def _watch_again(self, *targets):
+        """What was watched of these, or of every target, is no proof any more."""
+        for e in targets or self.targets:
+            e.above.clear()
+
+    def _above(self, e, at):
+        return at is not None and math.dist(e.place[:2], at[:2]) <= self.kind(e.cls).above_m
+
+    def drone_at(self, here):
+        """Where the drone is now, as (x, y, z) in mission, or None. Call it before asking about a landing."""
+        self.here = here
+        for e in self.targets:
+            if not self._above(e, here):
+                self._watch_again(e)
+
     # ---- life cycle, from flight/state
     def state(self, now, drone):
-        back = self.stamp - drone.stamp if drone.stamp else 0.0  # by how much the drone's clock was set back
-        if back > AHEAD or self.heard - now > AHEAD:  # either clock: what was watched says nothing any more
-            moved = back if back > AHEAD else 0.0  # what carries the drone's time moves with it: ages stay
-            self.since -= moved
-            self.stamp -= moved
+        stamp = drone.stamp
+        if stamp - now > AHEAD:  # a time still to come: a clock is wrong, and this one says nothing
+            stamp = 0.0
+        back = self.stamp - stamp if stamp else 0.0  # by how much the drone's clock went back
+        if back > 0:  # what carries its time goes with it, so that ages stay what they were
+            self.since -= back
+            self.image_t = -math.inf
             self.path.clear()
             for e in self.targets:
-                e.t -= moved
-                e.seen.clear()
-                e.above.clear()
-        if drone.stamp and drone.stamp < self.stamp:
-            return  # older news than we have
-        self.stamp, self.heard = max(self.stamp, drone.stamp), now
-        t = drone.stamp or now
+                e.t = max(0.0, e.t - back)
+        unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
+        self.stamp, self.heard = stamp or self.stamp, now
+        t = stamp or now
         if drone.mission and drone.mission != self.mission:
             self.mission, self.targets, self.classes = drone.mission, [], set()
             self.epoch, self.flying, self.landing = drone.epoch, False, False
@@ -157,31 +172,28 @@ class TargetMap:
             return
         if drone.airborne:
             self.disturbed = False  # a landed target is marked before the next takeoff
-        if drone.airborne and not self.flying:
+        takeoff = drone.airborne and not self.flying
+        if takeoff:
             self.since = max(self.since, t)
-            for e in self.targets:
-                e.above.clear()
         jumped = drone.epoch != self.epoch
-        if jumped or drone.guessing or self.guessing:  # the last one: it has just recovered
+        unsure = jumped or drone.guessing or self.guessing  # the last one: it has just recovered
+        if unsure:
             # Only a new jump has a time to read: after a clock step, that of an old one is from the old clock.
             self.since = max(self.since, (max(t, drone.jumped) if jumped else t) + AFTER_JUMP)
             self.disturbed = self.disturbed or drone.landing or self.landing
             if jumped or not self.guessing:  # one loss of position counts once
                 for e in self.targets:
-                    self._see_again(e)
+                    e.seen.clear()
+                    e.var += self.settings.errors.jump_m**2  # the place may be wrong now by this much
+                    e.var_z += self.settings.errors.jump_m**2
+        if unproven or takeoff or unsure:
+            self._watch_again()
         self.flying, self.landing = drone.airborne, drone.landing
         self.epoch, self.guessing = drone.epoch, drone.guessing
 
     def clocks_differ(self, now):
         """An image was left out because its time is far from the clock."""
         self.skewed = now
-
-    def _see_again(self, e):
-        """The place may be wrong now by an amount that nobody knows."""
-        e.seen.clear()
-        e.above.clear()
-        e.var += self.settings.errors.jump_m**2
-        e.var_z += self.settings.errors.jump_m**2
 
     # ---- one image
     def image(self, img):
@@ -244,6 +256,8 @@ class TargetMap:
             e = min(near)[-1]
             if e.seen and e.seen[-1] == img.t:
                 return e
+            if self._contradicts(e, s, img.t):  # asked before the sighting may move the place
+                self._watch_again(e)
             self._update(e, s, img.t, rate)
         else:
             self.count += 1
@@ -259,6 +273,14 @@ class TargetMap:
         e.t = img.t
         e.confirmed = e.confirmed or self._looks(e, img.t) >= kind.confirm_looks
         return e
+
+    def _contradicts(self, e, s, t):
+        """The sighting lies farther from the place than the 95 % bounds of both explain, sideways or in height."""
+        sideways, height = self.errors(e, t)
+        drift = self.settings.errors.drift_m * math.sqrt(self.kind(e.cls).watch_s)  # the position moves while watching
+        return self._apart(e, s) > sideways + 2.45 * (math.hypot(s.noise, s.view) + drift) or abs(
+            e.z - s.z
+        ) > height + 1.96 * (math.hypot(s.noise_z, s.view_z) + drift)
 
     def _update(self, e, s, t, rate):
         drift = self.settings.errors.drift_m**2 * (t - e.t)
@@ -277,10 +299,9 @@ class TargetMap:
     def _look_down(self, e, img):
         """Remember what each image showed since the drone arrived above the target."""
         kind = self.kind(e.cls)
-        e.range = math.dist(e.place, img.at)  # from where the drone is now, seen or not
-        above = math.dist(e.place[:2], img.at[:2]) <= kind.above_m
+        above = self._above(e, img.at)
         if not above or (e.above and img.t - e.above[-1][0] > kind.watch_gap_s):
-            e.above.clear()
+            self._watch_again(e)
         if above:
             e.above.append((img.t, e.t == img.t))
         while e.above and e.above[0][0] < img.t - max(HISTORY, kind.watch_s):
@@ -342,10 +363,10 @@ class TargetMap:
         kind = self.kind(e.cls)
         if why := self._not_watched(e, now):
             return NOT_WATCHED, why
-        if not kind.near_m <= e.range <= kind.far_m:
+        away = math.dist(e.place, self.here)
+        if not kind.near_m <= away <= kind.far_m:
             return OUT_OF_RANGE, (
-                f'the drone is {e.range:.1f} m from it; the detector is reliable from {kind.near_m:g} to '
-                f'{kind.far_m:g} m'
+                f'the drone is {away:.1f} m from it; the detector is reliable from {kind.near_m:g} to {kind.far_m:g} m'
             )
         sideways, height = self.errors(e, now)
         if sideways > kind.sideways_m or height > kind.height_m:
@@ -372,6 +393,8 @@ class TargetMap:
         """Watched means: seen in enough of the images since the drone arrived above it, and just now."""
         kind = self.kind(e.cls)
         again = f'hover above it (within {kind.above_m:g} m sideways) and watch for {kind.watch_s:g} s'
+        if self.here is None:
+            return 'nobody knows where the drone is now: is mission to base_link on /tf?'
         if e.t - now > AHEAD:
             return f'seen {e.t - now:.1f} s after this moment: a clock was set back, or two clocks differ'
         if now - e.t > kind.last_seen_s:
