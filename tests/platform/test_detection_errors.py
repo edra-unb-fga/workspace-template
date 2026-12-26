@@ -7,6 +7,7 @@ import pytest
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import check_detection, make_detection, orientation_known
+from detection_errors import apply_errors
 
 pytestmark = pytest.mark.core
 
@@ -23,8 +24,6 @@ def image(count=1):
 
 
 def test_seed_replays_the_same_wrong_sightings_even_when_split_across_images():
-    from detection_errors import apply_errors
-
     def wrong(seed, seen, count):
         plan = {'kind': 'drop', 'share': 0.25, 'seed': seed}
         out, changes = apply_errors(image(count), plan, seen, 0)
@@ -37,8 +36,6 @@ def test_seed_replays_the_same_wrong_sightings_even_when_split_across_images():
 
 
 def test_offsets_alternate_and_bursts_count_sightings_not_empty_images():
-    from detection_errors import apply_errors
-
     plan = {'kind': 'offset', 'x_m': 0.5, 'every': 2}
     msg = image(4)
     out, changes = apply_errors(msg, plan, 0, 0)
@@ -51,8 +48,6 @@ def test_offsets_alternate_and_bursts_count_sightings_not_empty_images():
 
 @pytest.mark.parametrize('kind,params,dx', [('duplicate', {'x_m': -0.5}, -0.5), ('drift', {'x_m_s': 0.1}, 0.2)])
 def test_time_window_and_preservation_of_detection_data(kind, params, dx):
-    from detection_errors import apply_errors
-
     plan = {'kind': kind, 'between_s': [1, 4], **params}
     msg = image()
     for t in (0, 4):
@@ -72,8 +67,6 @@ def test_time_window_and_preservation_of_detection_data(kind, params, dx):
 
 
 def test_unknown_orientation_keeps_position_and_its_uncertainty():
-    from detection_errors import apply_errors
-
     out, changes = apply_errors(image(), {'kind': 'no_orientation'}, 0, 0)
     assert changes == [(1, 0)]
     pad = out.detections[0]
@@ -82,3 +75,11 @@ def test_unknown_orientation_keeps_position_and_its_uncertainty():
     assert math.isnan(pad.bbox.center.orientation.w)
     assert pad.bbox.center.position.x == 1
     assert np.array_equal(pad.results[0].pose.covariance.reshape(6, 6)[:3, :3], np.eye(3))
+
+
+def test_a_box_without_class_hypotheses_still_moves_by_the_logged_amount():
+    msg = image()
+    msg.detections[0].results.clear()
+    out, changes = apply_errors(msg, {'kind': 'offset', 'x_m': 0.5}, 0, 0)
+    assert changes == [(1, 0.5)]
+    assert out.detections[0].bbox.center.position.x == 1.5

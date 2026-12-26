@@ -39,16 +39,17 @@ def apply_errors(message, plan, seen, elapsed_s):
         if kind == 'drop':
             continue
         changed = deepcopy(original) if kind == 'duplicate' else original
-        for result in changed.results:
-            if kind == 'no_orientation':
-                q = result.pose.pose.orientation
+        poses = [changed.bbox.center, *(result.pose.pose for result in changed.results)]
+        if kind == 'no_orientation':
+            for pose in poses:
+                q = pose.orientation
                 q.x = q.y = q.z = q.w = math.nan
+            for result in changed.results:
                 for axis in range(3, 6):
                     result.pose.covariance[7 * axis] = math.inf
-            else:
-                result.pose.pose.position.x += dx
-        if changed.results:
-            changed.bbox.center = deepcopy(changed.results[0].pose.pose)
+        else:
+            for pose in poses:
+                pose.position.x += dx
         out.detections.append(changed)
     return out, changes
 
