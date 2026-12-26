@@ -92,6 +92,7 @@ class Target:
     confirmed: bool = False
     mark: int = NO_MARK
     verified: bool = True
+    disputed: float = -math.inf  # the last image that did not fit the place
 
     @property
     def place(self):
@@ -157,6 +158,7 @@ class TargetMap:
             self.path.clear()
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
+                e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now
         t = stamp or now
@@ -258,6 +260,7 @@ class TargetMap:
                 return e
             if self._contradicts(e, s, img.t):  # asked before the sighting may move the place
                 self.watch_again(e)
+                e.disputed = img.t
             self._update(e, s, img.t, rate)
         else:
             self.count += 1
@@ -409,7 +412,8 @@ class TargetMap:
         looks = spaced((at for at, _ in images), kind.look_apart_s)
         seconds = newest - images[0][0] if images else 0.0
         if seconds < 0.8 * kind.watch_s or looks < kind.watch_looks:
-            return f'not watched long enough: {seconds:.1f} s and {looks} looks from above so far; {again}'
+            since = ' since two sightings of it disagreed' if 0 <= e.t - e.disputed <= kind.watch_s else ''
+            return f'not watched long enough: {seconds:.1f} s and {looks} looks from above{since}; {again}'
         shown = sum(hit for _, hit in images)
         # Counted by themselves: an image that does not show it must not hide one that does a moment later.
         found = spaced((at for at, hit in images if hit), kind.look_apart_s)

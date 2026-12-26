@@ -632,6 +632,17 @@ def test_a_clock_step_leaves_no_time_below_zero_and_no_repeat_to_divide_by():
     see(m, t, (0, 0))  # the stamp of an image from before the step
 
 
+def test_a_target_not_yet_listed_can_still_be_after_a_clock_step():
+    m = begin()
+    state(m, 100.0)
+    for i in range(3):  # not enough to be listed
+        see(m, 100.1 + i / 4, (0, 0))
+    for i in range(30):
+        state(m, 5.0 + i / 10)
+        see(m, 5.0 + i / 10, (0, 0))
+    assert m.confirmed()
+
+
 def seen_then(rights, wrong, falses, start=1.1):
     """5 images a second of a target at 0, then `falses` of them at `wrong`. Returns the judgements on those."""
     m, out = begin(), []
@@ -655,7 +666,7 @@ def test_false_sightings_do_not_move_a_target_under_a_permission(wrong):
 @pytest.mark.parametrize('wrong', [(0.6, 0.0), (0.0, 0.6)])
 def test_one_false_sighting_costs_a_watch_and_no_more(wrong):
     m, t, judged = seen_then(40, wrong, 1)
-    assert judged == [core.NOT_WATCHED]
+    assert judged == [core.NOT_WATCHED] and 'two sightings of it disagreed' in m.judge(1, t)[1]
     for i in range(1, 30):
         state(m, t + i / 5)
         see(m, t + i / 5, (0, 0), at=(0, 0, 2))
@@ -663,7 +674,7 @@ def test_one_false_sighting_costs_a_watch_and_no_more(wrong):
 
 
 @pytest.mark.parametrize(
-    'wrong, noticed', [((0.25, 0.0), False), ((0.4, 0.0), True), ((0.0, 0.18), False), ((0.0, 0.3), True)]
+    'wrong, noticed', [((0.25, 0.0), False), ((0.35, 0.0), True), ((0.0, 0.18), False), ((0.0, 0.26), True)]
 )
 def test_how_far_off_a_sighting_must_be_to_be_noticed(wrong, noticed):
     # What the two 95 % bounds and the drift over one watch explain is no contradiction.
@@ -790,7 +801,7 @@ def test_a_gap_just_before_the_question_counts():
 def test_the_shipped_mission_arrives_close_enough_to_be_above():
     text = (edra_pytest.repo_root() / 'src/reference_missions/trees/targets.xml').read_text()
     approaches = [line for line in text.splitlines() if 'GoTo' in line and '{above}' in line]
-    assert len(approaches) == 2  # the second to the place as it is known from close by
+    assert len(approaches) == 2 and text.count('remembered="true"') == 2  # the second to what is known from close by
     assert all('tolerance="0.15"' in line for line in approaches)
 
 

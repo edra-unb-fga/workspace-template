@@ -35,7 +35,7 @@ The whole mission is [`targets.xml`](../src/reference_missions/trees/targets.xml
 
 **Arrive closely.** `GoTo` is content 0.4 m from its goal unless it says otherwise, and the drone must be within `above_m` (0.5 m) of the target to watch it. A remembered place can be 0.3 m off, so approach it with a `tolerance` of 0.15 m. With a place further off, the watch may not count. So the whole mission reads the place again after 2 s above it and goes there once more.
 
-A pad that stays refused is not handled here: the mission then fails, and the drone lands where it is.
+A pad that stays refused is not handled here: the mission then fails, and the drone lands where it is, on or beside the refused pad.
 
 Mark a target that was landed on before the next takeoff. A position jump during the landing is noted with such a mark, as not `verified`.
 
@@ -65,12 +65,12 @@ All of this: the target was watched from above for about 5 s; it was seen in eno
 
 - the drone is no longer above the target (within `above_m`), judged by where it is now, not where it was in the last image. Without a present place there is no permission;
 - the drone takes off, its position jumps, or it is lost or guessed for a moment;
-- a clock goes back, by however little: the map's, the drone's or the camera's;
+- a clock of the map, the drone or the camera shows an earlier time than it did before, by however little;
 - the drone's time lies more than 0.25 s ahead of the map's clock;
 - a sighting lies farther from the place than its uncertainty and the sighting's explain, sideways or in height;
 - no image arrives for `watch_gap_s`.
 
-**What it cannot notice.** A sighting contradicts the place only if it is farther off than the 95 % bounds of both, plus what the position may drift during one watch (`drift_m`). With the default numbers and a good detector, seen from 2 m, false sightings less than about 0.33 m off sideways or 0.24 m in height are taken for the target and move its place.
+**What it cannot notice.** A sighting contradicts the place only if it is farther off than the 95 % bounds of both, plus what the position may drift during one watch (`drift_m`). With the default numbers and a good detector, seen from 2 m, false sightings less than about 0.33 m off sideways or 0.24 m in height are taken for the target and move its place. The other way round, a detector whose errors are larger than it says is contradicted again and again, and a good landing is refused: with 2 cm claimed, 8 cm of real noise or one wild reading in 100 images already costs landings.
 
 **Clocks.** The camera, the drone and the map should run on one clock, or on clocks that are kept equal. A time more than 0.25 s after the map's clock never allows a landing. After a clock was set back, the map goes on by itself. On a real drone the flight node can move its estimate of PX4's time back a little, which starts a watch again.
 
@@ -126,7 +126,7 @@ The mission log and the mission's failure reason have the text.
 | nothing heard from the drone | `flight/state` is missing: is the flight node running? |
 | the mission is over | Marks and landings end with the mission. The list can still be read |
 | there is no target / no target is left | Fly where it can be seen. It needs 4 looks in 3 s to be listed. Check `target_map.detections` and that the detector runs |
-| not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it |
+| not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it; the reason then says that two sightings disagreed |
 | nobody knows where the drone is now | `/tf` has no `mission` to `base_link` from the last second: is the flight node running? |
 | the position was lost, or a clock was wrong, a moment ago | Ask again after a new list, about a quarter of a second |
 | the list is stamped after this moment | Set the computers to the same clock |
