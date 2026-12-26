@@ -213,7 +213,7 @@ class TargetMapNode(Node):
         out.last_seen = stamp(e.t)
         out.code, out.reason = self.map.judge(e.id, now)
         out.may_land = out.code == map_core.OK
-        out.may_land_until = stamp(e.t + self.map.kind(e.cls).last_seen_s)
+        out.may_land_until = stamp(self.map.yes_until(e))
         return out
 
 

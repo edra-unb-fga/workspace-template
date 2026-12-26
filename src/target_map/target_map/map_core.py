@@ -379,6 +379,16 @@ class TargetMap:
             )
         return OK, ''
 
+    def yes_until(self, e):
+        """When a yes of judge() ends by itself, if no other image comes."""
+        kind, drift = self.kind(e.cls), self.settings.errors.drift_m**2
+        room = min(
+            (kind.sideways_m / 2.45) ** 2 - e.var - e.view**2, (kind.height_m / 1.96) ** 2 - e.var_z - e.view_z**2
+        )
+        unsure = e.t + max(0.0, room) / drift if drift else math.inf
+        newest = e.above[-1][0] if e.above else e.t
+        return min(e.t + kind.last_seen_s, newest + kind.watch_gap_s, unsure)
+
     def _doubt(self, e):
         kind = self.kind(e.cls)
         for v in self.confirmed():

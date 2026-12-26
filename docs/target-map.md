@@ -49,7 +49,7 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace remembered="true"` | with the last known place, for flying there | the same |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 
-`TargetPlace` judges again each time it is asked, with the newest news of the drone. A permission is never stored.
+`TargetPlace` judges again each time it is asked, with the newest news of the drone. A permission is never stored. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The list knows where the drone was up to 0.15 s ago, so a step that comes down must check the drone's distance itself.
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
 
@@ -126,9 +126,9 @@ The mission log and the mission's failure reason have the text.
 | nothing heard from the drone | `flight/state` is missing: is the flight node running? |
 | the mission is over | Marks and landings end with the mission. The list can still be read |
 | there is no target / no target is left | Fly where it can be seen. It needs 4 looks in 3 s to be listed. Check `target_map.detections` and that the detector runs |
-| not watched long enough / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it; the reason then says that two sightings disagreed |
+| not watched long enough / the map's yes has run out / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it; the reason then says that two sightings disagreed |
 | nobody knows where the drone is now | `/tf` has no `mission` to `base_link` from the last second: is the flight node running? |
-| the position was lost, or a clock was wrong, a moment ago | Ask again after a new list, about a quarter of a second |
+| the position was lost, or a clock was wrong, a moment ago | Ask again a quarter of a second later: only a list made after that moment counts |
 | the list is stamped after this moment | Set the computers to the same clock |
 | the map does not allow it | The map refused without a reason: read its log |
 | images arrive … s after they were taken | Use a faster detector or a smaller image, or set the clocks alike |

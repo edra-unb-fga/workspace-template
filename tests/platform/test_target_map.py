@@ -409,6 +409,22 @@ def test_limits_for_sideways_height_and_range():
     assert m.judge(1, watch(m, 1.1, (0, 0), at=(0, 0, 0.8), sigma=0.01))[0] == core.OUT_OF_RANGE
 
 
+@pytest.mark.parametrize(
+    'numbers',
+    [{}, {'sideways_m': 0.11}, {'height_m': 0.08}, {'watch_gap_s': 0.3}],
+    ids=['seen', 'sideways', 'height', 'gap'],
+)
+def test_a_yes_names_the_moment_at_which_it_ends(numbers):
+    m, t = ready(**numbers)
+    until = m.yes_until(m.find(1))
+    for i in range(1, 120):
+        now = t + i / 100
+        m.state(now, core.Drone('one', airborne=True, stamp=now))
+        if abs(now - until) > 0.001:
+            assert (m.judge(1, now)[0] == core.OK) == (now < until), now - t
+    assert t < until <= t + 1.0 and (until < t + 0.99) == bool(numbers)
+
+
 def test_a_wrong_heading_of_the_drone_matters_only_to_the_side():
     def errors(at):
         m = begin()

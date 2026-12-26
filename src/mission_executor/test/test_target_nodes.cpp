@@ -49,6 +49,7 @@ public:
     bool map_sends{true};
     bool drone_sends{true};
     double seen_ago{0};                // s, since each target was last seen
+    double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
   };
 
@@ -102,7 +103,7 @@ private:
       list.header.stamp = now - rclcpp::Duration::from_seconds(say_.list_ago);
       for (auto & target : list.targets) {
         target.last_seen = seen;
-        target.may_land_until = seen + rclcpp::Duration::from_seconds(1);
+        target.may_land_until = seen + rclcpp::Duration::from_seconds(say_.allowed);
       }
       lists_->publish(list);
     }
@@ -207,6 +208,8 @@ TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
     {"stamped after this moment", [](auto & s) { s.list_ago = -5; }},
     {"a clock was wrong", [](auto & s) { s.state_ago = -5; }},
     {"last seen", [](auto & s) { s.seen_ago = 1.2; }},
+    {"yes has run out", [](auto & s) { s.seen_ago = 0.28, s.allowed = 0.22; }},
+    {"flight/state", [](auto & s) { s.state_ago = 2; }},
     {"two clocks differ", [](auto & s) { s.seen_ago = -5; }},
     {"the mission is over", [](auto & s) { s.drone.mission_ending = true; }},
     {"the mission is over", [](auto & s) { s.drone.mission_id = "another"; }},
@@ -262,6 +265,23 @@ TEST(TargetPlaceTest, NothingFromBeforeALostPositionOrAClockStepCounts)
     settle();
   }
   ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST(TargetPlaceTest, AListFromBeforeTheLossThatArrivesAfterwardsDoesNotCount)
+{
+  World world;
+  Tree tree(kPlace);
+  settle();
+  ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  world.change([](auto & s) { s.map_sends = false, s.drone.position_valid = false; });
+  std::this_thread::sleep_for(110ms);
+  world.change([](auto & s) { s.drone.position_valid = true; });
+  std::this_thread::sleep_for(400ms);
+  // Longer ago than the list before it, so that its own stamps do not go back.
+  world.change([](auto & s) { s.map_sends = true, s.list_ago = 0.45; });
+  std::this_thread::sleep_for(70ms);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("a moment ago"), std::string::npos) << tree.why();
 }
 
 TEST(TargetPlaceTest, AStampOfTheListThatGoesBackCountsToo)
