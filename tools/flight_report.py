@@ -133,6 +133,15 @@ def hold_error(rows, cancel_height=None):
     return max(max(math.dist(first[:2], r['p'][:2]), low - r['p'][2], r['p'][2] - high) for r in rows)
 
 
+def first_land(commands, start):
+    # MAV_CMD_NAV_LAND can also be sent by the adapter during recovery.
+    return min(
+        (r for r in commands if r['kind'] == 'command' and r.get('code') == 21 and r['t'] > start),
+        key=lambda r: r['t'],
+        default=None,
+    )
+
+
 def check_control(data, check, failures):
     start, end = data['takeoff'], data['end']
     commands = [r for r in data['commands'] if r['t'] >= start]
@@ -140,12 +149,7 @@ def check_control(data, check, failures):
         r['kind'] in ('goto', 'setpoint') and r['t'] <= data.get('cancel', data.get('land', end)) for r in commands
     ):
         raise ValueError('missing movement commands')
-    # MAV_CMD_NAV_LAND can also be sent by the adapter during recovery.
-    land = min(
-        (r for r in commands if r['kind'] == 'command' and r.get('code') == 21 and r['t'] > start),
-        key=lambda r: r['t'],
-        default=None,
-    )
+    land = first_land(commands, start)
     sent = land['t'] if land else math.inf
     planned = data.get('land', math.inf)
     controlled = False
@@ -226,7 +230,10 @@ def check_streams(data, start, end, estimate_start, check=None):
             raise ValueError('invalid pose')
 
 
-def check_landing(data, truth, sent, touch, check):
+def check_landing(data, truth, sent, cut, resting_z, check):
+    touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= resting_z + TOUCHDOWN_BAND_M), None)
+    if touch is None:
+        raise ValueError('missing touchdown')
     if math.isfinite(sent):
         requested = min(data.get('land', sent), sent)
         at_land = next(r['p'] for r in reversed(truth) if r['t'] <= requested)
@@ -372,10 +379,7 @@ def judge(data):
         or not any(not r['value'] for r in window(data['landed'], go, end))
     ):
         raise ValueError('missing flight or landing evidence')
-    touch = next((i for i, r in enumerate(truth) if r['t'] > cut and r['p'][2] <= z + TOUCHDOWN_BAND_M), None)
-    if touch is None:
-        raise ValueError('missing touchdown')
-    check_landing(data, truth, sent, touch, check)
+    check_landing(data, truth, sent, cut, z, check)
     return metrics, failures
 
 

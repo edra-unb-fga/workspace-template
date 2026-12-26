@@ -53,7 +53,7 @@ def expected_pad(data, pads):
         and all(pad['marker'].get(k) == v for k, v in marker.items())
     ]
     if len(choices) != 1:
-        raise ValueError('FAIL right pad: expected one matching marked pad, found ' + str(len(choices)))
+        raise ValueError(f'right pad: expected one matching marked pad, found {len(choices)}')
     return choices[0]
 
 
@@ -65,7 +65,10 @@ def check_flight(data, number, start, end, takeoff, touchdown, home, check):
         check(prefix + name, value, limit)
 
     commands = [r for r in data['commands'] if start <= r['t'] <= end]
-    land = required((c for c in commands if c.get('code') == 21 and c['kind'] == 'command'), prefix + 'Land')['t']
+    command = flight.first_land(commands, start)
+    if command is None:
+        raise ValueError(f'missing {prefix}Land')
+    land = command['t']
     if not takeoff['t'] < land < touchdown['t']:
         raise ValueError(prefix + 'Land outside flight')
     part = dict(data, takeoff=start, end=end, land=land, commands=commands)
@@ -96,25 +99,12 @@ def check_flight(data, number, start, end, takeoff, touchdown, home, check):
         flight.check_arrival(leg, estimate, go, land, target, estimate[0]['heading'], metric)
     flight.check_takeoff(truth, start, go, truth[0]['p'], metric)
     # Use #87's approach band for impact speed. At rest even a hard landing has zero speed.
-    impact = next(
-        i for i, r in enumerate(truth) if r['t'] > land and r['p'][2] <= touchdown['p'][2] + flight.TOUCHDOWN_BAND_M
-    )
-    flight.check_landing(part, truth, sent, impact, metric)
+    flight.check_landing(part, truth, sent, land, touchdown['p'][2], metric)
 
 
-def judge(data):
-    failed = False
-
-    def check(name, value, limit, op='<='):
-        nonlocal failed
-        ok = value <= limit if op == '<=' else value >= limit if op == '>=' else value == limit
-        failed |= not ok
-        if op == '<=' and limit in (math.nextafter(90, 0), math.nextafter(flight.SLOW, 0)):
-            op, limit = '<', math.nextafter(limit, math.inf)
-        print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
-
+def flights(data, check):
+    """Find the actual flight intervals from position and PX4 state before checking how each was flown."""
     start, end = data['start'], data['end']
-    flight.check_streams(data, start, end, start, check)
     truth = flight.window(data['truth'], start, end)
     status = flight.window(data['status'], start, end)
     landed = flight.window(data['landed'], start, end)
@@ -173,7 +163,7 @@ def judge(data):
             raise ValueError(label + ' disarmed before landed')
         if any(not r['value'] and down['t'] <= r['t'] <= disarm['t'] for r in landed):
             raise ValueError(f'lost {label} landed before disarm')
-        check_flight(data, number, start, end if final else disarm['t'], up, touch, home, check)
+        yield number, start, end if final else disarm['t'], up, touch, home
         if final:
             if (
                 until != truth[-1]['t']
@@ -181,9 +171,7 @@ def judge(data):
                 or any(not r['value'] for r in landed if r['t'] > disarm['t'])
             ):
                 raise ValueError('did not stay landed and disarmed at home')
-            if failed:
-                return 1
-            return 2 if no_pad else 0
+            return
 
         start = disarm['t']
         if until == truth[-1]['t']:
@@ -198,6 +186,25 @@ def judge(data):
         check('second takeoff feet top error_m', abs(last[2] - ground - pad['height_m']), CONTACT_M)
 
 
+def judge(data):
+    failed = False
+
+    def check(name, value, limit, op='<='):
+        nonlocal failed
+        ok = value <= limit if op == '<=' else value >= limit if op == '>=' else value == limit
+        failed |= not ok
+        if op == '<=' and limit in (math.nextafter(90, 0), math.nextafter(flight.SLOW, 0)):
+            op, limit = '<', math.nextafter(limit, math.inf)
+        print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
+
+    flight.check_streams(data, data['start'], data['end'], data['start'], check)
+    for number, start, end, takeoff, touchdown, home in flights(data, check):
+        check_flight(data, number, start, end, takeoff, touchdown, home, check)
+    if failed:
+        return 1
+    return 2 if number == 1 else 0
+
+
 def report(data):
     try:
         json.dumps(data, allow_nan=False)
@@ -206,7 +213,7 @@ def report(data):
         print('FAIL recording: missing', exc.args[0])
         return 1
     except (ValueError, TypeError, AttributeError, IndexError, StopIteration, OverflowError, ZeroDivisionError) as exc:
-        print('FAIL recording:', exc)
+        print('FAIL', exc)
         return 1
     print(('PASS round trip', 'FAIL round trip', 'came home safely, no pad visited')[result])
     return result

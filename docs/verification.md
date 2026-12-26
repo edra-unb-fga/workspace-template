@@ -136,6 +136,8 @@ accidental inputs. It does not sandbox code in the shared container or ROS domai
 - **0** means both flights passed. **1** means a failed check or missing evidence.
   Missing stages stop the report. **2** means one flight came home safely without a
   pad landing, for example after a refused approach. The recording cannot say why.
+  A cancellation near home can produce the same physical result as a planned
+  landing. Check the mission result separately to tell them apart.
 - **Takeoff** requires arming and a true rise of at least 0.5 m. Home is where the
   drone stood at the first arm. Its resting body height relative to the arena takeoff
   surface sets the height reference.
@@ -150,9 +152,9 @@ accidental inputs. It does not sandbox code in the shared container or ROS domai
 - **Each flight** reuses the flight report's stream, control, movement, landing and
   localization checks. The first disarm separates command windows. For `MultiFlight`
   the recorder also saves the configured route, independently of the arena. Horizontal
-  speed reaching 0.3 m/s marks the start of travel. Judge the straight line, vertical
-  speed, arrival, settling and kept heading through the second before the PX4 Land
-  command. For other trees there is no assumed straight route or cancellation trial.
+  speed reaching 0.3 m/s marks the start of travel. The judge checks the straight line
+  and vertical speed until the PX4 Land command. It checks arrival, settling and
+  heading in the final second before that command. For other trees there is no assumed straight route or cancellation trial.
 
 The contact band, duration, rise and home radius are proposed simulation criteria.
 To reproduce a miss in a source overlay, change the waypoint east from 3.0 to 3.6

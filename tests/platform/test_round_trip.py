@@ -280,3 +280,17 @@ def test_departure_height_counts_from_rest_not_the_last_millimetres_of_contact()
     for row in data['truth'][106:160]:
         row['p'][2] = min(row['p'][2], 0.75)
     assert report(data) == 0
+
+
+def test_first_sustained_contact_in_a_gazebo_descent():
+    import json
+    from pathlib import Path
+
+    from round_trip import contacts
+
+    sample = Path(__file__).parent / 'fixtures/pad_touchdown.jsonl'
+    poses = [json.loads(line) for line in sample.read_text().splitlines()]
+    pad = {'position_enu_m': [3.266, -1.978], 'yaw_rad': 1.004, 'height_m': 0.02, 'pad_size_m': 1.2}
+    # Model origin at rest is 13 mm below its feet. Keep the first impact, before settling.
+    (landing,) = contacts(poses, [pad], ground=-0.013, feet=0.2)
+    assert landing[0]['t'] == 78.644
