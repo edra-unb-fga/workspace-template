@@ -156,7 +156,8 @@ plugins, covering server discovery and request timeouts. Creating the tree alone
 does not require servers, but before the first tick of a mission the executor waits up to
 `ros_plugins_timeout` (stopping early on cancel) for every action or service server named in the
 finished tree—including names from mission parameters and in branches that may never run—and
-refuses the mission before arming if one is missing. A mission that never began reports `the
+refuses the mission before arming if one is missing. A server name that is still unknown then,
+because its entry is misspelled or only filled in by a step of the tree, is refused too. A mission that never began reports `the
 mission had not begun` and does not ask for a simulator restart.
 
 Tree registration is asynchronous. The executor rejects a goal immediately if the selected
@@ -396,8 +397,7 @@ hovers after a cancel, and a new goal ends the braking.
 others are `no server`, `timed out`, `aborted`, `cancelled by the server` and `invalid input`,
 followed by the message of the result if there is one. Override `onFailure(failure)` to go on
 anyway; because every server named in the tree is checked before takeoff, `onFailure(Failure::kNoServer)`
-handles a server that disappears later (or whose name is computed during flight), not one that was
-never there. The timeout covers only the answer to the request. Once a goal is accepted, its result
+handles a server that disappears later, not one that was never there. The timeout covers only the answer to the request. Once a goal is accepted, its result
 may take any time, also when the server has died. Put a `TimeLimit` around the node to limit
 that.
 

@@ -1206,6 +1206,29 @@ TEST(MissionExecutorFlightTest, MissingServerFromMissionParameterIsRefusedBefore
   EXPECT_EQ(takeoff.goals(), 0u);
 }
 
+TEST(MissionExecutorFlightTest, ServerNameNotKnownBeforeTakeoffIsRefusedBeforeBegin)
+{
+  // A misspelled entry, and one that a step of the tree fills in only during the flight.
+  const std::string go_to = R"(<GoTo action_name="{srv}" frame="mission" x="1" y="0" z="2"/>)";
+  const std::vector<std::string> trees = {
+    sequence({kBegin, kTakeoff, go_to}),
+    sequence({kBegin, kTakeoff, R"(<Script code="srv := 'flight/go_to'"/>)", go_to})};
+  for (const auto & tree : trees) {
+    ExecutorHarness h(tree, {{"ros_plugins_timeout", 300}});
+    StandInServer<Takeoff> takeoff("flight/takeoff", true, true);
+    const auto result = h.finish(h.sendGoal(), 5s);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(has(result->result->return_message, "server name not known before takeoff"))
+      << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, "{srv}")) << result->result->return_message;
+    EXPECT_TRUE(has(result->result->return_message, "the mission had not begun"))
+      << result->result->return_message;
+    EXPECT_TRUE(h.adapter->begun().empty());
+    EXPECT_EQ(takeoff.goals(), 0u);
+  }
+}
+
 TEST(MissionExecutorFlightTest, CancelWhileWaitingForMissingServerEndsImmediately)
 {
   ExecutorHarness h(

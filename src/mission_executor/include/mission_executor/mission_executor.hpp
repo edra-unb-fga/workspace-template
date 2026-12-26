@@ -373,7 +373,13 @@ protected:
           continue;
         }
         const auto value = item->getInput<std::string>(port);
-        if (!value || value->empty()) {
+        if (!value) {
+          preflight_error_ = "server name not known before takeoff: " + item->name() + " (" +
+                             ports.at(port) +
+                             "); check the spelling, or set it as a mission parameter";
+          continue;
+        }
+        if (value->empty()) {  // our own nodes refuse this already when the tree is created
           continue;
         }
         Server server{item->name() + " (" + *value + ")", {}};
@@ -392,7 +398,7 @@ protected:
     const auto server_deadline =
       std::chrono::steady_clock::now() +
       std::chrono::milliseconds(node()->get_parameter("ros_plugins_timeout").as_int());
-    while (!servers.empty() && !stopping() && !cancelRequested()) {
+    while (preflight_error_.empty() && !stopping() && !cancelRequested()) {
       std::vector<std::string> missing;
       for (const auto & server : servers) {
         const bool ready = std::all_of(
