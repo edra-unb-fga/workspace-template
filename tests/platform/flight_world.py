@@ -302,10 +302,13 @@ class Link:
     lost: float = 0.0
     delay: float = 0.0  # the longest one. Most messages take about a third of it
     ordered: bool = False
+    repeated: float = 0.0  # so many come a second time
+    overtaken: float = 0.0  # of two that leave together, so many lose the older one
     cut: set = field(default_factory=set)  # message types that do not get through
     waiting: list = field(default_factory=list)
     count: int = 0
     newest: int = 0
+    sent_at: float = -math.inf
 
     def send(self, time, message):
         if type(message) in self.cut or (self.lost and self.rng.random() < self.lost):
@@ -314,7 +317,12 @@ class Link:
         late = 0.0
         if self.delay:
             late = self.delay * (self.rng.random() if self.rng.random() < 0.2 else 0.3)
+        if self.overtaken and self.waiting and self.sent_at == time and self.rng.random() < self.overtaken:
+            self.waiting.pop()
         self.waiting.append((time + late, self.count, message))
+        self.sent_at = time
+        if self.repeated and self.rng.random() < self.repeated:
+            self.waiting.append((time + late + 0.02, self.count, message))
 
     def receive(self, time, not_yet=()):
         """not_yet: kinds that have arrived, but wait there until they are taken."""
@@ -340,6 +348,7 @@ class World:
         self.slow = 1  # so many ticks bring the flight clock one step further. In between, stamps stay the same
         self.beats = 0
         self.paused = False
+        self.held = None  # the flight clock stands still here, and PX4 goes on
         self.alive = True  # the mission program
         self.ticks = self.cancelled_through = 0
         self.mission_id = 'm1'
@@ -349,7 +358,7 @@ class World:
 
     @property
     def now(self):
-        return self.px4.time
+        return self.px4.time if self.held is None else self.held
 
     def give(self, *inputs):
         """One step of the core with exactly these inputs, all at the same time."""

@@ -4,6 +4,7 @@ Many more than the test run makes: python3 tests/platform/flight_random.py --fli
 """
 
 import argparse
+import functools
 import itertools
 import math
 import multiprocessing
@@ -90,6 +91,8 @@ class Judge:
         self.goal_at = self.progress_at = 0.0
         self.progress = 0
         self.mission_id = None
+        self.ended_ids = set()  # missions that it was asked to end in an earlier step
+        self.missed = {}  # kinds whose newest message came from the future: the real times of the first and the last
 
     def fail(self, rule, detail=''):
         entry = f'{rule} {detail}'.strip()
@@ -98,6 +101,7 @@ class Judge:
 
     def _clock_went_back(self, now):
         self.told.clear()
+        self.missed.clear()
         self.quiet_since, self.newest, self.commanded_at, self.fast_at = None, -math.inf, -math.inf, -math.inf
         self.refused = self.disarm_sent = self.disarm_done = None
         self.steered_at = self.asked_at = -math.inf
@@ -134,6 +138,8 @@ class Judge:
             self.disarm_sent = self.disarm_done = None  # after a gap, the disarm is sent and answered again
         for item in inputs:
             self._hear(item, now)
+        if {ft.Status, ft.Landed} & self.missed.keys():
+            self.disarm_sent = self.disarm_done = None
         if not self._told_down():
             self.quiet_since = None
         elif self.quiet_since is None:
@@ -198,9 +204,12 @@ class Judge:
             now >= self.braking_until or math.hypot(*self._true(ft.Position).velocity) < 0.3
         ):
             self.braking_until = -math.inf
+        self.ended_ids |= {item.mission_id for item in inputs if isinstance(item, ft.EndMission)}
         self._time(now)
 
     def _hear(self, item, now):
+        if isinstance(item, TELEMETRY) and item.stamp > now + 0.25:
+            self.missed[type(item)] = self.missed.get(type(item), (self.world.real,))[0], self.world.real
         if isinstance(item, ft.FROM_PX4) and item.stamp <= now + 0.25:
             self.newest = max(self.newest, item.stamp)
         if isinstance(item, TELEMETRY):
@@ -208,6 +217,7 @@ class Judge:
             if (old and item.stamp <= old.stamp) or item.stamp > now + 0.25:
                 return
             self.told[type(item)] = item
+            self.missed.pop(type(item), None)
             if isinstance(item, ft.Status):
                 self._hear_status(item, now)
             if isinstance(item, ft.Status | ft.Landed) and self.disarm_done is not None and self._told_down():
@@ -285,6 +295,8 @@ class Judge:
             self.fail('a mission began before five quiet seconds')
         if self._arm_on_its_way():
             self.fail('a mission began while an arm command was on its way')
+        if reply.request.mission_id in self.ended_ids:
+            self.fail('a mission began that was ended before')
         if self.mixed:
             self.fail('a mission began though somebody else armed beside an open arm command')
         self.foreign = self.ours = self.over = self.ended = self.blind = False
@@ -303,7 +315,8 @@ class Judge:
 
     def _told_down(self):
         status, landed = self.told.get(ft.Status), self.told.get(ft.Landed)
-        return bool(status and landed and not status.armed and landed.landed)
+        known = status and landed and not {ft.Status, ft.Landed} & self.missed.keys()
+        return bool(known and not status.armed and landed.landed)
 
     def _command(self, item, now, asked_to_begin):
         status, landed, told_down = self.told.get(ft.Status), self.told.get(ft.Landed), self._told_down()
@@ -333,6 +346,9 @@ class Judge:
         ages = [(ft.Position, 0.5), (ft.Status, 2.5), (ft.Landed, 3.5)]
         if any(kind not in self.told or now - self.told[kind].stamp > limit + 1.5 * DT for kind, limit in ages):
             self.fail('a command without fresh data', type(item).__name__)
+        first, last = self.missed.get(ft.Position, (0.0, 0.0))
+        if last - first > 0.5:
+            self.fail('a command while the clock stands still and PX4 goes on', type(item).__name__)
         if self.ended and self.was_down and not status.armed:  # an armed one still has to land and disarm
             self.fail('a command after the mission ended on the ground', type(item).__name__)
         self.steered_at = now
@@ -351,7 +367,7 @@ class Judge:
             if self.asked_at > -math.inf:
                 self.fail('it asked to land twice')
             self.asked_at = now
-            if not self.ours or now - status.stamp > 1.0:
+            if not self.ours or now - status.stamp > 1.0 or ft.Status in self.missed:
                 self.fail('it asked to land without knowing that it was in control')
         elif self.asked_at > -math.inf:
             self.fail('a command after asking to land', type(item).__name__)
@@ -834,9 +850,38 @@ class Flight(World):
                     late.append(f'without any fault: {item.code.name}, {item.message}')
 
 
-def fly(seed, *, low_flight=None):
+class BadConnection(Flight):
+    """The same kind of flight, over a connection that breaks our assumptions about when and in what order messages
+    arrive. Apart from the others, so that their seeds stay what they are."""
+
+    def __init__(self, seed, low_flight=None):
+        super().__init__(seed, low_flight)
+        self.down.repeated, self.up.overtaken = self.rng.choice([0.0, 0.1, 0.5]), self.rng.choice([0.0, 0.1, 0.3])
+        self.holds = [self.rng.uniform(6.5, 40.0) * self.slow for _ in range(self.rng.choice([0, 1, 1, 2]))]
+        self.verdict.faults += [f'only the clock stops at {at:.2f}' for at in self.holds]
+
+    def tick(self):
+        for at in [at for at in self.holds if at <= self.real and self.held is None]:
+            self.holds.remove(at)
+            self.held = self.now
+            self.later(0.2, 6.0, lambda: setattr(self, 'held', None))
+        super().tick()
+
+    def _decide(self):
+        asked = self.asks.count
+        super()._decide()
+        if self.asks.count == asked or self.rng.random() > 0.2:
+            return
+        newest = max(self.asks.waiting, key=lambda item: item[1], default=None)
+        if newest and isinstance(newest[2], ft.BeginMission):
+            # The program gives up at once, and its end arrives first.
+            self.asks.waiting.remove(newest)
+            self.asks.waiting += [(self.real, 0, ft.EndMission(self.mission_id)), (self.real + 0.3, *newest[1:])]
+
+
+def fly(seed, *, low_flight=None, kind=Flight):
     # Keep the original mission generator available for replaying its exact fault sequences.
-    return Flight(seed, low_flight).fly()
+    return kind(seed, low_flight).fly()
 
 
 def main():
@@ -844,10 +889,12 @@ def main():
     parser.add_argument('--flights', type=int, default=1000)
     parser.add_argument('--first', type=int, default=0, help='seed of the first flight')
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--bad-connection', action='store_true')
     args = parser.parse_args()
     began, unsafe, late, seconds, seen = time.monotonic(), 0, 0, 0.0, Counter()
     with multiprocessing.Pool(args.jobs) as pool:
-        for verdict in pool.imap(fly, range(args.first, args.first + args.flights), chunksize=20):
+        one = functools.partial(fly, kind=BadConnection if args.bad_connection else Flight)
+        for verdict in pool.imap(one, range(args.first, args.first + args.flights), chunksize=20):
             seconds += verdict.seconds
             seen += verdict.seen
             unsafe += bool(verdict.safety)

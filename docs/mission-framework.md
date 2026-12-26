@@ -30,7 +30,8 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   never began has nothing to end.
 - **The adapter can end the mission too**, for example when a pilot takes over. The program sees
   that in `/flight/state` and stops the tree, whatever it was doing. It does the same when the
-  adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, or has started
+  adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, and half a second
+  more in case this program itself was frozen and has not read its messages yet, or has started
   again and no longer knows the mission.
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
   and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.

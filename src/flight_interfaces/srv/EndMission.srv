@@ -1,4 +1,5 @@
 # Answers at once. Watch VehicleState for the landing. Safe to repeat.
+# It may arrive before the BeginMission of that mission. Then that one is refused.
 string mission_id
 bool completed                  # false: cancelled or failed
 string reason

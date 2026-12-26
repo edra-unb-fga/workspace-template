@@ -139,6 +139,7 @@ public:
   // A program that is asked to stop still tells the adapter, for this long. One try gets kLastTry.
   static constexpr std::chrono::milliseconds kLastWord{500};
   static constexpr std::chrono::milliseconds kLastTry{200};
+  static constexpr std::chrono::milliseconds kReadUp{500};  ///< to read what already waits
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
   : TreeExecutionServer(node), mission_time_(node->get_clock())
@@ -585,11 +586,14 @@ private:
   /// Why the mission cannot go on although the tree still runs, or an empty string.
   std::string whyMissionIsOver()
   {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     if (flight_->begin != FlightMission::Begin::kAccepted && !seen_in_state_) {
       return "";
     }
-    if (!isFreshLocked(std::chrono::steady_clock::now())) {
+    // Perhaps this program itself was frozen, and what the adapter said meanwhile still waits to be read.
+    if (!cv_.wait_for(lock, kReadUp, [this] {
+          return stopping() || isFreshLocked(std::chrono::steady_clock::now());
+        })) {
       return "the flight adapter has gone silent";
     }
     const bool current = state_.mission_id == id_;

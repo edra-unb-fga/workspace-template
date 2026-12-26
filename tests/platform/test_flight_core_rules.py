@@ -1057,6 +1057,14 @@ def test_only_the_present_mission_can_be_ended():
     assert (reply.accepted, reply.code, r.phase) == (False, Code.WRONG_MISSION, Phase.WAITING)
 
 
+def test_an_end_that_overtakes_its_begin_still_ends_that_mission():
+    r = Rig().to(Phase.IDLE)
+    assert r.ask(ft.EndMission('m1')).code == Code.WRONG_MISSION
+    reply = r.begin()
+    assert (reply.accepted, reply.code, r.phase) == (False, Code.WRONG_MISSION, Phase.IDLE)
+    assert r.begin('m2').accepted
+
+
 def test_goal_numbers_only_grow_also_after_a_refusal():
     r = Rig().to(Phase.HOVERING)
     r.sequence = 9
@@ -2698,6 +2706,124 @@ def test_px4_is_in_control_while_it_lands_for_us():
     r.run(5.0, until=lambda: r.px4.nav == LAND)
     r.run(0.2)
     assert (r.phase, r.core.vehicle_state().control) == (Phase.LANDING, ft.Control.PX4)
+
+
+@pytest.mark.parametrize('phase', [Phase.PREPARING, Phase.TAKING_OFF, Phase.MOVING, Phase.HOVERING])
+def test_a_clock_that_stops_alone_does_not_hide_that_px4_flies_on(phase):
+    r = Rig().to(phase)
+    goal = r.last
+    r.held = r.now
+    r.run(0.9)
+    assert r.phase == (Phase.WAITING if phase == Phase.PREPARING else Phase.HANDED_OVER)
+    assert phase == Phase.HOVERING or r.code(goal) == Code.PREPARATION_FAILED or r.code(goal) == Code.PX4_DATA_LOST
+    since = r.mark()
+    r.run(5.0)
+    assert not r.sent(since=since)
+    r.held = None
+    r.run(30.0, until=lambda: r.phase in (Phase.IDLE, Phase.WAITING))
+
+
+def test_a_clock_that_stops_alone_on_the_ground_is_no_time_for_a_mission():
+    r = Rig().to(Phase.IDLE)
+    r.held = r.now
+    r.run(0.9)
+    assert r.begin().code == Code.NOT_READY
+
+
+def test_a_clock_that_stops_again_and_again_does_not_hide_it_either():
+    r = Rig().to(Phase.MOVING)
+    r.held = r.now
+    for _ in range(3):
+        r.run(0.45)
+        r.held += 0.05
+    assert (r.phase, r.code()) == (Phase.HANDED_OVER, Code.PX4_DATA_LOST)
+
+
+@pytest.mark.parametrize('still', [0.35, 0.6, 0.9])
+@pytest.mark.parametrize('phase', [Phase.IDLE, Phase.WAITING, Phase.TAKING_OFF])
+def test_after_a_clock_that_stopped_alone_only_new_reports_count(phase, still):
+    r = Rig().to(phase, on_ground=True, armed=False)
+    r.held = r.now
+    r.run(0.3)
+    r.px4.answers_commands = True
+    if phase != Phase.TAKING_OFF:
+        r.px4.arm(STICK)
+        r.px4.pilot_takes()
+        r.give(r.px4.status())
+    r.run(still - 0.3)
+    assert r.px4.armed
+    if phase == Phase.IDLE:
+        assert not r.begin().accepted
+    r.held = None
+    since = r.mark()
+    r.give(r.position())  # comes before the status that shows it
+    r.give(ft.Tick())
+    assert r.core.vehicle_state().ground == ft.Ground.UNKNOWN
+    if phase == Phase.TAKING_OFF:  # after a short stop it goes on, as with a report that is a little old
+        assert still < 0.8 or (r.phase == Phase.HANDED_OVER and not r.sent(since=since))
+    else:
+        assert r.phase == phase and not r.sent(since=since)
+    if phase == Phase.IDLE:
+        assert not r.begin('m2').accepted
+    elif phase == Phase.WAITING:
+        r.land()
+        assert r.code() != Code.OK
+
+
+def test_no_disarm_while_a_newer_report_could_not_be_read():
+    r = unanswered(Rig())
+    r.run(2.0)
+    r.give(replace(r.status(), stamp=r.now + 0.3))
+    since = r.mark()
+    r.down.cut = {ft.Status}
+    r.run(1.5)
+    assert not r.sent(ft.Disarm, since=since)
+    r.down.cut = set()
+    r.run(2.0)
+    assert r.sent(ft.Disarm, since=since)
+
+
+def test_a_pilot_who_came_while_the_clock_stood_still_is_not_landed():
+    r = Rig().to(Phase.MOVING)
+    r.land()
+    assert r.phase == Phase.LANDING
+    r.held = r.now
+    r.run(0.3)
+    r.px4.pilot_takes()
+    r.give(r.px4.status())
+    since = r.mark()
+    r.held, r.down.cut = None, {ft.Status}
+    r.give(replace(r.position(), velocity=(0.0, 0.0, 0.0)))  # it has braked
+    r.run(0.2)
+    assert not r.sent(ft.AskToLand, since=since)
+
+
+@pytest.mark.parametrize(('slow', 'pause'), [(4, 0.0), (12, 0.0), (1, 0.6)])
+def test_one_message_from_the_future_changes_nothing(slow, pause):
+    r = Rig().to(Phase.MOVING)
+    r.slow = slow
+    r.give(replace(r.px4.position(), stamp=r.now + 5.0))
+    r.down.cut = {ft.Position}
+    r.run(0.2 * slow)
+    r.paused = True
+    r.run(pause)
+    assert r.phase == Phase.MOVING
+
+
+def test_a_clock_that_is_sometimes_late_changes_nothing():
+    r = Rig().to(Phase.MOVING)
+    for _ in range(4):
+        r.give(replace(r.px4.position(), stamp=r.now + 0.3))
+        r.run(0.3)
+    assert r.phase == Phase.MOVING
+
+
+def test_a_drone_on_the_ground_needs_no_position_after_a_message_from_the_future():
+    r = Rig().to(Phase.IDLE)
+    r.give(replace(r.px4.position(), stamp=r.now + 5.0))
+    r.down.cut = {ft.Position}
+    r.run(5.0)
+    assert r.core.vehicle_state().ground == ft.Ground.SAFE
 
 
 def test_nothing_is_valid_while_the_clock_stands_still():
