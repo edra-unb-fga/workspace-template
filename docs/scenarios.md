@@ -57,7 +57,7 @@ watches for 7 s. With permission to land it flies to 1.2 m above the estimate, p
 reads the remembered place again and descends to 0.6 m before asking PX4 to land.
 After the pause at 1.2 m and again at 0.6 m, the last sighting must be at most 1 s old
 (`max_sighting_age_s`). At 0.6 m the pad must also still be within 0.15 m of where the drone went
-(`max_shift_m`), which a jump of the drone's own position would break.
+(`max_shift_m`), in case the map has learned a better place, or the pad has moved.
 After disarm it marks the pad visited, takes off and lands at the original start.
 
 If the map refuses the landing or one of these checks fails, the drone goes back to 2 m
@@ -65,7 +65,8 @@ above the pad and tries the whole approach once more. If both attempts fail, it 
 search height; then, or if no pad was found, it flies home and lands there. The mission then ends as
 failed with `last condition not met: landed on a pad`, although the drone is home and safe.
 A pilot takeover or a lost position ends the mission where it is, as in every mission. So does
-anything that fails once the landing on the pad has begun, such as the second takeoff.
+anything that fails once the landing on the pad has begun, such as the second takeoff, and a climb
+to the search height that does not succeed.
 
 The mark alone cannot prove where it touched down.
 

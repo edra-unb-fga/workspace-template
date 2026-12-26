@@ -3,7 +3,7 @@
     <Sequence>
       <BeginMission/>
       <TargetMapUsable/>
-      <Script code="ready := false; visited := false"/>
+      <Script code="found := false; ready := false; visited := false"/>
       <Takeoff height="{takeoff_m}"/>
       <!-- Fixed lanes over an area. The mission does not know where the pad is. -->
       <GoTo frame="mission" x="0" y="-2" z="{takeoff_m}"/>
@@ -12,29 +12,31 @@
       <GoTo frame="mission" x="0" y="1" z="{takeoff_m}"/>
       <GoTo frame="mission" x="0" y="4" z="{takeoff_m}"/>
       <GoTo frame="mission" x="5" y="4" z="{takeoff_m}"/>
-      <!-- Ready to land, or not: no pad, or one that stays refused. Then only the way home is left. A takeover or a
-           lost position ends the whole mission, so this cannot start a flight home then. -->
+      <!-- No pad on the list: only the way home is left. -->
       <Fallback>
         <Sequence>
           <NextTarget target="{pad}"/>
-          <Fallback>
-            <RetryUntilSuccessful num_attempts="2">
-              <SubTree ID="ApproachPad" _autoremap="true"/>
-            </RetryUntilSuccessful>
-            <!-- Straight up before the way home. Below 1 m a long way sideways is refused, so the first step is
-                 relative to the drone. -->
-            <ForceFailure>
-              <Sequence>
-                <GoTo frame="body_level" x="0" y="0" z="1.5"/>
-                <GoTo frame="mission" x="{x}" y="{y}" z="{takeoff_m}"/>
-              </Sequence>
-            </ForceFailure>
-          </Fallback>
-          <Script code="ready := true"/>
+          <Script code="found := true"/>
         </Sequence>
         <AlwaysSuccess/>
       </Fallback>
-      <!-- Outside the part above on purpose: if something fails from here on, the mission fails and says what. -->
+      <!-- Ready to land, or back at the search height because the pad stays refused. Below 1 m a long way sideways is
+           refused, so the first step up is relative to the drone. A takeover or a lost position ends the whole
+           mission, so this cannot start a flight home then. -->
+      <Fallback>
+        <ScriptCondition name="no pad found" code="!found"/>
+        <Sequence>
+          <RetryUntilSuccessful num_attempts="2">
+            <SubTree ID="ApproachPad" _autoremap="true"/>
+          </RetryUntilSuccessful>
+          <Script code="ready := true"/>
+        </Sequence>
+        <Sequence>
+          <GoTo frame="body_level" x="0" y="0" z="1.5"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{takeoff_m}"/>
+        </Sequence>
+      </Fallback>
+      <!-- If something fails from here on, the mission fails and says what. -->
       <Fallback>
         <ScriptCondition name="nothing to land on" code="!ready"/>
         <Sequence>
@@ -69,11 +71,11 @@
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
       <Hold duration="1"/>
       <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}" age="{age}"/>
-      <ScriptCondition name="fresh sighting at 1.2 m" code="age &lt;= max_sighting_age_s"/>
+      <ScriptCondition name="fresh sighting at 1.2 m" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
       <Script code="above := z + 0.6"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
       <TargetPlace target="{pad}" remembered="true" x="{new_x}" y="{new_y}" age="{age}"/>
-      <ScriptCondition name="fresh sighting at 0.6 m" code="age &lt;= max_sighting_age_s"/>
+      <ScriptCondition name="fresh sighting at 0.6 m" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
       <ScriptCondition name="pad still below" code="(new_x - x) * (new_x - x) + (new_y - y) * (new_y - y) &lt;= max_shift_m * max_shift_m"/>
     </Sequence>
   </BehaviorTree>
