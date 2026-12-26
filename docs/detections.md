@@ -31,9 +31,11 @@ second because each one waits for the mount.
 
 ## Deliberate errors in simulation
 
-Run `tools/demo up target_map_errors`, then `tools/demo mission`. Every hundredth sighting
-moves 40 cm along the camera's x axis. That can restart the watch and make the mission fail.
-See `tools/demo logs --no-follow core` for each image stamp, sighting number, error and shift.
+Run `tools/demo up target_map_errors`, then `tools/demo mission`. In every hundredth
+image that shows a pad, the pad appears 40 cm further along the camera's x axis. That can restart
+the watch and make the mission fail.
+See `tools/demo logs --no-follow core` for each change: image time, number of the
+image, marker in it, error and shift.
 
 ```yaml
 target_map: {}   # or set detections to another detector's Detection3DArray topic
@@ -48,12 +50,14 @@ shares that clock.
 - Use `offset` with `x_m` (use `every: 2` to alternate between two places), `duplicate` with
   `x_m` for a second sighting, `drift` with `x_m_s` from the start of the window, `drop` or
   `no_orientation`. A dropped last sighting leaves an empty array.
-- By default every sighting changes. `every: 100, burst: 5` selects numbers 96–100, 196–200,
-  and so on. For a random share use `share: 0.01, seed: 42` instead (default seed 0).
-  Add `between_s: [2, 5]` to limit changes to seconds 2 through just before 5.
-- For replay, `apply_errors(message, plan, seen, elapsed_s)` in `tools/detection_errors.py`
-  returns the array and the changes. Use the same ordered inputs, counting all earlier
-  detections from relay startup and measuring image time from the first array.
+- By default every image changes. `every: 100, burst: 5` selects the images 96–100, 196–200, and
+  so on; only images that show something count, and all markers in one change together. For a
+  random share of the sightings use `share: 0.01, seed: 42` instead (default seed 0).
+- `between_s: [2, 5]` limits changes to seconds 2 through just before 5. Time, also that of
+  `drift`, starts with the first sighting. The log says when that was, and warns if the window
+  ended with nothing changed. If image time goes back, counting starts again, with a warning.
+- For replay, feed the same arrays in the same order to `Errors(plan, print).change(message)` in
+  `tools/detection_errors.py`. It returns the array and the changes.
 
 ## Write a detector
 
