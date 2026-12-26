@@ -33,6 +33,30 @@ simulated time, so a lower `max_rtf` raises the minimum. From 2 m that is 12 s a
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
 | `round_trip` | `x500_down` | [Two-flight check](verification.md#pad-landing-and-return-home) with a fixed waypoint in `pads` |
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
+| `rough_mission` | `x500_down` | downward RGB, one flat pad in `hidden_pad`, two flights |
+
+### Find a pad and fly home
+
+This simulator experiment needs clear, level ground and GPS. To fly it headless:
+
+```bash
+tools/demo up rough_mission --software
+tools/demo mission
+tools/demo down
+```
+
+The [tree](../src/reference_missions/trees/rough.xml) flies all three lanes at 3 m before asking
+the [target map](target-map.md) for a pad. The lane ends are 0 and 5 m east of takeoff,
+at 2 m south, 1 m north and 4 m north. To change the pad without telling the mission where
+it is, copy [the arena](../scenarios/arenas/hidden_pad.yaml), change its name and the object's
+position and yaw, then add `--arena <name>` to `up`. Keep the 0.5 m marker with ID 7.
+
+The drone approaches 2 m above the remembered place, watches for 2 s, centres again and
+watches for 7 s. With permission to land it flies to 1.2 m above the estimate, pauses,
+reads the remembered place again and descends to 0.6 m before asking PX4 to land.
+This last reading can be stale. Losing sight during descent does not stop the landing.
+After disarm it marks the pad visited, takes off and lands at the original start.
+The mark alone cannot prove where it touched down.
 
 ## Arenas
 
