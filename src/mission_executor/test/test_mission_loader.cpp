@@ -673,3 +673,24 @@ TEST_F(MissionLoaderTest, InvalidFlightPortCombinationsAreRefusedBeforeArming)
     loadPatrol(R"(<TargetVisible topic_name="/detections" max_age_s="-0.5"/>)"),
     line + "TargetVisible needs a non-negative max_age_s");
 }
+
+TEST_F(MissionLoaderTest, RefusesBadSearchSettingsBeforeFlight)
+{
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  const auto check = [&](const std::string & settings) {
+    return loadPatrol(
+      "<SearchArea min_x=\"0\" min_y=\"-2\" " + settings +
+      R"( x="{x}" y="{y}"><GoTo frame="mission" x="{x}" y="{y}" z="3"/><Hold duration="1"/></SearchArea>)");
+  };
+  EXPECT_EQ(check(R"(max_x="5" max_y="4" spacing="{takeoff_m}")"), "");
+  for (const auto & [settings, reason] : std::vector<std::pair<std::string, std::string>>{
+         {R"(max_x="0" max_y="4" spacing="1")", "max_x"},
+         {R"(max_x="5" max_y="-3" spacing="1")", "max_y"},
+         {R"(max_x="5" max_y="4" spacing="0")", "spacing"},
+         {R"(max_x="5" max_y="4" spacing="1" target_count="0")", "target_count"},
+         {R"(max_x="5" max_y="4" spacing="1" target_count="1.5")", "target_count"},
+         {R"(max_x="5" max_y="4" spacing="1" along="z")", "along"}}) {
+    const auto error = check(settings);
+    EXPECT_NE(error.find(reason), std::string::npos) << error;
+  }
+}
