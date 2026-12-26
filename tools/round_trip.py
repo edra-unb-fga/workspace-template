@@ -1,0 +1,178 @@
+"""Replay an arena mission using only Gazebo truth, PX4 telemetry and commands."""
+
+import argparse
+import itertools
+import json
+import math
+from pathlib import Path
+
+import flight_report as flight
+from scenario import pad_offset
+
+PAD_M = 0.3
+HOME_M = 0.5
+CONTACT_M = 0.05
+CONTACT_S = 0.2
+TAKEOFF_M = 0.5
+
+
+def contacts(truth, pads, ground, feet):
+    """Keep the *start* of each sustained contact, including contacts outside the target."""
+
+    def grounded(row):
+        x, y, z = row['p']
+        height = z - ground
+        return abs(height) <= CONTACT_M or any(
+            abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
+            for pad in pads
+        )
+
+    for on_ground, rows in itertools.groupby(truth, grounded):
+        if on_ground:
+            run = list(rows)
+            if run[-1]['t'] - run[0]['t'] >= CONTACT_S - 1e-9:
+                yield run
+
+
+def required(rows, name):
+    row = next(rows, None)
+    if row is None:
+        raise ValueError(f'missing {name}')
+    return row
+
+
+def check_flight(data, number, start, end, takeoff, touchdown, check):
+    """Slice at disarm, before the next preparation starts sending heartbeats."""
+    prefix = f'flight {number} '
+
+    def metric(name, value, limit):
+        check(prefix + name, value, limit)
+
+    commands = [r for r in data['commands'] if start <= r['t'] <= end]
+    land = required((c for c in commands if c.get('code') == 21 and c['kind'] == 'command'), prefix + 'Land')['t']
+    if not takeoff['t'] < land < touchdown['t']:
+        raise ValueError(prefix + 'Land outside flight')
+    part = dict(data, takeoff=start, end=end, land=land, commands=commands)
+    truth = flight.window(data['truth'], start, end)
+    failures = []
+    sent = flight.check_control(part, metric, failures)
+    failures.extend(flight.check_localization(part, start, end))
+    for reason in failures:
+        check(prefix + reason, True, False)
+    climb = flight.window(truth, start, takeoff['t'])
+    metric('takeoff_drift_m', max(math.dist(r['p'][:2], climb[0]['p'][:2]) for r in climb), flight.TAKEOFF_DRIFT_M)
+    leg = flight.window(truth, takeoff['t'], land)
+    metric('speed_m_s', max(math.hypot(*r['v'][:2]) for r in leg), flight.TEST_LEG_PEAK)
+    metric('tilt_deg', max(map(flight.tilt, leg)), flight.TEST_LEG_TILT)
+    flight.check_landing(part, truth, sent, truth.index(touchdown), metric)
+
+
+def judge(data):
+    failed = False
+
+    def check(name, value, limit, op='<='):
+        nonlocal failed
+        ok = value <= limit if op == '<=' else value >= limit if op == '>=' else value == limit
+        failed |= not ok
+        print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
+
+    start, end = data['start'], data['end']
+    flight.check_streams(data, start, end, start)
+    truth = flight.window(data['truth'], start, end)
+    status = flight.window(data['status'], start, end)
+    landed = flight.window(data['landed'], start, end)
+    if status[0]['armed'] or not landed[0]['value']:
+        raise ValueError('missing initial landed and disarmed state')
+    arena, feet = data['arena'], data['feet_m']
+    pads = [obj for obj in arena['objects'] if 'pad_size_m' in obj]
+    marked = [pad for pad in pads if 'marker' in pad]
+    expected = arena.get('landing_pad')
+    if expected is None and len(marked) == 1:
+        expected = marked[0]['name']
+    if marked and expected not in {p['name'] for p in marked}:
+        raise ValueError('missing or unknown landing_pad')
+    arm = required((s for s in status if s['armed']), 'first arm')['t']
+    home = next(r['p'] for r in reversed(truth) if r['t'] <= arm)
+    ground = home[2] - arena['takeoff']['height_m']
+    print(f'Contact within {CONTACT_M} m for >= {CONTACT_S} s. Maximum truth gap {flight.TRUTH_GAP} s.')
+    runs = contacts(truth, pads, ground, feet)
+    origin = home
+    for number, name in enumerate(('first', 'second'), 1):
+        up = required((r for r in truth if r['t'] >= arm and r['p'][2] - origin[2] >= TAKEOFF_M), name + ' takeoff')
+        check(name + ' takeoff height_m', up['p'][2] - origin[2], TAKEOFF_M, '>=')
+        run = required(
+            (run for run in runs if run[0]['t'] > up['t']), ('first' if number == 1 else 'home') + ' touchdown'
+        )
+        touch = run[0]
+        at, until = touch['t'], run[-1]['t']
+        xy = touch['p'][:2]
+        print(f'Touchdown at {at:.3f} s, contact {until - at:.3f} s')
+        if not any(not r['value'] and arm <= r['t'] < at for r in landed):
+            raise ValueError(f'missing {name} airborne evidence')
+        if any(not r['armed'] and arm <= r['t'] < at for r in status):
+            raise ValueError(f'{name} disarmed before touchdown')
+        actual = next(
+            (
+                p['name']
+                for p in pads
+                if pad_offset(p, xy) <= p['pad_size_m'] / 2 and abs(touch['p'][2] - ground - p['height_m']) <= CONTACT_M
+            ),
+            None,
+        )
+        distance = math.dist(home[:2], xy)
+        no_pad = number == 1 and distance <= HOME_M and actual is None and until == truth[-1]['t']
+        final = number == 2 or no_pad
+        label = 'home' if final else 'first'
+        if final:
+            check('home touchdown distance_m', distance, HOME_M)
+        else:
+            pad = required((p for p in marked if p['name'] == expected), 'expected pad')
+            check('first touchdown distance_m', math.dist(pad['position_enu_m'], xy), PAD_M)
+            check('feet extent_m', pad_offset(pad, xy) + feet, pad['pad_size_m'] / 2)
+            check('feet top error_m', abs(touch['p'][2] - ground - pad['height_m']), CONTACT_M)
+            check('right pad', actual, expected, '==')
+
+        down = required((r for r in landed if at <= r['t'] <= until and r['value']), label + ' landed')
+        print(f'PASS {label} landed at {down["t"]:.3f} s')
+        disarm = required((s for s in status if at <= s['t'] <= until and not s['armed']), label + ' disarmed')
+        print(f'PASS {label} disarmed at {disarm["t"]:.3f} s')
+        if disarm['t'] < down['t']:
+            raise ValueError(label + ' disarmed before landed')
+        check_flight(data, number, start, end if final else disarm['t'], up, touch, check)
+        if final:
+            if (
+                until != truth[-1]['t']
+                or any(s['armed'] for s in status if s['t'] > disarm['t'])
+                or not landed[-1]['value']
+            ):
+                raise ValueError('did not stay landed and disarmed at home')
+            if failed:
+                return 1
+            return 2 if no_pad else 0
+
+        start = disarm['t']
+        if until == truth[-1]['t']:
+            raise ValueError('missing second takeoff')
+        arm = required((s for s in status if start < s['t'] <= until and s['armed']), 'second arm')['t']
+        print(f'PASS second arm at {arm:.3f} s')
+        origin = run[-1]['p']
+
+
+def report(data):
+    try:
+        json.dumps(data, allow_nan=False)
+        result = judge(data)
+    except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError) as exc:
+        print('FAIL recording:', exc)
+        return 1
+    print(('PASS round trip', 'FAIL round trip', 'came home safely, no pad visited')[result])
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('recording', type=Path)
+    try:
+        raise SystemExit(report(json.loads(parser.parse_args().recording.read_text())))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f'FAIL recording: {exc}') from exc
