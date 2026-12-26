@@ -14,6 +14,8 @@
 #include <behaviortree_cpp/xml_parsing.h>
 #include <behaviortree_ros2/plugins.hpp>
 
+#include "search_settings.hpp"
+
 namespace mission_executor
 {
 
@@ -740,6 +742,18 @@ void MissionLoader::check(
               where({scope, node, ""}) +
               ": Hold needs either a positive duration or until_replaced=\"true\"");
           }
+        }
+      } else if (reg == "SearchArea") {
+        try {
+          SearchSettings::read(self);
+        } catch (const std::exception & error) {
+          problems.insert(where({scope, node, ""}) + ": " + error.what());
+        }
+        const auto & search = dynamic_cast<const BT::ControlNode &>(self);
+        if (
+          search.childrenCount() != 2 || search.child(0)->registrationName() != "GoTo" ||
+          search.child(1)->registrationName() != "Hold") {
+          problems.insert(where({scope, node, ""}) + ": SearchArea needs GoTo then Hold");
         }
       } else if (reg == "Takeoff") {
         require_positive("height");
