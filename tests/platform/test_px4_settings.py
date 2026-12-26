@@ -102,8 +102,30 @@ def test_every_setting_has_the_type_that_px4_gives_it():
     packed = (px4_settings.PX4_BIN.parent / 'etc/extras/parameters.json.xz').read_bytes()
     listed = json.loads(lzma.decompress(packed))['parameters']
     types = {p['name']: {'Int32': int, 'Float': float}[p['type']] for p in listed}
-    settings = {s.name: type(s.value) for who in SUPERVISED for s in [*settings_for(who), *px4_settings.SIMULATION]}
+    settings = {
+        s.name: type(s.value)
+        for vehicle in (scenario.load_vehicle('x500'), scenario.load_vehicle('x500_vision'))
+        for who in SUPERVISED
+        for s in [*px4_settings.px4_settings(vehicle | {'supervisor': who}), *px4_settings.simulation_settings(vehicle)]
+    }
     assert settings == {name: types.get(name) for name in settings}
+
+
+def test_x500_vision_translates_to_vision_without_gps_settings():
+    vehicle = scenario.load_vehicle('x500_vision')
+    settings = {s.name: s.value for s in px4_settings.px4_settings(vehicle)}
+    vision_expected = {
+        'SYS_HAS_GPS': 0,
+        'EKF2_GPS_CTRL': 0,
+        'EKF2_EV_CTRL': 15,
+        'EKF2_HGT_REF': 3,
+        'EKF2_MAG_TYPE': 5,
+    }
+    assert settings == X500 | FAILSAFES | SUPERVISED['nobody'] | vision_expected
+    sim_settings = {s.name: s.value for s in px4_settings.simulation_settings(vehicle)}
+    assert sim_settings == {'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
+    with pytest.raises(px4_settings.SettingsError, match='no PX4 settings are agreed for localization lidar'):
+        px4_settings.px4_settings(vehicle | {'localization': 'lidar'})
 
 
 def test_a_supervisor_without_agreed_settings_is_refused():
@@ -377,3 +399,208 @@ def test_startup_stops_and_says_why(startup, problem, reason):
 def test_an_old_ready_file_is_gone_even_if_startup_stops_at_once(startup):
     assert startup(EDRA_SERVICE='wrong') == 2, startup.output
     assert not startup.ready
+
+
+def _listener_text(topic, fields):
+    if fields is None:
+        return 'never published\n'
+    body = '\n'.join(f'    {key}: {value}' for key, value in fields.items())
+    return f'TOPIC: {topic}\n {topic}\n{body}\n'
+
+
+def _good_vision_topics():
+    return {
+        'estimator_status_flags': {
+            'cs_ev_pos': True,
+            'cs_ev_hgt': True,
+            'cs_ev_vel': True,
+            'cs_ev_yaw': True,
+            'cs_gnss_pos': False,
+            'cs_gnss_vel': False,
+            'cs_gps_hgt': False,
+            'cs_gnss_yaw': False,
+            'cs_aux_gpos': False,
+        },
+        'vehicle_local_position': {
+            'xy_valid': True,
+            'z_valid': True,
+            'v_xy_valid': True,
+            'v_z_valid': True,
+            'xy_global': False,
+            'z_global': False,
+        },
+        'failsafe_flags': {
+            'global_position_invalid': True,
+            'global_position_invalid_relaxed': True,
+            'local_position_invalid': False,
+            'local_altitude_invalid': False,
+            'local_velocity_invalid': False,
+        },
+        'sensor_gps': None,
+        'vehicle_gps_position': None,
+        'vehicle_global_position': None,
+    }
+
+
+def test_vision_aiding_check_passes_when_px4_reports_vision_without_gps(monkeypatch):
+    topics = _good_vision_topics()
+
+    def fake_px4(module, *args):
+        assert module == 'listener' and args[1:] == ('-n', '1')
+        return 0, _listener_text(args[0], topics[args[0]])
+
+    monkeypatch.setattr(px4_settings, 'px4', fake_px4)
+    px4_settings.check_vision_aiding(timeout=0.2)
+
+
+@pytest.mark.parametrize(
+    ('topic', 'patch', 'match'),
+    [
+        ('estimator_status_flags', {'cs_ev_pos': False}, 'vision aiding not active'),
+        ('estimator_status_flags', {'cs_ev_hgt': False}, 'vision aiding not active'),
+        ('estimator_status_flags', {'cs_ev_vel': False}, 'vision aiding not active'),
+        ('estimator_status_flags', {'cs_ev_yaw': False}, 'vision aiding not active'),
+        ('estimator_status_flags', {'cs_gnss_pos': True}, 'fusing GPS or global position'),
+        ('estimator_status_flags', {'cs_gnss_vel': True}, 'fusing GPS or global position'),
+        ('estimator_status_flags', {'cs_gps_hgt': True}, 'fusing GPS or global position'),
+        ('estimator_status_flags', {'cs_gnss_yaw': True}, 'fusing GPS or global position'),
+        ('estimator_status_flags', {'cs_aux_gpos': True}, 'fusing GPS or global position'),
+        ('vehicle_local_position', {'xy_global': True}, 'global local-position reference'),
+        ('vehicle_local_position', {'z_global': True}, 'global local-position reference'),
+        ('vehicle_local_position', {'xy_valid': False}, 'local position not valid'),
+        ('failsafe_flags', {'global_position_invalid': False}, 'reports a valid global position'),
+        ('failsafe_flags', {'global_position_invalid_relaxed': False}, 'reports a valid global position'),
+        ('estimator_status_flags', {'cs_gnss_pos': None}, 'GNSS flags missing or not False'),
+        ('vehicle_local_position', {'xy_global': None}, 'xy_global/z_global missing or not False'),
+        ('failsafe_flags', {'local_position_invalid': True}, 'invalid local position'),
+        ('sensor_gps', {'fix_type': 3}, 'published sensor_gps'),
+        ('vehicle_gps_position', {'fix_type': 3}, 'published vehicle_gps_position'),
+        ('vehicle_global_position', {'lat_lon_valid': True, 'alt_valid': False}, 'valid vehicle_global_position'),
+        ('vehicle_global_position', {'lat_lon_valid': False, 'alt_valid': True}, 'valid vehicle_global_position'),
+    ],
+)
+def test_vision_aiding_check_fails_when_px4_reports_gps_global_or_no_vision(monkeypatch, topic, patch, match):
+    topics = _good_vision_topics()
+    topics[topic] = (topics[topic] or {}) | patch
+
+    def fake_px4(module, *args):
+        assert module == 'listener'
+        return 0, _listener_text(args[0], topics[args[0]])
+
+    monkeypatch.setattr(px4_settings, 'px4', fake_px4)
+    with pytest.raises(px4_settings.SettingsError, match=match):
+        px4_settings.check_vision_aiding(timeout=0.05)
+
+
+def test_vision_aiding_check_allows_invalid_vehicle_global_position(monkeypatch):
+    topics = _good_vision_topics()
+    topics['vehicle_global_position'] = {'lat_lon_valid': False, 'alt_valid': False}
+    monkeypatch.setattr(px4_settings, 'px4', lambda module, *args: (0, _listener_text(args[0], topics[args[0]])))
+    px4_settings.check_vision_aiding(timeout=0.1)
+
+
+@pytest.mark.parametrize('gps_leaked', [False, True])
+def test_startup_checks_vision_reports_before_agent_connects(startup, gps_leaked):
+    vehicle = scenario.load_vehicle('x500_vision')
+    (startup.fake / 'scenario.json').write_text(json.dumps(startup.record | {'vehicle': vehicle}))
+    topics = _good_vision_topics()
+    if gps_leaked:
+        topics['estimator_status_flags']['cs_gnss_pos'] = True
+    (startup.fake / 'topics.json').write_text(json.dumps(topics))
+    listener = startup.fake / 'px4/bin/px4-listener'
+    listener.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, os, sys\n'
+        'topics = json.loads(open(os.environ["FAKE"] + "/topics.json").read())\n'
+        'fields = topics[sys.argv[1]]\n'
+        'if fields is None:\n'
+        '    print("never published")\n'
+        'else:\n'
+        '    print(f"TOPIC: {sys.argv[1]}")\n'
+        '    for k, v in fields.items():\n'
+        '        print(f"    {k}: {v}")\n'
+    )
+    listener.chmod(0o755)
+    code = startup()
+    if gps_leaked:
+        assert code == 1 and not startup.ready
+        assert 'agent' not in startup.events
+        assert 'fusing GPS or global position' in startup.output
+    else:
+        assert startup.ready, startup.output
+        assert 'PX4 has all 26 agreed settings' in startup.output
+        assert 'PX4 reports vision aiding active, no GPS and no global position' in startup.output
+        assert startup.events[-1] == 'agent'
+
+
+def _vision_flight_streams(times=(10.0, 12.0, 14.0, 16.0, 18.0, 20.0)):
+    est = [
+        {
+            't': t,
+            **dict.fromkeys(px4_settings.VISION_REQUIRED_ESTIMATOR, True),
+            **dict.fromkeys(px4_settings.VISION_FORBIDDEN_ESTIMATOR, False),
+        }
+        for t in times
+    ]
+    pos = [{'t': t, **dict.fromkeys(px4_settings.VISION_FORBIDDEN_LOCAL, False)} for t in times]
+    fs = [{'t': t, **dict.fromkeys(px4_settings.VISION_REQUIRED_FAILSAFE, True)} for t in times]
+    return est, pos, fs
+
+
+def test_check_vision_flight_passes_within_max_gap():
+    est = _vision_flight_streams((13.5, 16.5))[0]
+    _, pos, fs = _vision_flight_streams((12.5, 15.0, 17.5))
+    assert px4_settings.check_vision_flight(est, pos, fs, 10.0, 20.0) == []
+
+
+def test_two_lost_estimator_messages_in_a_row_are_not_a_gap():
+    every_second = [10.0 + i for i in range(11)]
+    est = _vision_flight_streams([t for t in every_second if t not in (14.0, 15.0)])[0]
+    _, pos, fs = _vision_flight_streams()
+    assert px4_settings.check_vision_flight(est, pos, fs, 10.0, 20.0) == []
+
+
+@pytest.mark.parametrize('stream_idx', [0, 1, 2])
+@pytest.mark.parametrize(
+    ('times', 'match'),
+    [
+        ((), 'no samples during flight'),
+        ((15.0,), 'gap at start'),
+        # Just above the limit of the estimator (3.5 s), then just above that of the others (2.5 s).
+        ((13.6, 15.0, 17.5, 19.5), 'gap at start'),
+        ((10.5, 12.0, 15.6, 17.0, 19.5), 'gap during flight'),
+        ((10.5, 13.0, 15.5, 16.4), 'gap at end'),
+        ((10.5, 12.5, 12.0, 14.5, 17.0, 19.0), 'timestamps moved backwards'),
+        ((10.5, float('nan'), 15.0, 19.0), 'non-finite timestamp'),
+    ],
+)
+def test_check_vision_flight_rejects_gaps_and_bad_timestamps(stream_idx, times, match):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx] = _vision_flight_streams(times)[stream_idx]
+    failures = px4_settings.check_vision_flight(*streams, 10.0, 20.0)
+    assert any(match in item for item in failures), failures
+
+
+@pytest.mark.parametrize('stream_idx', [1, 2])
+@pytest.mark.parametrize('times', [(12.6, 15.0, 17.5, 19.5), (10.5, 12.0, 14.6, 17.0, 19.5), (10.5, 13.0, 15.5, 17.4)])
+def test_the_faster_streams_have_the_tighter_limit(stream_idx, times):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx] = _vision_flight_streams(times)[stream_idx]
+    assert any('limit 2.5 s' in item for item in px4_settings.check_vision_flight(*streams, 10.0, 20.0))
+
+
+@pytest.mark.parametrize(
+    ('stream_idx', 'patch', 'expected'),
+    [
+        (0, {'cs_ev_pos': False}, 'vision aiding'),
+        (0, {'cs_ev_vel': False}, 'vision aiding'),
+        (0, {'cs_gnss_pos': True}, 'no GPS'),
+        (1, {'xy_global': True}, 'no global position'),
+        (2, {'global_position_invalid': False}, 'no global position'),
+        (2, {'global_position_invalid_relaxed': False}, 'no global position'),
+    ],
+)
+def test_check_vision_flight_rejects_bad_flags(stream_idx, patch, expected):
+    streams = list(_vision_flight_streams())
+    streams[stream_idx][2] = streams[stream_idx][2] | patch
+    assert expected in px4_settings.check_vision_flight(*streams, 10.0, 20.0)
