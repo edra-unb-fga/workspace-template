@@ -316,14 +316,18 @@ class Link:
             late = self.delay * (self.rng.random() if self.rng.random() < 0.2 else 0.3)
         self.waiting.append((time + late, self.count, message))
 
-    def receive(self, time):
-        due = sorted(item for item in self.waiting if item[0] <= time)
+    def receive(self, time, not_yet=()):
+        """not_yet: kinds that have arrived, but wait there until they are taken."""
+        due = sorted((item for item in self.waiting if item[0] <= time), key=lambda item: item[:2])
         self.waiting = [item for item in self.waiting if item[0] > time]
-        for _, count, message in due:
-            if self.ordered and count < self.newest:
+        for at, count, message in due:
+            if at > -math.inf and self.ordered and count < self.newest:
                 continue
             self.newest = max(self.newest, count)
-            yield message
+            if isinstance(message, not_yet):
+                self.waiting.append((-math.inf, count, message))
+            else:
+                yield message
 
 
 class World:
@@ -340,6 +344,7 @@ class World:
         self.ticks = self.cancelled_through = 0
         self.mission_id = 'm1'
         self.outputs = []  # (flight time, output)
+        self.sent_at = self.command_at = -math.inf  # real time: the last message for PX4, and the last command
         self.requests = []
 
     @property
@@ -349,11 +354,24 @@ class World:
     def give(self, *inputs):
         """One step of the core with exactly these inputs, all at the same time."""
         out = self.core.step(ft.Clock(self.now, self.real), *inputs)
+        self._check_the_distance([item for item in out if isinstance(item, ft.TO_PX4)])
         for item in out:
             self.outputs.append((self.now, item))
             if isinstance(item, ft.TO_PX4):
                 self.up.send(self.real, item)
         return out
+
+    def _check_the_distance(self, sent):
+        """In every flight of every test: what leaves close to a command can overtake it, and PX4 then drops one."""
+        if any(isinstance(item, ft.PX4_COMMANDS) for item in sent):
+            assert len(sent) == 1, f'a command left together with something else: {sent}'
+            assert self.real - self.sent_at >= 0.03, f'{sent[0]} left too close behind another message'
+            self.command_at = self.real
+        if sent:
+            assert self.command_at in (self.real, -math.inf) or self.real - self.command_at >= 0.03, (
+                f'{sent} left too close behind a command'
+            )
+            self.sent_at = self.real
 
     def tick(self):
         """One step of the world."""
@@ -362,9 +380,9 @@ class World:
             self.beats += 1
             if self.beats % self.slow == 0:
                 self.px4.advance(DT)
-            if self.px4.answers_commands:
-                for message in self.up.receive(self.real):
-                    self.px4.receive(message)
+            # A PX4 that is slow with commands still hears that we are there, and where the drone should go.
+            for message in self.up.receive(self.real, () if self.px4.answers_commands else ft.PX4_COMMANDS):
+                self.px4.receive(message)
             for message in self.px4.reports():
                 self.measured(message)
                 self.down.send(self.real, message)

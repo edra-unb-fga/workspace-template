@@ -30,13 +30,13 @@ BROKEN = {
         partial(table.test_who_took_over, {'failsafe': True}, ft.Code.PX4_FAILSAFE),
     ),
     'the heartbeat goes on while PX4 lands': (
-        'braking = isinstance(state, Landing) and state.asked_at is None',
+        'braking = isinstance(state, Landing) and state.stop.until is not None',
         'braking = isinstance(state, Landing)',
         rules.test_a_landing_is_asked_once_and_then_the_adapter_only_watches,
     ),
     'the landing is asked again half a second later': (
-        'if isinstance(state, Landing) and state.asked_at is None and stop',
-        'if isinstance(state, Landing) and (state.asked_at is None or self.now - state.asked_at >= 0.5) and stop',
+        'isinstance(state, Landing) and state.asked_at is None and stop',
+        'isinstance(state, Landing) and (state.asked_at is None or self.now - state.asked_at >= 0.5) and stop',
         rules.test_a_landing_is_asked_once_and_then_the_adapter_only_watches,
     ),
     'the landing is asked with an old status': (
@@ -85,13 +85,13 @@ BROKEN = {
         partial(rules.test_a_pilot_who_arms_does_not_settle_our_arm_command, True, rules.STICK),
     ),
     'each request to begin causes a disarm at once': (
-        'if flight.disarm_accepted is None and self.now >= flight.disarm_due:',
-        'if flight.disarm_accepted is None:',
+        ' and self.now >= flight.disarm_due',
+        '',
         rules.test_each_request_causes_one_disarm_and_no_more_than_one_a_second,
     ),
     'a disarm is sent while an accepted one waits for its reports': (
-        'if flight.disarm_accepted is None and self.now >= flight.disarm_due:',
-        'if self.now >= flight.disarm_due:',
+        'if flight.disarm_accepted is None and self.now',
+        'if self.now',
         rules.test_an_accepted_disarm_is_the_last_one,
     ),
     'a status that comes last proves nothing': (
@@ -373,9 +373,34 @@ BROKEN = {
         rules.test_a_position_from_before_the_goal_does_not_count,
     ),
     'the ground is the one from the tick before arming': (
-        'state.aimed = True\n            self._send_goto(self._here())\n        else:\n            ground = self._here()',
-        'state.aimed = self._here()\n            self._send_goto(state.aimed)\n        else:\n            ground = state.aimed',
+        'self._send_goto(self._here())\n        elif self._command_may_leave():\n            ground = self._here()',
+        'state.aimed = self._here()\n            self._send_goto(state.aimed)\n        elif self._command_may_leave():\n            ground = state.aimed',
         partial(rules.test_the_ground_may_drift_in_the_last_step_before_arming, 1.0),
+    ),
+    'arm leaves together with the heartbeat': (
+        'self.out.append(Arm())',
+        'self.out += [Heartbeat(), Arm()]',
+        rules.test_preparing_goes_in_order,
+    ),
+    'a command leaves close behind another message': (
+        'return self.real - self.sent_at >= APART',
+        'return True',
+        rules.test_commands_keep_their_distance_when_ticks_come_close_together,
+    ),
+    'a heartbeat leaves close behind a command': (
+        'if not tick or self._command_just_left():',
+        'if not tick:',
+        rules.test_commands_keep_their_distance_when_ticks_come_close_together,
+    ),
+    'a drone that has braked to land goes on sending': (
+        'isinstance(state, Landing) and state.stop.until is not None',
+        'isinstance(state, Landing) and state.asked_at is None',
+        partial(rules.test_no_messages_in_quick_succession_hold_up_a_landing, True),
+    ),
+    'a jump restarts close behind the arm command': (
+        'new_position and not self._command_just_left():',
+        'new_position:',
+        rules.test_a_jump_right_behind_the_arm_command_waits,
     ),
     'every takeoff climbs with 2 m/s': (
         'max_vertical_speed=speed',
@@ -615,47 +640,46 @@ def test_a_broken_core_is_caught(name, monkeypatch):
 SEEDS = {
     'the heartbeat goes on while PX4 lands': 0,
     'the landing is asked again half a second later': 0,
-    'the landing is asked with an old status': 233,
-    'an open arm command is forgotten after a while': 425,
+    'the landing is asked with an old status': 40,
+    'an open arm command is forgotten after a while': 53,
     'a pilot who arms settles our arm command': 86,
     'a disarm is sent after a pilot was involved': 113,
-    'each request to begin causes a disarm at once': 0,
-    'a disarm is sent while an accepted one waits for its reports': 25,
+    'each request to begin causes a disarm at once': 1,
+    'a disarm is sent while an accepted one waits for its reports': 24,
     'a flight that no status showed is overlooked': 15,
-    'a restart of PX4 goes unnoticed': 4273,
-    'a restart of PX4 is guessed from the time of its mode': 4273,
+    'a restart of PX4 goes unnoticed': 1710,
+    'a restart of PX4 is guessed from the time of its mode': 2229,
     'whoever arms in Offboard, the flight is ours': 194,
-    'a pilot who gives Offboard back between two reports goes unnoticed': 935,
+    'a pilot who gives Offboard back between two reports goes unnoticed': 8,
     'a flight goes on after PX4 has disarmed': 3081,
     'it climbs before the drone is ours': 0,
-    'a jump restarts a drone that is not ours yet': 153,
     'a sign of life counts from when it arrives': 37,
-    'an order to end during a landing is swallowed': 324,
+    'an order to end during a landing is swallowed': 548,
     'a mission end comes before lost data': 119,
-    'a lost position lands instead of going silent': 16,
-    'a jump does not move the origin': 230,
-    'a jump moves the origin the wrong way': 171,
+    'a lost position lands instead of going silent': 117,
+    'a jump does not move the origin': 81,
+    'a jump moves the origin the wrong way': 26,
     'a drone on the ground gets the jump procedure': 171,
-    'a cancelled goal starts when it comes late': 0,
+    'a cancelled goal starts when it comes late': 3,
     'a clock that runs backwards is not noticed': 22,
     'our arm command explains any end': 86,
     'the quiet time goes on after a flight that no status showed': 30,
     'a gust does not start the time of a Hold afresh': 43,
     'a low goal ignores the height it starts from': 275,
-    'a low goal ignores the height it ends at': 4,
+    'a low goal ignores the height it ends at': 37,
 }
 
 
 LOW_SEEDS = {
-    'a low goal starts too fast': 902,
-    'a low goal interrupts braking': 44,
-    'a low goal replaces a distant target': 392,
+    'a low goal starts too fast': 5,
+    'a low goal interrupts braking': 16,
+    'a low goal replaces a distant target': 300,
 }
 
 
 # These only cost the mission something. The drone stays safe.
 LATE_SEEDS = {
-    'an armed status with the stamp of the command is not ours': 480,
+    'an armed status with the stamp of the command is not ours': 20,
     'a refusal with the stamp of the command is ignored': 402,
 }
 

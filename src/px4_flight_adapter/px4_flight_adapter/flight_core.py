@@ -20,6 +20,8 @@ from dataclasses import dataclass, field, replace
 
 from .flight_types import (
     FROM_PX4,
+    PX4_COMMANDS,
+    TO_PX4,
     Ack,
     Arm,
     AskToLand,
@@ -251,6 +253,9 @@ class Refused(Exception):
 
 
 SLOWEST = 0.02  # m/s, for the speeds of a sloped leg: PX4 divides by them
+# Real seconds between a command and anything else for PX4. Messages that leave together can overtake each other on the
+# way, and PX4 drops the older one. A lost heartbeat or goal comes again with the next tick, a command does not.
+APART = 0.03
 
 DIVIDED_BY = (
     'default_horizontal_speed',
@@ -300,6 +305,7 @@ class FlightCore:
         self.unreadable = ''  # why PX4's stamps cannot be read
         self.detail = 'waiting for PX4 to report landed and disarmed'
         self.out = []
+        self.sent_at = self.command_at = -math.inf  # real time: the last message for PX4, and the last command
 
     @property
     def phase(self):
@@ -330,7 +336,17 @@ class FlightCore:
         self._decide(inputs)
         self._brake()
         self._send(new_position, any(isinstance(item, Tick) for item in inputs))
+        if any(isinstance(item, TO_PX4) for item in self.out):
+            self.sent_at = self.real
+        if any(isinstance(item, PX4_COMMANDS) for item in self.out):
+            self.command_at = self.real
         return self.out
+
+    def _command_may_leave(self):
+        return self.real - self.sent_at >= APART
+
+    def _command_just_left(self):
+        return self.real - self.command_at < APART
 
     def _watch_clock(self, clock):
         if self.now is not None and clock.now < self.now:
@@ -1080,20 +1096,24 @@ class FlightCore:
         return '' if self.status.checks_pass else "PX4's own checks do not pass"
 
     def _prepare(self, state):
-        """Heartbeat, Offboard, PX4's checks, a goal where it stands, arm. One step at a tick."""
-        self.out.append(Heartbeat())
+        """Heartbeat, Offboard, PX4's checks, a goal where it stands, arm. One step at a tick, and a command alone."""
         if state.heartbeat_since is None:
             state.heartbeat_since = self.now
+            self.out.append(Heartbeat())
         elif state.asked_at is None:
-            if self.now - state.heartbeat_since >= self.numbers.heartbeat_before_offboard:
+            if self.now - state.heartbeat_since < self.numbers.heartbeat_before_offboard:
+                self.out.append(Heartbeat())
+            elif self._command_may_leave():
                 state.asked_at, state.asked_after = self.now, self.newest
                 self.out.append(SelectOffboard())
         elif self._why_px4_will_not_arm():
             state.aimed = False
+            self.out.append(Heartbeat())
         elif not state.aimed:
             state.aimed = True
+            self.out.append(Heartbeat())
             self._send_goto(self._here())
-        else:
+        elif self._command_may_leave():
             ground = self._here()  # now, because the estimate may have drifted since the last tick
             target = add(ground, (0.0, 0.0, state.goal.height))
             try:
@@ -1102,7 +1122,6 @@ class FlightCore:
                 self._answer(refused.code, str(refused))
                 self._enter(Waiting(), str(refused))
                 return
-            self._send_goto(ground)
             self.out.append(Arm())
             self.flight = Asked(self.now, self.newest, self.status.mode_since)
             taking_off = TakingOff(state.goal, ground, target, state.climb_speed, state.timeout)
@@ -1119,7 +1138,7 @@ class FlightCore:
 
     def _send_disarm(self):
         flight = self.flight
-        if flight.disarm_accepted is None and self.now >= flight.disarm_due:
+        if flight.disarm_accepted is None and self.now >= flight.disarm_due and self._command_may_leave():
             flight.disarm_due = self.now + self.numbers.disarm_every
             flight.disarm_after = min(flight.disarm_after, self.newest)
             self.out.append(Disarm())
@@ -1145,7 +1164,8 @@ class FlightCore:
             return
         if stop.until is not None and (self._slow() or self.now >= stop.until):
             stop.point, stop.until = self._here(), None
-        if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self._is_ours():
+        landing = isinstance(state, Landing) and state.asked_at is None and stop.until is None
+        if landing and self._is_ours() and self._command_may_leave():
             self._ask_to_land(state)
 
     def _ask_to_land(self, state):
@@ -1157,7 +1177,7 @@ class FlightCore:
     # ---- 4. send ----
     def _send(self, new_position, tick):
         self._restart_after_jump(new_position)
-        if not tick:
+        if not tick or self._command_just_left():
             return
         if isinstance(self.state, Idle) and isinstance(self.flight, Asked):
             # With somebody else around, a disarm of ours could stop a pilot who arms again.
@@ -1174,7 +1194,8 @@ class FlightCore:
     def _steers(self):
         """The adapter is the one that moves the drone now."""
         state = self.state
-        braking = isinstance(state, Landing) and state.asked_at is None
+        # Once it has braked, it is silent until the command to land may leave. Else more messages could hold it up.
+        braking = isinstance(state, Landing) and state.stop.until is not None
         return self._is_ours() and (braking or isinstance(state, TakingOff | Moving | Holding | Hovering))
 
     def _restart_after_jump(self, new_position):
@@ -1185,7 +1206,7 @@ class FlightCore:
             return
         if self.jump:
             self.restart = 4
-        if self.restart and new_position:
+        if self.restart and new_position and not self._command_just_left():
             self.restart -= 1
             if self.restart:
                 p = self.position
