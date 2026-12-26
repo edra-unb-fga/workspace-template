@@ -54,7 +54,7 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 |---|---|---|
 | `Takeoff` | Prepares, arms, climbs straight up from where it stands. Does not turn while touching the ground, then keeps its heading | PX4 reports it is off the ground, and it has arrived above its starting place and stays so for the settle time |
 | `GoTo` | Flies a straight, smooth line to a point, within the limits | It has arrived and stays so for the settle time |
-| `Hold` | Brakes, then stays where it stopped, for a stated time or until something else ends it | The time is over. It counts from when the drone is slow, or from the braking limit. Without a time it never succeeds by itself |
+| `Hold` | Brakes, then stays where it stopped, for a stated time or until something else ends it | It has stayed slow for the whole time. If it gets fast again, the time starts afresh. Without a time it never succeeds by itself |
 | `Land` | Brakes, then PX4 lands it straight down | Landed and disarmed |
 
 - **A `GoTo` that moves sideways and in height ends both movements together.** PX4 keeps two speeds and no line. So the adapter lowers the speed of the movement that would end first: over 12 m with 5 m of height at the default speeds, it climbs with 0.83 instead of 1 m/s.
@@ -80,6 +80,8 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 - **After an ordinary `Land`** the mission is still active and may take off again.
 - **When a goal ends and no other follows**, the drone hovers.
 - **A goal without a timeout** gets twice the time its distance, climb and turn need at the chosen speeds, plus the settle time and 10 s. For `Takeoff` this starts when PX4 reports armed. Preparing has its own 10 s.
+
+- **A `Hold` with a duration** gets twice that duration and 10 s, from when the braking is over at the latest. If the drone never stays slow for long enough, for example in strong wind, the goal fails with `TIMEOUT`, the drone keeps hovering, and the tree decides.
 
 ### Replacing and cancelling
 
@@ -172,7 +174,7 @@ A goal can only carry speeds, because PX4's goal message has no field for anythi
 | Mission program dead | never | end | end | LIMIT | LIMIT | LIMIT | LIMIT | final | never |
 | Hovering too long | never | never | never | never | never | never | LIMIT | never | never |
 | Goal cancelled | note | note | cancel, ground | cancel, hover** | cancel, hover | cancel, hover | note | refuse | note |
-| Goal takes too long | never | never | fail, ground | fail, hover** | fail, hover | never | never | log | never |
+| Goal takes too long | never | never | fail, ground | fail, hover** | fail, hover | fail, hover**** | never | log | never |
 | New `GoTo` or `Hold` | refuse | refuse | refuse | refuse | replace | replace | start | refuse | refuse |
 | New `Takeoff` | refuse | start | refuse | refuse | refuse | refuse | refuse | refuse | refuse |
 | New `Land` | refuse | done | replace, done | replace | replace | replace | start | refuse | refuse |
@@ -208,6 +210,7 @@ A goal can only carry speeds, because PX4's goal message has no field for anythi
 \* Counts only after PX4 has reported armed since this takeoff's arm command. Before that, "disarmed" is old news.
 \*\* If the drone has not left the ground yet, it lands and disarms instead of hovering.
 \*\*\* For the mission that has just ended, the answer is "accepted". For any other ID it is refused.
+\*\*\*\* Only a `Hold` with a duration. One without has no limit.
 
 ### Landing without fighting a pilot
 

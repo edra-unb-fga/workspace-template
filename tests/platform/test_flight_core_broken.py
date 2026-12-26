@@ -497,6 +497,21 @@ BROKEN = {
         'Holding(goal, Stop(self._stopping_point(), self.now + self.numbers.brake_limit))',
         rules.test_a_hold_takes_over_the_braking_with_its_point_and_limit,
     ),
+    'a gust does not start the time of a Hold afresh': (
+        'state.ends_at = None\n        elif',
+        'pass\n        elif',
+        rules.test_a_gust_starts_the_time_of_a_hold_afresh,
+    ),
+    'a Hold does not look at the speed when its time is over': (
+        'state.ends_at is not None and self._slow() and self.now',
+        'state.ends_at is not None and self.now',
+        rules.test_a_drone_that_gets_fast_at_the_last_moment_has_not_held,
+    ),
+    'a Hold in wind has no limit': (
+        'case Holding() if self.now > state.give_up_at',
+        'case Holding() if False',
+        partial(rules.test_a_hold_in_wind_that_never_stops_fails_and_the_drone_hovers, False),
+    ),
     'arrived does not mean slow': (
         'return self._slow() and math.dist',
         'return math.dist',
@@ -625,6 +640,7 @@ SEEDS = {
     'a clock that runs backwards is not noticed': 22,
     'our arm command explains any end': 86,
     'the quiet time goes on after a flight that no status showed': 30,
+    'a gust does not start the time of a Hold afresh': 43,
     'a low goal ignores the height it starts from': 275,
     'a low goal ignores the height it ends at': 4,
 }

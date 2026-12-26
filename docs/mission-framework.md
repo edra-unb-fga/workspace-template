@@ -72,7 +72,7 @@ out is the adapter's business: it uses its default, or works it out. Each node k
 | `Land` | | |
 
 Before descending below 1 m after travel, send `Hold` and wait for the drone to stay steady before
-sending the low `GoTo`. Check speed in `flight/odometry` even after a timed `Hold` finishes. A
+sending the low `GoTo`. A timed `Hold` succeeds only when the drone was slow for the whole time. A
 refusal leaves the old goal running. Approach within 1 m sideways above the pad first. For a long
 leg allow about 1.4 m height (the default low height plus arrival tolerance). A goal at 1 m can
 finish just below it. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).

@@ -78,7 +78,7 @@ TABLE = {
     'mission dead':     ('never',     'end',       'end',            'LIMIT',              'LIMIT',              'LIMIT',              'LIMIT',      'final',    'never'),
     'hovering too long': ('never',    'never',     'never',          'never',              'never',              'never',              'LIMIT',      'never',    'never'),
     'cancel':           ('note',      'note',      'cancel, ground', 'cancel, hover',      'cancel, hover',      'cancel, hover',      'note',       'refuse',   'note'),
-    'too long':         ('never',     'never',     'fail, ground',   'fail, hover',        'fail, hover',        'never',              'never',      'log',      'never'),
+    'too long':         ('never',     'never',     'fail, ground',   'fail, hover',        'fail, hover',        'fail, hover',        'never',      'log',      'never'),
     'new goto or hold': ('refuse',    'refuse',    'refuse',         'refuse',             'replace',            'replace',            'start',      'refuse',   'refuse'),
     'new takeoff':      ('refuse',    'start',     'refuse',         'refuse',             'refuse',             'refuse',             'refuse',     'refuse',   'refuse'),
     'new land':         ('refuse',    'done',      'replace, done',  'replace',            'replace',            'replace',            'start',      'refuse',   'refuse'),
@@ -157,7 +157,8 @@ class Holding:
     phase = Phase.HOLDING
     goal: Hold
     stop: Stop
-    ends_at: float | None = None  # None: still braking, or no time limit
+    give_up_at: float = math.inf
+    ends_at: float | None = None  # None: braking, not slow, or no time limit
 
 
 @dataclass
@@ -738,6 +739,9 @@ class FlightCore:
                 self._react('too long', code, f'the takeoff took more than {state.timeout:.0f} s')
             case Moving() if self.now > state.give_up_at:
                 self._react('too long', code, 'the goal took too long')
+            case Holding() if self.now > state.give_up_at:
+                text = f'the drone did not stay below {n.slow:g} m/s for {state.goal.duration:g} s'
+                self._react('too long', code, text)
             case Landing() if self.now - state.since >= n.land_log_after and not state.logged:
                 self._react('too long', code, f'not landed after {n.land_log_after:g} s. The landing goes on')
 
@@ -754,7 +758,7 @@ class FlightCore:
                 turned = keeps or abs(wrap(heading - self.position.heading)) <= self.numbers.heading_tolerance
                 return self._settled(turned and self._near(state.target, state.tolerance), state.settle_time)
             case Holding():
-                return state.ends_at is not None and self.now >= state.ends_at
+                return state.ends_at is not None and self._slow() and self.now >= state.ends_at
         return False
 
     def _near(self, target, tolerance):
@@ -939,12 +943,16 @@ class FlightCore:
             raise Refused(Code.INVALID_REQUEST, text)
         # The point it already has, and a braking limit that is running, stay.
         state = Holding(goal, getattr(self.state, 'stop', None) or self._stop())
-        if state.stop.until is None:
-            self._start_counting(state)
+        if not goal.until_replaced:
+            slow_by = self.now if state.stop.until is None else state.stop.until
+            state.give_up_at = slow_by + self._time_for(goal.duration, 0.0)
         return state
 
-    def _start_counting(self, state):
-        if not state.goal.until_replaced:
+    def _count_slow_time(self, state):
+        """A drone that gets fast again starts the time of its Hold afresh."""
+        if not self._slow():
+            state.ends_at = None
+        elif state.ends_at is None:
             state.ends_at = self.now + state.goal.duration
 
     def _time_for(self, seconds, settle_time):
@@ -1143,8 +1151,8 @@ class FlightCore:
             return
         if stop.until is not None and (self._slow() or self.now >= stop.until):
             stop.point, stop.until = self._here(), None
-            if isinstance(state, Holding):
-                self._start_counting(state)
+        if isinstance(state, Holding) and stop.until is None and not state.goal.until_replaced:
+            self._count_slow_time(state)
         if isinstance(state, Landing) and state.asked_at is None and stop.until is None and self._is_ours():
             self._ask_to_land(state)
 

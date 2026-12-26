@@ -31,7 +31,7 @@ heading jump     | shift     | shift     | shift          | shift              |
 program dead     | never     | end       | end            | LIMIT              | LIMIT              | LIMIT              | LIMIT       | final   | never
 hovers too long  | never     | never     | never          | never              | never              | never              | LIMIT       | never   | never
 goal cancelled   | note      | note      | cancel, ground | cancel, hover      | cancel, hover      | cancel, hover      | note        | refuse  | note
-goal too long    | never     | never     | fail, ground   | fail, hover        | fail, hover        | never              | never       | log     | never
+goal too long    | never     | never     | fail, ground   | fail, hover        | fail, hover        | fail, hover        | never       | log     | never
 new goto         | refuse    | refuse    | refuse         | refuse             | replace            | replace            | start       | refuse  | refuse
 new hold         | refuse    | refuse    | refuse         | refuse             | replace            | replace            | start       | refuse  | refuse
 new takeoff      | refuse    | start     | refuse         | refuse             | refuse             | refuse             | refuse      | refuse  | refuse
@@ -135,6 +135,11 @@ def happen(r, event, phase):
             for _ in range(610):
                 px4.place[2] = 5.0  # a landing that never gets down
                 r.run(0.1)
+        case 'goal too long' if phase == Phase.HOLDING:
+            end = r.real + 22.0  # it may still be braking, for 10 s at most
+            while r.phase == phase and r.real < end:
+                px4.velocity[0] = 1.0  # wind that the drone cannot stop
+                r.tick()
         case 'goal too long':
             stay(r, 12.0)
         case 'px4 refuses' | 'px4 is mute' if phase == Phase.PREPARING:
@@ -183,6 +188,8 @@ def check_cell(event, phase, word):
         r.px4.healthy = False
     on_ground = before_answer or (event == 'landed, disarmed' and phase == Phase.TAKING_OFF)
     r.to(phase, on_ground=on_ground, armed=not before_answer, timeout=4.0 if event == 'goal too long' else 0.0)
+    if phase == Phase.HOLDING and event == 'goal too long':
+        r.hold(0.5)  # one without a duration has no limit
     if phase == Phase.HANDED_OVER:
         r.px4.pilot_since = math.inf  # the pilot stays in the air
     old, old_code, epoch, since = r.last, r.last and r.code(), r.core.vehicle_state().estimate_epoch, r.mark()
