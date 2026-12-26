@@ -236,3 +236,47 @@ def test_fixed_waypoint_checks(capsys, flight, stream, i, patch, reason):
     data[stream][i + 90 * (flight - 1)].update(patch)
     assert report(data) == 1
     assert f'FAIL flight {flight} {reason}' in capsys.readouterr().out
+
+
+def test_report_includes_gap_values_and_limits(capsys):
+    assert report(recording()) == 0
+    assert 'truth gap_s 0.1000 <= 0.1' in capsys.readouterr().out
+
+
+def test_missing_end_is_explicit(capsys):
+    data = recording()
+    del data['end']
+    assert report(data) == 1
+    assert 'missing end' in capsys.readouterr().out
+
+
+def test_reject_home_landed_flicker(capsys):
+    data = recording()
+    data['landed'][175]['value'] = False
+    assert report(data) == 1
+    assert 'did not stay landed' in capsys.readouterr().out
+
+
+def test_stale_armed_status_is_not_another_arm(capsys):
+    data = recording()
+    data['status'][100]['t'] = 7.9
+    assert report(data) == 1
+    assert 'interrupted status' in capsys.readouterr().out
+
+
+def test_a_distractor_is_not_the_expected_marker(capsys):
+    data = recording()
+    del data['arena']['landing_pad']
+    del data['arena']['objects'][1]
+    data['arena']['objects'][0]['marker'] = {'dictionary': 'DICT_4X4_50', 'id': 8}
+    data['target_marker'] = {'dictionary': 'DICT_4X4_50', 'id': 7}
+    assert report(data) == 1
+    assert 'FAIL right pad' in capsys.readouterr().out
+
+
+def test_departure_height_counts_from_rest_not_the_last_millimetres_of_contact():
+    data = recording()
+    data['truth'][105]['p'][2] += 0.004
+    for row in data['truth'][106:160]:
+        row['p'][2] = min(row['p'][2], 0.75)
+    assert report(data) == 0

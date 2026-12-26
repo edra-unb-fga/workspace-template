@@ -41,6 +41,22 @@ def required(rows, name):
     return row
 
 
+def expected_pad(data, pads):
+    """Only a marked pad can be the answer. The detector configuration can exclude distractors."""
+    name = data['arena'].get('landing_pad')
+    marker = data.get('target_marker', {})
+    choices = [
+        pad
+        for pad in pads
+        if 'marker' in pad
+        and (name is None or pad['name'] == name)
+        and all(pad['marker'].get(k) == v for k, v in marker.items())
+    ]
+    if len(choices) != 1:
+        raise ValueError('FAIL right pad: expected one matching marked pad, found ' + str(len(choices)))
+    return choices[0]
+
+
 def check_flight(data, number, start, end, takeoff, touchdown, home, check):
     """Slice at disarm, before the next preparation starts sending heartbeats."""
     prefix = f'flight {number} '
@@ -58,7 +74,7 @@ def check_flight(data, number, start, end, takeoff, touchdown, home, check):
     sent = flight.check_control(part, metric, failures)
     failures.extend(flight.check_localization(part, start, end))
     for reason in failures:
-        check(prefix + reason, True, False)
+        check(prefix + reason, True, False, '==')
     leg = flight.window(truth, takeoff['t'], land)
     flight.check_motion(flight.motion(leg), metric)
     go = takeoff['t']
@@ -93,27 +109,25 @@ def judge(data):
         nonlocal failed
         ok = value <= limit if op == '<=' else value >= limit if op == '>=' else value == limit
         failed |= not ok
+        if op == '<=' and limit in (math.nextafter(90, 0), math.nextafter(flight.SLOW, 0)):
+            op, limit = '<', math.nextafter(limit, math.inf)
         print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
 
     start, end = data['start'], data['end']
-    flight.check_streams(data, start, end, start)
+    flight.check_streams(data, start, end, start, check)
     truth = flight.window(data['truth'], start, end)
     status = flight.window(data['status'], start, end)
     landed = flight.window(data['landed'], start, end)
-    if status[0]['armed'] or not landed[0]['value']:
+    initial_status = next(s for s in reversed(data['status']) if s['t'] <= start)
+    initial_landed = next(r for r in reversed(data['landed']) if r['t'] <= start)
+    if initial_status['armed'] or not initial_landed['value']:
         raise ValueError('missing initial landed and disarmed state')
     arena, feet = data['arena'], data['feet_m']
     pads = [obj for obj in arena['objects'] if 'pad_size_m' in obj]
-    marked = [pad for pad in pads if 'marker' in pad]
-    expected = arena.get('landing_pad')
-    if expected is None and len(marked) == 1:
-        expected = marked[0]['name']
-    if marked and expected not in {p['name'] for p in marked}:
-        raise ValueError('missing or unknown landing_pad')
     arm = required((s for s in status if s['armed']), 'first arm')['t']
     home = next(r['p'] for r in reversed(truth) if r['t'] <= arm)
     ground = home[2] - arena['takeoff']['height_m']
-    print(f'Contact within {CONTACT_M} m for >= {CONTACT_S} s. Maximum truth gap {flight.TRUTH_GAP} s.')
+    print(f'Contact within {CONTACT_M} m for >= {CONTACT_S} s.')
     runs = contacts(truth, pads, ground, feet)
     origin = home
     for number, name in enumerate(('first', 'second'), 1):
@@ -145,11 +159,11 @@ def judge(data):
         if final:
             check('home touchdown distance_m', distance, HOME_M)
         else:
-            pad = required((p for p in marked if p['name'] == expected), 'expected pad')
+            pad = expected_pad(data, pads)
             check('first touchdown distance_m', math.dist(pad['position_enu_m'], xy), PAD_M)
             check('feet extent_m', pad_offset(pad, xy) + feet, pad['pad_size_m'] / 2)
             check('feet top error_m', abs(touch['p'][2] - ground - pad['height_m']), CONTACT_M)
-            check('right pad', actual, expected, '==')
+            check('right pad', actual, pad['name'], '==')
 
         down = required((r for r in landed if at <= r['t'] <= until and r['value']), label + ' landed')
         print(f'PASS {label} landed at {down["t"]:.3f} s')
@@ -164,7 +178,7 @@ def judge(data):
             if (
                 until != truth[-1]['t']
                 or any(s['armed'] for s in status if s['t'] > disarm['t'])
-                or not landed[-1]['value']
+                or any(not r['value'] for r in landed if r['t'] > disarm['t'])
             ):
                 raise ValueError('did not stay landed and disarmed at home')
             if failed:
@@ -178,16 +192,20 @@ def judge(data):
         print(f'PASS second arm at {arm:.3f} s')
         if any(not s['armed'] and arm <= s['t'] <= until for s in status):
             raise ValueError('unexpected rearm and disarm before second takeoff')
-        origin = run[-1]['p']
-        check('second takeoff feet extent_m', pad_offset(pad, origin[:2]) + feet, pad['pad_size_m'] / 2)
-        check('second takeoff feet top error_m', abs(origin[2] - ground - pad['height_m']), CONTACT_M)
+        origin = next(r['p'] for r in reversed(run) if r['t'] <= arm)
+        last = run[-1]['p']
+        check('second takeoff feet extent_m', pad_offset(pad, last[:2]) + feet, pad['pad_size_m'] / 2)
+        check('second takeoff feet top error_m', abs(last[2] - ground - pad['height_m']), CONTACT_M)
 
 
 def report(data):
     try:
         json.dumps(data, allow_nan=False)
         result = judge(data)
-    except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError) as exc:
+    except KeyError as exc:
+        print('FAIL recording: missing', exc.args[0])
+        return 1
+    except (ValueError, TypeError, AttributeError, IndexError, StopIteration, OverflowError, ZeroDivisionError) as exc:
         print('FAIL recording:', exc)
         return 1
     print(('PASS round trip', 'FAIL round trip', 'came home safely, no pad visited')[result])

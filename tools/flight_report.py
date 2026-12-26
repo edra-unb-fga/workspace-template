@@ -193,7 +193,7 @@ def check_localization(data, start, end):
     return check_vision_flight(data['estimator'], data['estimate'], data['failsafe_flags'], start, end)
 
 
-def check_streams(data, start, end, estimate_start):
+def check_streams(data, start, end, estimate_start, check=None):
     for name, gap in GAPS.items():
         rows = data[name]
         # PX4 can resend an unchanged status. Receipt time never refreshes its source stamp.
@@ -202,12 +202,12 @@ def check_streams(data, start, end, estimate_start):
             stamps.insert(0, start)
         if name == 'status':
             stamps = [stamp for stamp, _ in itertools.groupby(stamps)]
-        if (
-            not stamps
-            or stamps[0] > start
-            or abs(end - stamps[-1]) > gap + 1e-9
-            or any(not 0 < b - a <= gap + 1e-9 for a, b in itertools.pairwise(stamps))
-        ):
+        if not stamps or stamps[0] > start or any(b <= a for a, b in itertools.pairwise(stamps)):
+            raise ValueError(f'missing or interrupted {name}')
+        longest = max(b - a for a, b in itertools.pairwise([*stamps, end]))
+        if check:
+            check(name + ' gap_s', round(longest, 9), gap)
+        if longest > gap + 1e-9:
             raise ValueError(f'missing or interrupted {name}')
     truth = data['truth']
     estimate = data['estimate']
