@@ -128,19 +128,21 @@ def _satisfiable_suites(markexpr):
         return None
 
 
-@pytest.hookimpl(tryfirst=True)
+def _in_other_suite(path, config):
+    markexpr = (config.getoption('markexpr', default='') or '').strip()
+    if not markexpr or not path.match('test_*.py'):
+        return False
+    suites = _satisfiable_suites(markexpr)
+    return bool(suites) and not (_file_suite_markers(path) & suites)
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_ignore_collect(collection_path, config):
     # Marker deselection normally runs after importing every test module. Skip
     # non-matching modules before import so core/sim/repo suites stay decoupled.
-    markexpr = (config.getoption('markexpr', default='') or '').strip()
-    if not markexpr or not collection_path.match('test_*.py'):
-        return None
-    suites = _satisfiable_suites(markexpr)
-    if not suites:
-        return None
-    if not (_file_suite_markers(collection_path) & suites):
-        return True
-    return None
+    # A wrapper, because launch_testing may answer first and end the question.
+    ignored = yield
+    return True if _in_other_suite(collection_path, config) else ignored
 
 
 @pytest.hookimpl(tryfirst=True)

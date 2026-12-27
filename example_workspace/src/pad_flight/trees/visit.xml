@@ -7,7 +7,7 @@
       <!-- Wait up to 20 s for our own program. A condition alone would look only once. -->
       <RetryUntilSuccessful num_attempts="40">
         <Sequence>
-          <Sleep msec="500"/>
+          <Wait seconds="0.5"/>
           <FrontCameraWorks topic_name="front/working"/>
         </Sequence>
       </RetryUntilSuccessful>

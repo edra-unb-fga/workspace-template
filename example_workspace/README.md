@@ -75,5 +75,5 @@ scenario and mission files need only `down` and `up`. Add `--vehicle <name>` to 
    does. The programs start with the scenario, and again if they stop.
 3. To let the mission use what it says, write a condition as in
    [conditions.cpp](src/pad_flight/src/conditions.cpp). A condition looks once. To wait for it,
-   put it into `RetryUntilSuccessful` as `VisitPad` does before takeoff: with `Sleep` on the
+   put it into `RetryUntilSuccessful` as `VisitPad` does before takeoff: with `Wait` on the
    ground, and with `Hold` in the air, so that the drone stays where it is.

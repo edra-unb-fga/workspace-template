@@ -1,6 +1,7 @@
 """Compare each suite's real collection with the same ROS-free source inventory."""
 
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -130,3 +131,25 @@ def test_no_duplicate_module_test_names():
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_'):
                 assert node.name not in names, f'{path}:{node.lineno} shadows {node.name} on line {names[node.name]}'
                 names[node.name] = node.lineno
+
+
+@pytest.mark.repo
+def test_a_suite_skips_the_others_when_another_plugin_answers_first(tmp_path):
+    # launch_testing answers first when edra_pytest is loaded with -p, as for a separate workspace.
+    (tmp_path / 'eager.py').write_text(
+        'import pytest\n\n\n@pytest.hookimpl(tryfirst=True)\ndef pytest_ignore_collect():\n    return False\n'
+    )
+    (tmp_path / 'test_in_core.py').write_text('import only_in_core\n')
+    (tmp_path / 'test_in_sim.py').write_text(
+        'import pytest\n\npytestmark = pytest.mark.sim\n\n\ndef test_it():\n    pass\n'
+    )
+    tools = edra_pytest.repo_root() / 'tools'
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-q', '-p', 'edra_pytest', '-p', 'eager', '-m', 'sim', str(tmp_path)],
+        cwd=tmp_path,
+        env=os.environ | {'PYTHONPATH': f'{tools}:{tmp_path}'},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0 and '1 passed' in result.stdout, result.stdout + result.stderr
