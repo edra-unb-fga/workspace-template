@@ -115,7 +115,8 @@ class Demo(Program):
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
         self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])
         self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
-        world.run(60.0, until=lambda: world.seen.states)
+        # The launch may also stop everything before a first message arrives.
+        world.run(60.0, until=lambda: world.seen.states or self.ended())
 
     def kill(self, name, how=signal.SIGKILL):
         subprocess.run(['pkill', f'-{how:d}', '-P', str(self.process.pid), '-f', f'/{name} '], check=True)
