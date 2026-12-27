@@ -66,7 +66,8 @@ try:
         if prefix_path.is_symlink():
             raise ValueError(f'symlink overlay path {prefix!r}')
         under_workspace = (
-            prefix == '/workspace'
+            prefix.startswith('/project/')
+            or prefix == '/workspace'
             or prefix.startswith('/workspace/')
             or prefix_path.resolve().is_relative_to(Path('/workspace'))
         )
@@ -105,7 +106,7 @@ PY
       source "$prefix/setup.bash" || return
     fi
   done
-  if [[ "$REFERENCE_PLATFORM_ROOT" == /workspace && "${REFERENCE_PROJECT_ROOT:-}" == /workspace/project ]]; then
+  if [[ "$REFERENCE_PLATFORM_ROOT" == /workspace && "${REFERENCE_PROJECT_ROOT:-}" == /project ]]; then
     # Also needed while building the project itself, when its own overlay is disabled.
     source "/workspace/install-$EDRA_SERVICE/local_setup.bash" || return
   fi

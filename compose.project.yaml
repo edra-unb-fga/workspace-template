@@ -1,0 +1,12 @@
+# The two symlink installs must see the same source paths at build and run time.
+x-project: &project
+  working_dir: /project
+  environment:
+    REFERENCE_PROJECT_ROOT: /project
+  volumes:
+    - ${EDRA_LOCAL_PLATFORM:?}:/workspace:ro
+    - .:/project
+
+services:
+  core: *project
+  sim: *project

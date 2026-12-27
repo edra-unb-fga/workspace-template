@@ -16,10 +16,9 @@ elif [[ -n "${EDRA_PROJECT_ROOT:-}" ]]; then
   local_project=1
   PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
   # Keep the platform at /workspace: its symlink install refers to that path.
-  workspace=/workspace/project
+  workspace=/project
   export EDRA_LOCAL_PLATFORM="$PLATFORM_DIR"
 fi
-export EDRA_WORKSPACE="$workspace"
 cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
 REFERENCE_GID="$(id -g)"
@@ -73,6 +72,8 @@ sys.path.insert(0, sys.argv[1])
 import platform_meta as pm
 
 allowed = pm.SHIPPED_COMPOSE_ALLOWLIST - {'compose.yaml'}
+if sys.argv[3] == '1':
+    allowed |= {'compose.project.yaml'}
 if sys.argv[2] == '0' or sys.argv[3] == '1':
     allowed |= {'compose.platform-dev.yaml'}
 data = json.loads(Path('.runtime/launch.json').read_text())
@@ -627,13 +628,14 @@ case "$action" in
       if ((!consumer)); then _dev_overlays; fi
     fi
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
-    _compose_config
+    if ((local_project)); then overlays+=(compose.project.yaml); fi
     scenario_mount=()
     if ((consumer)); then
       for folder in scenarios vehicles; do
         [[ -d "$folder" ]] || continue
         scenario_mount+=(-v "$PROJECT_ROOT/$folder:$workspace/$folder:ro")
-        export REFERENCE_SCENARIO_PATH="$root/scenarios:$workspace/scenarios"
+        export REFERENCE_SCENARIO_PATH="/opt/reference/scenarios:$workspace/scenarios"
+        if ((local_project)); then export REFERENCE_SCENARIO_PATH="/workspace/scenarios:$workspace/scenarios"; fi
       done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
@@ -1082,6 +1084,7 @@ PY
     sim_paths=("${plan[@]:idx:sim_count}")
     overlays=(compose.dev.yaml)
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    if ((local_project)); then overlays+=(compose.project.yaml); fi
     _compose_config
     export EDRA_SKIP_DEV_OVERLAY=1
     if ((!consumer)); then _dev_overlays; fi
