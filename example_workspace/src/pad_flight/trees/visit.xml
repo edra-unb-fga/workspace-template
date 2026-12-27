@@ -4,6 +4,13 @@
       <BeginMission/>
       <TargetMapUsable/>
       <Script code="found := false; ready := false; visited := false"/>
+      <!-- Wait up to 20 s for our own program. A condition alone would look only once. -->
+      <RetryUntilSuccessful num_attempts="40">
+        <Sequence>
+          <Sleep msec="500"/>
+          <FrontCameraWorks topic_name="front/working"/>
+        </Sequence>
+      </RetryUntilSuccessful>
       <Takeoff height="{takeoff_m}"/>
       <SearchArea min_x="{min_x_m}" max_x="{max_x_m}" min_y="{min_y_m}" max_y="{max_y_m}"
                   spacing="{lane_spacing_m}" along="x" stop_early="{stop_early}" target_count="{target_count}"
