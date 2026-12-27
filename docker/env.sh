@@ -105,6 +105,10 @@ PY
       source "$prefix/setup.bash" || return
     fi
   done
+  if [[ "$REFERENCE_PLATFORM_ROOT" == /workspace && "${REFERENCE_PROJECT_ROOT:-}" == /workspace/project ]]; then
+    # Also needed while building the project itself, when its own overlay is disabled.
+    source "/workspace/install-$EDRA_SERVICE/local_setup.bash" || return
+  fi
   for prefix in "${overlays[@]}"; do
     setup="$prefix/local_setup.bash"
     if [[ ! -r "$setup" ]]; then setup="$prefix/setup.bash"; fi

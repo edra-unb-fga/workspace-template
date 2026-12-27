@@ -1,22 +1,22 @@
 services:
   sim:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
-    working_dir: /workspace
+    working_dir: ${EDRA_WORKSPACE:-/workspace}
     environment:
-      REFERENCE_PROJECT_ROOT: /workspace
+      REFERENCE_PROJECT_ROOT: ${EDRA_WORKSPACE:-/workspace}
       REFERENCE_OVERLAYS: ${REFERENCE_SIM_OVERLAYS:-}
       EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
     volumes:
-      - .:/workspace
+      - .:${EDRA_WORKSPACE:-/workspace}
 
   core:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
-    working_dir: /workspace
+    working_dir: ${EDRA_WORKSPACE:-/workspace}
     environment:
-      REFERENCE_PROJECT_ROOT: /workspace
+      REFERENCE_PROJECT_ROOT: ${EDRA_WORKSPACE:-/workspace}
       REFERENCE_OVERLAYS: ${REFERENCE_CORE_OVERLAYS:-}
       EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
     volumes:
-      - .:/workspace
+      - .:${EDRA_WORKSPACE:-/workspace}

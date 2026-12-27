@@ -3,13 +3,23 @@ set -euo pipefail
 PLATFORM_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
 PROJECT_ROOT=$PLATFORM_DIR
 consumer=0
+local_project=0
+workspace=/workspace
 if [[ -n "${EDRA_PLATFORM_JSON:-}" ]]; then
   consumer=1
   [[ -n "${EDRA_PROJECT_ROOT:-}" ]] || { echo 'EDRA_PROJECT_ROOT is required with EDRA_PLATFORM_JSON' >&2; exit 2; }
   EDRA_PLATFORM_JSON=$(realpath -m -- "$EDRA_PLATFORM_JSON")
   PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
   export EDRA_PLATFORM_JSON EDRA_PROJECT_ROOT="$PROJECT_ROOT"
+elif [[ -n "${EDRA_PROJECT_ROOT:-}" ]]; then
+  consumer=1
+  local_project=1
+  PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
+  # Keep the platform at /workspace: its symlink install refers to that path.
+  workspace=/workspace/project
+  export EDRA_LOCAL_PLATFORM="$PLATFORM_DIR"
 fi
+export EDRA_WORKSPACE="$workspace"
 cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
 REFERENCE_GID="$(id -g)"
@@ -56,14 +66,14 @@ _lock_runtime() {
 
 _restore_launch_config() {
   local config
-  config=$(python3 -I - "$PLATFORM_DIR/tools" "$consumer" <<'PY'
+  config=$(python3 -I - "$PLATFORM_DIR/tools" "$consumer" "$local_project" <<'PY'
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import platform_meta as pm
 
 allowed = pm.SHIPPED_COMPOSE_ALLOWLIST - {'compose.yaml'}
-if sys.argv[2] == '0':
+if sys.argv[2] == '0' or sys.argv[3] == '1':
     allowed |= {'compose.platform-dev.yaml'}
 data = json.loads(Path('.runtime/launch.json').read_text())
 files = data['overlays']
@@ -187,8 +197,8 @@ except (OSError, ValueError) as exc:
 PY
     ) || exit 2
   fi
-  export REFERENCE_CORE_OVERLAYS="${REFERENCE_CORE_OVERLAYS:-/workspace/install-core}"
-  export REFERENCE_SIM_OVERLAYS="${REFERENCE_SIM_OVERLAYS:-/workspace/install-sim}"
+  export REFERENCE_CORE_OVERLAYS="${REFERENCE_CORE_OVERLAYS:-$workspace/install-core}"
+  export REFERENCE_SIM_OVERLAYS="${REFERENCE_SIM_OVERLAYS:-$workspace/install-sim}"
   if [[ " $services " != *" core "* ]]; then REFERENCE_CORE_OVERLAYS=""; fi
   if [[ " $services " != *" sim "* ]]; then REFERENCE_SIM_OVERLAYS=""; fi
 }
@@ -597,12 +607,13 @@ case "$action" in
     root=/opt/reference
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    dev=0; platform_dev=0; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
+    check_only=0; dev=$local_project; platform_dev=$local_project; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
     for arg in "$@"; do
       case "$arg" in
         --dev) dev=1; ((consumer)) || platform_dev=1;;
         --platform-dev) dev=1; platform_dev=1;;
         --restart) restart=1;;
+        --check) check_only=1;;
         --dri|--nvidia|--software|--no-dri)
           ((graphics_explicit == 0)) || { echo 'Choose only one graphics flag' >&2; exit 2; }
           graphics_explicit=1
@@ -616,12 +627,13 @@ case "$action" in
       if ((!consumer)); then _dev_overlays; fi
     fi
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    _compose_config
     scenario_mount=()
     if ((consumer)); then
       for folder in scenarios vehicles; do
         [[ -d "$folder" ]] || continue
-        scenario_mount+=(-v "$PROJECT_ROOT/$folder:/workspace/$folder:ro")
-        export REFERENCE_SCENARIO_PATH=/opt/reference/scenarios:/workspace/scenarios
+        scenario_mount+=(-v "$PROJECT_ROOT/$folder:$workspace/$folder:ro")
+        export REFERENCE_SCENARIO_PATH="$root/scenarios:$workspace/scenarios"
       done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
@@ -687,7 +699,7 @@ case "$action" in
             echo "Invalid overlay path: $prefix" >&2
             exit 2
           fi
-          if [[ "$prefix" == /workspace/* && ! -r "${prefix#/workspace/}/setup.bash" && ! -r "${prefix#/workspace/}/local_setup.bash" ]]; then
+          if [[ "$prefix" == "$workspace"/* && ! -r "${prefix#"$workspace"/}/setup.bash" && ! -r "${prefix#"$workspace"/}/local_setup.bash" ]]; then
             echo 'Run tools/demo dev-build before starting --dev' >&2
             exit 2
           fi
@@ -766,6 +778,10 @@ if not found:
     sys.exit('The simulator image is older than tools/demo: its check returned no edra-record. '
              'Run tools/demo build --sim, or use the image of this release.')
 PY
+    if ((check_only)); then
+      echo 'Scenario, mission and simulator assets checked.'
+      exit 0
+    fi
     if ((restart)); then
       _verify_project_ownership restart
       _check_foreign_edra_instances warn
@@ -773,7 +789,7 @@ PY
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
-      if ((!consumer)) && [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.platform-dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
+      if ((!consumer || local_project)) && [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.platform-dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
         restart_root=/workspace
       fi
       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
@@ -908,7 +924,7 @@ PY
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
     ;;
   dev-build)
-    want_core=0; want_sim=0; clean=0; platform_dev=0; colcon_args=()
+    want_core=0; want_sim=0; clean=0; platform_dev=$local_project; colcon_args=()
     for arg in "$@"; do
       case "$arg" in
         --core) want_core=1;;
@@ -1748,7 +1764,7 @@ Usage (from repository root):
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]
-                  [--dev|--platform-dev] [--restart] [--dri|--nvidia|--software]
+                  [--dev|--platform-dev] [--check] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
   tools/demo restart-core                    Restart core without restarting sim
