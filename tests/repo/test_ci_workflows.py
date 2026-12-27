@@ -198,6 +198,15 @@ def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
             assert runs.count('pytest -q -m core /opt/reference/tests') == 1
 
 
+def test_ros_tests_run_with_the_network_settings_of_the_compose_files():
+    # Without them most full-size camera images are lost, and a camera test may see none.
+    for workflow in ('ci', 'release'):
+        text = (ROOT / f'.github/workflows/{workflow}.yaml').read_text()
+        commands = [line for line in text.splitlines() if '/opt/reference/tests' in line and 'docker run' in line]
+        assert len(commands) == 3, workflow
+        assert all('-e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 ' in line for line in commands), workflow
+
+
 def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
     release_arm = _workflow('release')['jobs']['test-arm64']
     release_first = release_arm['steps'][0]
