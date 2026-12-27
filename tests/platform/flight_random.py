@@ -84,7 +84,7 @@ class Judge:
         self.running = self.target = None  # live action and, for a GoTo, its fixed target in mission
         self.braking_until = -math.inf
         self.fast_at = -math.inf  # the newest position with a drone that is not slow, or from before the goal
-        self.seen_at = self.steered_at = self.asked_at = -math.inf
+        self.clock_moved_at = self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
         self.cancelled = set()  # (mission, number)
@@ -132,9 +132,14 @@ class Judge:
         now = self.world.now
         if now < self.seen_at:
             self._clock_went_back(now)
+        if now != self.seen_at:
+            self.clock_moved_at = self.world.real
         self.seen_at = now
+        # Reports already in flight can still settle a disarm during a pause. Only the clocks
+        # are observable, and a stopped flight clock counts as lost after ten real seconds.
+        stopped = self.world.real - self.clock_moved_at >= 10.0
         ages = [now - self.told[kind].stamp if kind in self.told else 0.0 for kind in (ft.Status, ft.Landed)]
-        if self.world.paused or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
+        if stopped or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
             self.disarm_sent = self.disarm_done = None  # after a gap, the disarm is sent and answered again
         for item in inputs:
             self._hear(item, now)
