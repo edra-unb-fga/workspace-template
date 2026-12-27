@@ -208,6 +208,25 @@ In the saved RViz configuration, the live feed is the small **Camera image** pan
 
 The same camera may show only a uniform background when the aircraft is landed. Its stock SDF uses a 0.1 m near clip, and the camera can end up closer than that to the ground. The probe checks that real frames, timestamps, and calibration arrive; it does **not** assert that a marker or other visual detail is present in every frame. Watch RViz during takeoff for a meaningful view. On the test host, the GUI initially failed to paint correctly without `/dev/dri`; the [performance guide](performance.md) records the measured difference and the optional `--dri` run mode.
 
+## Jetty wide-angle experiment
+
+In an isolated Ogre2 world, a `wideanglecamera` with lens type `equidistant`,
+`scale_to_hfov=true`, 104° horizontal field of view and a 512-pixel environment
+texture produced a curved image. At 640×480 a horizontal bar crossed row 90 at
+the centre and row 122 at column 40. An ordinary camera kept it at row 127.
+`ros_gz_bridge` delivered both RGB and calibration. **The calibration needs correction
+before use.** Gazebo supplied focal lengths of 277 px, principal point (160, 120)
+and five zero coefficients. ROS reported `plumb_bob`. For this ideal lens the expected
+calibration is `equidistant` with four zeros, focal lengths of 640 / radians(104)
+≈ 352.6 px and centre near (320, 240).
+
+With llvmpipe and 4 MB Fast DDS sockets, both cameras delivered 30 frames per
+simulated second. Over seven wall seconds each, the wide-angle run averaged
+27.1 frames/s and 3.74 CPU cores, the ordinary camera 28.1 frames/s and 1.08 cores.
+These counts include the simulator, bridge and subscriber in a minimal scene without
+PX4. The ordinary camera bridge crashed on shutdown after the sample. No vehicle or
+mission enables this experimental camera.
+
 ## Known fixtures and their limits
 
 The downward fixture puts the 0.5 m coded ID 7 square at the configured spawn,
