@@ -263,6 +263,22 @@ Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in
 
 `tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The native ARM64 CI job also builds and loads `--target core` and runs the core isolation check and `pytest -m core`, which includes `test_mission_executor`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 
+### Trouble during a mission
+
+The core suite runs [the mission runner and flight node](../tests/platform/test_mission_flight.py)
+as separate processes against a [stand-in for PX4](../tests/platform/flight_stand_in.py).
+It waits for a flight phase before causing trouble. No simulator is needed.
+
+| What happens | What must follow |
+| --- | --- |
+| The flight node dies during an indefinite hold | PX4 lands and disarms. The runner aborts. Without a new node to confirm the landing, it must report that it could not confirm it. |
+| The runner dies during a hold, then a pilot interrupts the automatic landing | Loss of progress must trigger Land. From the first handed-over state through disarm, PX4 must receive nothing more. The final reason must be the takeover. |
+| Positions stop for 0.15 s and the estimate shifts 0.6 m | The mission must succeed. The stand-in must actually slow below 0.3 m/s within 0.4 m of each point in order, then land and disarm. |
+
+To replay just these cases after a core build, run
+`tools/demo test -m core tests/platform/test_mission_flight.py -k 'flight_node_that_dies or pilot_takes_over_while or short_gap_in_positions'`.
+The stand-in checks decisions and the route. Use the [flight report](#flight-behaviour-report) for measured flight performance.
+
 ## What runs on hosted runners
 
 A pull request that is ready for review, and every push to `main`, builds both images and runs the unit tests, the default flight, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent` and the [flight report](#flight-behaviour-report), all with software rendering. `core` is also built and tested on native ARM64. A pull request that changes only documentation skips all of this. The four vehicles and the Offboard-loss test run in a separate workflow, started by hand, and before a release. See the [workflow](../.github/WORKFLOW.md).
