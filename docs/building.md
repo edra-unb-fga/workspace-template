@@ -92,13 +92,13 @@ to the absolute path of that checkout. In Bash:
 ```bash
 project_demo() { EDRA_PROJECT_ROOT="$PWD" "$PLATFORM/tools/demo" "$@"; }
 project_demo dev-build
-project_demo up <scenario> --check --software
-project_demo up <scenario> --software
+project_demo up my_scenario --check --software
+project_demo up my_scenario --software
 project_demo mission
 project_demo down
 ```
 
-Replace `<scenario>` with the scenario name. The check runs both preflight phases,
+Replace `my_scenario` with the scenario name. The check runs both preflight phases,
 including the installed mission and simulator model, and exits before starting the simulator.
 Use the same function for every command so that logs, artifacts and cleanup belong to this
 workspace. With `EDRA_PROJECT_ROOT` alone, the platform development build is mounted read-only

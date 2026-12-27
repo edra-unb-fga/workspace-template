@@ -935,6 +935,10 @@ PY
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
     ;;
   dev-build)
+    if ((local_project && source_checkout)) && [[ ! -r "$PLATFORM_DIR/install-core/local_setup.bash" || ! -r "$PLATFORM_DIR/install-sim/local_setup.bash" ]]; then
+      echo 'Run tools/demo dev-build --platform-dev in the platform checkout first.' >&2
+      exit 2
+    fi
     want_core=0; want_sim=0; clean=0; platform_dev=$local_project; colcon_args=()
     for arg in "$@"; do
       case "$arg" in
