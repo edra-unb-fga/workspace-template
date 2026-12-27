@@ -17,6 +17,7 @@ from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_interfaces.msg import VehicleState
 from flight_interfaces.srv import LandNow
 from flight_stand_in import StandIn, ft
+from px4_msgs.msg import VehicleLocalPosition
 from rclpy.action import ActionClient
 
 import edra_pytest
@@ -551,9 +552,58 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'the flight adapter' in message
     assert message.endswith('landed and disarmed confirmed') is comes_back
+    assert world.px4.landed and not world.px4.armed
     if comes_back:
-        assert not world.px4.armed
         running.start_mission()  # the next one can fly
+    else:
+        # PX4 landed on its own. The runner has no way of knowing that.
+        assert 'the flight adapter has gone silent' in message
+        assert message.endswith('landing and disarming not confirmed; inspect /flight/state')
+
+
+def test_a_pilot_takes_over_while_the_adapter_lands_for_a_dead_program(world, program):
+    # No launch process to call LandNow. The adapter has to notice the loss of progress itself.
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    mission = world.state.mission_id
+    running.stop(signal.SIGKILL)
+    world.run(7.0, until=world.phase('LANDING'))
+    assert world.state.mission_ending and 'no progress' in world.state.detail
+    world.run(1.0, until=lambda: world.px4.nav == ft.Nav.LAND and not world.px4.failsafe)
+    assert world.px4.armed and not world.px4.landed
+
+    # The pilot interrupts an already requested landing. Takeover wins over the earlier reason.
+    world.px4.pilot_takes()
+    world.run(2.0, until=world.phase('HANDED_OVER'))
+    handed_over = world.px4.time
+    world.run(20.0, until=world.phase('IDLE'))
+    assert not world.sent(since=handed_over)
+    assert (world.state.last_mission_id, world.state.last_mission_code) == (mission, ft.Code.PILOT_TOOK_OVER)
+    assert world.px4.landed and not world.px4.armed
+
+
+def test_a_short_gap_in_positions_does_not_move_the_route(world, program):
+    # The final landing alone cannot distinguish this flight from one that skipped the turn.
+    points = [(0, 0, 2), (2.5, 1.75, 2.5), (0, 0, 2)]
+    legs = ''.join(go_to(*point, more='max_horizontal_speed="2.5"') for point in points[1:])
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{legs}{LAND}</Sequence>')
+    remaining = points.copy()
+
+    def visit():
+        if remaining and math.dist(world.px4.place, remaining[0]) <= 0.4 and math.hypot(*world.px4.velocity) < 0.3:
+            remaining.pop(0)
+
+    world.on_step = visit
+    running.start_mission()
+    world.run(60.0, until=world.phase('MOVING'))
+    world.silent.add(VehicleLocalPosition)
+    world.px4.jump(sideways=(0.5, -0.5))
+    world.run(0.15)  # below the 0.5 s loss limit
+    world.silent.clear()
+    running.ends(GoalStatus.STATUS_SUCCEEDED, seconds=40.0)
+    assert not remaining, f'did not reach {remaining[0]} in order'
+    assert world.px4.landed and not world.px4.armed
 
 
 def _start_run_mission(scenario_path, *args):
