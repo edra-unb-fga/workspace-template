@@ -374,6 +374,11 @@ jobs:
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
 
   publish:
+    # Stage on run-specific tags. A fresh attempt may rebuild different images.
+    env:
+      STAGING_TAG: staging-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      evidence: ${{ steps.evidence.outputs.artifact-id }}
     needs: [test-amd64, test-arm64]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     permissions:
@@ -421,7 +426,7 @@ jobs:
             echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
             echo "SOURCE_DATE_EPOCH=$source_date_epoch"
           } >> "$GITHUB_ENV"
-      - name: Idempotently publish core, sim, and tools tags and generate platform.json
+      - name: Idempotently publish core, sim, and tools tags for staging and generate platform.json
         env:
           REPO_NAME: ${{ github.repository }}
           REGISTRY_USERNAME: ${{ github.actor }}
@@ -443,7 +448,7 @@ jobs:
           import platform_meta
 
           repo = os.environ['GHCR_REPO']
-          tag = os.environ['EDRA_VERSION']
+          tag = os.environ['STAGING_TAG']
           username = os.environ.get('REGISTRY_USERNAME') or None
           password = os.environ.get('REGISTRY_PASSWORD') or None
 
@@ -564,7 +569,7 @@ jobs:
             EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
             SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/platform,push-by-digest=true,name-canonical=true,push=true
-      - name: Idempotently publish platform tag and verify all four tags and labels
+      - name: Idempotently publish platform tag for staging and verify all four tags and labels
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -585,7 +590,7 @@ jobs:
           import image_fingerprint as fp
 
           repo = os.environ['GHCR_REPO']
-          tag = os.environ['EDRA_VERSION']
+          tag = os.environ['STAGING_TAG']
           release_id = os.environ['EDRA_RELEASE_ID']
           contract_id = os.environ['EDRA_CONTRACT_ID']
           revision = os.environ['EDRA_REVISION']
@@ -620,7 +625,7 @@ jobs:
                   ('org.edra.platform.release', release_id),
                   ('org.edra.platform.contract', contract_id),
                   ('org.edra.platform.service', service),
-                  ('org.opencontainers.image.version', tag),
+                  ('org.opencontainers.image.version', os.environ['EDRA_VERSION']),
                   ('org.opencontainers.image.revision', revision),
               ):
                   cmd.extend(['--require-label', f'{key}={val}'])
@@ -673,6 +678,7 @@ jobs:
           print(f'platform_index={repo}/platform@{platform_index}')
           print(f'platform_ref={repo}/platform@{platform_index}')
           PY
+          echo 'Staged and verified. The promote job checks public pulls before assigning version tags.' >> "$GITHUB_STEP_SUMMARY"
           cat artifacts/image-digests.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up staged platform directory
         if: always()
@@ -681,8 +687,33 @@ jobs:
             rm -rf "$STAGE_DIR"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: evidence
         with:
-          name: image-digests
+          name: image-digests-${{ github.run_attempt }}
           path: |
             artifacts/image-digests.txt
             artifacts/platform.json
+
+  promote:
+    # Retry only this job after a partial promotion. Reuse the original tested digests.
+    needs: publish
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish.outputs.evidence }}
+          merge-multiple: true
+          path: artifacts
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check anonymous pulls and promote the verified digests
+        run: python3 tools/promote_release.py

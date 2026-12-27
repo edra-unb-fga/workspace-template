@@ -22,6 +22,8 @@ Keep a single always-green `main` branch with short-lived feature, stacked, or w
 - **Tier 1 (Docker jobs in [ci.yaml](workflows/ci.yaml)):** `build-core`, `build-sim`, `desktop-core`, `desktop-missions`, `desktop-aruco`, and `arm64`. They run on non-draft PRs when `run_docker == 'true'`, on pushes to `main`, and on `workflow_dispatch`. By default they run on GitHub's `ubuntu-24.04` (`ubuntu-24.04-arm` for `arm64`). The Actions variables `CI_DESKTOP_RUNNER` and `CI_ARM64_RUNNER` can select other compatible runners; only a missing or empty variable falls back to GitHub's. A label that no machine has waits.
 - **Tier 2 ([matrix.yaml](workflows/matrix.yaml), [release.yaml](workflows/release.yaml)):** manual 4-scenario matrix plus failsafe (`matrix.yaml`, gated by `static-checks`) and `v*` tag release (`release.yaml`, gated by `static-checks` and `verify-release-ref`, which explicitly fetches `origin/main` and requires `GITHUB_SHA` to be reachable from `refs/remotes/origin/main`).
 
+For version tags, see [package visibility and retrying a stopped release](../docs/publishing.md).
+
 In Tier 1, `desktop-aruco` flies the [target map example](../docs/target-map.md) at 360p with `tools/demo verify`. In parallel, `desktop-core` runs [`tools/demo failsafe`](../docs/verification.md#loss-of-the-flight-adapter) on a fresh `x500`. Both use the same Docker selection as the other flights and must pass for their jobs to succeed. Their reports are in `desktop-aruco-logs/target_map.log` and `desktop-core-logs/failsafe.log`.
 
 ### Draft vs Ready gate (`ci-draft` vs `ci-gate`)
