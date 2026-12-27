@@ -14,6 +14,7 @@ RUN python /opt/edra-tools/bin/install_ci_binaries.py --manifest /opt/edra-tools
 
 COPY tools/edra_lint /opt/edra-tools/edra_lint/
 COPY tools/check.sh tools/yamlio.py tools/packages.py /opt/edra-tools/bin/
+COPY LICENSE /opt/edra-tools/LICENSE
 COPY pyproject.toml .clang-format .shellcheckrc /opt/edra-tools/config/
 ARG EDRA_VERSION=dev
 ARG EDRA_REVISION=0000000000000000000000000000000000000000

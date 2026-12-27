@@ -1379,6 +1379,7 @@ def run_check(saved_stack, tmp_path):
         ROOT / 'tools/edra_lint', tmp_path / 'tools/edra_lint', ignore=shutil.ignore_patterns('__pycache__')
     )
     for name in (
+        'LICENSE',
         'tools/check.sh',
         'tools/yamlio.py',
         'tools/packages.py',

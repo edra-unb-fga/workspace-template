@@ -897,7 +897,7 @@ from pathlib import Path
 inputs = [
     'docker/tools/Dockerfile', 'docker/tools/requirements.txt', 'docker/tools/binaries.json',
     'tools/check.sh', 'tools/yamlio.py', 'tools/packages.py', 'tools/install_ci_binaries.py',
-    'pyproject.toml', '.clang-format', '.shellcheckrc',
+    'LICENSE', 'pyproject.toml', '.clang-format', '.shellcheckrc',
 ]
 inputs.extend(
     path.as_posix() for path in Path('tools/edra_lint').rglob('*')
