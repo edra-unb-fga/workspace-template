@@ -149,6 +149,8 @@ def resolve():
             raise ValueError('Invalid image identity')
         print(value or '')
     print(json.dumps(identity))
+    print(identity.get('core_fingerprint', ''))
+    print(identity.get('sim_fingerprint', ''))
 
 try:
     resolve()
@@ -166,6 +168,7 @@ PY
   fi
   image_release="${fields[2]}"
   image_identity="${fields[4]}"
+  export REFERENCE_CORE_FINGERPRINT="${fields[5]:-}" REFERENCE_SIM_FINGERPRINT="${fields[6]:-}"
 }
 
 _dev_overlays() {
@@ -697,6 +700,8 @@ case "$action" in
         exec "${scenario_command[@]}"
       fi
     done
+    # Pass the selected images' fingerprints to env.sh before either preflight sources an overlay.
+    if ((dev && !consumer)); then _resolve_images core sim; fi
     # Both preflight phases can look up packages in the development overlays.
     if ((dev)); then
       for raw_overlays in "$REFERENCE_CORE_OVERLAYS" "$REFERENCE_SIM_OVERLAYS"; do
@@ -798,7 +803,7 @@ PY
     if ((restart)); then
       _verify_project_ownership restart
       _check_foreign_edra_instances warn
-      if ((!consumer)); then _resolve_images core sim; fi
+      if ((!consumer && !dev)); then _resolve_images core sim; fi
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
@@ -828,7 +833,7 @@ PY
       fi
       _check_foreign_edra_instances warn
     fi
-    if ((!consumer && !restart)); then _resolve_images core sim; fi
+    if ((!consumer && !dev && !restart)); then _resolve_images core sim; fi
     # Missions run in the container that reads this record, so it only names the arena. Where the
     # objects are goes to a file of its own, for the simulator and for checks.
     python3 - <<'PY'
@@ -1101,6 +1106,15 @@ PY
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
     if ((local_project)); then overlays+=(compose.project.yaml); fi
     _compose_config
+    # A live client sources its mounted stamp even for land and mission --cancel.
+    # Check the directory under the startup lock, independent of the Compose project name.
+    for label in com.docker.compose.project.working_dir reference.local_platform; do
+      live=$(docker ps -q --filter "label=$label=$PROJECT_ROOT") || exit 2
+      if [[ -n "$live" ]]; then
+        echo 'Cannot rebuild a workspace in use. Land and run down in the running project first.' >&2
+        exit 2
+      fi
+    done
     export EDRA_SKIP_DEV_OVERLAY=1
     if ((!consumer)); then _dev_overlays; fi
     if ((core_count == 0)); then export REFERENCE_CORE_OVERLAYS=""; fi

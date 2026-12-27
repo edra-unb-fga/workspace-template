@@ -724,7 +724,7 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     _write_pkg_stub(tmp_path, 'src/sim/extra_worlds', 'extra_worlds', 'sim')
     docker = tools / 'docker'
     docker.write_text(
-        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\necho "$*" >> calls\n'
+        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\nif [[ "$1" != ps ]]; then echo "$*" >> calls; fi\n'
     )
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
@@ -1512,6 +1512,8 @@ if args[:2] == ['image', 'inspect']:
         'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     print(json.dumps([image]))
+elif args[0] == 'ps' and env.get('LIVE') and ('label=com.docker.compose.project.working_dir=' + os.getcwd()) in args:
+    print('cid-core')
 elif 'ps' in args and '--services' in args:
     print('core')
     print('sim')
@@ -1593,6 +1595,7 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert env['REFERENCE_SIM_OVERLAYS'] == ''
     assert '/workspace/tools/' not in str(calls)
     launch = json.loads((project / '.runtime/launch.json').read_text())
+    assert env['REFERENCE_CORE_FINGERPRINT'] == data['image_fingerprint']
     assert launch['core_fingerprint'] == data['image_fingerprint']
     assert launch['sim_fingerprint'].startswith('sha256:')
     assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'

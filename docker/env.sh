@@ -91,6 +91,9 @@ try:
         overlay_id = (overlay_file.read_text().strip() or None) if overlay_file.exists() else None
         if stamp['service'] != os.environ[pm.ENV_SERVICE] or stamp.get('overlay_id') != overlay_id:
             errors.append('service or overlay_id mismatch')
+        fingerprint = os.getenv('EDRA_IMAGE_FINGERPRINT')
+        if fingerprint and stamp['image_fingerprint'] != fingerprint:
+            errors.append('image fingerprint mismatch')
         if stamp['overlays'] != order:
             errors.append('overlay order mismatch')
         if errors:

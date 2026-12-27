@@ -1,6 +1,8 @@
 # The two symlink installs must see the same source paths at build and run time.
 x-project: &project
   working_dir: /project
+  labels:
+    reference.local_platform: ${EDRA_LOCAL_PLATFORM:?}
   environment:
     REFERENCE_PROJECT_ROOT: /project
   volumes:
