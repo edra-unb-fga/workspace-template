@@ -737,6 +737,7 @@ def test_mount_replaces_a_sensor_pose_relative_to_another_frame(two_eyes, tmp_pa
     sim, load, model = two_eyes
     part = tmp_path / 'separate'
     part.mkdir()
+    (part / 'lens.stl').touch()
     sensor = SENSOR.format(SIZE.format(64)).replace('<camera>', '<pose relative_to="origin">1 2 0 0 0 0</pose><camera>')
     (part / 'model.sdf').write_text(
         '<sdf version="1.9"><model name="separate"><frame name="origin"><pose>1 0 0 0 0 0</pose></frame>'
@@ -748,3 +749,4 @@ def test_mount_replaces_a_sensor_pose_relative_to_another_frame(two_eyes, tmp_pa
     camera['mount'] = {'position_m': [0.3, 0, -0.08], 'rpy_deg': [0, 0, 0]}
     sim.prepare(data, tmp_path / 'output')
     assert camera['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
+    assert len(list((tmp_path / 'output/models').glob('camera_*/lens.stl'))) == 1, 'the files of the part stay behind'
