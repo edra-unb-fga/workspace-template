@@ -56,7 +56,7 @@ The list is also the topic `targets` (`target_interfaces/TargetList`), at least 
 
 ## Search an area
 
-`SearchArea` flies lanes over a rectangle of the `mission` frame. It needs two children: the `GoTo` that flies to each lane end, and the timed `Hold` that lets the drone settle when a search stops in the middle of a lane.
+`SearchArea` flies lanes over a rectangle of the `mission` frame. It needs two children: the `GoTo` in the frame `mission` that flies to each lane end, and the `Hold` with a `duration` that lets the drone settle when a search stops in the middle of a lane.
 
 ```xml
 <SearchArea min_x="0" max_x="5" min_y="-2" max_y="4" spacing="3"

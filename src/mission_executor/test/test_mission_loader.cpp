@@ -694,3 +694,22 @@ TEST_F(MissionLoaderTest, RefusesBadSearchSettingsBeforeFlight)
     EXPECT_NE(error.find(reason), std::string::npos) << error;
   }
 }
+
+TEST_F(MissionLoaderTest, ASearchNeedsPlacesInMissionAndAHoldThatEnds)
+{
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  const auto check = [&](const std::string & frame, const std::string & hold) {
+    return loadPatrol(
+      R"(<Sequence><Script code="east := 5"/>
+      <SearchArea min_x="0" max_x="{east}" min_y="-2" max_y="4" spacing="3" x="{x}" y="{y}">
+      <GoTo frame=")" +
+      frame + R"(" x="{x}" y="{y}" z="3"/><Hold )" + hold + "/></SearchArea></Sequence>");
+  };
+  EXPECT_EQ(check("mission", R"(duration="1")"), "");  // with a setting that the tree makes itself
+  for (const auto frame : {"body_level", "takeoff"}) {
+    const auto error = check(frame, R"(duration="1")");
+    EXPECT_NE(error.find("SearchArea needs GoTo frame"), std::string::npos) << error;
+  }
+  const auto error = check("mission", R"(until_replaced="true")");
+  EXPECT_NE(error.find("SearchArea needs Hold with"), std::string::npos) << error;
+}

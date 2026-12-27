@@ -253,6 +253,9 @@ public:
   BT::NodeStatus tick() override
   {
     using BT::NodeStatus;
+    if (!mission_) {
+      throw BT::RuntimeError(name(), ": only a mission has targets");
+    }
     if (status() == NodeStatus::IDLE) {
       settings_ = mission_executor::SearchSettings::read(*this);
       leg_ = 0;
@@ -276,6 +279,8 @@ public:
       });
     } else if (timer_.seconds() >= kWait) {
       return fail(waiting);  // A shorter silence stops no leg, but the next one waits for a list.
+    } else {
+      begun_.restart();
     }
     const bool enough =
       waiting.empty() && settings_.stop_after > 0 && count_ >= settings_.stop_after;
@@ -321,7 +326,11 @@ public:
     const auto across = first_ + std::copysign(settings_.spacing * (leg_ / 2), last_ - first_);
     setOutput("x", settings_.along_x ? along : across);
     setOutput("y", settings_.along_x ? across : along);
-    return go.executeTick();
+    const auto result = go.executeTick();
+    if (result == NodeStatus::FAILURE) {
+      resetChildren();
+    }
+    return result;
   }
 
 private:
@@ -379,7 +388,7 @@ private:
   rclcpp::Logger logger_;
   rclcpp::Clock::SharedPtr clock_;
   mission_executor::MissionTimer timer_;  // since the last list that could be used
-  mission_executor::MissionTimer begun_;
+  mission_executor::MissionTimer begun_;  // how long the drone's place may still be missing
   Newest<TargetList> list_;
   std::shared_ptr<tf2::BufferCore> buffer_ = std::make_shared<tf2::BufferCore>();
   mission_executor::detail::TopicInput<tf2_msgs::msg::TFMessage> tf_;
