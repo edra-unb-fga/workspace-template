@@ -29,6 +29,10 @@ pad_demo mission
 pad_demo down
 ```
 
+To fly the same mission with a downward fisheye camera, use
+[`pad_visit_fisheye`](scenarios/pad_visit_fisheye.yaml) in both `up` commands.
+Keep the stock resolution for the 130° diagonal view.
+
 The check loads the mission, vehicle and simulator assets without starting a flight.
 The camera probe should give `errors=[]` twice, for `camera_optical_frame` (down)
 and `front_optical_frame`. Always run `pad_demo down` after a session, even on failure.
