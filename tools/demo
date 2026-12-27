@@ -103,7 +103,7 @@ PY
 _resolve_images() {
   local result
   result=$(python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import image_fingerprint, platform_meta as pm
@@ -116,12 +116,15 @@ def resolve():
         bundle = pm.validate_platform_json(json.loads(Path(manifest_path).read_text()))
         expected = (bundle['release_id'], bundle['contract']['id'])
         lock = Path(pm.PLATFORM_LOCK_FILENAME)
-        digest = os.getenv('EDRA_PLATFORM_DIGEST') or bundle.get('platform_digest')
-        if lock.is_file():
-            locked = lock.read_text().strip().split('@')[-1]
-            if digest and digest != locked:
-                raise ValueError(f'platform digest mismatch: expected {locked}, actual {digest}')
-            digest = locked
+        # The bundle cannot contain its own digest. Extraction records the exact
+        # reference used for docker create, independently of the project lock.
+        ref = Path(manifest_path).with_name('.image-ref')
+        if not ref.is_file() or not lock.is_file():
+            raise ValueError('Missing platform_digest. Follow the extraction and .edra-platform steps in README.md.')
+        digest = ref.read_text().strip().split('@')[-1]
+        locked = lock.read_text().strip().split('@')[-1]
+        if digest != locked or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            raise ValueError(f'platform_digest mismatch: expected {locked}, actual {digest}')
         identity['platform_digest'] = digest
     actual_ids = {}
     for service in sys.argv[2:]:
@@ -251,9 +254,9 @@ if ((consumer)); then
   case "$action" in
     build) echo 'build is upstream-only' >&2; exit 2;;
     check)
-      if ((local_project)); then echo 'Check this project with up <scenario> --check.' >&2; exit 2; fi;;
+      echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
     logs|down|help|_compose-ps) ;;
-    dev-build) _dev_overlays;;
+    dev-build|test) _dev_overlays;;
     *)
       _resolve_images core sim
       # A half-written package.xml must not block an emergency landing.
@@ -884,18 +887,7 @@ PY
       echo 'Usage: tools/demo check [--fix]' >&2
       exit 2
     fi
-    if ((consumer)); then
-      tag=$(python3 -I - "$PLATFORM_DIR/tools" "$EDRA_PLATFORM_JSON" <<'PY'
-import json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import platform_meta as pm
-bundle = pm.validate_platform_json(json.loads(Path(sys.argv[2]).read_text()))
-print(bundle['images']['tools']['ref'])
-PY
-      ) || exit 2
-    else
-      tag="$(python3 - <<'PY'
+    tag="$(python3 - <<'PY'
 import hashlib
 from pathlib import Path
 
@@ -916,9 +908,8 @@ for name in sorted(inputs):
 print('reference-tools:' + digest.hexdigest()[:12])
 PY
 )"
-      if ! docker image inspect "$tag" >/dev/null 2>&1; then
-        docker build -f docker/tools/Dockerfile -t "$tag" .
-      fi
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then
+      docker build -f docker/tools/Dockerfile -t "$tag" .
     fi
     docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
       -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
@@ -1293,6 +1284,9 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
       echo 'tools/demo test: -m requires a marker expression' >&2
       exit 2
     fi
+    if ((consumer)); then
+      if [[ "$mark_expr" == core ]]; then _resolve_images core; else _resolve_images core sim; fi
+    fi
     # Probe with the base file before importing any previous images or mounts.
     if [[ -r .runtime/launch.json ]] || ((consumer)); then
       if ! running_ids="$("${compose[@]}" ps -q sim core)"; then
@@ -1308,10 +1302,11 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((local_project)); then
+    if ((consumer)); then
       pytest_args=(-p edra_pytest "${pytest_args[@]}")
-      if [[ "$test_root" != /project ]]; then
-        overlays=(compose.dev.yaml compose.platform-dev.yaml compose.project.yaml)
+      if [[ "$test_root" != "$workspace" ]]; then
+        overlays=(compose.dev.yaml)
+        if ((local_project)); then overlays+=(compose.platform-dev.yaml compose.project.yaml); fi
         DEMO_FORCE_RUN=1
       fi
     elif ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
@@ -1614,7 +1609,7 @@ PY
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc == 5 && (any_filter || local_project))); then
+        elif ((rc == 5 && (any_filter || consumer))); then
           continue
         else
           exit "$rc"

@@ -1490,6 +1490,7 @@ def consumer(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('EDRA_PROJECT_ROOT', str(project))
     monkeypatch.setenv('EDRA_PLATFORM_JSON', str(bundle))
+    (platform / '.image-ref').write_text(f'ghcr.io/org/bundle@{digest}\n')
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     monkeypatch.setenv('PREFLIGHT', VALID)
     monkeypatch.setenv('RELEASE', manifest['release_id'])
@@ -1735,13 +1736,47 @@ def test_platform_dev_selects_checkout_scripts_only_upstream(launch, tmp_path):
     assert overlays == ['compose.dev.yaml', 'compose.platform-dev.yaml', 'compose.software.yaml']
 
 
-def test_consumer_check_uses_pinned_tools_image(consumer):
-    _, project, run = consumer
+def test_student_check_points_to_preflight(consumer):
+    _, _, run = consumer
     result, calls = run('check')
+    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize('actual', [None, 'sha256:' + 'a' * 64])
+def test_wrong_or_unknown_platform_refused_before_first_launch(consumer, actual):
+    platform, _, run = consumer
+    ref = platform / '.image-ref'
+    if actual:
+        ref.write_text('ghcr.io/org/bundle@' + actual)
+    else:
+        ref.unlink()
+    result, calls = run('up')
+    assert result.returncode == 2 and 'platform_digest' in result.stderr and not calls
+
+
+def test_live_project_refuses_rebuild_before_touching_stamp(consumer):
+    _, project, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    stamp = project / 'install-core/.edra-stamp'
+    before = stamp.read_bytes()
+    result, calls = run('dev-build', '--clean', LIVE='1', COMPOSE_PROJECT_NAME='other-name')
+    assert result.returncode == 2 and 'down' in result.stderr
+    assert stamp.read_bytes() == before and not any('colcon' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize('options', [(), ('--dev',), ('-m', 'core')])
+def test_published_workspace_tests_use_project_and_plugin(consumer, options):
+    platform, _, run = consumer
+    result, calls = run('test', *options)
     assert result.returncode == 0, result.stderr
-    ((args, _),) = calls
-    assert args[0] == 'run' and f'{project}:/src:ro' in args
-    assert args[-1] == f'ghcr.io/org/tools@{os.environ["CONTRACT"]}'
+    suites = [args for args, _ in calls if 'pytest' in args]
+    assert suites
+    for args in suites:
+        assert '/workspace/tests' in args and 'edra_pytest' in args
+        assert str(platform / 'compose.dev.yaml') in args
+    if 'core' in options:
+        assert not any('org/sim@' in str(args) for args, _ in calls)
 
 
 def test_consumer_unfiltered_dev_build_rejects_stale_and_unstamped_artifacts(consumer):
