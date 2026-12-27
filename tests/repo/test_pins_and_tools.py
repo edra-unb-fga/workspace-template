@@ -155,6 +155,7 @@ def test_tools_image_is_pinned_and_installs_both_locks():
     copies = [line for line in instructions if line.startswith('COPY ')]
     assert all('#' not in line and line.split()[-1].startswith('/opt/edra-tools/') for line in copies)
     assert {name for line in copies for name in line.split()[1:-1]} == {
+        'LICENSE',
         'tools/edra_lint',
         'tools/check.sh',
         'tools/yamlio.py',
