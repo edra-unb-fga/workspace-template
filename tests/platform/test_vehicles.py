@@ -364,3 +364,28 @@ def test_aruco_says_which_camera_it_needs(load, tmp_path):
     )
     with pytest.raises(scenario.ScenarioError, match=r'ArUco uses the camera called camera.* has belly'):
         scenario.load_scenario('find')
+
+
+def test_based_on_inherits_the_camera_mount(load):
+    mount = {'position_m': [0.25, 0, -0.14], 'rpy_deg': [0, 90, 0]}
+    parent = {'based_on': 'x500_down', 'cameras': {'camera': {'image_sensor': 'camera', 'mount': mount}}}
+    assert load({'based_on': 'middle'}, middle=parent)['cameras']['camera']['mount'] == mount
+
+
+@pytest.mark.parametrize(
+    ('mount', 'message'),
+    [
+        (None, 'mount must be a mapping'),
+        ({'rpy_deg': [0, 0, 0]}, 'mount.position_m: missing'),
+        ({'position_m': [0, 0, 0]}, 'mount.rpy_deg: missing'),
+        ({'angles': []}, 'mount.angles: unknown field'),
+        ({'position_m': [True, 0, 0], 'rpy_deg': [0] * 3}, 'mount.position_m: must be'),
+        ({'position_m': [0, 0], 'rpy_deg': [0] * 3}, 'mount.position_m: must be'),
+        ({'position_m': [0] * 3, 'rpy_deg': [0, float('inf'), 0]}, 'mount.rpy_deg: must be'),
+        ({'position_m': [0] * 3, 'rpy_deg': '0 90 0'}, 'mount.rpy_deg: must be'),
+    ],
+)
+def test_wrong_camera_mount_names_the_field(load, mount, message):
+    with pytest.raises(scenario.ScenarioError) as error:
+        load({'based_on': 'x500_down', 'cameras': {'camera': {'image_sensor': 'camera', 'mount': mount}}})
+    assert f'vehicles/mine.yaml: cameras.camera.{message}' in str(error.value)

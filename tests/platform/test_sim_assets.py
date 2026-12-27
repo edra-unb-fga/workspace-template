@@ -500,7 +500,7 @@ def test_a_camera_in_an_unusual_place_gets_the_asked_image_size(two_eyes, tmp_pa
 
 def test_a_camera_that_keeps_its_image_size_stops_the_start(two_eyes, tmp_path, monkeypatch):
     sim, load, _ = two_eyes
-    monkeypatch.setattr(sim, 'resize_cameras', lambda *_: None)
+    monkeypatch.setattr(sim, 'edit_cameras', lambda *_: None)
     sim.prepare(load(), tmp_path / 'stock')
     with pytest.raises(ValueError, match=r'^vehicles/two_eyes.yaml: cameras.front.image_sensor: .* stays 1280x960'):
         sim.prepare(load() | {'graphics': {'camera_resolution': '360p'}}, tmp_path / 'output')
@@ -660,3 +660,110 @@ def test_the_downward_depth_camera_measures_the_height_above_ground_and_above_a_
     middle = image.height // 2, image.width // 2
     assert depth[middle] == pytest.approx(camera - 0.6, abs=0.01)
     assert depth[middle[0], 20] == pytest.approx(camera, abs=0.01)
+
+
+@pytest.mark.parametrize('angles', [[0, 0, 0], [0, 90, 0], [-21, 17, 35]])
+def test_mount_moves_only_one_of_two_instances_and_tf_follows_it(two_eyes, tmp_path, angles):
+    sim, load, model = two_eyes
+    data = load()
+    data['vehicle']['cameras']['camera']['mount'] = {'position_m': [0.25, 0.03, -0.14], 'rpy_deg': angles}
+    data['graphics']['camera_resolution'] = '360p'
+    sim.prepare(data, tmp_path / 'output')
+    # Read the actual generated model again, with no settings or recorded transforms.
+    original = load()['vehicle']
+    models = tmp_path / 'output/models'
+    sim.locate_cameras(original, 'default', models / 'two_eyes', [models, Path('/opt/px4/Tools/simulation/gz/models')])
+    for name, camera in original['cameras'].items():
+        assert camera['extrinsics'] == data['vehicle']['cameras'][name]['extrinsics']
+    assert original['cameras']['front']['extrinsics']['translation'] == pytest.approx([0.2, 0.05, 0.01])
+    pose = original['cameras']['camera']['extrinsics']
+    assert pose['translation'] == pytest.approx([0.25, 0.03, -0.14])
+    expected = _turn(*sim.quaternion_from_rpy(*map(math.radians, angles))) @ _turn(*FORWARD)
+    assert _turn(*pose['rotation_xyzw']) == pytest.approx(expected, abs=1e-8)
+    assert model.read_text() == TWO_EYES
+
+
+def test_mount_moves_both_sensors_of_the_depth_camera(tmp_path):
+    sim = module('prepare_sim')
+    data = _synthetic_scenario(vehicle=resolver.load_vehicle('x500_depth_down'))
+    camera = data['vehicle']['cameras']['camera']
+    camera['mount'] = {'position_m': [0.25, 0, -0.14], 'rpy_deg': [0, 0, 0]}
+    sim.prepare(data, tmp_path)
+    assert camera['extrinsics']['translation'] == pytest.approx([0.25, 0, -0.14])
+    assert abs(np.dot(camera['extrinsics']['rotation_xyzw'], FORWARD)) == pytest.approx(1)
+
+
+def test_a_mount_the_model_did_not_accept_stops_startup(two_eyes, tmp_path, monkeypatch):
+    sim, load, _ = two_eyes
+    data = load()
+    data['vehicle']['cameras']['front']['mount'] = {'position_m': [0.2, 0.05, 0.01], 'rpy_deg': [0, 0, 0]}
+    monkeypatch.setattr(sim, 'edit_cameras', lambda *_: None)
+    with pytest.raises(ValueError, match=r'vehicles/two_eyes.yaml: cameras.front.mount: .* did not move'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+def test_mounted_cameras_see_their_markers_at_the_projected_pixels(two_eyes, look, tmp_path):
+    import cv2
+
+    sim, load, _ = two_eyes
+    data = load()
+    cameras = data['vehicle']['cameras']
+    cameras['camera']['mount'] = {'position_m': [0.25, 0, -0.14], 'rpy_deg': [0, 90, 0]}
+    cameras['front']['mount'] = {'position_m': [0.2, 0, 0], 'rpy_deg': [0, 0, 0]}
+    output = tmp_path / 'output'
+    world = sim.prepare(data, output)
+    tree = ET.parse(world)
+    # Parallel to the image planes, so the centre is the mean of the four corners.
+    markers = {'camera': (7, [0.55, 0.2, 0.001], 0), 'front': (8, [3, 0.5, 2.7], -math.pi / 2)}
+    for name, (number, point, pitch) in markers.items():
+        marker = {'dictionary': 'DICT_4X4_50', 'id': number, 'size_m': 0.5}
+        sim.add_model(tree.find('world'), output / 'models', f'mark_{name}', marker, [*point, 0, pitch, 0])
+    tree.write(world)
+    seen = look(data, '0 0 2 0 0 0')
+    detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50))
+    for name, (number, point, _) in markers.items():
+        image, info = seen[f'/{name}/image_raw'], seen[f'/{name}/camera_info']
+        pixels = np.frombuffer(image.data, np.uint8).reshape(image.height, image.width, 3)
+        corners, ids, _ = detector.detectMarkers(pixels)
+        assert ids is not None and ids.flatten().tolist() == [number], name
+        mount = cameras[name]['extrinsics']
+        ray = np.array(point) - [0, 0, 2.24] - mount['translation']
+        x, y, z = _turn(*mount['rotation_xyzw']).T @ ray
+        expected = (info.k[0] * x / z + info.k[2], info.k[4] * y / z + info.k[5])
+        assert corners[0].mean(axis=(0, 1)) == pytest.approx(expected, abs=1.5), name
+
+
+def test_mount_replaces_a_sensor_pose_relative_to_another_frame(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    part = tmp_path / 'separate'
+    part.mkdir()
+    (part / 'lens.stl').touch()
+    (part / 'model.config').touch()
+    sensor = SENSOR.format(SIZE.format(64)).replace('<camera>', '<pose relative_to="origin">1 2 0 0 0 0</pose><camera>')
+    (part / 'model.sdf').write_text(
+        '<sdf version="1.9"><model name="separate"><frame name="origin"><pose>1 0 0 0 0 0</pose></frame>'
+        f'<link name="camera_link"><pose>0 0 0.5 0 0 0</pose>{sensor}</link></model></sdf>'
+    )
+    model.write_text(TWO_EYES.replace('model://mono_cam', f'file://{part}/model.sdf', 1))
+    data = load()
+    camera = data['vehicle']['cameras']['front']
+    camera['mount'] = {'position_m': [0.3, 0, -0.08], 'rpy_deg': [0, 0, 0]}
+    sim.prepare(data, tmp_path / 'output')
+    assert camera['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
+    assert len(list((tmp_path / 'output/models').glob('camera_*/lens.stl'))) == 1, 'the files of the part stay behind'
+
+
+def test_mount_takes_a_loose_file_without_the_folder_around_it(two_eyes, tmp_path):
+    # Here that folder also holds the output: copying it would never end.
+    sim, load, model = two_eyes
+    (tmp_path / 'loose.sdf').write_text(
+        '<sdf version="1.9"><model name="loose"><link name="camera_link">'
+        f'{SENSOR.format(SIZE.format(64))}</link></model></sdf>'
+    )
+    (tmp_path / 'private.txt').touch()
+    model.write_text(TWO_EYES.replace('model://mono_cam', f'file://{tmp_path}/loose.sdf', 1))
+    data = load()
+    data['vehicle']['cameras']['front']['mount'] = {'position_m': [0.3, 0, -0.08], 'rpy_deg': [0, 0, 0]}
+    sim.prepare(data, tmp_path / 'output')
+    assert data['vehicle']['cameras']['front']['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
+    assert not list((tmp_path / 'output/models').glob('camera_*/private.txt'))

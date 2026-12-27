@@ -635,8 +635,16 @@ def resolve_cameras(cameras):
         path = f'cameras.{name}.'
         if not isinstance(camera, dict):
             raise ScenarioError(f'{path[:-1]}: must be a mapping with image_sensor')
-        known_fields(camera, ('image_sensor', 'depth_sensor'), path)
-        for field in dict.fromkeys(('image_sensor', *camera)):
+        known_fields(camera, ('image_sensor', 'depth_sensor', 'mount'), path)
+        if 'mount' in camera:
+            mount = camera['mount']
+            same_fields(mount, ('position_m', 'rpy_deg'), path + 'mount.')
+            for key, axes in (('position_m', 'forward, left, up'), ('rpy_deg', 'roll, pitch, yaw')):
+                if not finite_numbers(mount[key], 3):
+                    raise ScenarioError(f'{path}mount.{key}: must be three finite numbers [{axes}]')
+        for field in ('image_sensor', 'depth_sensor'):
+            if field == 'depth_sensor' and field not in camera:
+                continue
             if not isinstance(camera.get(field), str) or not camera[field]:
                 raise ScenarioError(f'{path}{field}: must be the name of a sensor in the model')
         resolved[name] = camera | {

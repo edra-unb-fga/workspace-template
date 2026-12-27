@@ -115,10 +115,11 @@ def load_model(source, folders):
     return root, root.model()  # The model lives only as long as its root.
 
 
-def locate_cameras(vehicle, world, source, folders):
+def locate_cameras(vehicle, world, source, folders, moves=None):
     """Read from the model where each camera sits and publishes, so that nobody writes it down twice.
 
     Return the full name of every sensor in use, and the field of the vehicle file that names it.
+    On the first pass, collect link-relative poses in moves. On the final pass, verify each requested mount.
     """
     try:
         _root, model = load_model(source, folders)
@@ -172,7 +173,16 @@ def locate_cameras(vehicle, world, source, folders):
                     f'{field}: {" and ".join(published[topic])} publish on the same Gazebo topic {topic}; '
                     'give each a <topic> with a folder of its own in the model, such as front/image'
                 )
-        return topics, base.inverse() * pose
+        pose = base.inverse() * pose
+        if 'mount' in camera:
+            mount = camera['mount']
+            change = pose.inverse() * Pose3d(*mount['position_m'], *map(math.radians, mount['rpy_deg']))
+            if moves is not None:
+                # Store the new pose relative to the sensor's own link, even inside nested models.
+                moves[found[0]] = sensor.semantic_pose().resolve() * change
+            elif change.pos().length() > 1e-6 or abs(change.rot().w()) < math.cos(0.5e-6):
+                raise ValueError(f'cameras.{name}.mount: {found[0]} did not move to the requested pose')
+        return topics, pose
 
     for name, camera in vehicle['cameras'].items():
         (image, info), pose = find(camera['image_sensor'], 'camera', f'cameras.{name}.image_sensor')
@@ -216,15 +226,20 @@ def prepare_vehicle(data, output, upstream, world_folders):
     if not any(airframes.glob(f'{vehicle["airframe"]}_gz_*')):
         raise ValueError(f'airframe: PX4 has no airframe {vehicle["airframe"]} for Gazebo')
     parts = [*world_folders, *folders, *platform, upstream / 'models']  # in Gazebo's order
-    used = locate_cameras(vehicle, data['world'], source, parts)
+    moves = {}
+    used = locate_cameras(vehicle, data['world'], source, parts, moves)
     models = output / 'models'
     target = models / vehicle['model']
     shutil.copytree(source, target, dirs_exist_ok=True)
     resolution = data.get('graphics', {}).get('camera_resolution', 'stock')
-    if resolution != 'stock':
-        size = {'720p': (1280, 720), '360p': (640, 360)}[resolution]
-        images = {name: field for name, field in used.items() if field.endswith('.image_sensor')}
-        resize_cameras(target / 'model.sdf', target, target, set(images), size, [models, *parts])
+    images = {name: field for name, field in used.items() if field.endswith('.image_sensor')}
+    size = {'720p': (1280, 720), '360p': (640, 360), 'stock': None}[resolution]
+    if moves or size:
+        edits = {name: (moves.get(name), size if name in images else None) for name in used}
+        edit_cameras(target / 'model.sdf', target, target, edits, [models, *parts])
+    if moves:
+        locate_cameras(vehicle, data['world'], target, [models, *parts])
+    if size:
         _root, model = load_model(target, [models, *parts])
         for name, _, sensor, _ in model_sensors(model):
             camera = sensor.camera_sensor()
@@ -236,49 +251,76 @@ def prepare_vehicle(data, output, upstream, world_folders):
     return folders
 
 
-def resize_cameras(file, folder, target, names, size, search):
-    """Give these sensors of the model in `folder` another image size, in the copy `target` if they are in its file.
+def edit_sensor(sensor, pose, size):
+    if pose is not None:
+        element = sensor.find('pose')
+        if element is None:
+            element = ET.SubElement(sensor, 'pose')
+        element.clear()  # Replace relative_to, degrees and any old rotation format.
+        q = pose.rot()
+        element.set('rotation_format', 'quat_xyzw')
+        element.text = ' '.join(map(str, [pose.x(), pose.y(), pose.z(), q.x(), q.y(), q.z(), q.w()]))
+    if size:
+        for tag, pixels in zip(('width', 'height'), size, strict=True):
+            element = sensor.find(f'camera/image/{tag}')
+            if element is None:
+                raise ValueError(f'model: sensor {sensor.get("name")} has no <image> with a {tag} to change')
+            element.text = str(pixels)
 
-    `search` starts with the folder of the copies, so a part that is included twice keeps both changes.
-    """
 
-    def inside(names, part):
-        return {name.removeprefix(f'{part}::') for name in names if name.startswith(f'{part}::')}
+def edit_cameras(file, folder, target, edits, search):
+    """Edit only run-local copies. Two instances of one part can need different sensor poses."""
+
+    def inside(edits, part):
+        prefix = f'{part}::'
+        return {name.removeprefix(prefix): edit for name, edit in edits.items() if name.startswith(prefix)}
 
     tree = ET.parse(file)
-    todo = [(tree.getroot().find('model'), names)]
-    includes, changed = [], False
-    for model, names in todo:
+    todo = [(tree.getroot().find('model'), edits)]
+    changed = False
+    for model, local in todo:
         for link in model.iterfind('link'):
             for sensor in link.iterfind('sensor'):
-                if f'{link.get("name")}::{sensor.get("name")}' not in names:
-                    continue
-                for tag, pixels in zip(('width', 'height'), size, strict=True):
-                    element = sensor.find(f'camera/image/{tag}')
-                    if element is None:
-                        raise ValueError(f'model: sensor {sensor.get("name")} has no <image> with a {tag} to change')
-                    element.text = str(pixels)
+                name = f'{link.get("name")}::{sensor.get("name")}'
+                if name in local and any(local[name]):
+                    edit_sensor(sensor, *local[name])
                     changed = True
-        todo += [(child, inside(names, child.get('name'))) for child in model.iterfind('model')]
-        includes += [(include, names) for include in model.iterfind('include')]
-    if changed:
-        if folder != target:
-            shutil.copytree(folder, target, dirs_exist_ok=True)
-        tree.write(target / file.relative_to(folder))
-    for include, names in includes:
-        uri = Path(include.findtext('uri').strip().removeprefix('model://'))
-        found = find_model(str(uri), search)
-        if not found:  # file://, which SDFormat finds itself. It keeps its size, and the caller notices.
-            continue
-        part = Path(found)
-        file = model_file(part)
-        name = (include.findtext('name') or '').strip() or ET.parse(file).find('model').get('name')
-        wanted = names if include.get('merge') in ('true', '1') else inside(names, name)
-        if part.is_file():
-            part, uri = part.parent, uri.parent
-        # A path that leaves the folder of the copies keeps its size, and the caller notices.
-        if wanted and not uri.is_absolute() and '..' not in uri.parts:
-            resize_cameras(file, part, Path(search[0]) / uri, wanted, size, search)
+        todo += [(child, inside(local, child.get('name'))) for child in model.iterfind('model')]
+        for include in model.iterfind('include'):
+            uri = Path(include.findtext('uri').strip().removeprefix('model://').removeprefix('file://'))
+            found = find_model(str(uri), search)
+            if not found or '..' in uri.parts:
+                continue  # The caller checks the resulting pose and size.
+            part = Path(found)
+            child = model_file(part)
+            name = (include.findtext('name') or '').strip() or ET.parse(child).find('model').get('name')
+            wanted = local if include.get('merge') in ('true', '1') else inside(local, name)
+            if not wanted:
+                continue
+            # Resolution is shared. For a mount, point only this include at a private copy.
+            private = any(pose is not None for pose, _ in wanted.values())
+            if uri.is_absolute() and not private:
+                continue  # Never resize an absolute path in place.
+            if part.is_file():
+                part, uri = part.parent, uri.parent
+            destination = None if private else Path(search[0]) / uri
+            copy = edit_cameras(child, part, destination, wanted, search)
+            if copy and private:
+                include.find('uri').text = f'model://{copy.relative_to(search[0])}'
+                changed = True
+    if not changed:
+        return None
+    if target is None:
+        target = Path(tempfile.mkdtemp(dir=search[0], prefix='camera_'))
+        beside = (folder / 'model.config').is_file()  # A model's own files, such as meshes. A loose file has none.
+    else:
+        beside = folder != target
+    if beside:
+        shutil.copytree(folder, target, dirs_exist_ok=True)
+    output = target / file.relative_to(folder)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tree.write(output)
+    return output
 
 
 def validate_rviz(config):
