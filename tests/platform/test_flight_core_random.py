@@ -22,6 +22,7 @@ def check(seeds, kind=Flight):
     assert not unsafe, '\n'.join(unsafe)
     # Counted apart: the drone is safe, but the mission did not get what it could have had.
     assert not late, 'availability only:\n' + '\n'.join(late)
+    return verdicts
 
 
 class Judged(Rig):
@@ -61,4 +62,5 @@ def test_random_flights_over_a_bad_connection(first):
 
 
 def test_repeated_messages_after_a_mission_program_restarts():
-    check(range(BATCH), Restart)
+    replayed = [v.seen['old messages repeated in another mission'] for v in check(range(BATCH), Restart)]
+    assert sum(replayed) > BATCH / 2

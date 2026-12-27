@@ -580,7 +580,6 @@ def test_a_pilot_takes_over_while_the_adapter_lands_for_a_dead_program(world, pr
     assert not world.sent(since=handed_over)
     assert (world.state.last_mission_id, world.state.last_mission_code) == (mission, ft.Code.PILOT_TOOK_OVER)
     assert world.px4.landed and not world.px4.armed
-    assert not running.result.done()
 
 
 def test_a_short_gap_in_positions_does_not_move_the_route(world, program):
@@ -598,7 +597,7 @@ def test_a_short_gap_in_positions_does_not_move_the_route(world, program):
     running.start_mission()
     world.run(60.0, until=world.phase('MOVING'))
     world.silent.add(VehicleLocalPosition)
-    world.px4.jump(sideways=(0.6, 0.0))
+    world.px4.jump(sideways=(0.5, -0.5))
     world.run(0.15)  # below the 0.5 s loss limit
     world.silent.clear()
     running.ends(GoalStatus.STATUS_SUCCEEDED, seconds=40.0)

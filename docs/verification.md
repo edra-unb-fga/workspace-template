@@ -273,7 +273,7 @@ It waits for a flight phase before causing trouble. No simulator is needed.
 | --- | --- |
 | The flight node dies during an indefinite hold | PX4 lands and disarms. The runner aborts. Without a new node to confirm the landing, it must report that it could not confirm it. |
 | The runner dies during a hold, then a pilot interrupts the automatic landing | Loss of progress must trigger Land. From the first handed-over state through disarm, PX4 must receive nothing more. The final reason must be the takeover. |
-| Positions stop for 0.15 s and the estimate shifts 0.6 m | The mission must succeed. The stand-in must actually slow below 0.3 m/s within 0.4 m of each point in order, then land and disarm. |
+| Positions stop for 0.15 s and the estimate shifts 0.7 m | The mission must succeed. The stand-in must actually slow below 0.3 m/s within 0.4 m of each point in order, then land and disarm. |
 
 To replay just these cases after a core build, run
 `tools/demo test -m core tests/platform/test_mission_flight.py -k 'flight_node_that_dies or pilot_takes_over_while or short_gap_in_positions'`.
