@@ -28,6 +28,8 @@ To raise the limit permanently, run this on the host:
 echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system
 ```
 
+Containers that already run keep the old limit until `tools/demo up --restart`.
+
 The bridge publishes `Image` streams with `SENSOR_DATA` QoS (`BEST_EFFORT`, `VOLATILE`,
 `KEEP_LAST(5)`). It publishes `CameraInfo` with the `ros_gz_bridge` default profile
 (`RELIABLE`, `VOLATILE`) and `publisher_queue: 128` (`KEEP_LAST(128)`). A `BEST_EFFORT`
