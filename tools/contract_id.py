@@ -20,16 +20,6 @@ _PINNED_IMAGE_RE = re.compile(r'^[^\s@]+@sha256:[0-9a-f]{64}$')
 _ROS_BLOOM_TS_RE = re.compile(r'\.\d{8}\.\d{6}$')
 _REQUIRED_SUPERBUILD_KEYS = frozenset({'fastcdr_sha', 'fastdds_sha', 'foonathan_memory_sha'})
 
-FLIGHT_INTERFACES_ROOT = 'src/flight_interfaces'
-FLIGHT_INTERFACES_FILES = (
-    f'{FLIGHT_INTERFACES_ROOT}/CMakeLists.txt',
-    f'{FLIGHT_INTERFACES_ROOT}/package.xml',
-)
-FLIGHT_INTERFACES_DIRS = (
-    f'{FLIGHT_INTERFACES_ROOT}/msg',
-    f'{FLIGHT_INTERFACES_ROOT}/srv',
-    f'{FLIGHT_INTERFACES_ROOT}/action',
-)
 DOCKER_PATCHES_DIR = 'docker/patches'
 DOCKER_INPUT_FILES = (
     'docker/bt-source.sh',
@@ -127,12 +117,13 @@ def _hash_directory_files(root: Path, rel_dir: str) -> dict[str, str]:
     return {rel: _hash_regular_file(root, rel) for rel in sorted(entries)}
 
 
-def _collect_flight_interfaces(root: Path) -> dict[str, str]:
-    hashes: dict[str, str] = {}
-    for rel in FLIGHT_INTERFACES_FILES:
+def _collect_interfaces(root: Path, package: str, directories: tuple[str, ...]) -> dict[str, str]:
+    hashes = {}
+    for filename in ('CMakeLists.txt', 'package.xml'):
+        rel = f'src/{package}/{filename}'
         hashes[rel] = _hash_regular_file(root, rel)
-    for rel_dir in FLIGHT_INTERFACES_DIRS:
-        hashes.update(_hash_directory_files(root, rel_dir))
+    for directory in directories:
+        hashes.update(_hash_directory_files(root, f'src/{package}/{directory}'))
     return dict(sorted(hashes.items()))
 
 
@@ -371,7 +362,8 @@ def collect_contract_inputs(root: Path | str = '.') -> dict[str, Any]:
         raise ValueError(f'Repository root is not a directory: {repo_root}')
     return {
         'format_version': _require_int(platform_meta.CONTRACT_FORMAT_VERSION, 'CONTRACT_FORMAT_VERSION'),
-        'flight_interfaces': _collect_flight_interfaces(repo_root),
+        'flight_interfaces': _collect_interfaces(repo_root, 'flight_interfaces', ('msg', 'srv', 'action')),
+        'target_interfaces': _collect_interfaces(repo_root, 'target_interfaces', ('msg', 'srv')),
         'pins': _collect_pins_subset(repo_root),
         'docker_inputs': _collect_docker_inputs(repo_root),
         'topics': {

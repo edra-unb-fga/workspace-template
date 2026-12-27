@@ -21,6 +21,7 @@ SHA256_RE = re.compile(r'^sha256:[0-9a-f]{64}$')
 def _copy_contract_tree(dest: Path) -> Path:
     for rel in (
         'src/flight_interfaces',
+        'src/target_interfaces',
         'docker/patches',
         'docker/bt-source.sh',
         'docker/application-dependencies.sh',
@@ -61,6 +62,7 @@ def test_contract_id_deterministic_and_cli_matches_library():
     assert set(cli_json['inputs']) == {
         'format_version',
         'flight_interfaces',
+        'target_interfaces',
         'pins',
         'docker_inputs',
         'topics',
@@ -80,6 +82,10 @@ def test_contract_id_deterministic_and_cli_matches_library():
         'src/flight_interfaces/msg/VehicleState.msg',
         'src/flight_interfaces/srv/BeginMission.srv',
         'src/flight_interfaces/action/Takeoff.action',
+        'src/target_interfaces/msg/TargetList.msg',
+        'src/target_interfaces/srv/MarkTarget.srv',
+        'src/target_interfaces/package.xml',
+        'src/target_interfaces/CMakeLists.txt',
         'docker/patches/bt-lifecycle.patch',
         'docker/bt-source.sh',
         'docker/application-dependencies.sh',
