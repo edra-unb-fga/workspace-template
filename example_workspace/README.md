@@ -1,10 +1,11 @@
 # Visit a landing pad
 
-This is a separate ROS 2 workspace. It needs a local checkout of the EDRA platform at
-the same revision, on Linux x86-64 with Docker Engine 28+, Docker Compose and Python 3.11+.
-No ROS installation on the host is needed.
+This is a separate ROS 2 workspace. With published images, follow the README
+in the extracted platform directory. It defines `pad_demo` for the commands below.
+For a local build, use a matching checkout on Linux x86-64 with Docker Engine 28+,
+Docker Compose and Python 3.11+. No ROS installation on the host is needed.
 
-## Build and fly
+## Build and fly from a source checkout
 
 Start in the platform checkout, in Bash. If its local images are missing, first run
 `tools/demo build` there. Build the platform once, then copy this directory out.
@@ -22,6 +23,7 @@ of the platform checkout and define the function again.
 ```bash
 pad_demo() { EDRA_PROJECT_ROOT="$PWD" "$PLATFORM/tools/demo" "$@"; }
 pad_demo dev-build
+pad_demo test
 pad_demo up pad_visit --check --software
 pad_demo up pad_visit --software --shadows off
 pad_demo camera
@@ -61,7 +63,7 @@ without `--no-follow` it goes on until Ctrl+C.
   Use names the platform does not already have. See `docs/vehicles.md` in the platform.
   Keep the stock resolution for the straight 130° diagonal view at 1280×960.
 
-Run `pad_demo dev-build` after changing C++ or adding package files. Changes in vehicle,
+Run `pad_demo down` before rebuilding. Run `pad_demo dev-build` after changing C++ or adding package files. Changes in vehicle,
 scenario and mission files need only `down` and `up`. Add `--vehicle <name>` to both `up` commands above.
 
 ## Add a ROS program of your own

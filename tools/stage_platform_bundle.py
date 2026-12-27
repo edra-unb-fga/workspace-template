@@ -22,7 +22,6 @@ LAUNCHER_TOOL_FILES = (
     'benchmark.py',
     'benchmark_sample.py',
 )
-OPTIONAL_LAUNCHER_SHIM = 'edra'
 FORBIDDEN_OUTPUT_NAMES = (
     frozenset({'compose.build.yaml', 'compose.platform-dev.yaml', '.git', '.runtime', 'artifacts', 'models'})
     | platform_meta.UPSTREAM_ONLY_COMPOSE_FILES
@@ -53,7 +52,7 @@ def _copy_regular_file(repo: Path, rel: Path, dst: Path) -> None:
 
 def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
     docs_dir.mkdir(parents=True, exist_ok=True)
-    _copy_regular_file(repo_root, Path('README.md'), docs_dir / 'README.md')
+    _copy_regular_file(repo_root, Path('docs/published.md'), docs_dir / 'README.md')
     source_docs = repo_root / 'docs'
     if source_docs.is_symlink():
         raise ValueError(f'Refusing to stage symlinked docs directory: {source_docs}')
@@ -77,8 +76,25 @@ def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
             src = current_path / filename
             rel_file = src.relative_to(source_docs)
             if rel_file == Path('README.md'):
-                raise ValueError('docs/README.md conflicts with repository README.md in staged docs/')
+                raise ValueError('docs/README.md conflicts with the published guide in staged docs/')
             _copy_regular_file(repo_root, Path('docs') / rel_file, docs_dir / rel_file)
+
+
+def _stage_example(repo: Path, platform_dir: Path) -> None:
+    example = Path('example_workspace')
+    for name in ('.gitignore', 'LICENSE', 'README.md'):
+        _copy_regular_file(repo, example / name, platform_dir / example / name)
+    for name in ('scenarios', 'src', 'tests', 'vehicles'):
+        source = repo / example / name
+        if not source.is_dir() or source.is_symlink():
+            raise ValueError(f'Missing or symlinked example directory: {source}')
+        for path in source.rglob('*'):
+            if path.is_symlink():
+                raise ValueError(f'Refusing to stage symlink: {path}')
+            if path.is_dir() or '__pycache__' in path.parts or path.suffix == '.pyc':
+                continue
+            rel = path.relative_to(repo)
+            _copy_regular_file(repo, rel, platform_dir / rel)
 
 
 def _audit_staged_output(output_dir: Path) -> None:
@@ -88,6 +104,9 @@ def _audit_staged_output(output_dir: Path) -> None:
         if entry.is_symlink():
             raise ValueError(f'Staged bundle must not contain symlinks: {rel.as_posix()}')
         bad_parts = FORBIDDEN_OUTPUT_NAMES.intersection(rel.parts)
+        # The example ships a Gazebo vehicle description. Trained models stay outside the bundle.
+        if rel.is_relative_to('platform/example_workspace/src/pad_sim/gz/models'):
+            bad_parts = bad_parts - {'models'}
         if bad_parts:
             raise ValueError(f'Forbidden upstream-only path in staged bundle: {rel.as_posix()}')
         if rel.parts[:3] == ('platform', 'docs', 'benchmarks'):
@@ -155,9 +174,10 @@ def stage_platform_bundle(
     for tool_name in LAUNCHER_TOOL_FILES:
         _copy_regular_file(repo, Path('tools') / tool_name, launcher_tools_dir / tool_name)
 
-    shim = tools_dir / OPTIONAL_LAUNCHER_SHIM
-    if shim.exists() or shim.is_symlink():
-        _copy_regular_file(repo, Path('tools') / OPTIONAL_LAUNCHER_SHIM, launcher_dir / OPTIONAL_LAUNCHER_SHIM)
+    _copy_regular_file(repo, Path('tools/edra'), launcher_dir / 'edra')
+    _copy_regular_file(repo, Path('LICENSE'), platform_dir / 'LICENSE')
+    _copy_regular_file(repo, Path('docs/published.md'), platform_dir / 'README.md')
+    _stage_example(repo, platform_dir)
 
     for compose_name in platform_meta.select_shipped_compose_files(repo):
         _copy_regular_file(repo, Path(compose_name), launcher_dir / compose_name)
