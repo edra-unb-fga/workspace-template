@@ -9,7 +9,10 @@
 #include <vector>
 
 #include <behaviortree_ros2/plugins.hpp>
+#include <flight_interfaces/action/go_to.hpp>
+#include <flight_interfaces/action/hold.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <target_interfaces/msg/target_list.hpp>
 #include <target_interfaces/srv/mark_target.hpp>
@@ -46,6 +49,7 @@ public:
   {
     TargetList list;
     VehicleState drone;
+    double x{0}, y{0};
     bool map_sends{true};
     bool drone_sends{true};
     double seen_ago{0};                // s, since each target was last seen
@@ -61,6 +65,7 @@ public:
     say_.list.targets = {pad(1, 3), pad(2, 7)};
     say_.drone.phase = VehicleState::PHASE_HOLDING;
     say_.drone.position_valid = true;
+    tf_ = node_->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 10);
     lists_ = node_->create_publisher<TargetList>("targets", 10);
     states_ = node_->create_publisher<VehicleState>("flight/state", 10);
     marks_ = node_->create_service<MarkTarget>(
@@ -111,12 +116,22 @@ private:
       auto state = say_.drone;
       state.header.stamp = rclcpp::Clock().now() - rclcpp::Duration::from_seconds(say_.state_ago);
       states_->publish(state);
+      tf2_msgs::msg::TFMessage tf;
+      auto & pose = tf.transforms.emplace_back();
+      pose.header.stamp = state.header.stamp;
+      pose.header.frame_id = "mission";
+      pose.child_frame_id = "base_link";
+      pose.transform.translation.x = say_.x;
+      pose.transform.translation.y = say_.y;
+      pose.transform.rotation.w = 1;
+      tf_->publish(tf);
     }
   }
 
   std::mutex mutex_;
   Say say_;
   rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr tf_;
   rclcpp::Publisher<TargetList>::SharedPtr lists_;
   rclcpp::Publisher<VehicleState>::SharedPtr states_;
   rclcpp::Service<MarkTarget>::SharedPtr marks_;
@@ -136,6 +151,7 @@ public:
     BT::RosNodeParams params(node_);
     params.server_timeout = params.wait_for_server_timeout = 2s;
     RegisterRosNode(factory_, TARGET_PLUGIN, params);
+    RegisterRosNode(factory_, FLIGHT_PLUGIN, params);
     factory_.registerBehaviorTreeFromText(
       R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
     board = BT::Blackboard::create();
@@ -418,6 +434,174 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
   tree.mission->cause.reset();
   EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
   EXPECT_NE(tree.why().find("sent nothing"), std::string::npos) << tree.why();
+}
+
+using flight_interfaces::action::GoTo;
+using flight_interfaces::action::Hold;
+
+std::string search(const std::string & area, const std::string & options = "")
+{
+  return "<SearchArea " + area + " " + options +
+         R"( x="{x}" y="{y}" count="{@count}" stopped_early="{@early}">
+             <GoTo frame="mission" x="{x}" y="{y}" z="3"/>
+             <Hold duration="1"/>
+           </SearchArea>)";
+}
+
+const std::string kRough = R"(min_x="0" max_x="5" min_y="-2" max_y="4" spacing="3" along="x")";
+
+class SearchAreaTest : public ::testing::Test
+{
+protected:
+  void fly(Tree & tree, const std::vector<std::pair<double, double>> & ends)
+  {
+    settle();
+    for (size_t i = 0; i < ends.size(); ++i) {
+      ASSERT_TRUE(
+        eventually([&] { return tree.tick() != BT::NodeStatus::RUNNING || go.goals() > i; }));
+      ASSERT_EQ(go.goals(), i + 1) << tree.why();
+      const auto target = go.goal(i).target;
+      EXPECT_EQ(target.header.frame_id, "mission");
+      EXPECT_DOUBLE_EQ(target.point.x, ends[i].first);
+      EXPECT_DOUBLE_EQ(target.point.y, ends[i].second);
+      EXPECT_DOUBLE_EQ(target.point.z, 3);
+      go.finish(i, go.kSucceeded);
+    }
+    EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+    EXPECT_EQ(go.goals(), ends.size());
+    EXPECT_EQ(hold.goals(), 0u);
+    EXPECT_FALSE(tree.board->get<bool>("early"));
+  }
+
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  StandInServer<Hold> hold{"flight/hold", true, true};
+};
+
+TEST_F(SearchAreaTest, DefaultFliesAllTheRoughLanesEvenWithTwoPads)
+{
+  Tree tree(search(kRough));
+  fly(tree, {{0, -2}, {5, -2}, {5, 1}, {0, 1}, {0, 4}, {5, 4}});
+  EXPECT_EQ(tree.board->get<int>("count"), 2);
+}
+
+TEST_F(SearchAreaTest, FromNorthEastAlongTheLongSideStaysInside)
+{
+  world.change([](auto & s) {
+    s.x = 9;
+    s.y = 10;
+  });
+  Tree tree(search(R"(min_x="-2" max_x="2" min_y="1" max_y="8" spacing="3")"));
+  fly(tree, {{2, 8}, {2, 1}, {-1, 1}, {-1, 8}});
+}
+
+TEST_F(SearchAreaTest, NarrowAreaOneLaneAndNothingFound)
+{
+  world.change([](auto & s) { s.list.targets.clear(); });
+  Tree tree(
+    search(R"(min_x="1" max_x="9" min_y="-2" max_y="-1" spacing="2")", R"(stop_early="true")"));
+  fly(tree, {{1, -1}, {9, -1}});
+  EXPECT_EQ(tree.board->get<int>("count"), 0);
+}
+
+TEST_F(SearchAreaTest, LastLaneCountsDespiteRounding)
+{
+  Tree tree(search(R"(min_x="0" max_x="5" min_y="0" max_y="0.3" spacing="0.1")"));
+  const double three = 0.1 * 3;
+  fly(tree, {{0, 0}, {5, 0}, {5, 0.1}, {0, 0.1}, {0, 0.2}, {5, 0.2}, {5, three}, {0, three}});
+}
+
+TEST_F(SearchAreaTest, AShortSilenceOfTheMapStopsNoLegAndALongOneDoes)
+{
+  Tree tree(search(kRough));
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) { s.map_sends = false; });
+  const auto begin = std::chrono::steady_clock::now();
+  const auto since = [&] { return std::chrono::steady_clock::now() - begin; };
+  while (since() < 1400ms) {
+    ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+    std::this_thread::sleep_for(20ms);
+  }
+  world.change([](auto & s) { s.map_sends = true; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, 0u);
+  world.change([](auto & s) { s.map_sends = false; });
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("sent nothing"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
+TEST_F(SearchAreaTest, EnoughBeforeTheFirstLeg)
+{
+  Tree tree(search(kRough, R"(stop_early="true" target_count="2")"));
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(go.goals(), 0u);
+  EXPECT_EQ(hold.goals(), 0u);
+  EXPECT_TRUE(tree.board->get<bool>("early"));
+  EXPECT_EQ(tree.board->get<int>("count"), 2);
+}
+
+TEST_F(SearchAreaTest, CountsOnlyUnmarkedAndWaitsForBraking)
+{
+  world.change([](auto & s) {
+    s.list.targets[0].mark = Target::MARK_VISITED;
+    s.list.targets[1].mark = Target::MARK_SKIPPED;
+    s.list.targets.push_back(pad(3, 2));
+  });
+  Tree tree(search(kRough, R"(stop_early="true" target_count="2")"));
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) {
+    s.list.targets.push_back(pad(4, 3));
+    s.list.targets.back().may_land = false;
+  });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(hold.waitForGoals(1));
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+  EXPECT_GT(hold.goal(0).sequence, go.goal(0).sequence);
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  hold.finish(0, hold.kSucceeded);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
+  EXPECT_TRUE(tree.board->get<bool>("early"));
+  EXPECT_EQ(tree.board->get<int>("count"), 2);
+}
+
+TEST_F(SearchAreaTest, UnusableMapStopsARunningLegAndNamesTheCause)
+{
+  Tree tree(search(kRough));
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) {
+    s.list.usable = false;
+    s.list.reason = "map restarted";
+  });
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("map restarted"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
+TEST_F(SearchAreaTest, FailedLegIsNotAnEarlySuccess)
+{
+  Tree tree(search(kRough));
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  GoTo::Result failure;
+  failure.code = mission_executor::FlightCode::TIMEOUT;
+  failure.message = "leg timed out";
+  go.finish(0, go.kAborted, failure);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("leg timed out"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
 }
 
 }  // namespace

@@ -14,8 +14,11 @@
 #include <geometry_msgs/msg/point.hpp>
 #include <target_interfaces/msg/target_list.hpp>
 #include <target_interfaces/srv/mark_target.hpp>
+#include <tf2/buffer_core.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 
 #include "mission_executor/flight_node.hpp"
+#include "search_settings.hpp"
 
 // The nodes of the target map, see docs/target-map.md.
 
@@ -114,6 +117,33 @@ private:
   mission_executor::detail::TopicInput<MessageT> input_;
 };
 
+std::string waitingForList(
+  const TargetList::ConstSharedPtr & list, const FlightMission & mission, const rclcpp::Time & now,
+  double age, bool fresh)
+{
+  std::string waiting;
+  if (!list) {
+    waiting = std::string("no target list has arrived. ") + kAdd;
+  } else {
+    const bool another = list->mission_id != mission.id;
+    // Not for a map that is not usable: one that started again has no marks, and says why.
+    const bool unmarked = list->usable && list->revision < mission.mark_revision;
+    // The list's own time counts too: an old one stays old when it arrives late.
+    const double old = (now - rclcpp::Time(list->header.stamp)).seconds();
+    // A map that stopped is named as that, whatever its last list lacks.
+    if ((fresh || another || unmarked) && !(age <= kMaxAge && old <= kMaxAge)) {
+      waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
+    } else if (fresh && old < -kAhead) {
+      waiting = "the list is stamped after this moment: a clock was set back, or two clocks differ";
+    } else if (another) {
+      waiting = "the target map has not heard of this mission: does it get flight/state?";
+    } else if (unmarked) {
+      waiting = "the list does not have the last mark yet";
+    }
+  }
+  return waiting;
+}
+
 /// What the nodes share that read the target list: they wait for a list of this mission that has
 /// its last mark, and say in words why they fail.
 class ListNode : public BT::StatefulActionNode
@@ -149,27 +179,7 @@ public:
     }
     double age;
     const auto list = list_.get(age, came_, lost_);
-    std::string waiting;
-    if (!list) {
-      waiting = std::string("no target list has arrived. ") + kAdd;
-    } else {
-      const bool another = list->mission_id != mission_->id;
-      // Not for a map that is not usable: one that started again has no marks, and says why.
-      const bool unmarked = list->usable && list->revision < mission_->mark_revision;
-      // The list's own time counts too: an old one stays old when it arrives late.
-      const double old = (clock_->now() - rclcpp::Time(list->header.stamp)).seconds();
-      // A map that stopped is named as that, whatever its last list lacks.
-      if ((needsFresh() || another || unmarked) && !(age <= kMaxAge && old <= kMaxAge)) {
-        waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
-      } else if (needsFresh() && old < -kAhead) {
-        waiting =
-          "the list is stamped after this moment: a clock was set back, or two clocks differ";
-      } else if (another) {
-        waiting = "the target map has not heard of this mission: does it get flight/state?";
-      } else if (unmarked) {
-        waiting = "the list does not have the last mark yet";
-      }
-    }
+    const auto waiting = waitingForList(list, *mission_, clock_->now(), age, needsFresh());
     if (!waiting.empty()) {
       return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING : fail(waiting);
     }
@@ -200,6 +210,193 @@ protected:
 private:
   mission_executor::MissionTimer timer_;
   Newest<TargetList> list_;
+};
+
+// Give the existing GoTo one endpoint at a time. A timed Hold takes over the braking
+// after cancellation, so the next part of the mission cannot interrupt it.
+class SearchArea : public BT::ControlNode
+{
+public:
+  SearchArea(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : ControlNode(name, config),
+    mission_(FlightMission::of(config)),
+    logger_(mission_executor::detail::lockNode(params)->get_logger()),
+    clock_(mission_executor::detail::lockNode(params)->get_clock()),
+    timer_(clock_),
+    begun_(clock_),
+    list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this)),
+    tf_(
+      mission_executor::detail::lockNode(params), "/tf",
+      [buffer = buffer_](tf2_msgs::msg::TFMessage::ConstSharedPtr msg) {
+        for (const auto & t : msg->transforms) {
+          buffer->setTransform(t, "flight");
+        }
+      })
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return ListNode::withTopic(
+      {BT::InputPort<double>("min_x"), BT::InputPort<double>("max_x"),
+       BT::InputPort<double>("min_y"), BT::InputPort<double>("max_y"),
+       BT::InputPort<double>("spacing", "Distance between lanes in metres"),
+       BT::InputPort<std::string>("along", "longer", "longer, x or y"),
+       BT::InputPort<bool>("stop_early", false, "Stop when enough targets are known"),
+       BT::InputPort<double>("target_count", 1.0, "How many unmarked targets are enough"),
+       BT::OutputPort<double>("x", "East of the mission origin in metres"),
+       BT::OutputPort<double>("y", "North of the mission origin in metres"),
+       BT::OutputPort<bool>("stopped_early"), BT::OutputPort<int>("count")});
+  }
+
+  BT::NodeStatus tick() override
+  {
+    using BT::NodeStatus;
+    if (!mission_) {
+      throw BT::RuntimeError(name(), ": only a mission has targets");
+    }
+    if (status() == NodeStatus::IDLE) {
+      settings_ = mission_executor::SearchSettings::read(*this);
+      leg_ = 0;
+      braking_ = false;
+      timer_.restart();
+      begun_.restart();
+      setStatus(NodeStatus::RUNNING);
+    }
+    double age;
+    std::chrono::steady_clock::time_point came;
+    Moment lost;
+    const auto list = list_.get(age, came, lost);
+    const auto waiting = waitingForList(list, *mission_, clock_->now(), age, true);
+    if (waiting.empty()) {
+      if (!list->usable) {
+        return fail("the target map is not usable: " + list->reason);
+      }
+      timer_.restart();
+      count_ = std::count_if(list->targets.begin(), list->targets.end(), [](const Target & t) {
+        return t.mark == Target::MARK_NONE;
+      });
+    } else if (timer_.seconds() >= kWait) {
+      return fail(waiting);  // A shorter silence stops no leg, but the next one waits for a list.
+    } else {
+      begun_.restart();
+    }
+    const bool enough =
+      waiting.empty() && settings_.stop_after > 0 && count_ >= settings_.stop_after;
+    auto & go = *children_nodes_.at(0);
+    // Read an answer already received before deciding to cancel a running leg.
+    if (go.status() == NodeStatus::RUNNING) {
+      const auto result = go.executeTick();
+      if (result == NodeStatus::SUCCESS) {
+        resetChildren();
+        ++leg_;
+      } else if (result == NodeStatus::RUNNING) {
+        if (!enough) {
+          return result;
+        }
+        haltChild(0);
+        braking_ = true;
+      } else {
+        resetChildren();
+        return result;
+      }
+    }
+    if (braking_) {
+      const auto result = children_nodes_.at(1)->executeTick();
+      if (result != NodeStatus::RUNNING) {
+        resetChildren();
+      }
+      return result == NodeStatus::SUCCESS ? done(true) : result;
+    }
+    if (!waiting.empty()) {
+      return NodeStatus::RUNNING;
+    }
+    if (leg_ > 0 && finished()) {
+      return done(false);
+    }
+    if (enough) {
+      return done(true);
+    }
+    if (leg_ == 0 && !startCorner()) {
+      return begun_.seconds() < kWait ? NodeStatus::RUNNING
+                                      : fail("no recent mission to base_link transform");
+    }
+    const auto along = (leg_ % 4 == 0 || leg_ % 4 == 3) ? start_ : end_;
+    const auto across = first_ + std::copysign(settings_.spacing * (leg_ / 2), last_ - first_);
+    setOutput("x", settings_.along_x ? along : across);
+    setOutput("y", settings_.along_x ? across : along);
+    const auto result = go.executeTick();
+    if (result == NodeStatus::FAILURE) {
+      resetChildren();
+    }
+    return result;
+  }
+
+private:
+  bool startCorner()
+  {
+    try {
+      const auto pose = buffer_->lookupTransform("mission", "base_link", tf2::TimePointZero);
+      const double age = (clock_->now() - rclcpp::Time(pose.header.stamp)).seconds();
+      if (age > kMaxAge || age < -kAhead) {
+        return false;
+      }
+      const auto & p = pose.transform.translation;
+      start_ = settings_.min_x;
+      end_ = settings_.max_x;
+      first_ = settings_.min_y;
+      last_ = settings_.max_y;
+      if (std::abs(p.x - end_) < std::abs(p.x - start_)) {
+        std::swap(start_, end_);
+      }
+      if (std::abs(p.y - last_) < std::abs(p.y - first_)) {
+        std::swap(first_, last_);
+      }
+      if (!settings_.along_x) {
+        std::swap(start_, first_);
+        std::swap(end_, last_);
+      }
+      return true;
+    } catch (const tf2::TransformException &) {
+      return false;
+    }
+  }
+
+  bool finished() const { return settings_.spacing * (leg_ / 2) > std::abs(last_ - first_) + 1e-6; }
+
+  BT::NodeStatus done(bool early)
+  {
+    setOutput("stopped_early", early);
+    setOutput("count", count_);
+    RCLCPP_INFO(
+      logger_, "%s: %s, %d unmarked targets", name().c_str(),
+      early ? "stopped early" : "area flown", count_);
+    return BT::NodeStatus::SUCCESS;
+  }
+
+  BT::NodeStatus fail(const std::string & reason)
+  {
+    resetChildren();
+    const auto text = name() + " failed: " + reason;
+    RCLCPP_WARN(logger_, "%s", text.c_str());
+    mission_->failed(UID(), mission_executor::kNoCode, text);
+    return BT::NodeStatus::FAILURE;
+  }
+
+  const std::shared_ptr<FlightMission> mission_;
+  rclcpp::Logger logger_;
+  rclcpp::Clock::SharedPtr clock_;
+  mission_executor::MissionTimer timer_;  // since the last list that could be used
+  mission_executor::MissionTimer begun_;  // how long the drone's place may still be missing
+  Newest<TargetList> list_;
+  std::shared_ptr<tf2::BufferCore> buffer_ = std::make_shared<tf2::BufferCore>();
+  mission_executor::detail::TopicInput<tf2_msgs::msg::TFMessage> tf_;
+  mission_executor::SearchSettings settings_{};
+  size_t leg_{0};
+  int count_{0};
+  bool braking_{false};
+  double start_{0}, end_{0}, first_{0}, last_{0};
 };
 
 class TargetMapUsable : public ListNode
@@ -459,6 +656,7 @@ private:
 
 BT_REGISTER_ROS_NODES(factory, params)
 {
+  factory.registerNodeType<SearchArea>("SearchArea", params);
   factory.registerNodeType<TargetMapUsable>("TargetMapUsable", params);
   factory.registerNodeType<NextTarget>("NextTarget", params);
   factory.registerNodeType<TargetPlace>("TargetPlace", params);

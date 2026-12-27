@@ -48,10 +48,30 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen) |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | the same |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
+| `SearchArea` | after flying lanes over a rectangle, see below | |
 
 `TargetPlace` judges again each time it is asked, with the newest news of the drone. A permission is never stored. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The list knows where the drone was up to 0.15 s ago, so a step that comes down must check the drone's distance itself.
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
+
+## Search an area
+
+`SearchArea` flies lanes over a rectangle of the `mission` frame. It needs two children: the `GoTo` in the frame `mission` that flies to each lane end, and the `Hold` with a `duration` that lets the drone settle when a search stops in the middle of a lane.
+
+```xml
+<SearchArea min_x="0" max_x="5" min_y="-2" max_y="4" spacing="3"
+            x="{lane_x}" y="{lane_y}" stopped_early="{early}" count="{count}">
+  <GoTo frame="mission" x="{lane_x}" y="{lane_y}" z="3"/>
+  <Hold duration="1"/>
+</SearchArea>
+```
+
+- **How it ends is the mission's choice.** By default it flies the entire area, also when it already knows enough targets: with several targets, a false one can then still be told from the rest. With `stop_early="true"` it stops as soon as `target_count` (1) confirmed targets have no mark, also in the middle of a lane.
+- **It succeeds even if it found nothing.** `count` says how many targets without a mark the map knows, and `stopped_early` how the search ended. The mission decides what follows.
+- **It fails** if a flight step fails, the map says it is not usable, or no list that it can use comes for about 2 s.
+- **Lanes** start at the corner nearest to the drone and follow the longer side; `along="x"` or `"y"` sets the direction. No lane lies outside the rectangle, so the last one can be up to one `spacing` away from its edge. Choose the `spacing` from the height and what the camera sees. For a quick test, search a smaller rectangle.
+
+A target found by stopping early was seen only for a moment. Approach it as described below.
 
 ## What a target seen only in passing is worth
 

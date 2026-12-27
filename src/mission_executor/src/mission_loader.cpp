@@ -14,6 +14,8 @@
 #include <behaviortree_cpp/xml_parsing.h>
 #include <behaviortree_ros2/plugins.hpp>
 
+#include "search_settings.hpp"
+
 namespace mission_executor
 {
 
@@ -739,6 +741,34 @@ void MissionLoader::check(
             problems.insert(
               where({scope, node, ""}) +
               ": Hold needs either a positive duration or until_replaced=\"true\"");
+          }
+        }
+      } else if (reg == "SearchArea") {
+        // What the tree sets itself is checked when the search begins.
+        const bool known_now = std::none_of(given.begin(), given.end(), [&](const auto & port) {
+          const auto key = keyOf(port.first, port.second);
+          return key && changing.count(entry({scope, node, *key})) != 0;
+        });
+        try {
+          if (known_now) {
+            SearchSettings::read(self);
+          }
+        } catch (const std::exception & error) {
+          problems.insert(where({scope, node, ""}) + ": " + error.what());
+        }
+        const auto & search = dynamic_cast<const BT::ControlNode &>(self);
+        if (
+          search.childrenCount() != 2 || search.child(0)->registrationName() != "GoTo" ||
+          search.child(1)->registrationName() != "Hold") {
+          problems.insert(where({scope, node, ""}) + ": SearchArea needs GoTo then Hold");
+        } else {
+          // The lanes are places in mission, and only a timed Hold ends by itself.
+          if (search.child(0)->getInput<std::string>("frame").value_or("") != "mission") {
+            problems.insert(where({scope, node, ""}) + ": SearchArea needs GoTo frame=\"mission\"");
+          }
+          if (!(search.child(1)->getInput<double>("duration").value_or(0) > 0)) {
+            problems.insert(
+              where({scope, node, ""}) + ": SearchArea needs Hold with a positive duration");
           }
         }
       } else if (reg == "Takeoff") {

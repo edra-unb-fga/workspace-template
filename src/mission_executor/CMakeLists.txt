@@ -8,6 +8,8 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(flight_interfaces REQUIRED)
 find_package(target_interfaces REQUIRED)
+find_package(tf2_msgs REQUIRED)
+find_package(tf2 REQUIRED)
 find_package(behaviortree_ros2 REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(vision_msgs REQUIRED)
@@ -58,7 +60,7 @@ target_link_libraries(mission_nodes ros_nodes ${vision_msgs_TARGETS})
 add_library(target_nodes SHARED src/target_nodes.cpp)
 target_compile_options(target_nodes PRIVATE -Wall -Wextra -Wpedantic $<$<BOOL:${EDRA_WERROR}>:-Werror>)
 target_compile_definitions(target_nodes PRIVATE BT_PLUGIN_EXPORT)
-target_link_libraries(target_nodes ros_nodes ${target_interfaces_TARGETS})
+target_link_libraries(target_nodes ros_nodes ${target_interfaces_TARGETS} tf2::tf2 ${tf2_msgs_TARGETS})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -97,6 +99,7 @@ if(BUILD_TESTING)
     rclcpp_action::rclcpp_action
     ${flight_interfaces_TARGETS}
     ${target_interfaces_TARGETS}
+    ${tf2_msgs_TARGETS}
     ${vision_msgs_TARGETS}
     ${rosgraph_msgs_TARGETS}
     behaviortree_ros2::behaviortree_ros2
