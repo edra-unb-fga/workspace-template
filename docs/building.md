@@ -83,6 +83,29 @@ predates this record.
 The colcon-compatible setuptools pin is necessary: newer setuptools changed editable
 installation behavior and left stale copied Python code during qualification.
 
+## A separate workspace on a local build
+
+Run `tools/demo dev-build --platform-dev` in the platform checkout after building its images.
+From a separate workspace with its own `src/`, `scenarios/` and `vehicles/`, set `PLATFORM`
+to the absolute path of that checkout. In Bash:
+
+```bash
+project_demo() { EDRA_PROJECT_ROOT="$PWD" "$PLATFORM/tools/demo" "$@"; }
+project_demo dev-build
+project_demo up <scenario> --check --software
+project_demo up <scenario> --software
+project_demo mission
+project_demo down
+```
+
+Replace `<scenario>` with the scenario name. The check runs both preflight phases,
+including the installed mission and simulator model, and exits before starting the simulator.
+Use the same function for every command so that logs, artifacts and cleanup belong to this
+workspace. With `EDRA_PROJECT_ROOT` alone, the platform development build is mounted read-only
+at `/workspace` and the project's packages build and run at `/project`. No release manifest is
+needed. Each package declares its service in `package.xml`. Pick distinct package, vehicle,
+scenario and arena names. The platform's packages and scenarios remain available.
+
 ## Existing release image
 
 The [released-baseline guide](released-baseline.md) pins the existing v0.1.3 GHCR digest and its matching source checkout. It is an older baseline; use the local build above for the current code. A new release image is recorded only after its own verification.

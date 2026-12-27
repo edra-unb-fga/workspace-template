@@ -2426,3 +2426,16 @@ def test_local_workspace_builds_its_own_packages_and_checks_without_starting(con
     assert any('--check' in args for args, _ in calls)
     assert not any('up' in args for args, _ in calls)
     assert not (project / '.runtime/launch.json').exists()
+
+
+def test_local_workspace_names_missing_build_and_package_collisions(consumer, monkeypatch):
+    platform, _, run = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    _write_pkg_stub(platform, 'src/client', 'client', 'core')
+    result, _ = run('dev-build')
+    assert result.returncode == 2 and 'shadow platform packages: client' in result.stderr
+    shutil.rmtree(platform / 'src/client')
+    result, _ = run('up', '--check')
+    assert result.returncode == 2 and 'dev-build' in result.stderr and 'project' in result.stderr
+    result, _ = run('check')
+    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr

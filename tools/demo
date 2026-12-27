@@ -170,7 +170,7 @@ PY
 _dev_overlays() {
   local services='core sim'
   if ((consumer)); then
-    services=$(python3 -I - "$PLATFORM_DIR/tools" <<'PY'
+    services=$(python3 -I - "$PLATFORM_DIR/tools" "$local_project" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -187,6 +187,9 @@ try:
         'target_map',
         'px4_msgs',
     }
+    platform = Path(sys.argv[1]).parent
+    if sys.argv[2] == '1' and (platform / 'src').is_dir():
+        owned.update(pkg.name for pkg in packages.discover(platform))
     collisions = owned.intersection(pkg.name for pkg in found)
     if Path('src/px4_msgs/package.xml').exists():
         collisions.add('px4_msgs')
@@ -243,7 +246,9 @@ if ((consumer)); then
   done
   case "$action" in
     build) echo 'build is upstream-only' >&2; exit 2;;
-    logs|down|help|_compose-ps|check) ;;
+    check)
+      if ((local_project)); then echo 'Check this project with up <scenario> --check.' >&2; exit 2; fi;;
+    logs|down|help|_compose-ps) ;;
     dev-build) _dev_overlays;;
     *)
       _resolve_images core sim
@@ -399,7 +404,7 @@ PY
 # Results must describe the code in this checkout. Published-image consumers pin their
 # platform on purpose, so only a source checkout is compared with its images and builds.
 source_checkout=0
-if ((!consumer)) && [[ -f "$PLATFORM_DIR/docker/Dockerfile" ]]; then source_checkout=1; fi
+if ((!consumer || local_project)) && [[ -f "$PLATFORM_DIR/docker/Dockerfile" ]]; then source_checkout=1; fi
 
 _require_current() { # <core|sim> <image> [--overlay]; returns 2 when stale, exits when it cannot tell
   ((source_checkout)) || return 0
@@ -410,6 +415,9 @@ _require_current() { # <core|sim> <image> [--overlay]; returns 2 when stale, exi
   if ((differs)); then status=2; fi
   if [[ "${3:-}" == --overlay ]]; then
     python3 -I "$helper" check-build "$PLATFORM_DIR" "$1" || status=2
+    if ((local_project)) && [[ -d src ]]; then
+      python3 -I "$helper" check-build "$PROJECT_ROOT" "$1" || status=2
+    fi
   fi
   return "$status"
 }
@@ -631,11 +639,11 @@ case "$action" in
     if ((local_project)); then overlays+=(compose.project.yaml); fi
     scenario_mount=()
     if ((consumer)); then
+      if ((local_project)); then root=/workspace; fi
       for folder in scenarios vehicles; do
         [[ -d "$folder" ]] || continue
         scenario_mount+=(-v "$PROJECT_ROOT/$folder:$workspace/$folder:ro")
-        export REFERENCE_SCENARIO_PATH="/opt/reference/scenarios:$workspace/scenarios"
-        if ((local_project)); then export REFERENCE_SCENARIO_PATH="/workspace/scenarios:$workspace/scenarios"; fi
+        export REFERENCE_SCENARIO_PATH="$root/scenarios:$workspace/scenarios"
       done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
@@ -702,7 +710,8 @@ case "$action" in
             exit 2
           fi
           if [[ "$prefix" == "$workspace"/* && ! -r "${prefix#"$workspace"/}/setup.bash" && ! -r "${prefix#"$workspace"/}/local_setup.bash" ]]; then
-            echo 'Run tools/demo dev-build before starting --dev' >&2
+            if ((local_project)); then echo 'Run dev-build in the project before starting it.' >&2
+            else echo 'Run tools/demo dev-build before starting --dev' >&2; fi
             exit 2
           fi
         done
@@ -1154,7 +1163,7 @@ except (OSError, ValueError) as exc:
 PY
       ) || exit 2
       if ((source_checkout)); then
-        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PLATFORM_DIR" "$service"
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PROJECT_ROOT" "$service"
         # CMake remembers options in the build directory, so only --clean makes a later build a full one again.
         for arg in "${colcon_args[@]}"; do
           if [[ "$arg" == -* && "$arg" != --packages-* ]]; then touch "install-$service/.edra-options"; fi
@@ -1169,7 +1178,7 @@ PY
       if ((source_checkout)) && [[ -e "install-$service/.edra-options" ]]; then
         echo "Built with colcon options: before using --dev, run tools/demo dev-build --$service --clean." >&2
       elif ((source_checkout && ${#colcon_args[@]} == 0)); then
-        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PLATFORM_DIR" "$service"
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PROJECT_ROOT" "$service"
       elif ((source_checkout)); then
         echo "Partial build: before using --dev, run tools/demo dev-build --$service without filters." >&2
       fi
@@ -1783,6 +1792,8 @@ Usage (from repository root):
 In a source checkout, --dev runs its source, scenarios, profiles, vehicles and tools over the built images
 (after dev-build), and test and up --dev stop when an image or development build is older than the checkout.
 Plain up and gui only warn about it.
+With EDRA_PROJECT_ROOT alone, dev-build and up use the project's packages on the local platform development build.
+Add --check to up to validate the scenario, mission and simulator assets without launching the simulator.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP
