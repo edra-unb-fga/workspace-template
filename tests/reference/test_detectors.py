@@ -351,3 +351,82 @@ def test_second_orientation_counts_also_when_it_fits_too_badly_alone():
     candidates = pose_candidates(corners + off, 0.5, K, FLAT, between)
     assert [error for error, *_ in candidates] == [first, second]
     assert pose_candidates(corners + off, 0.5, K, FLAT, first - 0.01) == []
+
+
+@pytest.mark.parametrize('x', [0.0, 1.95])
+def test_equidistant_marker_from_camera_info(x):
+    # 130 degrees on the diagonal, 104 across and 78 high. Intersect each
+    # equidistant ray with the printed marker plane, including the curved edges.
+    width, height = 800, 600
+    focal = np.hypot(width, height) / np.deg2rad(130)
+    matrix = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1]])
+    position = np.array([x, 0.0, 2.0])
+    v, u = np.indices((height, width), dtype=float)
+    u -= width / 2
+    v -= height / 2
+    radius = np.maximum(np.hypot(u, v), 1e-12)
+    scale = position[2] * np.tan(radius / focal) / radius
+    code = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), 7, 600)
+    frame = cv2.remap(
+        code,
+        np.float32((u * scale - x) * 1200 + 299.5),
+        np.float32(v * scale * 1200 + 299.5),
+        cv2.INTER_LINEAR,
+        borderValue=255,
+    )
+    rclpy.init(domain_id=176)
+    node = ArucoNode()
+    try:
+        transform = TransformStamped()
+        transform.transform.rotation.w = 1.0
+        node.tf.lookup_transform = Mock(return_value=transform)
+        node.optical = Mock()
+        image = node.bridge.cv2_to_imgmsg(frame, encoding='mono8')
+        image.header.frame_id = 'camera_optical_frame'
+        image.header.stamp = node.get_clock().now().to_msg()
+        info = CameraInfo(
+            header=image.header,
+            width=width,
+            height=height,
+            k=matrix.flatten().tolist(),
+            distortion_model='equidistant',
+            d=[0.0] * 5,
+        )
+        node.process(image, [info])
+        assert node.state == 'invalid_calibration'
+        node.optical.publish.assert_not_called()
+        info.d = [0.0] * 4
+        node.process(image, [info])
+        assert node.state == 'observed'
+        (detection,) = node.optical.publish.call_args.args[0].detections
+        p = detection.results[0].pose.pose.position
+        assert np.allclose([p.x, p.y, p.z], position, atol=0.05)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_equidistant_pixel_covariance_matches_perturbing_the_sensor():
+    distortion = np.array([0.03, -0.01, 0.0, 0.0])
+    rotation, position = np.array([2.9, 0.1, 0.3]), np.array([1.9, 0.0, 2.0])
+    pixels = cv2.fisheye.projectPoints(object_corners(0.5).reshape(4, 1, 3), rotation, position, K, distortion)[
+        0
+    ].reshape(4, 2)
+
+    def fit(points):
+        return pose_candidates(points, 0.5, K, distortion, distortion_model='equidistant')
+
+    best = fit(pixels)[0]
+    actual = pose_covariance([best], 0.5, K, distortion, distortion_model='equidistant')
+    step = 0.001
+    jac = np.stack(
+        [
+            (fit(pixels + delta)[0][2] - fit(pixels - delta)[0][2]) / (2 * step)
+            for delta in step * np.eye(8).reshape(8, 4, 2)
+        ],
+        axis=1,
+    )
+    expected = jac @ _corner_errors(pixels, 0)[1] @ jac.T
+    np.testing.assert_allclose(actual[:3, :3], expected, rtol=0.01, atol=1e-8)
+    pixels[0] = [1000, 200]
+    assert fit(pixels) == []
