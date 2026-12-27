@@ -21,6 +21,12 @@ tools/demo mission           # take off, fly to a point, hold, land
 tools/demo down
 ```
 
+If startup warns that `net.core.rmem_max` is below 4 MiB, camera images may be lost. Linux 6.18 and newer default to 4 MiB. To raise a lower limit permanently, run this on the host:
+
+```bash
+echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system
+```
+
 Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are used when available, otherwise software rendering, which is slow. Options for `gui`:
 
 | To change | Use |

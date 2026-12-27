@@ -143,6 +143,21 @@ esac
     return run
 
 
+@pytest.mark.parametrize('limit', [213000, 4194303, 4194304, 8388608, None])
+def test_camera_buffer_warning(launch, tmp_path, limit):
+    path = tmp_path / 'rmem_max'
+    if limit is not None:
+        path.write_text(f'{limit}\n')
+    result = launch('--software', extra_env={'REFERENCE_RMEM_MAX_FILE': str(path)})
+    assert result.returncode == 0, result.stderr
+    if limit is not None and limit < 4194304:
+        assert result.stderr.count('Camera images may be lost') == 1
+        command = 'echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system'
+        assert command in result.stderr
+    else:
+        assert 'rmem_max' not in result.stderr
+
+
 @pytest.mark.parametrize('vendors', [(), ('0x1234',), ('0x10de',)])
 def test_explicit_dri_requires_supported_vendor(launch, vendors, tmp_path):
     result = launch('--dri', vendors=vendors)
