@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(pad_sim)
+find_package(ament_cmake REQUIRED)
+install(DIRECTORY gz DESTINATION share/${PROJECT_NAME})
+ament_package()

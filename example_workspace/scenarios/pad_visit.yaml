@@ -1,0 +1,15 @@
+schema: 2
+name: pad_visit
+vehicle: x500_survey
+arena: hidden_pad
+mission:
+  name: visit
+  package: pad_flight
+perception:
+  kind: aruco
+  dictionary: DICT_4X4_50
+  target_id: 7
+  marker_size_m: 0.5
+target_map: {}
+evaluation:
+  ground_truth: true
