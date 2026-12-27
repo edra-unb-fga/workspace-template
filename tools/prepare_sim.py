@@ -21,6 +21,9 @@ import px4_settings
 import yamlio
 from scenario import PAPER_SCALE
 
+# SDFormat looks up experimental:params by prefix, which ElementTree would rewrite as ns0 when moving a sensor.
+ET.register_namespace('experimental', 'http://sdformat.org/schemas/experimental')
+
 
 def package_models(package, upstream):
     """The folders that a package adds to Gazebo's search path."""
@@ -98,10 +101,25 @@ def fixed_joints(model, scope=''):
 
 def gazebo_topics(sensor, scoped):
     """Where Gazebo publishes a camera sensor's image and calibration."""
-    default = {'camera': 'image', 'depth_camera': 'depth_image'}[sensor.type_str()]
+    default = 'depth_image' if sensor.type_str() == 'depth_camera' else 'image'
     image = '/' + (sensor.topic() or f'{scoped}/{default}').lstrip('/')
     info = sensor.camera_sensor().camera_info_topic() or f'{image.rpartition("/")[0]}/camera_info'
     return image, '/' + info.lstrip('/')
+
+
+def equidistant_hfov(sensor, field):
+    """Only the ideal lens scaled to the horizontal view has f = width / hfov."""
+    lens = sensor.camera_sensor()
+    if lens.lens_type() != 'equidistant' or not lens.lens_scale_to_hfov():
+        raise ValueError(f'{field}: wideanglecamera needs lens type equidistant and scale_to_hfov=true')
+    radial = lens.distortion_k1(), lens.distortion_k2(), lens.distortion_k3()
+    tangential = lens.distortion_p1(), lens.distortion_p2()
+    if lens.has_lens_intrinsics() or lens.has_lens_projection() or any(radial + tangential):
+        raise ValueError(f'{field}: wideanglecamera needs an ideal lens without distortion, intrinsics or projection')
+    hfov = lens.horizontal_fov().radian()
+    if not 0 < hfov <= math.pi or not lens.image_width() or not lens.image_height():
+        raise ValueError(f'{field}: wideanglecamera needs positive image dimensions and 0 < horizontal_fov <= pi')
+    return hfov
 
 
 def load_model(source, folders):
@@ -138,7 +156,8 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
     fixed = {'base_link'}
     for _ in joints:
         fixed = fixed.union(*(pair for pair in joints if pair & fixed))
-    images = {name: sensor for name, sensor in sensors.items() if sensor[1].type_str() in ('camera', 'depth_camera')}
+    kinds = {'camera': 'camera', 'wide_angle_camera': 'camera', 'depth_camera': 'depth_camera'}
+    images = {name: sensor for name, sensor in sensors.items() if sensor[1].type_str() in kinds}
     published = {}
     for name, (scoped, sensor, _) in images.items():
         for topic in gazebo_topics(sensor, scoped):
@@ -148,7 +167,7 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
 
     def find(wanted, kind, field):
         named = [name for name in sensors if f'::{name}'.endswith(f'::{wanted}')]
-        choices = [name for name, sensor in images.items() if sensor[1].type_str() == kind]
+        choices = [name for name, sensor in images.items() if kinds[sensor[1].type_str()] == kind]
         found = [name for name in named if name in choices]
         if len(found) != 1:
             other = ', '.join(sorted({sensors[name][1].type_str() for name in named}))
@@ -182,6 +201,8 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
                 moves[found[0]] = sensor.semantic_pose().resolve() * change
             elif change.pos().length() > 1e-6 or abs(change.rot().w()) < math.cos(0.5e-6):
                 raise ValueError(f'cameras.{name}.mount: {found[0]} did not move to the requested pose')
+        if sensor.type_str() == 'wide_angle_camera':
+            camera['equidistant_hfov_rad'] = equidistant_hfov(sensor, field)
         return topics, pose
 
     for name, camera in vehicle['cameras'].items():

@@ -40,6 +40,7 @@ print(bool(d['graphics']['rviz']))
 print(get_package_share_directory('reference_sim'))
 # Every ROS topic of the vehicle's cameras.
 print(*(value for camera in vehicle['cameras'].values() for key, value in camera.items() if key.endswith('_topic')))
+print(any('equidistant_hfov_rad' in camera for camera in vehicle['cameras'].values()))
 PY
 )
 export PX4_SIM_MODEL="gz_${settings[0]}"
@@ -172,6 +173,9 @@ fi
 # The simulator sidecar owns Gazebo bridges and RViz; core owns the ROS application graph.
 ros2 run ros_gz_bridge parameter_bridge '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock' & started 'The clock bridge'
 if ((${#camera_topics[@]})); then
+  if [[ "${settings[8]}" == True ]]; then
+    python3 "$root/tools/bridge.py" /tmp/reference-assets/resolved.json --calibrate & started 'Fisheye calibration'
+  fi
   python3 "$root/tools/bridge.py" /tmp/reference-assets/resolved.json & started 'The camera bridge'
 fi
 if [[ "$ground_truth" == True ]]; then
