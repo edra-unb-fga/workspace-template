@@ -46,6 +46,7 @@ class DetectorNode(Node):
     image with its calibration, and publishes nothing for an image that was not looked at.
     """
 
+    distortion_models = ('plumb_bob', 'rational_polynomial', '')
     encoding = 'mono8'  # What detect() gets. A detector that needs colour sets 'bgr8'.
 
     def __init__(self, name, topic):
@@ -234,10 +235,10 @@ class DetectorNode(Node):
             self._commit('camera_info_mismatch', received)
             return
         info = min(matching, key=lambda i: abs(stamp_ns(i.header) - stamp))
-        if calibration_error(info):
+        if calibration_error(info) or (info.distortion_model == 'equidistant' and len(info.d) != 4):
             self._commit('invalid_calibration', received)
             return
-        if info.distortion_model not in ('plumb_bob', 'rational_polynomial', ''):
+        if info.distortion_model not in self.distortion_models:
             self._commit('unsupported_distortion', received)
             return
         if not self._valid_image(image, received):
