@@ -45,7 +45,7 @@ cameras:
 | `allowed_space` | Goal radius and heights from the start (`radius_m`, `min_height_m`, `max_height_m`). If either end is below `low_height_m`, the horizontal target distance is limited by `low_sideways_m`. To end low, any current target must also be within that distance, braking must be over and horizontal speed must be at most `low_speed_m_s`. Only the vehicle sets these three limits. With `low_height_m` below `min_height_m`, no allowed target ends low |
 | `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model, 0 if it is the origin. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
 | `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
-| `cameras` | Each camera's name, and its sensors in the model. `{}` for none |
+| `cameras` | Each camera's name, sensors and optional [mount](#cameras). `{}` for none |
 
 These are settings: change the file and start again, nothing is rebuilt in a source checkout with
 `--dev`. `.runtime/scenario.json`, the record of the run, holds the complete vehicle that was used.
@@ -102,9 +102,32 @@ A vehicle can have several. The ArUco observer, RViz and the benchmark use the o
 so give that name to the main camera. So does every [detector](detections.md), because the topic constants in
 `camera_tools.topics` exist only for that camera. `tools/demo camera` and `tools/demo verify` check all cameras.
 
-**Nobody writes down where a camera sits.** Startup reads it from the model, publishes it as the
-transform from `base_link` to the camera's frame, and records it as
-`vehicle.cameras.<name>.extrinsics`. The camera's topics in Gazebo come from the model as well.
+By default a camera stays where the Gazebo model puts it. To move it, give the sensor a
+`mount` relative to `base_link`. For example, on a vehicle based on `x500_down`:
+
+```yaml
+cameras:
+  camera:
+    image_sensor: camera
+    mount:
+      position_m: [0.25, 0, -0.14]  # forward, left, up in metres
+      rpy_deg: [0, 90, 0]           # roll, pitch, yaw in degrees
+```
+
+`[0, 0, 0]` looks forward with the top of the picture up. `[0, 90, 0]` looks straight down with the top forward.
+Rotations follow the right-hand rule about the fixed forward, left and up axes, in that order.
+Give both lists, each with three finite numbers. As with every `cameras` entry, repeat all cameras
+and sensor names when replacing the list from a parent vehicle.
+
+Startup moves the sensor and its paired depth sensor in a copy of the model for this run.
+The housing, mass and joints stay put. Check the view for obstructions. The lens belongs to
+the model. With a 4:3 image and a straight lens, a 130° diagonal view takes
+`<horizontal_fov>2.086</horizontal_fov>` in radians. Use `--camera-resolution stock` to keep
+that shape. [720p and 360p](scenarios.md#graphics-profiles-and-observations) keep the horizontal view but cut the
+vertical view to 16:9, so a downward camera like this sees less ahead and behind.
+
+Startup reads the transform from `base_link` to the optical frame from the resulting model,
+publishes it and records it as `vehicle.cameras.<name>.extrinsics`. Gazebo topics also come from the model.
 If two parts of the model have a sensor of the same name, write the part in front of it:
 `nose::camera_link::camera`.
 
