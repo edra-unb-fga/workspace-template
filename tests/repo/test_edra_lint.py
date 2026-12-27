@@ -699,3 +699,16 @@ def test_blame_revs_checks_history_only_when_requested(git_repo):
     blame_revs.main([str(path)])
     with pytest.raises(SystemExit):
         blame_revs.main(['--check-ancestry', str(path)])
+
+
+def test_template_accepts_inherited_ignore_file_but_rejects_new_unknown_revision(git_repo):
+    path = Path('.git-blame-ignore-revs')
+    path.write_text((ROOT / path).read_text())
+    git_repo('add', str(path))
+    git_repo('commit', '--amend', '-qm', 'create from template')
+    blame_revs.main(['--check-ancestry', str(path)])
+    git_repo('commit', '--allow-empty', '-qm', 'next')
+    blame_revs.main(['--check-ancestry', str(path)])
+    path.write_text(path.read_text() + 'f' * 40 + '\n')
+    with pytest.raises(SystemExit):
+        blame_revs.main(['--check-ancestry', str(path)])
