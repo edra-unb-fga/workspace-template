@@ -746,6 +746,15 @@ def build_inputs(root: Path, service: str) -> dict[str, dict[str, str]]:
             inputs[name].update(
                 (path, digest) for path, digest in files[dependency].items() if path.endswith(_INTERFACE_SUFFIXES)
             )
+    # Project packages can include generated messages and headers from any platform package.
+    platform = os.environ.get('EDRA_LOCAL_PLATFORM')
+    if inputs and platform and root != Path(platform):
+        record = Path(platform) / f'install-{service}' / SOURCES_FILENAME
+        if not record.is_file():
+            raise SystemExit(f'Missing {record}. Run tools/demo dev-build --{service} in the platform checkout.')
+        digest = hashlib.sha256(record.read_bytes()).hexdigest()
+        for paths in inputs.values():
+            paths[f'platform/install-{service}/{SOURCES_FILENAME}'] = digest
     return inputs
 
 
@@ -772,6 +781,9 @@ def check_build(root: Path, service: str) -> bool:
     record = root / f'install-{service}' / SOURCES_FILENAME
     clean = ' --clean' if (root / f'install-{service}/.edra-options').exists() else ''
     fix = f'Run tools/demo dev-build --{service}{clean}.'
+    platform = os.environ.get('EDRA_LOCAL_PLATFORM')
+    if platform and root != Path(platform):
+        fix = f'Run dev-build --{service}{clean} in the project.'
     inputs_by_package = build_inputs(root, service)
     if not inputs_by_package:
         return True

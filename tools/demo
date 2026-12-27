@@ -17,7 +17,7 @@ elif [[ -n "${EDRA_PROJECT_ROOT:-}" ]]; then
   PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
   # Keep the platform at /workspace: its symlink install refers to that path.
   workspace=/project
-  export EDRA_LOCAL_PLATFORM="$PLATFORM_DIR"
+  export EDRA_LOCAL_PLATFORM="$PLATFORM_DIR" EDRA_PROJECT_ROOT="$PROJECT_ROOT"
 fi
 cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
@@ -43,6 +43,7 @@ _compose_config() {
     compose+=(-f "$PLATFORM_DIR/$overlay")
     case "$overlay" in
       compose.dev.yaml) test_root=/workspace;;
+      compose.project.yaml) test_root=/project;;
       compose.platform-dev.yaml) root=/workspace;;
     esac
   done
@@ -252,7 +253,8 @@ if ((consumer)); then
     dev-build) _dev_overlays;;
     *)
       _resolve_images core sim
-      _dev_overlays
+      # A half-written package.xml must not block an emergency landing.
+      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then _dev_overlays; fi
       ;;
   esac
 fi
@@ -424,7 +426,7 @@ _require_current() { # <core|sim> <image> [--overlay]; returns 2 when stale, exi
 
 _require_current_tests() { # <core|sim> [running container]
   local image overlay=()
-  if [[ "$test_root" == /workspace ]]; then overlay=(--overlay); fi
+  if [[ "$test_root" == "$workspace" ]]; then overlay=(--overlay); fi
   if [[ "$1" == core ]]; then image="$REFERENCE_CORE_IMAGE"; else image="$REFERENCE_SIM_IMAGE"; fi
   # A live container keeps its image even after the tag has been rebuilt.
   if ((source_checkout)) && [[ -n "${2:-}" ]]; then image=$(docker inspect --format '{{.Image}}' "$2") || exit 2; fi
@@ -1292,7 +1294,13 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
+    if ((local_project)); then
+      pytest_args=(-p edra_pytest "${pytest_args[@]}")
+      if [[ "$test_root" != /project ]]; then
+        overlays=(compose.dev.yaml compose.platform-dev.yaml compose.project.yaml)
+        DEMO_FORCE_RUN=1
+      fi
+    elif ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
       _dev_overlays
       overlays+=(compose.dev.yaml)
       DEMO_FORCE_RUN=1
@@ -1415,6 +1423,8 @@ def _rewrite_selector(tok):
             checkout_rel = '.'
         elif p.startswith('/workspace/'):
             checkout_rel = p[len('/workspace/'):]
+    elif suite_root == '/project' and posixpath.normpath(path_part).startswith('/project/'):
+        checkout_rel = posixpath.relpath(path_part, suite_root)
     elif os.path.isabs(path_part):
         real_p = os.path.realpath(path_part)
         if real_p == cwd_real:
@@ -1590,7 +1600,7 @@ PY
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc == 5 && any_filter)); then
+        elif ((rc == 5 && (any_filter || local_project))); then
           continue
         else
           exit "$rc"

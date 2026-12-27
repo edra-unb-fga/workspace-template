@@ -106,6 +106,11 @@ at `/workspace` and the project's packages build and run at `/project`. No relea
 needed. Each package declares its service in `package.xml`. Pick distinct package, vehicle,
 scenario and arena names. The platform's packages and scenarios remain available.
 
+After a platform rebuild, run `project_demo dev-build` again if the platform build record
+changed. This rebuilds project packages against the current headers and messages.
+If the project has a `tests/` directory, `project_demo test` runs those tests with both
+builds mounted, whether or not a simulation is running. Unmarked tests run in core.
+
 ## Existing release image
 
 The [released-baseline guide](released-baseline.md) pins the existing v0.1.3 GHCR digest and its matching source checkout. It is an older baseline; use the local build above for the current code. A new release image is recorded only after its own verification.
