@@ -141,9 +141,9 @@ jobs:
       - name: Test amd64 core, sim, and tools images
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:ro" -w /src reference-tools:local
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
-          docker run --rm --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-sim:local /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /workspace/tests/repo/test_collection.py
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
           mkdir -p .runtime artifacts
@@ -324,7 +324,7 @@ jobs:
       - name: Test arm64 core and tools images
         run: |
           docker run --rm --network none --read-only --tmpfs /tmp -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:ro" -w /src reference-tools:local
-          docker run --rm --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
+          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:local /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
       - name: Push tested arm64 core digest
         id: push-core
