@@ -8,7 +8,7 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
-from flight_random import BadConnection, Flight, Judge, fly
+from flight_random import BadConnection, Flight, Judge, Restart, fly
 from flight_world import DT, RADIO, Rig, ft
 
 FLIGHTS = int(os.environ.get('FLIGHTS', '300'))
@@ -58,3 +58,7 @@ def test_random_flights(first):
 @pytest.mark.parametrize('first', range(0, FLIGHTS, BATCH))
 def test_random_flights_over_a_bad_connection(first):
     check(range(first, min(first + BATCH, FLIGHTS)), BadConnection)
+
+
+def test_repeated_messages_after_a_mission_program_restarts():
+    check(range(BATCH), Restart)
