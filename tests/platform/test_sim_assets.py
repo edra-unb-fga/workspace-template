@@ -738,6 +738,7 @@ def test_mount_replaces_a_sensor_pose_relative_to_another_frame(two_eyes, tmp_pa
     part = tmp_path / 'separate'
     part.mkdir()
     (part / 'lens.stl').touch()
+    (part / 'model.config').touch()
     sensor = SENSOR.format(SIZE.format(64)).replace('<camera>', '<pose relative_to="origin">1 2 0 0 0 0</pose><camera>')
     (part / 'model.sdf').write_text(
         '<sdf version="1.9"><model name="separate"><frame name="origin"><pose>1 0 0 0 0 0</pose></frame>'
@@ -750,3 +751,19 @@ def test_mount_replaces_a_sensor_pose_relative_to_another_frame(two_eyes, tmp_pa
     sim.prepare(data, tmp_path / 'output')
     assert camera['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
     assert len(list((tmp_path / 'output/models').glob('camera_*/lens.stl'))) == 1, 'the files of the part stay behind'
+
+
+def test_mount_takes_a_loose_file_without_the_folder_around_it(two_eyes, tmp_path):
+    # Here that folder also holds the output: copying it would never end.
+    sim, load, model = two_eyes
+    (tmp_path / 'loose.sdf').write_text(
+        '<sdf version="1.9"><model name="loose"><link name="camera_link">'
+        f'{SENSOR.format(SIZE.format(64))}</link></model></sdf>'
+    )
+    (tmp_path / 'private.txt').touch()
+    model.write_text(TWO_EYES.replace('model://mono_cam', f'file://{tmp_path}/loose.sdf', 1))
+    data = load()
+    data['vehicle']['cameras']['front']['mount'] = {'position_m': [0.3, 0, -0.08], 'rpy_deg': [0, 0, 0]}
+    sim.prepare(data, tmp_path / 'output')
+    assert data['vehicle']['cameras']['front']['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
+    assert not list((tmp_path / 'output/models').glob('camera_*/private.txt'))

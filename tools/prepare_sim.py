@@ -312,7 +312,10 @@ def edit_cameras(file, folder, target, edits, search):
         return None
     if target is None:
         target = Path(tempfile.mkdtemp(dir=search[0], prefix='camera_'))
-    if folder != target:  # with the files beside it, such as meshes
+        beside = (folder / 'model.config').is_file()  # A model's own files, such as meshes. A loose file has none.
+    else:
+        beside = folder != target
+    if beside:
         shutil.copytree(folder, target, dirs_exist_ok=True)
     output = target / file.relative_to(folder)
     output.parent.mkdir(parents=True, exist_ok=True)
