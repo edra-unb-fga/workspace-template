@@ -62,7 +62,7 @@ SIM_ABI_APT_PACKAGES = (
     'python3-numpy',
 )
 
-UPSTREAM_ONLY_COMPOSE_FILES = frozenset({'compose.build.yaml', 'compose.platform-dev.yaml'})
+UPSTREAM_ONLY_COMPOSE_FILES = frozenset({'compose.build.yaml', 'compose.platform-dev.yaml', 'compose.project.yaml'})
 SHIPPED_COMPOSE_ALLOWLIST = frozenset(
     {
         'compose.yaml',

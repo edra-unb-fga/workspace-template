@@ -338,3 +338,24 @@ def test_documented_compose_build_commands_select_the_build_file():
         if 'compose.build.yaml' not in command
     ]
     assert not bare, bare
+
+
+def test_local_project_needs_rebuild_after_platform_header_change(checkout, tmp_path, monkeypatch, capsys):
+    import image_fingerprint as fp
+
+    _passes(checkout('dev-build'))
+    project = tmp_path / 'project'
+    shutil.copytree(ROOT / 'src/downstream_example', project / 'src/client')
+    (project / 'install-core').mkdir()
+    monkeypatch.setenv('EDRA_LOCAL_PLATFORM', str(checkout.root))
+    fp.begin_build(project, 'core')
+    fp.record_build(project, 'core')
+    assert fp.check_build(project, 'core')
+    _edit(checkout, 'src/mission_executor/include/mission_executor/ros_nodes.hpp')
+    _passes(checkout('dev-build'))
+    assert fp.check_build(checkout.root, 'core')
+    assert not fp.check_build(project, 'core')
+    assert 'dev-build --core in the project' in capsys.readouterr().err
+    fp.begin_build(project, 'core')
+    fp.record_build(project, 'core')
+    assert fp.check_build(project, 'core')

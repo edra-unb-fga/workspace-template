@@ -35,9 +35,14 @@ _edra_source_setups() {
     fi
     IFS=: read -ra overlays <<< "$REFERENCE_OVERLAYS"
   fi
+  # A separate project needs the platform even while its own overlay is disabled for a build.
+  local platform_overlay=''
+  if [[ "$REFERENCE_PLATFORM_ROOT" == /workspace && "${REFERENCE_PROJECT_ROOT:-}" == /project ]]; then
+    platform_overlay="/workspace/install-$EDRA_SERVICE"
+  fi
   # Check overlay path hygiene and baked identity before running any checkout-provided setup code.
-  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT" || "${#overlays[@]}" -gt 0 ]]; then
-    python3 -I - "$REFERENCE_PLATFORM_ROOT/tools" "$meta" "${overlays[@]}" <<'PY' || return 2
+  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT$platform_overlay" || "${#overlays[@]}" -gt 0 ]]; then
+    python3 -I - "$REFERENCE_PLATFORM_ROOT/tools" "$meta" "$platform_overlay" "${overlays[@]}" <<'PY' || return 2
 import json, os, posixpath, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -52,8 +57,12 @@ try:
     actual = (image.get('release_id'), image.get('contract_id'))
     if any(expected) and pm.check_release_pairing(*expected, *actual):
         raise ValueError(f'{meta}: expected release_id/contract_id {expected}, actual {actual}')
-    overlays = sys.argv[3:]
-    for prefix in overlays:
+    platform, overlays = sys.argv[3], sys.argv[4:]
+    # Each stamp describes the overlay order of its own build.
+    checks = [(prefix, overlays) for prefix in overlays]
+    if platform:
+        checks.insert(0, (platform, [platform]))
+    for prefix, order in checks:
         if (
             not prefix
             or not prefix.startswith('/')
@@ -66,7 +75,8 @@ try:
         if prefix_path.is_symlink():
             raise ValueError(f'symlink overlay path {prefix!r}')
         under_workspace = (
-            prefix == '/workspace'
+            prefix.startswith('/project/')
+            or prefix == '/workspace'
             or prefix.startswith('/workspace/')
             or prefix_path.resolve().is_relative_to(Path('/workspace'))
         )
@@ -81,7 +91,7 @@ try:
         overlay_id = (overlay_file.read_text().strip() or None) if overlay_file.exists() else None
         if stamp['service'] != os.environ[pm.ENV_SERVICE] or stamp.get('overlay_id') != overlay_id:
             errors.append('service or overlay_id mismatch')
-        if stamp['overlays'] != overlays:
+        if stamp['overlays'] != order:
             errors.append('overlay order mismatch')
         if errors:
             raise ValueError(f'{stamp_path}: {", ".join(errors)}')
@@ -105,6 +115,7 @@ PY
       source "$prefix/setup.bash" || return
     fi
   done
+  if [[ -n "$platform_overlay" ]]; then overlays=("$platform_overlay" "${overlays[@]}"); fi
   for prefix in "${overlays[@]}"; do
     setup="$prefix/local_setup.bash"
     if [[ ! -r "$setup" ]]; then setup="$prefix/setup.bash"; fi

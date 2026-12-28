@@ -3,12 +3,21 @@ set -euo pipefail
 PLATFORM_DIR=$(cd "$(dirname "$0")/.." && pwd -P)
 PROJECT_ROOT=$PLATFORM_DIR
 consumer=0
+local_project=0
+workspace=/workspace
 if [[ -n "${EDRA_PLATFORM_JSON:-}" ]]; then
   consumer=1
   [[ -n "${EDRA_PROJECT_ROOT:-}" ]] || { echo 'EDRA_PROJECT_ROOT is required with EDRA_PLATFORM_JSON' >&2; exit 2; }
   EDRA_PLATFORM_JSON=$(realpath -m -- "$EDRA_PLATFORM_JSON")
   PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
   export EDRA_PLATFORM_JSON EDRA_PROJECT_ROOT="$PROJECT_ROOT"
+elif [[ -n "${EDRA_PROJECT_ROOT:-}" ]]; then
+  consumer=1
+  local_project=1
+  PROJECT_ROOT=$(cd "$EDRA_PROJECT_ROOT" && pwd -P)
+  # Keep the platform at /workspace: its symlink install refers to that path.
+  workspace=/project
+  export EDRA_LOCAL_PLATFORM="$PLATFORM_DIR" EDRA_PROJECT_ROOT="$PROJECT_ROOT"
 fi
 cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
@@ -34,6 +43,7 @@ _compose_config() {
     compose+=(-f "$PLATFORM_DIR/$overlay")
     case "$overlay" in
       compose.dev.yaml) test_root=/workspace;;
+      compose.project.yaml) test_root=/project;;
       compose.platform-dev.yaml) root=/workspace;;
     esac
   done
@@ -56,14 +66,16 @@ _lock_runtime() {
 
 _restore_launch_config() {
   local config
-  config=$(python3 -I - "$PLATFORM_DIR/tools" "$consumer" <<'PY'
+  config=$(python3 -I - "$PLATFORM_DIR/tools" "$consumer" "$local_project" <<'PY'
 import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import platform_meta as pm
 
 allowed = pm.SHIPPED_COMPOSE_ALLOWLIST - {'compose.yaml'}
-if sys.argv[2] == '0':
+if sys.argv[3] == '1':
+    allowed |= {'compose.project.yaml'}
+if sys.argv[2] == '0' or sys.argv[3] == '1':
     allowed |= {'compose.platform-dev.yaml'}
 data = json.loads(Path('.runtime/launch.json').read_text())
 files = data['overlays']
@@ -159,7 +171,7 @@ PY
 _dev_overlays() {
   local services='core sim'
   if ((consumer)); then
-    services=$(python3 -I - "$PLATFORM_DIR/tools" <<'PY'
+    services=$(python3 -I - "$PLATFORM_DIR/tools" "$local_project" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -176,6 +188,9 @@ try:
         'target_map',
         'px4_msgs',
     }
+    platform = Path(sys.argv[1]).parent
+    if sys.argv[2] == '1' and (platform / 'src').is_dir():
+        owned.update(pkg.name for pkg in packages.discover(platform))
     collisions = owned.intersection(pkg.name for pkg in found)
     if Path('src/px4_msgs/package.xml').exists():
         collisions.add('px4_msgs')
@@ -187,8 +202,8 @@ except (OSError, ValueError) as exc:
 PY
     ) || exit 2
   fi
-  export REFERENCE_CORE_OVERLAYS="${REFERENCE_CORE_OVERLAYS:-/workspace/install-core}"
-  export REFERENCE_SIM_OVERLAYS="${REFERENCE_SIM_OVERLAYS:-/workspace/install-sim}"
+  export REFERENCE_CORE_OVERLAYS="${REFERENCE_CORE_OVERLAYS:-$workspace/install-core}"
+  export REFERENCE_SIM_OVERLAYS="${REFERENCE_SIM_OVERLAYS:-$workspace/install-sim}"
   if [[ " $services " != *" core "* ]]; then REFERENCE_CORE_OVERLAYS=""; fi
   if [[ " $services " != *" sim "* ]]; then REFERENCE_SIM_OVERLAYS=""; fi
 }
@@ -232,11 +247,14 @@ if ((consumer)); then
   done
   case "$action" in
     build) echo 'build is upstream-only' >&2; exit 2;;
-    logs|down|help|_compose-ps|check) ;;
+    check)
+      if ((local_project)); then echo 'Check this project with up <scenario> --check.' >&2; exit 2; fi;;
+    logs|down|help|_compose-ps) ;;
     dev-build) _dev_overlays;;
     *)
       _resolve_images core sim
-      _dev_overlays
+      # A half-written package.xml must not block an emergency landing.
+      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then _dev_overlays; fi
       ;;
   esac
 fi
@@ -388,7 +406,7 @@ PY
 # Results must describe the code in this checkout. Published-image consumers pin their
 # platform on purpose, so only a source checkout is compared with its images and builds.
 source_checkout=0
-if ((!consumer)) && [[ -f "$PLATFORM_DIR/docker/Dockerfile" ]]; then source_checkout=1; fi
+if ((!consumer || local_project)) && [[ -f "$PLATFORM_DIR/docker/Dockerfile" ]]; then source_checkout=1; fi
 
 _require_current() { # <core|sim> <image> [--overlay]; returns 2 when stale, exits when it cannot tell
   ((source_checkout)) || return 0
@@ -399,13 +417,16 @@ _require_current() { # <core|sim> <image> [--overlay]; returns 2 when stale, exi
   if ((differs)); then status=2; fi
   if [[ "${3:-}" == --overlay ]]; then
     python3 -I "$helper" check-build "$PLATFORM_DIR" "$1" || status=2
+    if ((local_project)) && [[ -d src ]]; then
+      python3 -I "$helper" check-build "$PROJECT_ROOT" "$1" || status=2
+    fi
   fi
   return "$status"
 }
 
 _require_current_tests() { # <core|sim> [running container]
   local image overlay=()
-  if [[ "$test_root" == /workspace ]]; then overlay=(--overlay); fi
+  if [[ "$test_root" == "$workspace" ]]; then overlay=(--overlay); fi
   if [[ "$1" == core ]]; then image="$REFERENCE_CORE_IMAGE"; else image="$REFERENCE_SIM_IMAGE"; fi
   # A live container keeps its image even after the tag has been rebuilt.
   if ((source_checkout)) && [[ -n "${2:-}" ]]; then image=$(docker inspect --format '{{.Image}}' "$2") || exit 2; fi
@@ -597,12 +618,13 @@ case "$action" in
     root=/opt/reference
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    dev=0; platform_dev=0; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
+    check_only=0; dev=$local_project; platform_dev=$local_project; scenario_args=(); restart=0; graphics=auto; graphics_explicit=0
     for arg in "$@"; do
       case "$arg" in
         --dev) dev=1; ((consumer)) || platform_dev=1;;
         --platform-dev) dev=1; platform_dev=1;;
         --restart) restart=1;;
+        --check) check_only=1;;
         --dri|--nvidia|--software|--no-dri)
           ((graphics_explicit == 0)) || { echo 'Choose only one graphics flag' >&2; exit 2; }
           graphics_explicit=1
@@ -616,12 +638,14 @@ case "$action" in
       if ((!consumer)); then _dev_overlays; fi
     fi
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    if ((local_project)); then overlays+=(compose.project.yaml); fi
     scenario_mount=()
     if ((consumer)); then
+      if ((local_project)); then root=/workspace; fi
       for folder in scenarios vehicles; do
         [[ -d "$folder" ]] || continue
-        scenario_mount+=(-v "$PROJECT_ROOT/$folder:/workspace/$folder:ro")
-        export REFERENCE_SCENARIO_PATH=/opt/reference/scenarios:/workspace/scenarios
+        scenario_mount+=(-v "$PROJECT_ROOT/$folder:$workspace/$folder:ro")
+        export REFERENCE_SCENARIO_PATH="$root/scenarios:$workspace/scenarios"
       done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
@@ -687,8 +711,9 @@ case "$action" in
             echo "Invalid overlay path: $prefix" >&2
             exit 2
           fi
-          if [[ "$prefix" == /workspace/* && ! -r "${prefix#/workspace/}/setup.bash" && ! -r "${prefix#/workspace/}/local_setup.bash" ]]; then
-            echo 'Run tools/demo dev-build before starting --dev' >&2
+          if [[ "$prefix" == "$workspace"/* && ! -r "${prefix#"$workspace"/}/setup.bash" && ! -r "${prefix#"$workspace"/}/local_setup.bash" ]]; then
+            if ((local_project)); then echo 'Run dev-build in the project before starting it.' >&2
+            else echo 'Run tools/demo dev-build before starting --dev' >&2; fi
             exit 2
           fi
         done
@@ -766,6 +791,10 @@ if not found:
     sys.exit('The simulator image is older than tools/demo: its check returned no edra-record. '
              'Run tools/demo build --sim, or use the image of this release.')
 PY
+    if ((check_only)); then
+      echo 'Scenario, mission and simulator assets checked.'
+      exit 0
+    fi
     if ((restart)); then
       _verify_project_ownership restart
       _check_foreign_edra_instances warn
@@ -773,7 +802,7 @@ PY
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
-      if ((!consumer)) && [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.platform-dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
+      if ((!consumer || local_project)) && [[ -r .runtime/launch.json ]] && python3 -c 'import json,sys;sys.exit("compose.platform-dev.yaml" not in json.load(open(".runtime/launch.json"))["overlays"])'; then
         restart_root=/workspace
       fi
       "${compose[@]}" logs --no-color > "artifacts/restart-$(date +%Y%m%dT%H%M%S).log" 2>&1 || true
@@ -908,7 +937,11 @@ PY
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
     ;;
   dev-build)
-    want_core=0; want_sim=0; clean=0; platform_dev=0; colcon_args=()
+    if ((local_project && source_checkout)) && [[ ! -r "$PLATFORM_DIR/install-core/local_setup.bash" || ! -r "$PLATFORM_DIR/install-sim/local_setup.bash" ]]; then
+      echo 'Run tools/demo dev-build --platform-dev in the platform checkout first.' >&2
+      exit 2
+    fi
+    want_core=0; want_sim=0; clean=0; platform_dev=$local_project; colcon_args=()
     for arg in "$@"; do
       case "$arg" in
         --core) want_core=1;;
@@ -1066,6 +1099,7 @@ PY
     sim_paths=("${plan[@]:idx:sim_count}")
     overlays=(compose.dev.yaml)
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
+    if ((local_project)); then overlays+=(compose.project.yaml); fi
     _compose_config
     export EDRA_SKIP_DEV_OVERLAY=1
     if ((!consumer)); then _dev_overlays; fi
@@ -1135,7 +1169,7 @@ except (OSError, ValueError) as exc:
 PY
       ) || exit 2
       if ((source_checkout)); then
-        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PLATFORM_DIR" "$service"
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" begin-build "$PROJECT_ROOT" "$service"
         # CMake remembers options in the build directory, so only --clean makes a later build a full one again.
         for arg in "${colcon_args[@]}"; do
           if [[ "$arg" == -* && "$arg" != --packages-* ]]; then touch "install-$service/.edra-options"; fi
@@ -1150,7 +1184,7 @@ PY
       if ((source_checkout)) && [[ -e "install-$service/.edra-options" ]]; then
         echo "Built with colcon options: before using --dev, run tools/demo dev-build --$service --clean." >&2
       elif ((source_checkout && ${#colcon_args[@]} == 0)); then
-        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PLATFORM_DIR" "$service"
+        python3 -I "$PLATFORM_DIR/tools/image_fingerprint.py" record-build "$PROJECT_ROOT" "$service"
       elif ((source_checkout)); then
         echo "Partial build: before using --dev, run tools/demo dev-build --$service without filters." >&2
       fi
@@ -1260,7 +1294,13 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
+    if ((local_project)); then
+      pytest_args=(-p edra_pytest "${pytest_args[@]}")
+      if [[ "$test_root" != /project ]]; then
+        overlays=(compose.dev.yaml compose.platform-dev.yaml compose.project.yaml)
+        DEMO_FORCE_RUN=1
+      fi
+    elif ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
       _dev_overlays
       overlays+=(compose.dev.yaml)
       DEMO_FORCE_RUN=1
@@ -1383,6 +1423,8 @@ def _rewrite_selector(tok):
             checkout_rel = '.'
         elif p.startswith('/workspace/'):
             checkout_rel = p[len('/workspace/'):]
+    elif suite_root == '/project' and posixpath.normpath(path_part).startswith('/project/'):
+        checkout_rel = posixpath.relpath(path_part, suite_root)
     elif os.path.isabs(path_part):
         real_p = os.path.realpath(path_part)
         if real_p == cwd_real:
@@ -1558,7 +1600,7 @@ PY
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc == 5 && any_filter)); then
+        elif ((rc == 5 && (any_filter || local_project))); then
           continue
         else
           exit "$rc"
@@ -1748,7 +1790,7 @@ Usage (from repository root):
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]
-                  [--dev|--platform-dev] [--restart] [--dri|--nvidia|--software]
+                  [--dev|--platform-dev] [--check] [--restart] [--dri|--nvidia|--software]
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
   tools/demo restart-core                    Restart core without restarting sim
@@ -1764,6 +1806,8 @@ Usage (from repository root):
 In a source checkout, --dev runs its source, scenarios, profiles, vehicles and tools over the built images
 (after dev-build), and test and up --dev stop when an image or development build is older than the checkout.
 Plain up and gui only warn about it.
+With EDRA_PROJECT_ROOT alone, dev-build and up use the project's packages on the local platform development build.
+Add --check to up to validate the scenario, mission and simulator assets without launching the simulator.
 GPU defaults to accessible Intel/AMD DRI, otherwise software with a warning.
 GUI starts the simulator/RViz (sim) and application graph (core); it does not arm or fly.
 HELP

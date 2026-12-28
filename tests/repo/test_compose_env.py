@@ -205,7 +205,7 @@ def runtime_env(tmp_path):
     (tmp_path / 'reference/docker').mkdir()
 
     def translate(script):
-        return script.replace('/opt/', f'{tmp_path}/').replace('/workspace/', f'{tmp_path}/workspace/')
+        return script.replace('/opt/', f'{tmp_path}/').replace('/workspace', f'{tmp_path}/workspace')
 
     script = tmp_path / 'reference/docker/env.sh'
     script.write_text(translate((ROOT / 'docker/env.sh').read_text()))
@@ -388,3 +388,29 @@ def test_inside_respects_baked_service_and_legacy_detection(runtime_env, tmp_pat
         assert actual == expected
         assert path.startswith(f'{tools}/bin:') == (expected == 'sim')
         assert pythonpath.split(':')[0] == tools
+
+
+@pytest.mark.parametrize('building', ['0', '1'])
+def test_local_project_checks_platform_stamp_before_sourcing(runtime_env, tmp_path, building):
+    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    (tmp_path / 'reference/platform-meta.json').write_text(json.dumps(identity))
+    stamp = tmp_path / 'workspace/install-core/.edra-stamp'
+    (tmp_path / 'workspace/tools').symlink_to(ROOT / 'tools')
+    data = identity | {'schema': 1, 'image_fingerprint': 'sha256:' + 'b' * 64, 'overlays': [str(stamp.parent)]}
+    env = {
+        'REFERENCE_PLATFORM_ROOT': str(tmp_path / 'workspace'),
+        'REFERENCE_PROJECT_ROOT': '/project',
+        'REFERENCE_OVERLAYS': str(tmp_path / 'extra'),
+        'EDRA_SKIP_DEV_OVERLAY': building,
+    }
+    for invalid in (None, data | {'release_id': 'v0+' + '0' * 40}, data | {'overlays': []}):
+        if invalid:
+            stamp.write_text(json.dumps(invalid))
+        result = runtime_env(**env)
+        assert result.returncode == 2 and str(stamp) in result.stderr and 'dev-build --clean' in result.stderr
+        assert not result.stdout
+    stamp.write_text(json.dumps(data))
+    ok = runtime_env(**env)
+    assert ok.returncode == 0, ok.stderr
+    expected = ['local-workspace/install-core'] + (['local-extra'] if building == '0' else [])
+    assert ok.stdout.splitlines()[-len(expected) :] == expected

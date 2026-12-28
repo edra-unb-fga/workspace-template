@@ -1502,7 +1502,7 @@ env = os.environ
 with open('calls', 'a') as stream:
     print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('EDRA_', 'REFERENCE_'))}]), file=stream)
 if args[:2] == ['image', 'inspect']:
-    service = args[2].split('/')[-1].split('@')[0]
+    service = args[2].split('/')[-1].split('@')[0].removeprefix('reference-').removesuffix(':local')
     image, = json.loads(env['STUB_IMAGE'])
     image['Id'] = 'id-' + service
     image['Config']['Labels'] = {
@@ -1528,7 +1528,7 @@ elif 'colcon' in args:
     assert not Path('install-core/.edra-stamp').exists()
     Path('install-core/local_setup.bash').touch()
     sys.exit(int(env.get('COLCON_RC', 0)))
-elif '/opt/reference/tools/scenario.py' in args:
+elif '/opt/reference/tools/scenario.py' in args or '/workspace/tools/scenario.py' in args:
     print(env['PREFLIGHT'])
 elif '--check' in args:
     print('edra-record: ' + env['PREFLIGHT'])
@@ -2411,3 +2411,82 @@ esac
         assert res_old.returncode == 2 and 'legacy' in res_old.stderr, f'{cmd}: {res_old.stderr}'
         res_ins = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'INSPECT_FAIL': '1'})
         assert res_ins.returncode == 2 and 'Failed to verify running' in res_ins.stderr, f'{cmd}: {res_ins.stderr}'
+
+
+def test_local_workspace_builds_its_own_packages_and_checks_without_starting(consumer, monkeypatch):
+    platform, project, run = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    result, calls = run('dev-build')
+    assert result.returncode == 0, result.stderr
+    (build,) = [args for args, _ in calls if 'colcon' in args]
+    assert 'client' in build and str(project) in build
+    assert not (platform / 'install-core').exists()
+    checked, calls = run('up', '--check', '--software')
+    assert checked.returncode == 0, checked.stderr
+    assert any('--check' in args for args, _ in calls)
+    assert not any('up' in args for args, _ in calls)
+    assert not (project / '.runtime/launch.json').exists()
+
+
+def test_local_workspace_names_missing_build_and_package_collisions(consumer, monkeypatch):
+    platform, _, run = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    _write_pkg_stub(platform, 'src/client', 'client', 'core')
+    result, _ = run('dev-build')
+    assert result.returncode == 2 and 'shadow platform packages: client' in result.stderr
+    shutil.rmtree(platform / 'src/client')
+    result, _ = run('up', '--check')
+    assert result.returncode == 2 and 'dev-build' in result.stderr and 'project' in result.stderr
+    result, _ = run('check')
+    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
+
+
+@pytest.mark.parametrize('running', [False, True])
+@pytest.mark.parametrize('options', [(), ('--dev', '-m', 'core', 'tests/test_client.py')])
+def test_local_project_test_uses_its_own_sources(consumer, monkeypatch, running, options):
+    platform, _, run = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    assert run('dev-build')[0].returncode == 0
+    if running:
+        assert run('up', '--software')[0].returncode == 0
+    result, calls = run('test', *options, LIVE='1' if running else '')
+    assert result.returncode == 0, result.stderr
+    suites = [(args, env) for args, env in calls if 'pytest' in args]
+    assert len(suites) == (1 if options else 2)
+    for args, env in suites:
+        assert ('/project/tests/test_client.py' if options else '/project/tests') in args
+        assert str(platform / 'compose.project.yaml') in args and '/workspace/tools/inside.sh' in args
+        assert env['REFERENCE_CORE_OVERLAYS'] == '/project/install-core'
+        assert ('exec' if running else 'run') in args
+
+
+def test_local_project_exports_absolute_root(consumer, monkeypatch):
+    _, project, run = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    monkeypatch.chdir(project.parent)
+    result, calls = run('dev-build', EDRA_PROJECT_ROOT=project.name)
+    assert result.returncode == 0, result.stderr
+    assert calls[0][1]['EDRA_PROJECT_ROOT'] == str(project)
+
+
+def test_local_project_benchmark_uses_project_directory(consumer, monkeypatch):
+    import runpy
+
+    _, project, _ = consumer
+    monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    module = runpy.run_path(str(ROOT / 'tools/benchmark.py'))
+    assert module['ROOT'] == project
+
+
+@pytest.mark.parametrize('local', [False, True])
+def test_consumer_can_land_during_manifest_edit(consumer, monkeypatch, local):
+    _, project, run = consumer
+    if local:
+        monkeypatch.delenv('EDRA_PLATFORM_JSON')
+    assert run('dev-build')[0].returncode == 0
+    assert run('up', '--dev', '--software')[0].returncode == 0
+    (project / 'src/client/package.xml').write_text('<package>')
+    for command in (('land',), ('mission', '--cancel')):
+        result, calls = run(*command, LIVE='1')
+        assert result.returncode == 0, result.stderr
+        assert any('exec' in args for args, _ in calls)

@@ -24,7 +24,7 @@ from benchmark_sample import distribution
 
 DEMO_BIN = Path(__file__).resolve().parent / 'demo'
 PLATFORM_DIR = Path(__file__).resolve().parents[1]
-ROOT = Path(os.environ['EDRA_PROJECT_ROOT']).resolve() if os.environ.get('EDRA_PLATFORM_JSON') else PLATFORM_DIR
+ROOT = Path(os.environ.get('EDRA_PROJECT_ROOT') or PLATFORM_DIR).resolve()
 SERVICES = ('sim', 'core')
 STACK_LABEL = 'edra-reference'
 

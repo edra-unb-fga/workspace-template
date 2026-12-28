@@ -157,7 +157,7 @@ gimbal is refused, because its position is read once.
 2. **File.** Write `vehicles/<name>.yaml` with `based_on`.
 3. **Check.** `tools/demo up <scenario> --vehicle <name>` checks both before it touches a running session.
 
-A workspace that uses the published images puts the file into its own `vehicles/` folder, beside
+A [separate workspace](building.md#a-separate-workspace-on-a-local-build) puts the file into its own `vehicles/` folder, beside
 `scenarios/`, and the model into one of its packages under `gz/models/`, with
 `model: {package: my_robots, name: my_drone}`. The platform's vehicles stay available there. A name
 that both have is refused, and so is a package model with the name of one of PX4's.
