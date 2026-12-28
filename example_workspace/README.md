@@ -52,6 +52,7 @@ without `--no-follow` it goes on until Ctrl+C.
   Without a pad it lands at home and reports the missed visit as a failure.
 - The `SurveyApproach` subtree takes its last look `last_look_m` above the pad (default 1.0 m).
   The tree checks before takeoff that the height is between 0.3 and 2.0 m inclusive.
+  On flat ground use at least 0.6 m, because a lower look is refused in the air.
   It pauses at 1.2 m or the last look height, whichever is higher.
   [ApproachSlow](src/pad_flight/src/conditions.cpp) checks fresh odometry for
   a speed of at most 0.15 m/s before committing to the landing.

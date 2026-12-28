@@ -57,6 +57,8 @@ The drone approaches 2 m above the remembered place, watches for 2 s, centres ag
 watches for 7 s. With permission to land it pauses at 1.2 m, reads the remembered place again
 and takes a last look before asking PX4 to land. Set `last_look_m` to the height above the pad
 for that look (default 1.0 m). The tree refuses values outside 0.3 to 2.0 m before takeoff.
+On flat ground use at least 0.6 m: the drone also keeps 0.3 m above the height it started from,
+measured at its body, so a lower look is refused in the air and the mission flies home.
 If the last look is higher than 1.2 m, the drone also pauses at that height.
 After the pause and again at the last look, the last sighting must be at most 1 s old
 (`max_sighting_age_s`). At the last look the pad must also still be within 0.15 m of where the drone went
