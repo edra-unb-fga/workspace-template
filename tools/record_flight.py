@@ -44,6 +44,13 @@ def observe(data, now, wait):
     wait(lambda: bool(select.select([sys.stdin], [], [], 0)[0]), 600)
 
 
+def command_fields(msg):
+    fields = {'code': msg.command, 'source_system': msg.source_system, 'source_component': msg.source_component}
+    if msg.command == msg.VEHICLE_CMD_DO_SET_MODE:
+        fields['mode'] = [msg.param1, msg.param2, msg.param3]
+    return fields
+
+
 def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
@@ -129,7 +136,7 @@ def record(node, data, body_height):
                     **stamp,
                     'seen': seen,
                     'kind': kind,
-                    **({'code': m.command} if kind == 'command' else {}),
+                    **(command_fields(m) if kind == 'command' else {}),
                 }
             )
 
@@ -194,6 +201,15 @@ def main():
         path.write_text(json.dumps(data))
         print(path)
     if case == 'round-trip':
+        return 0
+    if case == 'tour':
+        from flight_trial import judge_tour
+
+        try:
+            judge_tour(data)
+        except (ValueError, RuntimeError) as exc:
+            print('FAIL tour:', exc)
+            return 1
         return 0
     if case in OWN_CASES:
         failures = check_localization(data, data['takeoff'], data['end'])

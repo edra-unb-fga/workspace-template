@@ -3,7 +3,7 @@
 #   --target sim  : amd64 Gazebo Jetty + PX4 v1.18.0 SITL + Micro-XRCE-DDS Agent + bridges + RViz2
 # Note: core stages precede sim stages so --target core works on both BuildKit and classic builders.
 
-FROM ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f AS core-base
+FROM ros:lyrical-ros-base-resolute@sha256:fcc6bb91c41241d25100fd7129cc3d290de08d43befef14f6fa091c7ff4bfed5 AS core-base
 ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
@@ -56,17 +56,15 @@ ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
 ARG EDRA_VERSION=dev
 ARG EDRA_REVISION=0000000000000000000000000000000000000000
-ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
 LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
-      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
       org.edra.platform.service="core" \
       org.opencontainers.image.version="${EDRA_VERSION}" \
       org.opencontainers.image.revision="${EDRA_REVISION}"
-RUN python3 -c 'import json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.CORE_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "core", "abi_packages": pkgs}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
+RUN python3 -c 'import json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.CORE_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "service": "core", "abi_packages": pkgs}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]
 
-FROM ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f AS sim-base
+FROM ros:lyrical-ros-base-resolute@sha256:fcc6bb91c41241d25100fd7129cc3d290de08d43befef14f6fa091c7ff4bfed5 AS sim-base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates gnupg python3-pip python3-colcon-common-extensions \
@@ -152,12 +150,10 @@ ENV EDRA_SERVICE=sim
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
 ARG EDRA_VERSION=dev
 ARG EDRA_REVISION=0000000000000000000000000000000000000000
-ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
 LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
-      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
       org.edra.platform.service="sim" \
       org.opencontainers.image.version="${EDRA_VERSION}" \
       org.opencontainers.image.revision="${EDRA_REVISION}"
-RUN python3 -c 'import hashlib, json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.SIM_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "sim", "abi_packages": pkgs, "px4_binary_sha256": hashlib.sha256(Path("/opt/px4/build/px4_sitl_default/bin/px4").read_bytes()).hexdigest()}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
+RUN python3 -c 'import hashlib, json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.SIM_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "service": "sim", "abi_packages": pkgs, "px4_binary_sha256": hashlib.sha256(Path("/opt/px4/build/px4_sitl_default/bin/px4").read_bytes()).hexdigest()}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-sim.sh"]

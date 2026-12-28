@@ -9,6 +9,7 @@ The report judges its own trials, see ROUTES there. The others are judged here:
 - killed: the node is killed in the air. Start the demo again afterwards.
 """
 
+import itertools
 import json
 import math
 import os
@@ -35,7 +36,8 @@ from flight_report import (
     SETTLE,
     STOP_DISTANCE,
     TEST_LEG_PEAK,
-    check_localization,
+    check_flight_end,
+    check_streams,
     from_line,
     hold_error,
     speed_now,
@@ -47,6 +49,7 @@ from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
 # At the limit the drone flies up to 0.1 m/s slower than that now and then. This keeps it above 3 m/s.
 CANCEL_LIMIT = CANCEL_SPEED + 0.2
+STREAM_DELAY_S = 0.2
 
 
 class Trial:
@@ -155,6 +158,11 @@ def fly(node, data, now, wait, ready):
     # The recorder needs a little more than the landing.
     until = now() + 1.0
     wait(lambda: now() > until, 5)
+    if data['case'] in ('takeover', 'killed'):
+        late = sent_after(trial, data['silent_from'])
+        if late:
+            raise RuntimeError(f'not silent: {late[:3]}')
+        print('silent for the rest of the flight')
 
 
 def fly_reported(trial):
@@ -198,11 +206,25 @@ def tour(trial):
     trial.complete(trial.go_to(0.0, 0.0, 3.0))
     data['land'] = now()
     trial.complete(trial.send(Land))
-    judge_tour(data)
 
 
 def judge_tour(data):
+    try:
+        judge_tour_recording(data)
+    except KeyError as exc:
+        raise ValueError(f'missing {exc.args[0]} in tour recording') from exc
+    except (TypeError, IndexError, StopIteration, OverflowError, AttributeError, ZeroDivisionError) as exc:
+        raise ValueError(f'incomplete tour recording: {exc}') from exc
+
+
+def judge_tour_recording(data):
     json.dumps(data, allow_nan=False)  # max() can pass over a value that is not a number. This cannot
+    stages = ('takeoff', 'goto', 'turn', 'hold', 'second', 'cancel', 'third', 'land', 'end')
+    if any(data[a] >= data[b] for a, b in itertools.pairwise(stages)):
+        raise ValueError('invalid tour order')
+    if data['second'] - data['hold'] < 5.0 - 1e-9:
+        raise ValueError('Hold lasted less than 5 s')
+    check_streams(data, data['takeoff'], data['end'], data['goto'])
     truth, estimate = data['truth'], data['estimate']
     before, turned = data['heading_deg'], data['heading_deg'] + 90.0
     start = next(row['p'] for row in reversed(truth) if row['t'] <= data['takeoff'])
@@ -236,8 +258,14 @@ def judge_tour(data):
     }
     print(' '.join(f'{name}={value:.3f}' for name, (value, _) in numbers.items()))
     outside = [name for name, (value, limit) in numbers.items() if not value <= limit]
-    end = data.get('end', data['estimate'][-1]['t'] if data.get('estimate') else data['land'])
-    outside.extend(check_localization(data, data['takeoff'], end))
+    if speed_now(window(estimate, data['second'], data['cancel'])) < CANCEL_SPEED:
+        outside.append('cancel at speed')
+
+    def check(name, value, limit):
+        if not value <= limit:
+            outside.append(name)
+
+    check_flight_end(data, data['land'], start[2], check, outside)
     if outside:
         raise RuntimeError(f'outside the limits: {", ".join(outside)}')
 
@@ -274,42 +302,56 @@ def on_the_way(trial):
 
 def select(trial, mode):
     """As a ground station does it: another sender, and nothing to do with the node."""
-    trial.command.publish(
-        VehicleCommand(
-            timestamp=round(trial.now() * 1e6),
-            command=VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
-            param1=1.0,
-            param2=AUTO,
-            param3=mode,
-            target_system=1,
-            target_component=1,
-            source_system=255,
-            source_component=190,
-            from_external=True,
-        )
+    from record_flight import command_fields
+
+    msg = VehicleCommand(
+        timestamp=round(trial.now() * 1e6),
+        command=VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+        param1=1.0,
+        param2=AUTO,
+        param3=mode,
+        target_system=1,
+        target_component=1,
+        source_system=255,
+        source_component=190,
+        from_external=True,
     )
+    trial.data.setdefault('trial_commands', []).append({'t': msg.timestamp / 1e6, **command_fields(msg)})
+    trial.command.publish(msg)
 
 
 def sent_after(trial, start):
-    """What the node sent after this moment. What the test itself sent has no kind of its own, so count it off."""
-    return [row for row in trial.data['commands'] if row['seen'] > start and row['kind'] != 'command']
+    """Exempt each mode request we actually sent once, including a request heard before the result."""
+    own = list(trial.data.get('trial_commands', []))
+    late = []
+    # The adapter's messages carry no time of sending. The stream may still deliver what was sent just before.
+    # A command is rare and must never come, so there the first one counts.
+    for index, row in enumerate(trial.data['commands']):
+        if 'seen' not in row:
+            raise ValueError('missing command receipt time (seen)')
+        if row['kind'] == 'command' and own and all(row.get(k) == v for k, v in own[0].items()):
+            own.pop(0)
+            continue
+        if row['kind'] != 'command':
+            if max(row['t'], row['seen']) > start + STREAM_DELAY_S:
+                late.append(row)
+        elif max(row['t'], row['seen']) > start or index >= trial.data.get('silent_index', math.inf):
+            late.append(row)
+    return late
 
 
 def takeover(trial):
     sent = on_the_way(trial)
     select(trial, LOITER)
     trial.complete(sent, FlightCode.PILOT_TOOK_OVER)
-    silent = trial.now() + 0.2
+    silent = trial.now()
+    trial.data.update(silent_from=silent, silent_index=len(trial.data['commands']))
     trial.wait(lambda: trial.now() > silent + 10.0, 15)
     if not trial.data['status'][-1]['armed'] or sent_after(trial, silent):
         raise RuntimeError(f'not silent, or not flying: {sent_after(trial, silent)[:3]}')
     if trial.state.phase != VehicleState.PHASE_HANDED_OVER:
         raise RuntimeError(f'phase {trial.state.phase}')
     select(trial, LAND)
-    trial.down()
-    if sent_after(trial, silent):
-        raise RuntimeError('not silent')
-    print('silent for the rest of the flight')
 
 
 def killed(trial):
@@ -320,12 +362,13 @@ def killed(trial):
     os.kill(int(launch), signal.SIGSTOP)
     os.kill(node, signal.SIGKILL)
     at, place = trial.now(), trial.truth()['p']
+    trial.data.update(silent_from=at, silent_index=len(trial.data['commands']))
     real = time.monotonic()
     trial.wait(lambda: trial.data['status'][-1]['landing'], 10)
     seen = trial.data['status'][-1]
     print(f'PX4 lands {seen["seen"] - at:.2f} s after the kill (real: {time.monotonic() - real:.2f} s)')
     trial.down()
-    late = sent_after(trial, at + 0.1)
+    late = sent_after(trial, at)
     print(f'landed {math.dist(place[:2], trial.truth()["p"][:2]):.2f} m from there, {len(late)} commands after it')
     if late:
         raise RuntimeError('somebody still sends')

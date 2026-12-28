@@ -40,7 +40,6 @@ jobs:
       core_amd64_abi_packages: ${{ steps.record-meta.outputs.core_abi_packages }}
       sim_amd64_abi_packages: ${{ steps.record-meta.outputs.sim_abi_packages }}
       px4_binary_sha256: ${{ steps.record-meta.outputs.px4_binary_sha256 }}
-      contract_id: ${{ steps.release-meta.outputs.contract_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
@@ -53,19 +52,15 @@ jobs:
       - name: Compute lowercase GHCR repository
         run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Compute release metadata
-        id: release-meta
         env:
           EDRA_VERSION: ${{ github.ref_name }}
           EDRA_REVISION: ${{ github.sha }}
         run: |
-          contract_id="$(python3 tools/contract_id.py)"
           {
             echo "EDRA_VERSION=$EDRA_VERSION"
             echo "EDRA_REVISION=$EDRA_REVISION"
-            echo "EDRA_CONTRACT_ID=$contract_id"
             echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
           } >> "$GITHUB_ENV"
-          echo "contract_id=$contract_id" >> "$GITHUB_OUTPUT"
       - name: Build amd64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -79,7 +74,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-amd64
       - name: Build amd64 sim image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -94,7 +88,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=sim-amd64
       - name: Build amd64 tools image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -109,7 +102,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
       - name: Record tested amd64 image fingerprints, metadata, and verify core isolation
         id: record-meta
         run: |
@@ -170,7 +162,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-amd64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
       - name: Push tested amd64 sim digest
@@ -185,7 +176,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=sim-amd64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/sim,push-by-digest=true,name-canonical=true,push=true
       - name: Push tested amd64 tools digest
@@ -200,7 +190,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/tools,push-by-digest=true,name-canonical=true,push=true
       - name: Verify pushed amd64 image fingerprints and labels match tested images
         env:
@@ -209,19 +198,16 @@ jobs:
         run: |
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP" \
             --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
-            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
             --require-label "org.edra.platform.service=core" \
             --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/sim@${{ steps.push-sim.outputs.digest }}" "$TESTED_SIM_FP" \
             --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
-            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
             --require-label "org.edra.platform.service=sim" \
             --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/tools@${{ steps.push-tools.outputs.digest }}" "$TESTED_TOOLS_FP" \
             --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
-            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
             --require-label "org.edra.platform.service=tools" \
             --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
@@ -239,7 +225,6 @@ jobs:
       core_arm64_fp: ${{ steps.record-meta.outputs.core_fp }}
       tools_arm64_fp: ${{ steps.record-meta.outputs.tools_fp }}
       core_arm64_abi_packages: ${{ steps.record-meta.outputs.core_abi_packages }}
-      contract_id: ${{ steps.release-meta.outputs.contract_id }}
     steps:
       - name: Require a native ARM64 runner
         run: |
@@ -258,19 +243,15 @@ jobs:
       - name: Compute lowercase GHCR repository
         run: echo "GHCR_REPO=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
       - name: Compute release metadata
-        id: release-meta
         env:
           EDRA_VERSION: ${{ github.ref_name }}
           EDRA_REVISION: ${{ github.sha }}
         run: |
-          contract_id="$(python3 tools/contract_id.py)"
           {
             echo "EDRA_VERSION=$EDRA_VERSION"
             echo "EDRA_REVISION=$EDRA_REVISION"
-            echo "EDRA_CONTRACT_ID=$contract_id"
             echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
           } >> "$GITHUB_ENV"
-          echo "contract_id=$contract_id" >> "$GITHUB_OUTPUT"
       - name: Build arm64 core image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -284,7 +265,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-arm64
       - name: Build arm64 tools image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -299,7 +279,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
       - name: Record tested arm64 image fingerprints, metadata, and verify core isolation
         id: record-meta
         run: |
@@ -338,7 +317,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           cache-from: type=gha,scope=core-arm64
           outputs: type=registry,name=${{ env.GHCR_REPO }}/core,push-by-digest=true,name-canonical=true,push=true
       - name: Push tested arm64 tools digest
@@ -353,7 +331,6 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/tools,push-by-digest=true,name-canonical=true,push=true
       - name: Verify pushed arm64 image fingerprints and labels match tested images
         env:
@@ -362,13 +339,11 @@ jobs:
         run: |
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/core@${{ steps.push-core.outputs.digest }}" "$TESTED_CORE_FP" \
             --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
-            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
             --require-label "org.edra.platform.service=core" \
             --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
           python3 tools/image_fingerprint.py verify-registry "${{ env.GHCR_REPO }}/tools@${{ steps.push-tools.outputs.digest }}" "$TESTED_TOOLS_FP" \
             --require-label "org.edra.platform.release=$EDRA_RELEASE_ID" \
-            --require-label "org.edra.platform.contract=$EDRA_CONTRACT_ID" \
             --require-label "org.edra.platform.service=tools" \
             --require-label "org.opencontainers.image.version=$EDRA_VERSION" \
             --require-label "org.opencontainers.image.revision=$EDRA_REVISION"
@@ -402,39 +377,29 @@ jobs:
         env:
           EDRA_VERSION: ${{ github.ref_name }}
           EDRA_REVISION: ${{ github.sha }}
-          AMD64_CONTRACT_ID: ${{ needs.test-amd64.outputs.contract_id }}
-          ARM64_CONTRACT_ID: ${{ needs.test-arm64.outputs.contract_id }}
           CORE_AMD64_ABI_PACKAGES: ${{ needs.test-amd64.outputs.core_amd64_abi_packages }}
           CORE_ARM64_ABI_PACKAGES: ${{ needs.test-arm64.outputs.core_arm64_abi_packages }}
         run: |
-          contract_id="$(python3 tools/contract_id.py)"
           source_date_epoch="$(git show -s --format=%ct HEAD)"
-          PYTHONPATH=tools python3 - "$contract_id" <<'PY'
-          import json, os, sys
-          import contract_id as cid
+          PYTHONPATH=tools python3 - <<'PY'
+          import json, os
+          import platform_meta
 
-          local_contract = sys.argv[1]
-          for arch, actual in (('amd64', os.environ['AMD64_CONTRACT_ID']), ('arm64', os.environ['ARM64_CONTRACT_ID'])):
-              if actual != local_contract:
-                  raise SystemExit(f'contract_id mismatch for {arch}: {actual!r} != {local_contract!r}')
           core_amd64 = json.loads(os.environ['CORE_AMD64_ABI_PACKAGES'])
           core_arm64 = json.loads(os.environ['CORE_ARM64_ABI_PACKAGES'])
-          abi_errors = cid.check_cross_arch_abi_parity(core_amd64, core_arm64)
+          abi_errors = platform_meta.check_cross_arch_abi_parity(core_amd64, core_arm64)
           if abi_errors:
               raise SystemExit('core ABI package mismatch between amd64 and arm64: ' + '; '.join(abi_errors))
           PY
           {
             echo "EDRA_VERSION=$EDRA_VERSION"
             echo "EDRA_REVISION=$EDRA_REVISION"
-            echo "EDRA_CONTRACT_ID=$contract_id"
             echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
             echo "SOURCE_DATE_EPOCH=$source_date_epoch"
           } >> "$GITHUB_ENV"
-      - name: Idempotently publish core, sim, and tools tags for staging and generate platform.json
+      - name: Stage core, sim and tools and generate platform.json
         env:
           REPO_NAME: ${{ github.repository }}
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           CORE_AMD64_DIGEST: ${{ needs.test-amd64.outputs.core_amd64_digest }}
           CORE_ARM64_DIGEST: ${{ needs.test-arm64.outputs.core_arm64_digest }}
           SIM_AMD64_DIGEST: ${{ needs.test-amd64.outputs.sim_amd64_digest }}
@@ -453,21 +418,10 @@ jobs:
 
           repo = os.environ['GHCR_REPO']
           tag = os.environ['STAGING_TAG']
-          username = os.environ.get('REGISTRY_USERNAME') or None
-          password = os.environ.get('REGISTRY_PASSWORD') or None
 
-          def inspect_existing(ref):
-              return fp.fetch_registry_manifest(ref, username=username, password=password)
-
-          def ensure_multiarch_tag(name, amd64_digest, arm64_digest):
+          def stage_multiarch_tag(name, amd64_digest, arm64_digest):
               ref = f'{repo}/{name}:{tag}'
               expected = {('linux', 'amd64'): amd64_digest, ('linux', 'arm64'): arm64_digest}
-              raw = inspect_existing(ref)
-              if raw is not None:
-                  platforms = fp.parse_index_platforms(raw, context=ref)
-                  if platforms != expected:
-                      raise SystemExit(f'Existing tag {ref} conflicts with expected {expected}: got {platforms}')
-                  return 'sha256:' + hashlib.sha256(raw).hexdigest()
               subprocess.run(
                   ['docker', 'buildx', 'imagetools', 'create', '-t', ref, f'{repo}/{name}@{amd64_digest}', f'{repo}/{name}@{arm64_digest}'],
                   check=True,
@@ -478,15 +432,8 @@ jobs:
                   raise SystemExit(f'Published {ref} missing expected platforms {expected}: got {platforms}')
               return 'sha256:' + hashlib.sha256(raw).hexdigest()
 
-          def ensure_singlearch_tag(name, amd64_digest):
+          def stage_singlearch_tag(name, amd64_digest):
               ref = f'{repo}/{name}:{tag}'
-              raw = inspect_existing(ref)
-              if raw is not None:
-                  digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
-                  doc = json.loads(raw)
-                  if 'manifests' in doc or digest != amd64_digest:
-                      raise SystemExit(f'Existing tag {ref} conflicts with expected {amd64_digest}: got {digest}')
-                  return digest
               subprocess.run(
                   ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false', '-t', ref, f'{repo}/{name}@{amd64_digest}'],
                   check=True,
@@ -504,9 +451,9 @@ jobs:
           tools_amd64 = os.environ['TOOLS_AMD64_DIGEST']
           tools_arm64 = os.environ['TOOLS_ARM64_DIGEST']
 
-          core_index = ensure_multiarch_tag('core', core_amd64, core_arm64)
-          sim_digest = ensure_singlearch_tag('sim', sim_amd64)
-          tools_index = ensure_multiarch_tag('tools', tools_amd64, tools_arm64)
+          core_index = stage_multiarch_tag('core', core_amd64, core_arm64)
+          sim_digest = stage_singlearch_tag('sim', sim_amd64)
+          tools_index = stage_multiarch_tag('tools', tools_amd64, tools_arm64)
 
           manifest = {
               'schema': platform_meta.PLATFORM_JSON_SCHEMA,
@@ -528,14 +475,9 @@ jobs:
                   },
               },
               'contract': {
-                  'id': os.environ['EDRA_CONTRACT_ID'],
                   'ros_distro': 'lyrical',
                   'python': '3.14',
                   'scenario_schema': list(platform_meta.SCENARIO_SCHEMA_VERSIONS),
-                  'launcher_api': platform_meta.LAUNCHER_API_VERSION,
-                  'bootstrap_api': platform_meta.BOOTSTRAP_API_VERSION,
-                  'package_tag_api': platform_meta.PACKAGE_TAG_API_VERSION,
-                  'runtime_env_api': platform_meta.RUNTIME_ENV_API_VERSION,
               },
               'px4_binary_sha256': os.environ['PX4_BINARY_SHA256'],
               'abi_packages': {
@@ -570,10 +512,9 @@ jobs:
           build-args: |
             EDRA_VERSION=${{ env.EDRA_VERSION }}
             EDRA_REVISION=${{ env.EDRA_REVISION }}
-            EDRA_CONTRACT_ID=${{ env.EDRA_CONTRACT_ID }}
             SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/platform,push-by-digest=true,name-canonical=true,push=true
-      - name: Idempotently publish platform tag for staging and verify all four tags and labels
+      - name: Stage platform and verify all four tags and labels
         id: verify
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
@@ -598,30 +539,14 @@ jobs:
           repo = os.environ['GHCR_REPO']
           tag = os.environ['STAGING_TAG']
           release_id = os.environ['EDRA_RELEASE_ID']
-          contract_id = os.environ['EDRA_CONTRACT_ID']
           revision = os.environ['EDRA_REVISION']
           platform_digest = os.environ['PLATFORM_DIGEST']
-          username = os.environ.get('REGISTRY_USERNAME') or None
-          password = os.environ.get('REGISTRY_PASSWORD') or None
-
-          def inspect_existing(ref):
-              return fp.fetch_registry_manifest(ref, username=username, password=password)
 
           platform_ref = f'{repo}/platform:{tag}'
-          raw_platform = inspect_existing(platform_ref)
-          if raw_platform is not None:
-              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
-              if existing_digest != platform_digest:
-                  raise SystemExit(f'Existing tag {platform_ref} conflicts with expected {platform_digest}: got {existing_digest}')
-          else:
-              subprocess.run(
-                  ['docker', 'buildx', 'imagetools', 'create', '-t', platform_ref, f'{repo}/platform@{platform_digest}'],
-                  check=True,
-              )
-              raw_platform = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', platform_ref])
-              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
-              if existing_digest != platform_digest:
-                  raise SystemExit(f'Published {platform_ref} digest mismatch: got {existing_digest}, expected {platform_digest}')
+          subprocess.run(
+              ['docker', 'buildx', 'imagetools', 'create', '-t', platform_ref, f'{repo}/platform@{platform_digest}'],
+              check=True,
+          )
 
           def verify_child(service, digest, expected_fp=None):
               cmd = ['python3', 'tools/image_fingerprint.py', 'verify-registry', f'{repo}/{service}@{digest}']
@@ -629,7 +554,6 @@ jobs:
                   cmd.append(expected_fp)
               for key, val in (
                   ('org.edra.platform.release', release_id),
-                  ('org.edra.platform.contract', contract_id),
                   ('org.edra.platform.service', service),
                   ('org.opencontainers.image.version', os.environ['EDRA_VERSION']),
                   ('org.opencontainers.image.revision', revision),

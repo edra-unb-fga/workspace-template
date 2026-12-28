@@ -152,19 +152,23 @@ def check_control(data, check, failures):
     land = first_land(commands, start)
     sent = land['t'] if land else math.inf
     planned = data.get('land', math.inf)
-    controlled = False
+    armed_at = None
     takeover = math.inf
     for r in window(data['status'], start, end):
-        controlled |= r['offboard'] and r['armed']
+        if armed_at is None and r['armed']:
+            armed_at = r['t']
+            # Nobody can leave the ground unarmed: a later arming means that the statuses before it are missing or wrong.
+            if not r['offboard'] or r['failsafe'] or armed_at >= data.get('goto', planned):
+                raise ValueError('lost control: expected armed Offboard before the first move from the first arm')
         observed = max(r['t'], r['seen'])
         expected = (r['landing'] or not r['armed']) and observed >= sent
-        if controlled and (r['failsafe'] or not r['offboard'] or not r['armed']):
+        if armed_at is not None and (r['failsafe'] or not r['offboard'] or not r['armed']):
             if observed < planned and 'lost control' not in failures:
                 failures.append('lost control')
             if not expected:
                 takeover = r['seen']
                 break
-    if not controlled:
+    if armed_at is None:
         raise ValueError('no armed Offboard status')
     check('commands_after_takeover', sum(max(c['t'], c.get('seen', c['t'])) > takeover for c in data['commands']), 0)
     if not land:
@@ -186,7 +190,8 @@ def check_control(data, check, failures):
     beats = sorted(c['t'] for c in commands if c['kind'] == 'heartbeat' and c['t'] <= until)
     if not beats:
         raise ValueError('missing heartbeats')
-    check('heartbeat_gap_s', max(b - a for a, b in itertools.pairwise([*beats, until])), HEARTBEAT_GAP)
+    span = [min(armed_at, beats[0]), *beats, until]
+    check('heartbeat_gap_s', max(b - a for a, b in itertools.pairwise(span)), HEARTBEAT_GAP)
     return sent
 
 
@@ -282,6 +287,19 @@ def check_arrival(leg, estimate, go, cut, target, heading, check):
     )
 
 
+def check_flight_end(data, cut, z, check, failures):
+    start, go, end, truth = data['takeoff'], data['goto'], data['end'], data['truth']
+    sent = check_control(data, check, failures)
+    failures.extend(check_localization(data, start, end))
+    if (
+        data['status'][-1]['armed']
+        or not data['landed'][-1]['value']
+        or not any(not r['value'] for r in window(data['landed'], go, end))
+    ):
+        raise ValueError('missing flight or landing evidence')
+    check_landing(data, truth, sent, cut, z, check)
+
+
 def judge(data):
     failures = []
     metrics = {}
@@ -371,15 +389,7 @@ def judge(data):
         ):
             failures.append('stay airborne')
 
-    sent = check_control(data, check, failures)
-    failures.extend(check_localization(data, start, end))
-    if (
-        data['status'][-1]['armed']
-        or not data['landed'][-1]['value']
-        or not any(not r['value'] for r in window(data['landed'], go, end))
-    ):
-        raise ValueError('missing flight or landing evidence')
-    check_landing(data, truth, sent, cut, z, check)
+    check_flight_end(data, cut, z, check, failures)
     return metrics, failures
 
 
@@ -387,7 +397,10 @@ def report(data):
     try:
         json.dumps(data, allow_nan=False)
         metrics, failures = judge(data)
-    except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError) as exc:
+    except KeyError as exc:
+        print('FAIL recording: missing', exc.args[0])
+        return 1
+    except (ValueError, TypeError, IndexError, StopIteration, OverflowError, AttributeError) as exc:
         print('FAIL recording:', exc)
         return 1
     print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))

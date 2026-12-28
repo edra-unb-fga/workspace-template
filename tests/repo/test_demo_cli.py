@@ -25,7 +25,7 @@ VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission
 
 
 def _install_launcher(tools):
-    for name in ('demo', 'platform_meta.py', 'workspace_images.py', 'image_fingerprint.py', 'packages.py'):
+    for name in ('demo', 'platform_meta.py', 'workspace_images.py', 'image_fingerprint.py', 'packages.py', 'edra_pytest.py'):
         shutil.copy2(ROOT / 'tools' / name, tools)
 
 
@@ -885,62 +885,17 @@ exit 0
     )
     assert res_none.returncode == 5
 
-    # 2b. Unfiltered test and test --all must fail if any suite returns exit 5.
-    for base_args in (['test'], ['test', '--all']):
-        res_missing = subprocess.run(
-            [tools / 'demo', *base_args],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_missing.returncode == 5, f'unfiltered {base_args} should fail on missing suite'
-
-    # 2c. Filtered --lf and positional path tolerate exit 5 on non-matching suites.
-    for filter_args in (['--lf'], ['tests/repo/test_demo_cli.py']):
-        res_filt = subprocess.run(
-            [tools / 'demo', 'test', *filter_args],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_filt.returncode == 0, f'filtered {filter_args} failed: {res_filt.stderr}'
-
-    # 2d. Non-filter value-taking and ordering pytest options must NOT mask a missing suite (exit 5).
-    for non_filter in (
-        ['--capture', 'sys'],
-        ['--import-mode', 'importlib'],
-        ['--junit-xml', 'result.xml'],
-        ['--ff'],
-        ['--failed-first'],
-        ['--nf'],
-        ['--new-first'],
-        ['--log-disable', 'tools'],
-    ):
+    # Exit 5 means the same with and without filters. Keep other pytest options intact.
+    for args in ([], ['--all'], ['--lf'], ['--log-disable', 'tools'], ['--capture', 'sys']):
         (tmp_path / 'calls').unlink()
-        res_nf = subprocess.run(
-            [tools / 'demo', 'test', *non_filter],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        result = subprocess.run(
+            [tools / 'demo', 'test', *args], capture_output=True, text=True, env=os.environ | {'SIM_RC': '5'}
         )
-        assert res_nf.returncode == 5, f'non-filter {non_filter} masked missing suite (rc={res_nf.returncode})'
-        nf_calls = (tmp_path / 'calls').read_text()
-        assert '/opt/reference/tests' in nf_calls
-        if non_filter == ['--log-disable', 'tools']:
-            assert '--log-disable tools' in nf_calls
-            assert '/opt/reference/tools' not in nf_calls.replace('/opt/reference/tools/inside.sh', '')
+        assert result.returncode == 0, result.stderr
+        if args and args != ['--all']:
+            assert (tmp_path / 'calls').read_text().count(' '.join(args)) == 3
 
-    # 2e. Equivalent bare tests directory spellings must NOT mask a missing suite.
-    for bare_sel in ('tests/', f'{tmp_path}/tests', 'tests/.'):
-        res_bare = subprocess.run(
-            [tools / 'demo', 'test', bare_sel],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_bare.returncode == 5, f'bare selector {bare_sel!r} masked missing suite (rc={res_bare.returncode})'
-
-    # 2f. --dev rewrites /opt/reference/... selector to /workspace/...;
+    # 2c. --dev rewrites /opt/reference/... selector to /workspace/...;
     #     -- preserves delimiter before -k; -m=repo works cleanly.
     (tmp_path / 'calls').unlink()
     res_rewrite = subprocess.run(
@@ -964,7 +919,7 @@ exit 0
     assert res_dd.returncode == 0, res_dd.stderr
     assert ' -- -k abc' in (tmp_path / 'calls').read_text()
 
-    # 2g. Positional node ID rewrites to container root and omits bare tests directory;
+    # 2d. Positional node ID rewrites to container root and omits bare tests directory;
     #     verify actual pytest collection returns exactly 1 test (not 39).
     selector = 'tests/repo/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
     rewritten_repo = f'/workspace/{selector}'
@@ -1027,7 +982,6 @@ exit 0
         ['--platform-only', '--junit-xml', '@selectors.txt'],
         ['--platform-only', '--pyargs'],
         ['--platform-only', '--pyargs=tests.reference'],
-        ['--platform-only', 'other_target'],
     ):
         res_bp = subprocess.run([tools / 'demo', 'test', *bad_plat], capture_output=True, text=True)
         assert res_bp.returncode == 2, f'expected exit 2 for {bad_plat}, got {res_bp.returncode}: {res_bp.stderr}'
@@ -1500,14 +1454,9 @@ def consumer(tmp_path, monkeypatch):
             for service in ('core', 'sim', 'tools')
         },
         'contract': {
-            'id': digest,
             'ros_distro': 'lyrical',
             'python': '3.14',
-            'scenario_schema': [1, 2],
-            'launcher_api': 1,
-            'bootstrap_api': 1,
-            'package_tag_api': 1,
-            'runtime_env_api': 1,
+            'scenario_schema': [2],
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {
@@ -1527,7 +1476,7 @@ def consumer(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     monkeypatch.setenv('PREFLIGHT', VALID)
     monkeypatch.setenv('RELEASE', manifest['release_id'])
-    monkeypatch.setenv('CONTRACT', digest)
+    monkeypatch.setenv('BUNDLE_DIGEST', digest)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -1554,7 +1503,6 @@ if args[:2] == ['image', 'inspect']:
     image['Config']['Labels'] = {
         'org.edra.platform.service': env.get('SERVICE', service),
         'org.edra.platform.release': env.get('SIM_RELEASE', env['RELEASE']) if service == 'sim' else env['RELEASE'],
-        'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     if args[2].startswith('edra-workspace-'):
         key, value = Path(args[2]).read_text().split('=')
@@ -1617,7 +1565,7 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     assert len(builds) == 2
     for service, packages in [('core', 'python3-serial ros-lyrical-demo-nodes-cpp'), ('sim', 'jq')]:
         recipe = (project / f'{service}.recipe').read_text()
-        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["CONTRACT"]}\n')
+        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\n')
         assert packages in recipe
     for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
         result, calls = run(*command)
@@ -1659,8 +1607,6 @@ def test_consumer_release_guard_and_platform_boundary(consumer):
     skew, calls = run('up', SIM_RELEASE=old)
     assert skew.returncode == 2 and old in skew.stderr and os.environ['RELEASE'] in skew.stderr
     assert all(args[0] == 'image' for args, _ in calls)
-    contract, _ = run('up', IMAGE_CONTRACT='wrong')
-    assert contract.returncode == 2 and 'wrong' in contract.stderr and os.environ['CONTRACT'] in contract.stderr
     wrong_service, _ = run('up', SERVICE='core')
     assert wrong_service.returncode == 2 and 'expected service sim' in wrong_service.stderr
     for args in (['up', '--platform-dev'], ['test', '--platform-dev'], ['dev-build', '--platform-dev'], ['build']):
@@ -1686,7 +1632,6 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert data['overlay_id'] == 'base-overlay'
     assert data['overlays'] == ['/workspace/install-core']
     assert data['release_id'] == os.environ['RELEASE']
-    assert data['contract_id'] == os.environ['CONTRACT']
     launched, calls = run('up', '--dev', '--software')
     assert launched.returncode == 0, launched.stderr
     args, env = next((a, e) for a, e in calls if '/opt/reference/tools/scenario.py' in a)
@@ -1695,7 +1640,6 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert f'{project}/scenarios:/workspace/scenarios:ro' in args
     assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
     assert env['EDRA_EXPECT_RELEASE'] == data['release_id']
-    assert env['EDRA_EXPECT_CONTRACT'] == data['contract_id']
     assert env['REFERENCE_SIM_OVERLAYS'] == ''
     assert '/workspace/tools/' not in str(calls)
     launch = json.loads((project / '.runtime/launch.json').read_text())
@@ -1703,7 +1647,7 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert launch['core_fingerprint'] == data['image_fingerprint']
     assert launch['sim_fingerprint'].startswith('sha256:')
     assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'
-    assert launch['platform_digest'] == os.environ['CONTRACT']
+    assert launch['platform_digest'] == os.environ['BUNDLE_DIGEST']
     assert launch['sim_overlays'] == ''
 
 
@@ -1784,7 +1728,6 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera-trace',
         'failsafe',
         'shell',
-        'measure',
     ):
         result, calls = run(action, LIVE='1')
         assert result.returncode == 2 and 'platform_digest' in result.stderr, (action, result.stderr)
@@ -1844,7 +1787,7 @@ def test_workspace_check_runs_only_pinned_tools(consumer, options, mode):
     result, calls = run('check', *options, REFERENCE_TOOLS_IMAGE='wrong')
     assert result.returncode == 0, result.stderr
     (inspect, _), (check, _) = calls
-    ref = 'ghcr.io/org/tools@' + os.environ['CONTRACT']
+    ref = 'ghcr.io/org/tools@' + os.environ['BUNDLE_DIGEST']
     assert inspect == ['image', 'inspect', ref]
     assert check[:5] == ['run', '--rm', '--network', 'none', '--read-only']
     assert f'{project}:/src:{mode}' in check

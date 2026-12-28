@@ -41,7 +41,7 @@ _edra_source_setups() {
     platform_overlay="/workspace/install-$EDRA_SERVICE"
   fi
   # Check overlay path hygiene and baked identity before running any checkout-provided setup code.
-  if [[ -n "$EDRA_EXPECT_RELEASE$EDRA_EXPECT_CONTRACT$platform_overlay" || "${#overlays[@]}" -gt 0 ]]; then
+  if [[ -n "$EDRA_EXPECT_RELEASE$platform_overlay" || "${#overlays[@]}" -gt 0 ]]; then
     python3 -I - "$REFERENCE_PLATFORM_ROOT/tools" "$meta" "$platform_overlay" "${overlays[@]}" <<'PY' || return 2
 import json, os, posixpath, sys
 from pathlib import Path
@@ -49,14 +49,14 @@ sys.path.insert(0, sys.argv[1])
 import platform_meta as pm
 
 meta = Path(sys.argv[2])
-expected = (os.getenv(pm.ENV_EXPECT_RELEASE), os.getenv(pm.ENV_EXPECT_CONTRACT))
+expected = os.getenv(pm.ENV_EXPECT_RELEASE)
 try:
     image = json.loads(meta.read_text()) if meta.exists() else {}
     if not isinstance(image, dict):
         raise ValueError(f'invalid {meta}')
-    actual = (image.get('release_id'), image.get('contract_id'))
-    if any(expected) and pm.check_release_pairing(*expected, *actual):
-        raise ValueError(f'{meta}: expected release_id/contract_id {expected}, actual {actual}')
+    actual = image.get('release_id')
+    if expected and expected != actual:
+        raise ValueError(f'{meta}: expected release_id {expected}, actual {actual}')
     platform, overlays = sys.argv[3], sys.argv[4:]
     # Each stamp describes the overlay order of its own build.
     checks = [(prefix, overlays) for prefix in overlays]
@@ -86,7 +86,9 @@ try:
         if not (meta.exists() or stamp_path.exists()):
             continue
         stamp = pm.validate_dev_stamp(json.loads(stamp_path.read_text()))
-        errors = pm.check_release_pairing(*actual, stamp['release_id'], stamp['contract_id'])
+        errors = []
+        if stamp['release_id'] != actual:
+            errors.append(f"release_id mismatch: image {actual}, overlay {stamp['release_id']}")
         overlay_file = Path('/opt/overlay/overlay-id')
         overlay_id = (overlay_file.read_text().strip() or None) if overlay_file.exists() else None
         if stamp['service'] != os.environ[pm.ENV_SERVICE] or stamp.get('overlay_id') != overlay_id:

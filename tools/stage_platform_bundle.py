@@ -14,14 +14,12 @@ import platform_meta
 
 LAUNCHER_TOOL_FILES = (
     'demo',
+    'edra_pytest.py',
     'packages.py',
     'platform_meta.py',
     'yamlio.py',
     'workspace_images.py',
     'image_fingerprint.py',
-    'measure.sh',
-    'benchmark.py',
-    'benchmark_sample.py',
 )
 FORBIDDEN_OUTPUT_NAMES = (
     frozenset({'compose.build.yaml', 'compose.platform-dev.yaml', '.git', '.runtime', 'artifacts', 'models'})

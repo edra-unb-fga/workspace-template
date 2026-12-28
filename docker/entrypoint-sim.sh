@@ -135,6 +135,8 @@ fi
 mkdir -p /tmp/reference-px4
 cp -a /opt/px4/build/px4_sitl_default/rootfs/. /tmp/reference-px4/
 cd /tmp/reference-px4
+# Write ULog directly to the mount. Neither landing nor shutdown waits for a copy.
+python3 "$root/tools/bin/px4_logs.py" /artifacts || echo "PX4 log setup failed" >&2
 px4_bin=/opt/px4/build/px4_sitl_default/bin
 "$_gz_bin_dir/gz-env" "$px4_bin/px4" -d -w /tmp/reference-px4 /opt/px4/build/px4_sitl_default/etc & started PX4
 px4_pid=$!

@@ -53,8 +53,6 @@ def run_verify_step(folder):
     (folder / 'artifacts').mkdir()
     (folder / 'tools/image_fingerprint.py').write_text(
         'import json\n'
-        'def fetch_registry_manifest(ref, **_):\n'
-        '    return None\n'
         'def parse_index_platforms(raw, context):\n'
         "    return {(m['platform']['os'], m['platform']['architecture']): m['digest']\n"
         "            for m in json.loads(raw)['manifests']}\n"
@@ -70,7 +68,7 @@ def run_verify_step(folder):
         (folder / f'{name}.json').write_bytes(body)
     env = {name: sha('-'.join(name.lower().split('_')[:2]).encode()) for name in step['env']}
     env |= {'SIM_AMD64_DIGEST': sha(BLOBS['sim']), 'PLATFORM_DIGEST': sha(BLOBS['platform'])}
-    env |= dict.fromkeys(('STAGING_TAG', 'EDRA_VERSION', 'EDRA_REVISION', 'EDRA_RELEASE_ID', 'EDRA_CONTRACT_ID'), 'x')
+    env |= dict.fromkeys(('STAGING_TAG', 'EDRA_VERSION', 'EDRA_REVISION', 'EDRA_RELEASE_ID'), 'x')
     env |= {'GHCR_REPO': 'ghcr.io/org', 'GITHUB_OUTPUT': 'output', 'GITHUB_STEP_SUMMARY': 'summary'}
     env['PATH'] = os.pathsep.join([str(folder), str(Path(sys.executable).parent), '/usr/bin', '/bin'])
     RUN(['/bin/bash', '-e', '-c', step['run']], cwd=folder, env=env, check=True)

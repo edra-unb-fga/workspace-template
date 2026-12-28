@@ -290,6 +290,8 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
         gpos = listen('vehicle_global_position')
         if gpos is not None and (gpos.get('lat_lon_valid') is True or gpos.get('alt_valid') is True):
             raise SettingsError('PX4 reports a valid vehicle_global_position, but this vehicle must have no GPS')
+        if gpos is not None and any(gpos.get(flag) is not False for flag in ('lat_lon_valid', 'alt_valid')):
+            raise SettingsError('vehicle_global_position lat_lon_valid/alt_valid missing or not False')
         if est is not None:
             forbidden = [flag for flag in VISION_FORBIDDEN_ESTIMATOR if est.get(flag) is True]
             if forbidden:

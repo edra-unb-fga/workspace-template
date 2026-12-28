@@ -683,7 +683,7 @@ def main():
     # Last reported process counters. Absence of diagnostics is distinct from zero.
     counters = {'stale_results': None, 'dropped_frames': None}
     observed_visible_marker_ids = set()
-    prev_decode_counts: dict[int, int] = {}
+    prev_decode_counts: dict[int, int] | None = None
     cumulative_decode_counts: dict[int, int] = {}
     diagnostics_decode_counts_seen = False
 
@@ -694,17 +694,16 @@ def main():
                 for value in status.values:
                     if value.key in counters and value.value.isdecimal():
                         counters[value.key] = int(value.value)
-                    elif value.key == 'visible_marker_ids' and value.value:
-                        for raw_token in value.value.split(','):
-                            token = raw_token.strip()
-                            if token.isdecimal() and len(token) <= 10:
-                                observed_visible_marker_ids.add(int(token))
                     elif value.key == 'decoded_marker_counts':
                         try:
                             parsed = parse_decode_counts(value.value)
                         except ValueError:
                             errors.append('malformed decoded_marker_counts diagnostic')
                         else:
+                            # The first snapshot includes every image since the observer started.
+                            if prev_decode_counts is None:
+                                prev_decode_counts = parsed
+                                continue
                             diagnostics_decode_counts_seen = True
                             prev_decode_counts = accumulate_decode_counts(
                                 prev_decode_counts, parsed, cumulative_decode_counts
@@ -925,6 +924,8 @@ def main():
             }
         )
         target_detection_frames = len(seen_target_stamps) + unstamped_target_observations
+        if not expect_target and not diagnostics_decode_counts_seen:
+            errors.append('missing decoded_marker_counts baseline or follow-up diagnostic')
         raw_target_decode_frames = cumulative_decode_counts.get(target_id_int, 0)
         report = {
             'expect_target': expect_target,

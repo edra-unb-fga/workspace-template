@@ -11,7 +11,6 @@ import os
 import re
 import subprocess
 import sys
-import warnings
 from pathlib import Path
 
 import yaml
@@ -993,15 +992,11 @@ def _resolve(
     gui_size=None,
     rviz=None,
 ):
-    if not isinstance(data, dict) or not schema_is(data, 1, 2) or data.get('name') != name:
+    if isinstance(data, dict) and schema_is(data, 1):
+        raise ScenarioError('schema 1 is unsupported. Set schema: 2 and move mission values under mission.parameters')
+    if not isinstance(data, dict) or not schema_is(data, 2) or data.get('name') != name:
         raise ScenarioError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)
-    legacy = data['schema'] == 1
-    if legacy:
-        warnings.warn('schema 1 migrated to schema 2; update your scenario', FutureWarning, stacklevel=2)
-        previous = data.get('mission', {})
-        data['mission'] = {'name': 'waypoint', 'package': 'reference_missions', 'parameters': previous}
-        data['schema'] = 2
     if 'world_package' in data:
         raise ScenarioError('world_package: specify external worlds with world: {package, name}')
     if 'camera' in data:

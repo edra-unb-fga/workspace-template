@@ -11,7 +11,7 @@ A constraint alone does not install NumPy.
 
 | Input | Version | Immutable reference |
 | --- | --- | --- |
-| ROS base | Lyrical / Ubuntu 26.04, multiarchitecture OCI index | `ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f` |
+| ROS base | Lyrical / Ubuntu 26.04, multiarchitecture OCI index | `ros:lyrical-ros-base-resolute@sha256:fcc6bb91c41241d25100fd7129cc3d290de08d43befef14f6fa091c7ff4bfed5` |
 | Static checks | Python 3.14 slim / Debian trixie, multiarchitecture OCI index | `python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76` |
 | PX4 SITL and its Gazebo asset submodule | v1.18.0 | `935addf1d6bec6e955b155494a52e7eb4b750eb3` |
 | `px4_msgs` | v1.18.0 | `df266a085bee25557883dd387efcaee2d837f39c` |
@@ -58,7 +58,7 @@ restore the compatible version before any application colcon build.
 PX4 v1.18.0 SITL (`default.px4board`) enables `CONFIG_MODULES_UXRCE_DDS_CLIENT=y`
 without `CONFIG_UXRCE_DDS_CLIENT_USE_DDS_V3`, so its XRCE client still speaks the 2.x
 protocol and requires Micro XRCE-DDS Agent `2.4.x` (Agent `3.x` is incompatible with
-`< v3.0.0` clients). Because ROS 2 Lyrical ships FastDDS `3.6.2` (`ros-lyrical-fastdds`),
+`< v3.0.0` clients). Because ROS 2 Lyrical ships FastDDS `3.6.3` (`ros-lyrical-fastdds`),
 Agent `2.4.x` is built with `-DUAGENT_SUPERBUILD=ON` (bundled FastDDS 2.14 / FastCDR 2.2 / foonathan memory, pinned to full SHAs in `docker/Dockerfile`)
 into an isolated prefix `/opt/microxrce-install`, with `/usr/local/bin/MicroXRCEAgent`
 setting `LD_LIBRARY_PATH=/opt/microxrce-install/lib` solely for the Agent process.

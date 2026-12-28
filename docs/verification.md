@@ -1,5 +1,9 @@
 # Verification and evidence
 
+PX4 writes its own ULog files (`*.ulg`) under `artifacts/px4-logs-*/` while flying.
+Each simulator start reserves a fresh directory and keeps the previous nine runs.
+If the mount is unwritable, PX4 uses temporary storage and the logs disappear on shutdown.
+
 ## Flight behaviour report
 
 Use a fresh, isolated simulator for each trial. The `flight_report`
@@ -91,7 +95,7 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
 - Count any output received more than 0.5 s after receipt of Land, even
   with an old source stamp. This requires a recording with receipt times.
 - Allow at most 0.1 s between truth samples during the flight and 1 s between
-  heartbeats from the first heartbeat through Land or takeover. Gaps before
+  heartbeats from the earlier of the first heartbeat and arming through Land or takeover. Gaps before
   takeoff do not count.
 
 ### Results, 2026-12-24
@@ -181,7 +185,10 @@ successful mission and, by default, evidence of flight for that execution.
    of mission ID fails verification. Active samples must show an armed vehicle
    that is not on the ground, that the mission flies, and that is at
    least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
-   wall second with advancing simulation stamps. The last landing and a flight in
+   wall second with advancing state and odometry stamps. Heights must be in `map`, within
+   0.2 simulated seconds of the state and in the state's estimate epoch. When PX4 corrects its
+   position in flight, the baseline moves by the same step, so a correction is not a climb.
+   The last landing and a flight in
    the hands of a pilot do not count. A state that repeats a stamp neither proves
    flight nor ends it. Custom missions without `takeoff_m` use 0.5 m.
 3. The mission ID in `/flight/state` must match the executor's `run-<uuid>` in the action result.
@@ -259,7 +266,7 @@ build they would use is older than the checkout ([which code runs](building.md#w
 
 ## Selecting tests
 
-Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
+Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. An empty suite is fine as long as another suite runs tests. If nothing matches anywhere the command returns 5. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
 `tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The same suite runs on native ARM64 in CI, including `test_mission_executor`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 

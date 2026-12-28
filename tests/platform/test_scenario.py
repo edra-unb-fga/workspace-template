@@ -97,18 +97,14 @@ def test_optional_real_time_factor_cap(tmp_path):
             scenario.load_scenario(data['name'], max_rtf=cap, root=tmp_path)
 
 
-def test_legacy_scenario_migrates_without_changing_parameters(tmp_path):
+def test_legacy_scenario_explains_how_to_update(tmp_path):
     data = _base_scenario(kind='mono')
     data['schema'] = 1
     data['mission'] = data['mission']['parameters']
     data['world'] = 'edra_marker'
     _write_scenario(tmp_path, data)
-    with pytest.warns(FutureWarning, match='migrated'):
-        result = scenario.load_scenario(data['name'], root=tmp_path)
-    assert result['schema'] == 2
-    assert result['world'] == 'marker'
-    assert result['mission']['tree'] == 'Waypoint'
-    assert result['mission']['parameters']['waypoint_enu_m'] == [2, 0, 2]
+    with pytest.raises(scenario.ScenarioError, match=r'schema 1.*schema: 2.*mission.parameters'):
+        scenario.load_scenario(data['name'], root=tmp_path)
 
 
 def test_mission_path_traversal_rejected(tmp_path):

@@ -516,7 +516,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         *,
         inject_fp=False,
         visible_ids='8',
-        decode_counts=('8:25',),
+        decode_counts=('', '8:25'),
         img_stamps=None,
         obs_stamps=None,
     ):
@@ -556,6 +556,12 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     assert neg_fp['false_positive_frames'] == 1
     assert neg_fp['target_detection_frames'] == 1
 
+    # A lifetime count and a repeated snapshot of the last image prove no new sighting.
+    for old in [('8:25',), ('8:25', '8:25')]:
+        rc_old, stale = run_case(neg_scenario, lambda cb, old=old: deliver_negative(cb, decode_counts=old))
+        assert rc_old == 1
+        assert stale['decoded_marker_counts'] == {}
+
     # Distractor never decoded -> negative control fails.
     rc_unseen, _ = run_case(neg_scenario, lambda cb: deliver_negative(cb, visible_ids='', decode_counts=('',)))
     assert rc_unseen == 1
@@ -567,7 +573,7 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
 
     # Target ID falsely decoded in cumulative counts even if visible_marker_ids only shows '8'.
     rc_raw_fp, raw_fp = run_case(
-        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('7:1,8:25',))
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('', '7:1,8:25'))
     )
     assert rc_raw_fp == 1
     assert raw_fp['target_detection_frames'] == 0
@@ -576,11 +582,11 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
 
     # Observer restart accumulates counts across reset for both clean and target-decode cases.
     rc_restart_ok, restart_ok = run_case(
-        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('8:10', '8:5'))
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('', '8:10', '8:5'))
     )
     assert rc_restart_ok == 0 and restart_ok['decoded_marker_counts'] == {'8': 15}
     rc_restart_fp, restart_fp = run_case(
-        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('8:10', '7:1,8:2'))
+        neg_scenario, lambda cb: deliver_negative(cb, visible_ids='8', decode_counts=('', '8:10', '7:1,8:2'))
     )
     assert rc_restart_fp == 1 and restart_fp['decoded_marker_counts'] == {'7': 1, '8': 12}
 
