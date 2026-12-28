@@ -27,7 +27,7 @@ STARTED_AT = (3.0, 4.0, 1.0)  # where the simulated PX4 says it stands, in map
 
 @pytest.fixture
 def world():
-    stand_in = StandIn(domain=173)
+    stand_in = StandIn(domain=173, quiet_after_start=0.5)
     try:
         yield stand_in
     finally:
