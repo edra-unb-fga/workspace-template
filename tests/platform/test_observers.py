@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import pytest
 import rclpy
 from rclpy._rclpy_pybind11 import RCLError
+from rclpy.node import Node
 from rclpy.parameter import Parameter
 
 from camera_tools.detector import DetectorNode, run
@@ -49,6 +50,14 @@ def test_camera_nodes_reject_typos(kind, monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['test', '--ros-args', '-p', 'optical_fram:=wrong'])
     with pytest.raises(ValueError, match='optical_fram'):
         frames() if kind == 'frames' else run(lambda: DetectorNode('test', 'test'))
+
+
+def test_a_node_without_use_for_the_optical_frame_starts(monkeypatch):
+    seen = []
+    monkeypatch.setattr(rclpy, 'spin', seen.append)
+    monkeypatch.setattr(sys, 'argv', ['test', '--ros-args', '-p', 'optical_frame:=camera_optical_frame'])
+    run(lambda: Node('front_camera'))
+    assert len(seen) == 1
 
 
 def test_a_detector_may_declare_its_own_setting_late(monkeypatch):
