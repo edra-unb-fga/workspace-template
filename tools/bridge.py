@@ -6,11 +6,50 @@ import json
 import os
 import subprocess
 import time
+from functools import partial
 from pathlib import Path
 
 import yaml
 
 CAMERA_INFO_PUBLISHER_QUEUE = 128
+
+
+def gazebo_image_topic(camera):
+    return camera['image_topic'] + '/_gazebo'
+
+
+def publish_equidistant(image, *, hfov, infos, images):
+    """Send calibration first so even a slow camera has a matching sample when the image arrives."""
+    from sensor_msgs.msg import CameraInfo
+
+    f = image.width / hfov
+    x, y = image.width / 2, image.height / 2
+    info = CameraInfo(header=image.header, height=image.height, width=image.width, distortion_model='equidistant')
+    info.d = [0.0] * 4
+    info.k = [f, 0.0, x, 0.0, f, y, 0.0, 0.0, 1.0]
+    info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    info.p = [f, 0.0, x, 0.0, 0.0, f, y, 0.0, 0.0, 0.0, 1.0, 0.0]
+    infos.publish(info)
+    images.publish(image)
+
+
+def calibrate(cameras):
+    import rclpy
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import CameraInfo, Image
+
+    with rclpy.init(args=[]):
+        node = rclpy.create_node('fisheye_calibration')
+        for camera in cameras.values():
+            if 'equidistant_hfov_rad' in camera:
+                callback = partial(
+                    publish_equidistant,
+                    hfov=camera['equidistant_hfov_rad'],
+                    infos=node.create_publisher(CameraInfo, camera['info_topic'], CAMERA_INFO_PUBLISHER_QUEUE),
+                    images=node.create_publisher(Image, camera['image_topic'], qos_profile_sensor_data),
+                )
+                node.create_subscription(Image, gazebo_image_topic(camera), callback, qos_profile_sensor_data)
+        rclpy.spin(node)
 
 
 def bridge_config(cameras):
@@ -23,6 +62,11 @@ def bridge_config(cameras):
                 'direction': 'GZ_TO_ROS',
                 'frame_id': camera['expected_frame'],
             }
+            if 'equidistant_hfov_rad' in camera:
+                if field == 'info_topic':
+                    continue  # Jetty supplies pinhole defaults for wide-angle cameras.
+                if field == 'image_topic':
+                    entry['ros_topic_name'] = gazebo_image_topic(camera)
             if field.endswith('info_topic'):
                 # Default QoS is RELIABLE/VOLATILE; a deep queue keeps tiny calibration samples from being lost or
                 # evicted while multi-MiB BEST_EFFORT Image fragments share the same UDP sockets.
@@ -49,8 +93,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('resolved', type=Path, help='resolved.json, which prepare_sim.py writes')
     parser.add_argument('--output', default='/tmp/reference-bridge.yaml')
+    parser.add_argument('--calibrate', action='store_true', help='publish corrected fisheye calibration')
     args = parser.parse_args()
-    config = bridge_config(json.loads(args.resolved.read_text())['scenario']['vehicle']['cameras'])
+    cameras = json.loads(args.resolved.read_text())['scenario']['vehicle']['cameras']
+    if args.calibrate:
+        return calibrate(cameras)
+    config = bridge_config(cameras)
     deadline = time.monotonic() + 90
     missing = missing_topics(config, ())
     while time.monotonic() < deadline:

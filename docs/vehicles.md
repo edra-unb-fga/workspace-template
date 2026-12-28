@@ -126,6 +126,14 @@ the model. With a 4:3 image and a straight lens, a 130° diagonal view takes
 that shape. [720p and 360p](scenarios.md#graphics-profiles-and-observations) keep the horizontal view but cut the
 vertical view to 16:9, so a downward camera like this sees less ahead and behind.
 
+For an ideal fisheye, set the sensor type to `wideanglecamera` in the model. Inside
+`<camera>`, use `<lens><type>equidistant</type><scale_to_hfov>true</scale_to_hfov></lens>`.
+Leave out distortion, intrinsics and projection. Set `horizontal_fov` in radians.
+For a 130° diagonal view at 4:3, use 104° (1.81514242 radians) and keep the stock resolution.
+The [fisheye survey drone](../example_workspace/vehicles/x500_survey_fisheye.yaml) changes
+only the [model](../example_workspace/src/pad_sim/gz/models/x500_survey_fisheye/model.sdf)
+and inherits the camera names and mount.
+
 Startup reads the transform from `base_link` to the optical frame from the resulting model,
 publishes it and records it as `vehicle.cameras.<name>.extrinsics`. Gazebo topics also come from the model.
 If two parts of the model have a sensor of the same name, write the part in front of it:
