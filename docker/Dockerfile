@@ -45,6 +45,7 @@ COPY profiles /opt/reference/profiles
 COPY tests/conftest.py /opt/reference/tests/
 COPY tests/platform /opt/reference/tests/platform
 COPY tests/reference /opt/reference/tests/reference
+COPY LICENSE /opt/reference/LICENSE
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
@@ -141,6 +142,7 @@ COPY vehicles /opt/reference/vehicles
 COPY tests/conftest.py /opt/reference/tests/
 COPY tests/platform/test_benchmark.py tests/platform/test_bridge.py tests/platform/test_gz_env.py tests/platform/test_px4_settings.py tests/platform/test_sim_assets.py /opt/reference/tests/platform/
 COPY tests/reference/test_reference_assets.py /opt/reference/tests/reference/
+COPY LICENSE /opt/reference/LICENSE
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/env.sh docker/entrypoint-sim.sh /opt/reference/docker/
 COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py tools/benchmark.py tools/benchmark_sample.py tools/benchmark_sim_sample.py /opt/reference/tools/

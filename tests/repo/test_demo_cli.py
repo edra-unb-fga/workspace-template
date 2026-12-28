@@ -1,6 +1,7 @@
 """Exercise a private copy of the host launcher with a recording Docker stub."""
 
 import hashlib
+import itertools
 import json
 import os
 import pty
@@ -14,6 +15,9 @@ from pathlib import Path
 import pytest
 
 import edra_pytest
+import image_fingerprint
+import stage_platform_bundle
+import yamlio
 
 pytestmark = pytest.mark.repo
 ROOT = edra_pytest.repo_root()
@@ -739,7 +743,7 @@ def test_dev_build_isolates_core_and_sim_overlays(tmp_path, monkeypatch):
     _write_pkg_stub(tmp_path, 'src/sim/extra_worlds', 'extra_worlds', 'sim')
     docker = tools / 'docker'
     docker.write_text(
-        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\necho "$*" >> calls\n'
+        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\nif [[ "$1" != ps ]]; then echo "$*" >> calls; fi\n'
     )
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
@@ -837,6 +841,7 @@ def test_test_routing_supports_filtered_cross_suite_dev_and_rejects_conflicts(tm
     _install_launcher(tools)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
+if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
 echo "$*" >> calls
 case " $* " in
   *" compose "*" ps "*) echo ""; exit 0;;
@@ -1041,7 +1046,9 @@ def test_test_routing_supports_platform_only_and_rejects_non_platform_selectors(
     tools.mkdir()
     _install_launcher(tools)
     docker = tools / 'docker'
-    docker.write_text('#!/usr/bin/env bash\necho "$*" >> calls\n')
+    docker.write_text(
+        '#!/usr/bin/env bash\nif [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi\necho "$*" >> calls\n'
+    )
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
 
@@ -1271,7 +1278,7 @@ def saved_stack(tmp_path, monkeypatch):
     docker.write_text("""#!/usr/bin/env bash
 echo "$* | ${REFERENCE_CORE_IMAGE:-} ${REFERENCE_SIM_IMAGE:-}" >> calls
 case " $* " in
-  *" image inspect "*) exit "${INSPECT_RC:-0}";;
+  *" image inspect "*) echo "$STUB_IMAGE"; exit "${INSPECT_RC:-0}";;
   *" compose "*" down "*) touch teardown; exit "${DOWN_RC:-0}";;
   *" compose "*" ps -a -q sim core "*)
     if [[ -e teardown ]]; then
@@ -1394,6 +1401,7 @@ def run_check(saved_stack, tmp_path):
         ROOT / 'tools/edra_lint', tmp_path / 'tools/edra_lint', ignore=shutil.ignore_patterns('__pycache__')
     )
     for name in (
+        'LICENSE',
         'tools/check.sh',
         'tools/yamlio.py',
         'tools/packages.py',
@@ -1504,6 +1512,7 @@ def consumer(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv('EDRA_PROJECT_ROOT', str(project))
     monkeypatch.setenv('EDRA_PLATFORM_JSON', str(bundle))
+    (platform / '.image-ref').write_text(f'ghcr.io/org/bundle@{digest}\n')
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     monkeypatch.setenv('PREFLIGHT', VALID)
     monkeypatch.setenv('RELEASE', manifest['release_id'])
@@ -1526,6 +1535,11 @@ if args[:2] == ['image', 'inspect']:
         'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     print(json.dumps([image]))
+elif args[0] == 'ps' and '--format' in args:
+    # The running containers that carry one label, and whether each is a one-off test or build.
+    key, _, value = args[-1].removeprefix('label=').partition('=')
+    if json.loads(env.get('LIVE_LABELS', '{}')).get(key) == value:
+        print(env.get('ONEOFF', 'False'))
 elif 'ps' in args and '--services' in args:
     print('core')
     print('sim')
@@ -1538,10 +1552,14 @@ elif args[0] == 'inspect':
         print(env.get('ACTUAL_SIM', 'id-sim') if service == 'sim' else 'id-core')
     else:
         print('|'.join(['edra-reference', env['COMPOSE_PROJECT_NAME'], service, os.getcwd()]))
+elif 'pytest' in args:
+    sys.exit(int(env.get('PYTEST_RC', 0)))
 elif 'colcon' in args:
     assert env['EDRA_SKIP_DEV_OVERLAY'] == '1'
-    assert not Path('install-core/.edra-stamp').exists()
-    Path('install-core/local_setup.bash').touch()
+    install = Path(args[args.index('--install-base') + 1])
+    assert not (install / '.edra-stamp').exists()
+    install.mkdir(exist_ok=True)
+    (install / 'local_setup.bash').touch()
     sys.exit(int(env.get('COLCON_RC', 0)))
 elif '/opt/reference/tools/scenario.py' in args or '/workspace/tools/scenario.py' in args:
     print(env['PREFLIGHT'])
@@ -1607,6 +1625,7 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert env['REFERENCE_SIM_OVERLAYS'] == ''
     assert '/workspace/tools/' not in str(calls)
     launch = json.loads((project / '.runtime/launch.json').read_text())
+    assert env['REFERENCE_CORE_FINGERPRINT'] == data['image_fingerprint']
     assert launch['core_fingerprint'] == data['image_fingerprint']
     assert launch['sim_fingerprint'].startswith('sha256:')
     assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'
@@ -1690,7 +1709,6 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera',
         'camera-trace',
         'failsafe',
-        'land',
         'shell',
         'measure',
     ):
@@ -1746,13 +1764,48 @@ def test_platform_dev_selects_checkout_scripts_only_upstream(launch, tmp_path):
     assert overlays == ['compose.dev.yaml', 'compose.platform-dev.yaml', 'compose.software.yaml']
 
 
-def test_consumer_check_uses_pinned_tools_image(consumer):
-    _, project, run = consumer
+def test_student_check_points_to_preflight(consumer):
+    _, _, run = consumer
     result, calls = run('check')
+    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize('actual', [None, 'sha256:' + 'a' * 64])
+def test_wrong_or_unknown_platform_refused_before_first_launch(consumer, actual):
+    platform, _, run = consumer
+    ref = platform / '.image-ref'
+    if actual:
+        ref.write_text('ghcr.io/org/bundle@' + actual)
+    else:
+        ref.unlink()
+    result, calls = run('up')
+    assert result.returncode == 2 and 'platform_digest' in result.stderr and not calls
+
+
+def test_live_project_refuses_rebuild_before_touching_stamp(consumer):
+    _, project, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    stamp = project / 'install-core/.edra-stamp'
+    before = stamp.read_bytes()
+    live = json.dumps({'reference.workspace': str(project)})
+    result, calls = run('dev-build', '--clean', LIVE_LABELS=live, COMPOSE_PROJECT_NAME='other-name')
+    assert result.returncode == 2 and 'down' in result.stderr
+    assert stamp.read_bytes() == before and not any('colcon' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize('options', [(), ('--dev',), ('-m', 'core')])
+def test_published_workspace_tests_use_project_and_plugin(consumer, options):
+    platform, _, run = consumer
+    result, calls = run('test', *options)
     assert result.returncode == 0, result.stderr
-    ((args, _),) = calls
-    assert args[0] == 'run' and f'{project}:/src:ro' in args
-    assert args[-1] == f'ghcr.io/org/tools@{os.environ["CONTRACT"]}'
+    suites = [args for args, _ in calls if 'pytest' in args]
+    assert suites
+    for args in suites:
+        assert '/workspace/tests' in args and 'edra_pytest' in args
+        assert str(platform / 'compose.dev.yaml') in args
+    if 'core' in options:
+        assert not any('org/sim@' in str(args) for args, _ in calls)
 
 
 def test_consumer_unfiltered_dev_build_rejects_stale_and_unstamped_artifacts(consumer):
@@ -2505,3 +2558,211 @@ def test_consumer_can_land_during_manifest_edit(consumer, monkeypatch, local):
         result, calls = run(*command, LIVE='1')
         assert result.returncode == 0, result.stderr
         assert any('exec' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize('local', [False, True])
+@pytest.mark.parametrize('options', [(), ('-m', 'core')])
+def test_a_failing_student_test_fails_test(consumer, monkeypatch, local, options):
+    _, _, run = consumer
+    if local:
+        monkeypatch.delenv('EDRA_PLATFORM_JSON')
+        assert run('dev-build')[0].returncode == 0
+    result, calls = run('test', *options, PYTEST_RC='1')
+    assert result.returncode == 1, result.stderr
+    assert any('pytest' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize('folder', ['plain', 'my drone folder'])
+def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_path, folder):
+    platform, _, _ = consumer
+    manifest = json.loads((platform / 'platform.json').read_text())
+    manifest['launcher'] = {'dir': 'launcher', 'entry': 'tools/demo'}
+    (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
+    bundle = stage_platform_bundle.stage_platform_bundle(ROOT, tmp_path / 'manifest.json', tmp_path / folder)
+    workspace = tmp_path / folder / 'pad-workspace'
+    shutil.copytree(bundle / 'example_workspace', workspace)
+    shutil.copy2(platform / '.image-ref', bundle / '.image-ref')
+    shutil.copy2(platform / '.image-ref', workspace / '.edra-platform')
+    for key in ('EDRA_PROJECT_ROOT', 'EDRA_PLATFORM_JSON'):
+        monkeypatch.delenv(key)
+
+    def edra(*args, **extra):
+        (workspace / 'calls').write_text('')
+        result = subprocess.run(
+            ['../platform/launcher/edra', *args], cwd=workspace, capture_output=True, text=True, env=os.environ | extra
+        )
+        return result, [json.loads(line)[0] for line in (workspace / 'calls').read_text().splitlines()]
+
+    built, calls = edra('dev-build')
+    assert built.returncode == 0, built.stderr
+    assert len([args for args in calls if 'colcon' in args]) == 2
+    # The launcher adds --dev, so the workspace's own build is mounted.
+    for args in (('up', 'pad_visit', '--check', '--software'), ('up', 'pad_visit', '--software')):
+        started, calls = edra(*args)
+        assert started.returncode == 0, started.stderr
+        preflight = next(call for call in calls if '--check' in call)
+        assert str(workspace) in preflight and str(bundle / 'launcher/compose.dev.yaml') in preflight
+    assert any('up' in call for call in calls)
+    failed, calls = edra('test', PYTEST_RC='1')
+    assert failed.returncode == 1, failed.stderr
+    assert any('pytest' in call for call in calls)
+
+
+def _container_labels(args, env):
+    """The labels Compose gives the core container of this `up` call."""
+    labels = {}
+    for flag, name in itertools.pairwise(args):
+        if flag == '-f':
+            labels |= yamlio.load_unique(Path(name).read_text())['services'].get('core', {}).get('labels', {})
+    return {
+        key: re.sub(r'\$\{(\w+)(?::[-?][^}]*)?\}', lambda match: env.get(match[1], ''), value)
+        for key, value in labels.items()
+    }
+
+
+@pytest.mark.parametrize(
+    'mode,start,in_use',
+    [
+        ('checkout', (), ()),
+        ('checkout', ('--dev',), ('platform',)),
+        ('published', (), ()),
+        ('published', ('--dev',), ('project',)),
+        ('local', (), ('platform', 'project')),
+    ],
+)
+def test_rebuild_is_refused_only_for_a_build_the_running_stack_uses(consumer, monkeypatch, mode, start, in_use):
+    platform, project, _ = consumer
+    for compose in ROOT.glob('compose*.yaml'):
+        shutil.copy2(compose, platform)
+    _write_pkg_stub(platform, 'src/base', 'base', 'core')
+    _write_pkg_stub(platform, 'src/base_sim', 'base_sim', 'sim')
+
+    def demo(folder, *args, **extra):
+        """Run in the platform checkout, or in the project the way this mode does it."""
+        env = os.environ.copy()
+        if folder == 'platform' or mode != 'published':
+            env.pop('EDRA_PLATFORM_JSON')
+        if folder == 'platform':
+            env.pop('EDRA_PROJECT_ROOT')
+        cwd = platform if folder == 'platform' else project
+        (cwd / 'calls').write_text('')
+        result = subprocess.run([platform / 'tools/demo', *args], capture_output=True, text=True, env=env | extra)
+        return result, [json.loads(line) for line in (cwd / 'calls').read_text().splitlines()]
+
+    runner = 'platform' if mode == 'checkout' else 'project'
+    folders = ['platform'] if mode == 'checkout' else ['project'] if mode == 'published' else ['platform', 'project']
+    for folder in folders:
+        built, _ = demo(folder, 'dev-build')
+        assert built.returncode == 0, built.stderr
+    started, calls = demo(runner, 'up', '--software', *start)
+    assert started.returncode == 0, started.stderr
+    ((args, env),) = [(args, env) for args, env in calls if 'up' in args]
+    live = json.dumps(_container_labels(args, env))
+    for folder in folders:
+        result, calls = demo(folder, 'dev-build', LIVE_LABELS=live)
+        if folder in in_use:
+            assert result.returncode == 2 and 'Land' in result.stderr, (folder, result.stderr)
+            assert not any('colcon' in args for args, _ in calls)
+        else:
+            assert result.returncode == 0, (folder, result.stderr)
+
+
+def test_rebuild_during_a_test_does_not_ask_to_land(consumer):
+    _, project, run = consumer
+    live = json.dumps({'reference.workspace': str(project)})
+    result, calls = run('dev-build', LIVE_LABELS=live, ONEOFF='True')
+    assert result.returncode == 2 and 'test' in result.stderr and 'land' not in result.stderr.lower()
+    assert not any('colcon' in args for args, _ in calls)
+
+
+@pytest.mark.parametrize(
+    'command',
+    [
+        ('up', '--dev'),
+        ('up', '--platform-dev'),
+        ('up', '--dev', '--restart'),
+        ('test', '--dev'),
+        ('test', '--dev', '-m', 'core'),
+    ],
+)
+def test_checkout_gives_new_containers_the_image_fingerprints(consumer, monkeypatch, command):
+    # docker/env.sh refuses a development build whose stamp names another fingerprint than this one.
+    platform, _, _ = consumer
+    for key in ('EDRA_PROJECT_ROOT', 'EDRA_PLATFORM_JSON'):
+        monkeypatch.delenv(key)
+    for service in ('core', 'sim'):
+        (platform / f'install-{service}').mkdir()
+        (platform / f'install-{service}/local_setup.bash').touch()
+    args = (*command, '--software') if command[0] == 'up' else command
+    result = subprocess.run([platform / 'tools/demo', *args], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in (platform / 'calls').read_text().splitlines()]
+    runs = [(args, env) for args, env in calls if 'run' in args and str(platform / 'compose.dev.yaml') in args]
+    assert {'sim' in args for args, _ in runs} == ({False} if 'core' in command else {False, True})
+    fingerprint = image_fingerprint.fingerprint_from_docker_inspect(json.loads(os.environ['STUB_IMAGE'])[0])
+    for args, env in runs:
+        assert env['REFERENCE_SIM_FINGERPRINT' if 'sim' in args else 'REFERENCE_CORE_FINGERPRINT'] == fingerprint
+
+
+@pytest.mark.parametrize(
+    'broken', ['another lock', 'no lock', 'no image record', 'no launch record', 'another release', 'another sim']
+)
+def test_land_and_cancel_always_reach_a_running_drone(consumer, broken):
+    platform, project, run = consumer
+    env = {}
+    assert run('up', '--software')[0].returncode == 0
+    if broken == 'another lock':
+        (project / '.edra-platform').write_text('sha256:' + 'f' * 64)
+    elif broken == 'no lock':
+        (project / '.edra-platform').unlink()
+    elif broken == 'no image record':
+        (platform / '.image-ref').unlink()
+    elif broken == 'no launch record':
+        (project / '.runtime/launch.json').unlink()
+    elif broken == 'another release':
+        env = {'EDRA_EXPECT_RELEASE': 'v9'}
+    else:
+        env = {'ACTUAL_SIM': 'id-other'}
+    for command, script in ((('land',), 'land_now.py'), (('mission', '--cancel'), 'run_mission.py')):
+        result, calls = run(*command, LIVE='1', **env)
+        assert result.returncode == 0, result.stderr
+        assert any('exec' in args and f'/opt/reference/tools/{script}' in args for args, _ in calls)
+    if broken != 'another release':  # A new mission takes the expected release from the platform bundle.
+        refused, _ = run('mission', LIVE='1', **env)
+        assert refused.returncode == 2 and re.search('platform_digest|launch.json|Stale sim', refused.stderr)
+
+
+@pytest.mark.parametrize('options', [(), ('--dev',)])
+def test_tests_beside_a_stack_without_dev_use_the_project_build(consumer, options):
+    _, _, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    assert run('up', '--software')[0].returncode == 0
+    result, calls = run('test', *options, '-m', 'core', LIVE='1')
+    assert result.returncode == 0, result.stderr
+    ((args, env),) = [(args, env) for args, env in calls if 'pytest' in args]
+    assert 'run' in args and '/workspace/tests' in args
+    assert env['REFERENCE_CORE_OVERLAYS'] == '/workspace/install-core'
+    assert env['REFERENCE_CORE_FINGERPRINT']
+
+
+@pytest.mark.parametrize(
+    'options,needed',
+    [
+        (('-m', 'core and platform'), 'core'),
+        (('-m', 'sim'), 'sim'),
+        (('-m', 'repo'), 'core'),
+        (('tests/test_core_only.py',), 'core'),
+        ((), 'core sim'),
+    ],
+)
+def test_checkout_tests_need_only_the_images_they_run_in(consumer, monkeypatch, options, needed):
+    platform, _, _ = consumer
+    for key in ('EDRA_PROJECT_ROOT', 'EDRA_PLATFORM_JSON'):
+        monkeypatch.delenv(key)
+    (platform / 'tests').mkdir()
+    (platform / 'tests/test_core_only.py').write_text('def test_it(): pass\n')
+    result = subprocess.run([platform / 'tools/demo', 'test', '--dev', *options], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line)[0] for line in (platform / 'calls').read_text().splitlines()]
+    inspected = {args[2] for args in calls if args[:2] == ['image', 'inspect']}
+    assert inspected == {f'reference-{service}:local' for service in needed.split()}

@@ -623,3 +623,11 @@ def test_cpp_warnings_are_private_to_owned_targets_and_werror_is_opt_in():
     for flag in ('EDRA_WERROR', '-Wall', '-Wextra', '-Wpedantic', '-Werror'):
         assert flag not in interfaces
     assert '-DEDRA_WERROR=ON' not in (ROOT / 'docker/Dockerfile').read_text()
+
+
+def test_licenses_travel_with_edra_code():
+    stages = dict(_stages(ROOT / 'docker/Dockerfile'))
+    for name in ('core', 'sim'):
+        assert 'COPY LICENSE /opt/reference/LICENSE' in stages[name]
+    assert 'COPY LICENSE /opt/edra-tools/LICENSE' in _logical_instructions(ROOT / 'docker/tools/Dockerfile')
+    assert (ROOT / 'example_workspace/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()

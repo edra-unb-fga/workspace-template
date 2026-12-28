@@ -76,6 +76,7 @@ def test_compose_n2_split_and_overlay_contract():
         assert config['volumes'] == ['.:/workspace']
         assert config['working_dir'] == '/workspace'
         assert config['environment'] == {
+            'EDRA_IMAGE_FINGERPRINT': '${REFERENCE_' + service.upper() + '_FINGERPRINT:-}',
             'REFERENCE_PROJECT_ROOT': '/workspace',
             'HOME': '/tmp/reference-home',
             'REFERENCE_OVERLAYS': '${REFERENCE_' + service.upper() + '_OVERLAYS:-}',
@@ -294,7 +295,9 @@ def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_pa
     assert runtime_env().returncode == 2
     meta.write_text(json.dumps(identity))
     (tmp_path / 'overlay/overlay-id').write_text('overlay-v1\n')
-    assert runtime_env().returncode == 0
+    assert runtime_env(EDRA_IMAGE_FINGERPRINT=data['image_fingerprint']).returncode == 0
+    stale = runtime_env(EDRA_IMAGE_FINGERPRINT='sha256:' + 'f' * 64)
+    assert stale.returncode == 2 and 'fingerprint' in stale.stderr and not stale.stdout
     for mutation in (
         {'service': 'sim'},
         {'overlays': data['overlays'][::-1]},
@@ -410,7 +413,9 @@ def test_local_project_checks_platform_stamp_before_sourcing(runtime_env, tmp_pa
         assert result.returncode == 2 and str(stamp) in result.stderr and 'dev-build --clean' in result.stderr
         assert not result.stdout
     stamp.write_text(json.dumps(data))
-    ok = runtime_env(**env)
+    stale = runtime_env(**env, EDRA_IMAGE_FINGERPRINT='sha256:' + 'd' * 64)
+    assert stale.returncode == 2 and 'fingerprint' in stale.stderr and not stale.stdout
+    ok = runtime_env(**env, EDRA_IMAGE_FINGERPRINT=data['image_fingerprint'])
     assert ok.returncode == 0, ok.stderr
     expected = ['local-workspace/install-core'] + (['local-extra'] if building == '0' else [])
     assert ok.stdout.splitlines()[-len(expected) :] == expected

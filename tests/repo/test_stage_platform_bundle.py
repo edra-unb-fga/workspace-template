@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -61,7 +62,7 @@ def _write_manifest(path: Path, data: dict | None = None) -> Path:
     return path
 
 
-def _make_synthetic_repo(repo: Path, *, include_edra_shim: bool = True) -> Path:
+def _make_synthetic_repo(repo: Path) -> Path:
     tools = repo / 'tools'
     tools.mkdir(parents=True)
     for name in stager.LAUNCHER_TOOL_FILES:
@@ -69,14 +70,19 @@ def _make_synthetic_repo(repo: Path, *, include_edra_shim: bool = True) -> Path:
         file_path.write_text(f'# {name}\n', encoding='utf-8')
         if name in {'demo', 'measure.sh'}:
             file_path.chmod(0o755)
-    if include_edra_shim:
-        shim = tools / 'edra'
-        shim.write_text('#!/usr/bin/env bash\n', encoding='utf-8')
-        shim.chmod(0o755)
+    shim = tools / 'edra'
+    shim.write_text('#!/usr/bin/env bash\n', encoding='utf-8')
+    shim.chmod(0o755)
     for compose in ('compose.yaml', 'compose.build.yaml', 'compose.platform-dev.yaml', 'compose.models.yaml'):
         (repo / compose).write_text('services: {}\n', encoding='utf-8')
     (repo / 'README.md').write_text('# Repo\n', encoding='utf-8')
     (repo / 'docs/benchmarks').mkdir(parents=True)
+    (repo / 'docs/published.md').write_text('# Published images\n')
+    (repo / 'LICENSE').write_text('license')
+    for folder in ('scenarios', 'src', 'tests', 'vehicles'):
+        (repo / 'example_workspace' / folder).mkdir(parents=True)
+    for name in ('.gitignore', 'README.md', 'LICENSE'):
+        (repo / 'example_workspace' / name).write_text(name)
     (repo / 'docs/guide.md').write_text('# Guide\n', encoding='utf-8')
     (repo / 'docs/benchmarks/notes.md').write_text('# Excluded\n', encoding='utf-8')
     (repo / 'docs/image.png').write_bytes(b'png')
@@ -99,14 +105,26 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     launcher_tools = launcher / 'tools'
     assert {p.name for p in launcher_tools.iterdir()} == set(stager.LAUNCHER_TOOL_FILES)
     assert 'benchmark_sample.py' in {p.name for p in launcher_tools.iterdir()}
-    expected_top = set(platform_meta.select_shipped_compose_files(ROOT)) | {'tools'}
-    if (ROOT / 'tools/edra').is_file():
-        expected_top.add('edra')
+    expected_top = set(platform_meta.select_shipped_compose_files(ROOT)) | {'tools', 'edra'}
     assert {p.name for p in launcher.iterdir()} == expected_top
     assert (launcher_tools / 'demo').stat().st_mode & stat.S_IXUSR
     assert (launcher_tools / 'measure.sh').stat().st_mode & stat.S_IXUSR
 
+    assert (launcher / 'edra').stat().st_mode & stat.S_IXUSR
+    assert (platform_dir / 'LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
+    example = platform_dir / 'example_workspace'
+    for rel in (
+        'LICENSE',
+        'scenarios/pad_visit.yaml',
+        'src/pad_sim/gz/models/x500_survey/model.sdf',
+        'tests/test_front_camera.py',
+    ):
+        assert (example / rel).read_bytes() == (ROOT / 'example_workspace' / rel).read_bytes()
     docs = platform_dir / 'docs'
+    for guide in (platform_dir / 'README.md', docs / 'README.md'):
+        text = guide.read_text()
+        assert 'tools/demo build' not in text
+        assert 'docker pull' in text and 'docker cp' in text and 'up pad_visit --check' in text
     staged_docs = {p.relative_to(docs).as_posix() for p in docs.rglob('*') if p.is_file()}
     expected_docs = {'README.md'} | {
         p.relative_to(ROOT / 'docs').as_posix()
@@ -118,7 +136,8 @@ def test_stage_real_checkout_matches_contract(tmp_path):
 
     for entry in out_dir.rglob('*'):
         assert not entry.is_symlink()
-        assert not stager.FORBIDDEN_OUTPUT_NAMES.intersection(entry.relative_to(out_dir).parts)
+        if not entry.is_relative_to(example / 'src/pad_sim/gz/models'):
+            assert not stager.FORBIDDEN_OUTPUT_NAMES.intersection(entry.relative_to(out_dir).parts)
         assert int(entry.stat().st_mtime) == 1700000000
 
     # Smoke-test extracted bundle directly (no checkout path on PYTHONPATH) after mtime/content audit.
@@ -133,7 +152,7 @@ def test_stage_real_checkout_matches_contract(tmp_path):
 
 
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
-    repo = _make_synthetic_repo(tmp_path / 'repo', include_edra_shim=True)
+    repo = _make_synthetic_repo(tmp_path / 'repo')
     manifest_path = _write_manifest(tmp_path / 'platform.json')
     out_dir = tmp_path / 'out'
     subprocess.run(
@@ -162,12 +181,12 @@ def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
         for p in (out_dir / 'platform/docs').rglob('*')
         if p.is_file()
     }
-    assert doc_names == {'README.md', 'guide.md'}
+    assert doc_names == {'README.md', 'guide.md', 'published.md'}
     assert int((out_dir / 'platform/platform.json').stat().st_mtime) == 1712345678
 
 
 def test_stage_platform_bundle_fails_closed(tmp_path):
-    repo = _make_synthetic_repo(tmp_path / 'repo', include_edra_shim=False)
+    repo = _make_synthetic_repo(tmp_path / 'repo')
     manifest_path = _write_manifest(tmp_path / 'platform.json')
 
     # Invalid platform.json.
@@ -194,6 +213,11 @@ def test_stage_platform_bundle_fails_closed(tmp_path):
         stager.stage_platform_bundle(repo, manifest_path, tmp_path / 'out-symdoc')
     (repo / 'docs/link.md').unlink()
 
+    (repo / 'example_workspace/src/link').symlink_to(repo / 'README.md')
+    with pytest.raises(ValueError, match='symlink'):
+        stager.stage_platform_bundle(repo, manifest_path, tmp_path / 'out-symexample')
+    (repo / 'example_workspace/src/link').unlink()
+
     # Missing required tool.
     (repo / 'tools/benchmark.py').unlink()
     with pytest.raises(ValueError, match=r'benchmark\.py'):
@@ -204,10 +228,34 @@ def test_stage_platform_bundle_fails_closed(tmp_path):
     external_tools.mkdir()
     for name in stager.LAUNCHER_TOOL_FILES:
         (external_tools / name).write_text(f'# {name}\n', encoding='utf-8')
-    sym_repo = _make_synthetic_repo(tmp_path / 'sym-repo', include_edra_shim=False)
+    sym_repo = _make_synthetic_repo(tmp_path / 'sym-repo')
     for child in (sym_repo / 'tools').iterdir():
         child.unlink()
     (sym_repo / 'tools').rmdir()
     (sym_repo / 'tools').symlink_to(external_tools)
     with pytest.raises(ValueError, match='symlink'):
         stager.stage_platform_bundle(sym_repo, manifest_path, tmp_path / 'out-symtools')
+
+
+def test_the_guide_stops_instead_of_mixing_two_versions(tmp_path):
+    blocks = re.findall(r'```bash\n(.*?)```', (ROOT / 'docs/published.md').read_text(), re.DOTALL)
+    docker = tmp_path / 'docker'
+    docker.write_text('#!/bin/sh\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    env = os.environ | {'PATH': f'{tmp_path}:{os.environ["PATH"]}'}
+
+    def paste(block, folder):
+        return subprocess.run(['bash', '-c', block], cwd=folder, env=env, capture_output=True, text=True)
+
+    old = tmp_path / 'platform'
+    old.mkdir()
+    result = paste(blocks[0], tmp_path)
+    assert result.returncode != 0 and 'exists already' in result.stderr
+    assert not (tmp_path / 'calls').exists() and not list(old.iterdir())
+
+    (old / 'example_workspace').mkdir()
+    (old / '.image-ref').write_text('new')
+    workspace = tmp_path / 'pad-workspace'
+    workspace.mkdir()
+    assert 'exists already' in paste(blocks[1], tmp_path).stderr
+    assert not list(workspace.iterdir())

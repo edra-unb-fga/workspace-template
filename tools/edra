@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Called from a student workspace using the extracted launcher.
+set -euo pipefail
+launcher=$(cd "$(dirname "$0")" && pwd -P)
+export EDRA_PLATFORM_JSON="$launcher/../platform.json" EDRA_PROJECT_ROOT="$PWD"
+case ${1:-} in
+  up|gui) set -- "$@" --dev;;
+esac
+exec "$launcher/tools/demo" "$@"

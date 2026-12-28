@@ -23,6 +23,7 @@ cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
 REFERENCE_GID="$(id -g)"
 export REFERENCE_UID REFERENCE_GID
+export REFERENCE_WORKSPACE="$PROJECT_ROOT"
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* ) ]]; then
@@ -32,6 +33,10 @@ if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* 
   done
 fi
 if (($#)); then shift; fi
+# These must always reach a running drone. A changed or missing lock or launch record, another
+# platform or a half-written package.xml must not block them. Another checkout's stack still does.
+landing=0
+if [[ "$action" == land || ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then landing=1; fi
 export REFERENCE_PLATFORM_ROOT=/opt/reference EDRA_SKIP_DEV_OVERLAY=0
 root=/opt/reference
 test_root=/opt/reference
@@ -103,7 +108,7 @@ PY
 _resolve_images() {
   local result
   result=$(python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import image_fingerprint, platform_meta as pm
@@ -116,12 +121,15 @@ def resolve():
         bundle = pm.validate_platform_json(json.loads(Path(manifest_path).read_text()))
         expected = (bundle['release_id'], bundle['contract']['id'])
         lock = Path(pm.PLATFORM_LOCK_FILENAME)
-        digest = os.getenv('EDRA_PLATFORM_DIGEST') or bundle.get('platform_digest')
-        if lock.is_file():
-            locked = lock.read_text().strip().split('@')[-1]
-            if digest and digest != locked:
-                raise ValueError(f'platform digest mismatch: expected {locked}, actual {digest}')
-            digest = locked
+        # The bundle cannot contain its own digest. Extraction records the exact
+        # reference used for docker create, independently of the project lock.
+        ref = Path(manifest_path).with_name('.image-ref')
+        if not ref.is_file() or not lock.is_file():
+            raise ValueError('Missing platform_digest. Follow the extraction and .edra-platform steps in README.md.')
+        digest = ref.read_text().strip().split('@')[-1]
+        locked = lock.read_text().strip().split('@')[-1]
+        if digest != locked or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+            raise ValueError(f'platform_digest mismatch: expected {locked}, actual {digest}')
         identity['platform_digest'] = digest
     actual_ids = {}
     for service in sys.argv[2:]:
@@ -149,6 +157,8 @@ def resolve():
             raise ValueError('Invalid image identity')
         print(value or '')
     print(json.dumps(identity))
+    print(identity.get('core_fingerprint', ''))
+    print(identity.get('sim_fingerprint', ''))
 
 try:
     resolve()
@@ -166,6 +176,7 @@ PY
   fi
   image_release="${fields[2]}"
   image_identity="${fields[4]}"
+  export REFERENCE_CORE_FINGERPRINT="${fields[5]:-}" REFERENCE_SIM_FINGERPRINT="${fields[6]:-}"
 }
 
 _dev_overlays() {
@@ -248,13 +259,14 @@ if ((consumer)); then
   case "$action" in
     build) echo 'build is upstream-only' >&2; exit 2;;
     check)
-      if ((local_project)); then echo 'Check this project with up <scenario> --check.' >&2; exit 2; fi;;
+      echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
     logs|down|help|_compose-ps) ;;
-    dev-build) _dev_overlays;;
+    dev-build|test) _dev_overlays;;
     *)
-      _resolve_images core sim
-      # A half-written package.xml must not block an emergency landing.
-      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then _dev_overlays; fi
+      if ((!landing)); then
+        _resolve_images core sim
+        _dev_overlays
+      fi
       ;;
   esac
 fi
@@ -398,7 +410,7 @@ PY
     fi
     case "$action" in
       down|logs|up|gui) ;;
-      *) _check_live_identity "$svc" "$cid";;
+      *) if ((!landing)); then _check_live_identity "$svc" "$cid"; fi;;
     esac
   done
 }
@@ -697,6 +709,8 @@ case "$action" in
         exec "${scenario_command[@]}"
       fi
     done
+    # Pass the selected images' fingerprints to env.sh before either preflight sources an overlay.
+    if ((dev && !consumer)); then _resolve_images core sim; fi
     # Both preflight phases can look up packages in the development overlays.
     if ((dev)); then
       for raw_overlays in "$REFERENCE_CORE_OVERLAYS" "$REFERENCE_SIM_OVERLAYS"; do
@@ -798,7 +812,7 @@ PY
     if ((restart)); then
       _verify_project_ownership restart
       _check_foreign_edra_instances warn
-      if ((!consumer)); then _resolve_images core sim; fi
+      if ((!consumer && !dev)); then _resolve_images core sim; fi
       # Cancellation uses the running instance's source root, even when the new
       # invocation switches between a clean image and the development overlay.
       restart_root=/opt/reference
@@ -828,7 +842,7 @@ PY
       fi
       _check_foreign_edra_instances warn
     fi
-    if ((!consumer && !restart)); then _resolve_images core sim; fi
+    if ((!consumer && !dev && !restart)); then _resolve_images core sim; fi
     # Missions run in the container that reads this record, so it only names the arena. Where the
     # objects are goes to a file of its own, for the simulator and for checks.
     python3 - <<'PY'
@@ -883,25 +897,14 @@ PY
       echo 'Usage: tools/demo check [--fix]' >&2
       exit 2
     fi
-    if ((consumer)); then
-      tag=$(python3 -I - "$PLATFORM_DIR/tools" "$EDRA_PLATFORM_JSON" <<'PY'
-import json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import platform_meta as pm
-bundle = pm.validate_platform_json(json.loads(Path(sys.argv[2]).read_text()))
-print(bundle['images']['tools']['ref'])
-PY
-      ) || exit 2
-    else
-      tag="$(python3 - <<'PY'
+    tag="$(python3 - <<'PY'
 import hashlib
 from pathlib import Path
 
 inputs = [
     'docker/tools/Dockerfile', 'docker/tools/requirements.txt', 'docker/tools/binaries.json',
     'tools/check.sh', 'tools/yamlio.py', 'tools/packages.py', 'tools/install_ci_binaries.py',
-    'pyproject.toml', '.clang-format', '.shellcheckrc',
+    'LICENSE', 'pyproject.toml', '.clang-format', '.shellcheckrc',
 ]
 inputs.extend(
     path.as_posix() for path in Path('tools/edra_lint').rglob('*')
@@ -915,9 +918,8 @@ for name in sorted(inputs):
 print('reference-tools:' + digest.hexdigest()[:12])
 PY
 )"
-      if ! docker image inspect "$tag" >/dev/null 2>&1; then
-        docker build -f docker/tools/Dockerfile -t "$tag" .
-      fi
+    if ! docker image inspect "$tag" >/dev/null 2>&1; then
+      docker build -f docker/tools/Dockerfile -t "$tag" .
     fi
     docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
       -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
@@ -1105,6 +1107,19 @@ PY
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
     if ((local_project)); then overlays+=(compose.project.yaml); fi
     _compose_config
+    # A live client sources its mounted stamp even for land and mission --cancel. Only containers
+    # that mount a build carry these labels, so a plain up does not block a rebuild.
+    # Checked under the startup lock, independent of the Compose project name.
+    for label in reference.workspace reference.local_platform; do
+      live=$(docker ps --format '{{.Label "com.docker.compose.oneoff"}}' --filter "label=$label=$PROJECT_ROOT") || exit 2
+      if grep -qx False <<< "$live"; then
+        echo 'Cannot rebuild a workspace in use. Land and run down in the running project first.' >&2
+        exit 2
+      elif [[ -n "$live" ]]; then
+        echo 'Cannot rebuild: a test or build is using this workspace. Wait for it to end.' >&2
+        exit 2
+      fi
+    done
     export EDRA_SKIP_DEV_OVERLAY=1
     if ((!consumer)); then _dev_overlays; fi
     if ((core_count == 0)); then export REFERENCE_CORE_OVERLAYS=""; fi
@@ -1283,6 +1298,9 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
       echo 'tools/demo test: -m requires a marker expression' >&2
       exit 2
     fi
+    if ((consumer)); then
+      if [[ "$mark_expr" == core ]]; then _resolve_images core; else _resolve_images core sim; fi
+    fi
     # Probe with the base file before importing any previous images or mounts.
     if [[ -r .runtime/launch.json ]] || ((consumer)); then
       if ! running_ids="$("${compose[@]}" ps -q sim core)"; then
@@ -1298,10 +1316,20 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((local_project)); then
+    _resolve_dev_image() { # <core|sim>, only when its tests really run: the other image may be absent
+      if ((consumer || !dev_flag)); then return 0; fi
+      # New containers compare each development build with its image. The launch record is not compared here.
+      local saved_identity=$image_identity
+      _resolve_images "$1"
+      image_identity=$saved_identity
+    }
+    if ((consumer)); then
       pytest_args=(-p edra_pytest "${pytest_args[@]}")
-      if [[ "$test_root" != /project ]]; then
-        overlays=(compose.dev.yaml compose.platform-dev.yaml compose.project.yaml)
+      if [[ "$test_root" != "$workspace" ]]; then
+        overlays=(compose.dev.yaml)
+        if ((local_project)); then overlays+=(compose.platform-dev.yaml compose.project.yaml); fi
+        # A running stack without --dev has just restored its empty build paths.
+        _dev_overlays
         DEMO_FORCE_RUN=1
       fi
     elif ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
@@ -1596,6 +1624,7 @@ PY
           continue
         fi
         rc=0
+        if [[ "$suite" == sim ]]; then _resolve_dev_image sim; else _resolve_dev_image core; fi
         if [[ "$suite" == repo ]]; then
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "${suite_pytest_args[@]}" || rc=$?
@@ -1604,7 +1633,7 @@ PY
         fi
         if ((rc == 0)); then
           matched=$((matched + 1))
-        elif ((rc == 5 && (any_filter || local_project))); then
+        elif ((rc == 5 && (any_filter || consumer))); then
           continue
         else
           exit "$rc"
@@ -1674,16 +1703,19 @@ PY
         sim)
           mapfile -d '' -t _prep < <(_pytest_prepare sim "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image sim
           _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         repo)
           if ((consumer)); then echo "The repo suite is upstream-only" >&2; exit 2; fi
           mapfile -d '' -t _prep < <(_pytest_prepare repo /workspace 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image core
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         core)
           mapfile -d '' -t _prep < <(_pytest_prepare core "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image core
           _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         *)
           echo "Unsupported marker expression '$mark_expr'; scope -m to core, sim, or repo (or omit -m)." >&2

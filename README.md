@@ -7,6 +7,9 @@ A forkable starter for drone missions with PX4 and ROS 2, on a simulated drone. 
 
 The default mission takes off, flies to one point, holds, and lands. PX4 stabilises the drone and keeps its own failsafes. Real hardware has not been flown.
 
+To work in a separate project, [use published images](docs/published.md) when available
+or [copy the example from a local build](example_workspace/README.md).
+
 ## Run the demonstration
 
 You need a Linux x86-64 host with Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) and Python 3.11 or newer. The GUI also needs an X11 desktop and `xauth`. The first build compiles PX4 and takes long; the finished images use about 11 GB.

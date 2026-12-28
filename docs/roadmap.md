@@ -5,12 +5,12 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 ## Works today
 
 - Simulated flights in two containers, with takeoff, go-to, hold and land as ROS actions, and missions as behaviour trees. The drone keeps the agreed [flight behaviour](flight-behaviour.md) when something stops, fails or takes over.
-- Four PX4 vehicles, four worlds, and scenario files that combine them.
-- Calibrated camera images, and ArUco markers reported as poses. No mission uses them to fly yet.
+- Six vehicle configurations, worlds and arenas, and scenario files that combine them.
+- Calibrated camera images, and ArUco markers reported as poses. The [pad visit](scenarios.md) uses them to land and take off again.
 - Checks that the drone flew, landed and delivered camera images, also on hosted runners.
 - `core` builds and passes its tests on ARM64. No Raspberry Pi, camera or flight controller has been connected.
 
-## Next: January foundation
+## Foundation work
 
 | Step | Issues |
 | --- | --- |
@@ -20,4 +20,4 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 | Honest detections and remembered targets | [#100](https://github.com/edra-unb-fga/workspace-template/issues/100), [#101](https://github.com/edra-unb-fga/workspace-template/issues/101) |
 | Missions that land on markers | [#102](https://github.com/edra-unb-fga/workspace-template/issues/102), [#32](https://github.com/edra-unb-fga/workspace-template/issues/32), [#103](https://github.com/edra-unb-fga/workspace-template/issues/103) |
 
-After the first mission ([#32](https://github.com/edra-unb-fga/workspace-template/issues/32)) comes the `v0.2.0` release with published images.
+The next milestone is a trial installation from published images before `v0.2.0`.

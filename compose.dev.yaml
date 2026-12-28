@@ -2,8 +2,12 @@ services:
   sim:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     working_dir: /workspace
+    # dev-build does not rebuild a folder that a running container mounts.
+    labels:
+      reference.workspace: ${REFERENCE_WORKSPACE:-}
     environment:
       REFERENCE_PROJECT_ROOT: /workspace
+      EDRA_IMAGE_FINGERPRINT: ${REFERENCE_SIM_FINGERPRINT:-}
       REFERENCE_OVERLAYS: ${REFERENCE_SIM_OVERLAYS:-}
       EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
@@ -13,8 +17,12 @@ services:
   core:
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     working_dir: /workspace
+    # dev-build does not rebuild a folder that a running container mounts.
+    labels:
+      reference.workspace: ${REFERENCE_WORKSPACE:-}
     environment:
       REFERENCE_PROJECT_ROOT: /workspace
+      EDRA_IMAGE_FINGERPRINT: ${REFERENCE_CORE_FINGERPRINT:-}
       REFERENCE_OVERLAYS: ${REFERENCE_CORE_OVERLAYS:-}
       EDRA_SKIP_DEV_OVERLAY: ${EDRA_SKIP_DEV_OVERLAY:-0}
       HOME: /tmp/reference-home
