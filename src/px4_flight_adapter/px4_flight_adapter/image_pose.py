@@ -31,6 +31,10 @@ class NoPose(Exception):
     """Nobody can say where the drone was. The text says why."""
 
 
+class NotYet(NoPose):
+    """A later state can still supply the missing history."""
+
+
 class ImagePose:
     """Both histories count in the time when PX4 measured the position: that is the stamp of a state, too."""
 
@@ -104,7 +108,7 @@ class ImagePose:
 
     def _check(self, frame, at):
         if not self.states or self.states[-1][0] < at + NEAR_JUMP:
-            raise NoPose('too early to tell: ask again in a moment')
+            raise NotYet('too early to tell: ask again in a moment')
         self._check_states(frame, at, at)  # while PX4 knows no position there are no transforms to look at
         (first, before), (last, after) = _around(self.sent, at)
         self._check_states(frame, first, last)
@@ -135,7 +139,7 @@ def _around(history, at):
     """The last one up to this moment and the first one from it on. The same one twice if it fits exactly."""
     index = bisect_left(history, at, key=when)
     if index == len(history):
-        raise NoPose('too early to tell: ask again in a moment')
+        raise NotYet('too early to tell: ask again in a moment')
     after = history[index]
     before = after if after[0] == at else history[index - 1] if index else None
     if before is None or after[0] - before[0] > GAP:

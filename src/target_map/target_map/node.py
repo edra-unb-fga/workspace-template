@@ -24,7 +24,7 @@ from camera_tools.freshness import AgeLimit
 from camera_tools.parameters import check_parameters
 from camera_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
 from camera_tools.runtime import run
-from px4_flight_adapter.image_pose import ImagePose, NoPose
+from px4_flight_adapter.image_pose import ImagePose, NoPose, NotYet
 
 from . import map_core, settings
 
@@ -156,7 +156,7 @@ class TargetMapNode(Node):
             try:
                 pose = self.poses.look_up('mission', msg.header.frame_id, msg.header.stamp)
             except NoPose as why:
-                if str(why).startswith('too early') and self.now() - seconds(msg.header.stamp) < WAIT_FOR_POSE_S:
+                if isinstance(why, NotYet) and self.now() - seconds(msg.header.stamp) < WAIT_FOR_POSE_S:
                     return  # in order: a later image waits behind this one
                 self.pending.popleft()
                 self.get_logger().info(f'image not used: {why}', throttle_duration_sec=5.0)
