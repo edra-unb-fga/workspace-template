@@ -73,6 +73,17 @@ decoded ID is not a guess. In a scenario, `kind: aruco` takes one `target_id`; f
 `aruco_node` as a `kind: custom` node with `target_ids`. That list then counts alone and must
 include `target_id`, which the evaluator looks for; nothing checks this.
 
+For a fisheye lens, publish `CameraInfo.distortion_model = equidistant` with the four
+OpenCV fisheye coefficients in `d` (four zeros for an ideal equidistant lens).
+The ArUco observer decodes the original image and straightens only the four corners
+for pose fitting. It rejects rays outside the forward projection or with a failed
+inverse. Reprojection error and corner uncertainty stay in original image pixels.
+No mission setting changes. The spot example does not support this model.
+
+For a [simulated fisheye](vehicles.md#cameras), the bridge replaces Jetty's pinhole
+calibration with the model's equidistant calibration. Rendering this view uses more CPU,
+especially without a GPU.
+
 The bounded worker keeps only the latest image, pairs CameraInfo within 50 ms, refines marker
 corners to subpixel precision and fits the pose to them. A marker is rejected only when no pose
 in front of the camera fits its corners within 2 pixels; `/diagnostics` lists it as

@@ -31,6 +31,10 @@ pad_demo mission
 pad_demo down
 ```
 
+To fly the same mission with a downward fisheye camera, use
+[`pad_visit_fisheye`](scenarios/pad_visit_fisheye.yaml) in both `up` commands.
+Keep the stock resolution for the 130° diagonal view.
+
 The check loads the mission, vehicle and simulator assets without starting a flight.
 The camera probe should give `errors=[]` twice, for `camera_optical_frame` (down)
 and `front_optical_frame`. Always run `pad_demo down` after a session, even on failure.
@@ -46,7 +50,9 @@ without `--no-follow` it goes on until Ctrl+C.
   ArUco detector and target map. [VisitPad](src/pad_flight/trees/visit.xml) searches
   at 3 m, stops on a confirmed pad, lands there, takes off again and flies home.
   Without a pad it lands at home and reports the missed visit as a failure.
-- The `SurveyApproach` subtree takes its last look 1 m above the pad.
+- The `SurveyApproach` subtree takes its last look `last_look_m` above the pad (default 1.0 m).
+  The tree checks before takeoff that the height is between 0.3 and 2.0 m inclusive.
+  It pauses at 1.2 m or the last look height, whichever is higher.
   [ApproachSlow](src/pad_flight/src/conditions.cpp) checks fresh odometry for
   a speed of at most 0.15 m/s before committing to the landing.
 - The mission's numbers, such as the search area and height, are in

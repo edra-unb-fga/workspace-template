@@ -25,7 +25,7 @@ PATIENT = QoSProfile(history=HistoryPolicy.KEEP_ALL)  # a sender that loses noth
 
 @pytest.fixture
 def world():
-    stand_in = StandIn(domain=176)
+    stand_in = StandIn(domain=176, quiet_after_start=0.5)
     try:
         yield stand_in
     finally:
@@ -282,7 +282,7 @@ def now_and_then(good, after):
     return run
 """
 BROKEN = {
-    # Late enough to be in the air: the 5 s of silence after the start are real ones, and this world runs faster.
+    # Late enough to be in the air after startup.
     'a tick': 'flight_node.FlightCore._send = now_and_then(flight_node.FlightCore._send, 2500)',
     'a message from the mission': """
 flight_node.ft.MissionProgress = now_and_then(flight_node.ft.MissionProgress, 60)
@@ -320,13 +320,14 @@ def test_a_broken_node_falls_silent_and_px4_lands(world, where):
 
 
 def test_a_killed_node_and_the_next_one(world):
+    world.quiet_after_start = None  # Exercise the real node default on both starts.
     world.start()
     world.begin()
     world.take_off()
     world.flight_node.stop(signal.SIGKILL)
     at = world.px4.time
     down = []  # when it landed: PX4 may do that before this test looks
-    world.on_step = lambda: world.px4.armed or down.append(world.px4.time)
+    world.on_step = lambda: world.px4.armed or down.append((world.px4.time, time.monotonic()))
     world.run(2.0)
     assert world.px4.nav == LAND and world.px4.failsafe
     assert not world.sent(since=at + 0.1)
@@ -338,7 +339,8 @@ def test_a_killed_node_and_the_next_one(world):
     assert not world.call(BeginMission, mission_id='m2').accepted
     world.run(60.0, until=lambda: not world.px4.armed)
     world.begin('m3')
-    assert world.px4.time - down[0] > 5.0
+    assert world.px4.time - down[0][0] > 5.0
+    assert time.monotonic() - down[0][1] >= 5.0
     assert not world.sent(since=at + 0.1)
     world.take_off()
 

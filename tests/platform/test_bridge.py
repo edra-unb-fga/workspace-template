@@ -92,3 +92,35 @@ def test_the_bridge_waits_for_every_topic_and_names_those_that_never_come(bridge
     monkeypatch.setattr(bridge.time, 'monotonic', lambda: next(clock))
     with pytest.raises(SystemExit, match=r'never appeared in Gazebo: /depth_camera$'):
         bridge.main()
+
+
+def test_only_the_fisheye_image_goes_through_calibration(bridge):
+    cameras = CAMERAS | {'camera': CAMERAS['camera'] | {'equidistant_hfov_rad': 1.8}}
+    expected = bridge.bridge_config(CAMERAS)
+    expected = [item for item in expected if item['ros_topic_name'] != '/camera/camera_info']
+    image = next(item for item in expected if item['ros_topic_name'] == '/camera/image_raw')
+    image['ros_topic_name'] = '/camera/image_raw/_gazebo'
+    assert bridge.bridge_config(cameras) == expected
+
+
+@pytest.mark.parametrize(('width', 'height'), [(640, 480), (1280, 720)])
+def test_fisheye_calibration_keeps_the_image_stamp_frame_and_size(bridge, width, height):
+    from sensor_msgs.msg import Image
+
+    image = Image(width=width, height=height)
+    image.header.stamp.sec = 17
+    image.header.stamp.nanosec = 123456789
+    image.header.frame_id = 'front_optical_frame'
+    published = []
+    sink = SimpleNamespace(publish=published.append)
+    bridge.publish_equidistant(image, hfov=1.6, infos=sink, images=sink)
+    result, forwarded = published
+    assert forwarded is image
+    assert result.header.frame_id == 'front_optical_frame'
+    assert (result.header.stamp.sec, result.header.stamp.nanosec) == (17, 123456789)
+    assert (result.width, result.height) == (width, height)
+    assert result.distortion_model == 'equidistant' and list(result.d) == [0.0] * 4
+    f, x, y = width / 1.6, width / 2, height / 2
+    assert list(result.k) == [f, 0, x, 0, f, y, 0, 0, 1]
+    assert list(result.r) == [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    assert list(result.p) == [f, 0, x, 0, 0, f, y, 0, 0, 0, 1, 0]

@@ -11,7 +11,16 @@ def object_corners(size):
     return np.array([[-half, half, 0], [half, half, 0], [half, -half, 0], [-half, -half, 0]], dtype=np.float64)
 
 
-def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0):
+def _rectify(points, matrix, distortion):
+    return cv2.fisheye.undistortPoints(points.reshape(-1, 1, 2), matrix, distortion, P=matrix).reshape(-1, 2)
+
+
+def _fisheye_pixels(points, matrix, distortion):
+    rays = (points - matrix[:2, 2]) / matrix.diagonal()[:2]
+    return cv2.fisheye.distortPoints(rays.reshape(-1, 1, 2), matrix, distortion).reshape(-1, 2)
+
+
+def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0, *, distortion_model='plumb_bob'):
     if (
         not np.isfinite(size)
         or size <= 0
@@ -23,17 +32,32 @@ def pose_candidates(corners, size, matrix, distortion, max_error_px=2.0):
         raise ValueError('invalid calibration or marker size')
     obj = object_corners(size)
     points = np.asarray(corners, dtype=np.float64).reshape(4, 2)
-    result = cv2.solvePnPGeneric(obj, points, matrix, distortion, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    observed = points
+    lens = distortion
+    if distortion_model == 'equidistant':
+        if distortion.size != 4:
+            raise ValueError('equidistant calibration needs four coefficients')
+        # OpenCV clips extreme angles and can return a finite sentinel on inversion failure.
+        radius = np.linalg.norm((points - matrix[:2, 2]) / matrix.diagonal()[:2], axis=1)
+        if not np.all(radius < np.pi / 2):
+            return []
+        points = _rectify(observed, matrix, distortion)
+        if not np.allclose(_fisheye_pixels(points, matrix, distortion), observed, atol=1e-5, rtol=0):
+            return []
+        lens = None
+    result = cv2.solvePnPGeneric(obj, points, matrix, lens, flags=cv2.SOLVEPNP_IPPE_SQUARE)
     candidates = []
     for start in zip(result[1], result[2], strict=True):
         # The closed form does not minimise the error in the image, which pose_covariance() relies on.
-        rotation, translation = cv2.solvePnPRefineLM(obj, points, matrix, distortion, *start)
+        rotation, translation = cv2.solvePnPRefineLM(obj, points, matrix, lens, *start)
         r = cv2.Rodrigues(rotation)[0]
         t = translation.reshape(3)
         if not np.isfinite(t).all() or np.any((r @ obj.T + t[:, None])[2] <= 0):
             continue
-        projected = cv2.projectPoints(obj, rotation, translation, matrix, distortion)[0].reshape(4, 2)
-        error = float(np.sqrt(np.mean(np.sum((projected - points) ** 2, axis=1))))
+        projected = cv2.projectPoints(obj, rotation, translation, matrix, lens)[0].reshape(4, 2)
+        if distortion_model == 'equidistant':
+            projected = _fisheye_pixels(projected, matrix, distortion)
+        error = float(np.sqrt(np.mean(np.sum((projected - observed) ** 2, axis=1))))
         candidates.append((error, rotation.reshape(3), t))
     candidates.sort(key=lambda value: value[0])
     # Only the best one decides. How much the other counts is up to pose_covariance().
@@ -66,7 +90,9 @@ def _corner_errors(corners, error, corner_error_px=CORNER_ERROR_PX):
     return sigma, single + common.T @ common
 
 
-def pose_covariance(candidates, size, matrix, distortion, corner_error_px=CORNER_ERROR_PX):
+def pose_covariance(
+    candidates, size, matrix, distortion, corner_error_px=CORNER_ERROR_PX, *, distortion_model='plumb_bob'
+):
     """Uncertainty of the best candidate: (x, y, z, rotation about the fixed camera axes).
 
     A corner error in the image is carried to the pose through the projection, so far, small
@@ -78,13 +104,28 @@ def pose_covariance(candidates, size, matrix, distortion, corner_error_px=CORNER
     best_error, best_rotation, best_translation = candidates[0]
     best = cv2.Rodrigues(best_rotation)[0]
     spread, total = np.zeros((6, 6)), 0.0
+    lens = None if distortion_model == 'equidistant' else distortion
     for index, (error, rotation, translation) in enumerate(candidates):
         turn = cv2.Rodrigues(rotation)[0]
         # Rotating the points first makes the derivative the one about the camera's own axes.
-        projected, jacobian = cv2.projectPoints(obj @ turn.T, np.zeros(3), translation, matrix, distortion)
+        projected, jacobian = cv2.projectPoints(obj @ turn.T, np.zeros(3), translation, matrix, lens)
+        inverse = np.linalg.pinv(np.hstack([jacobian[:, 3:6], jacobian[:, :3]]))
+        if distortion_model == 'equidistant':
+            projected = _fisheye_pixels(projected.reshape(4, 2), matrix, distortion)
+            # LM fits rectified pixels. Chain its inverse Jacobian with the derivative
+            # of rectification at each corner to propagate errors in original pixels.
+            step = 1e-3
+            derivative = np.stack(
+                [
+                    (_rectify(projected + delta, matrix, distortion) - _rectify(projected - delta, matrix, distortion))
+                    / (2 * step)
+                    for delta in step * np.eye(2)
+                ],
+                axis=2,
+            )
+            inverse = np.einsum('aij,ijk->aik', inverse.reshape(6, 4, 2), derivative).reshape(6, 8)
         if index == 0:
             sigma, corner_covariance = _corner_errors(projected.reshape(4, 2), error, corner_error_px)
-        inverse = np.linalg.pinv(np.hstack([jacobian[:, 3:6], jacobian[:, :3]]))
         change = np.concatenate([translation - best_translation, cv2.Rodrigues(turn @ best.T)[0].reshape(3)])
         weight = np.exp(-4 * (error**2 - best_error**2) / (2 * sigma**2))
         spread += weight * (inverse @ corner_covariance @ inverse.T + np.outer(change, change))

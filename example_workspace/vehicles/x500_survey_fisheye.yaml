@@ -1,0 +1,4 @@
+schema: 1
+name: x500_survey_fisheye
+based_on: x500_survey
+model: {package: pad_sim, name: x500_survey_fisheye}

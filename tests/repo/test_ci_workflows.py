@@ -40,7 +40,10 @@ def test_reusable_static_checks_run_without_docker():
         assert caller['uses'] == './.github/workflows/static-checks.yaml'
     workflow = _workflow('static-checks')
     call = workflow[True]['workflow_call']  # PyYAML reads unquoted "on" as True.
-    assert set(call['inputs']) == {'event_name', 'base_sha', 'head_sha'}
+    assert set(call['inputs']) == {'event_name', 'base_sha', 'head_sha', 'mode'}
+    assert call['inputs']['mode']['default'] == 'all'
+    for name in ('matrix', 'release'):
+        assert 'with' not in _workflow(name)['jobs']['static-checks']
     assert all(value['type'] == 'string' and not value.get('required') for value in call['inputs'].values())
     assert call['outputs']['run_docker']['value'] == '${{ jobs.checks.outputs.run_docker }}'
     assert workflow['permissions'] == {'contents': 'read'}
@@ -62,10 +65,13 @@ def test_reusable_static_checks_run_without_docker():
         'pytest -q -m repo tests',
     ):
         assert command in runs
+    for step in checks['steps'][2:]:
+        skip = 'checks' if 'pytest' in step['run'] else 'repo'
+        assert step['if'] == f"inputs.mode != '{skip}'"
     assert '--no-deps' not in runs
     assert checks['outputs']['run_docker'] == '${{ steps.changes.outputs.run_docker }}'
     (changes,) = [step for step in checks['steps'] if step.get('id') == 'changes']
-    assert changes['env'] == {key.upper(): '${{ inputs.' + key + ' }}' for key in call['inputs']}
+    assert changes['env'] == {key.upper(): '${{ inputs.' + key + ' }}' for key in call['inputs'] if key != 'mode'}
     assert changes['run'] == (
         'python3 tools/ci_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"'
     )
@@ -78,7 +84,9 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
     assert events['push']['branches'] == ['main']
     assert 'workflow_dispatch' in events
     jobs = workflow['jobs']
+    assert jobs['host-repo'] == {'uses': './.github/workflows/static-checks.yaml', 'with': {'mode': 'repo'}}
     assert jobs['static-checks']['with'] == {
+        'mode': 'checks',
         'event_name': '${{ github.event_name }}',
         'base_sha': '${{ github.event.pull_request.base.sha }}',
         'head_sha': '${{ github.event.pull_request.head.sha }}',
@@ -101,6 +109,9 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
         == set(jobs) - {'gate'}
         == {
             'static-checks',
+            'host-repo',
+            'core-tests',
+            'workspace',
             'build-core',
             'build-sim',
             'desktop-core',
@@ -142,6 +153,8 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
     for workflow, job_name in (
         ('ci', 'build-core'),
         ('ci', 'build-sim'),
+        ('ci', 'arm64'),
+        ('ci', 'workspace'),
         ('ci', 'desktop-core'),
         ('ci', 'desktop-missions'),
         ('ci', 'desktop-aruco'),
@@ -195,7 +208,7 @@ def test_workflows_run_checkout_isolation_and_gtests_via_core_pytest():
             for part in ('docker run', '/workspace:ro', image, '/opt/reference/tools/inside.sh'):
                 assert part in commands[0], name
             assert 'test_mission_executor' not in runs
-            assert runs.count('pytest -q -m core /opt/reference/tests') == 1
+            assert runs.count('pytest -q -m core /opt/reference/tests') == (1 if workflow == 'release' else 0)
 
 
 def test_ros_tests_run_with_the_network_settings_of_the_compose_files():
@@ -203,7 +216,7 @@ def test_ros_tests_run_with_the_network_settings_of_the_compose_files():
     for workflow in ('ci', 'release'):
         text = (ROOT / f'.github/workflows/{workflow}.yaml').read_text()
         commands = [line for line in text.splitlines() if '/opt/reference/tests' in line and 'docker run' in line]
-        assert len(commands) == 3, workflow
+        assert len(commands) == (3 if workflow == 'release' else 2), workflow
         assert all('-e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 ' in line for line in commands), workflow
 
 
@@ -218,8 +231,8 @@ def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
     steps = job['steps']
     (host,) = [step for step in steps if 'uname -m' in step.get('run', '')]
     (image,) = [step for step in steps if '{{.Os}}/{{.Architecture}}' in step.get('run', '')]
-    (tests,) = [step for step in steps if 'pytest' in step.get('run', '')]
-    assert steps.index(host) < steps.index(build) < steps.index(image) < steps.index(tests)
+    (save,) = [step for step in steps if 'docker save' in step.get('run', '')]
+    assert steps.index(host) < steps.index(build) < steps.index(image) < steps.index(save)
     assert 'docker image inspect reference-core:ci' in image['run']
 
     # Exercise both guards with a stub-only PATH, including a misconfigured runner override.
@@ -241,9 +254,69 @@ def test_arm64_rejects_wrong_host_or_image_before_testing(tmp_path):
             assert (result.returncode == 0) == (value in accepted), (value, result.stderr)
 
 
+def test_core_matrix_requires_both_groups_on_both_native_architectures():
+    job = _workflow('ci')['jobs']['core-tests']
+    assert _needs(job) == {'build-core', 'arm64'}
+    assert job['strategy'] == {
+        'fail-fast': False,
+        'matrix': {'arch': ['amd64', 'arm64'], 'group': ['missions', 'other']},
+    }
+    assert (
+        job['runs-on']
+        == "${{ matrix.arch == 'arm64' && (vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm') || vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}"
+    )
+    assert not _build_steps(job)
+    (download,) = _action_steps(job, 'actions/download-artifact')
+    assert download['with']['name'] == "${{ matrix.arch == 'arm64' && 'arm64-core' || 'image-core' }}"
+    load, collection, tests = job['steps'][-3:]
+    assert job['steps'].index(download) < job['steps'].index(load)
+    assert load['env'] == {
+        'ARCH': '${{ matrix.arch }}',
+        'AMD64_FP': '${{ needs.build-core.outputs.core_fingerprint }}',
+        'ARM64_FP': '${{ needs.arm64.outputs.core_fingerprint }}',
+    }
+    assert load['run'].index('docker load') < load['run'].index('verify-local reference-core:ci "$expected"')
+    assert collection['if'] == "matrix.group == 'missions'"
+    assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in collection['run']
+    assert '--core-group' not in collection['run']
+    assert tests['env'] == {'GROUP': '${{ matrix.group }}'}
+    assert 'pytest -q -m core /opt/reference/tests --core-group "$GROUP"' in tests['run']
+    for step in (job, download, load, tests):
+        assert 'if' not in step and 'continue-on-error' not in step
+    assert 'continue-on-error' not in collection
+
+
+def test_core_consumer_checks_native_host_platform_and_fingerprint(tmp_path):
+    load = _workflow('ci')['jobs']['core-tests']['steps'][-3]['run']
+    for name, script in {
+        'uname': 'echo "$HOST"',
+        'docker': 'if [[ "$1" == image ]]; then echo "$PLATFORM"; fi',
+        'python3': '[[ "$*" == "tools/image_fingerprint.py verify-local reference-core:ci $WANTED" ]]',
+    }.items():
+        stub = tmp_path / name
+        stub.write_text('#!/bin/bash\n' + script + '\n')
+        stub.chmod(0o755)
+    for arch, host, wrong in [('amd64', 'x86_64', 'arm64'), ('arm64', 'aarch64', 'amd64')]:
+        env = {
+            'PATH': str(tmp_path),
+            'ARCH': arch,
+            'HOST': host,
+            'PLATFORM': 'linux/' + arch,
+            'WANTED': arch,
+            'AMD64_FP': 'amd64',
+            'ARM64_FP': 'arm64',
+        }
+        for change in ({}, {'HOST': 'wrong'}, {'PLATFORM': 'linux/' + wrong}, {'WANTED': wrong}):
+            result = subprocess.run(['/bin/bash', '-e', '-c', load], env=env | change, cwd=tmp_path)
+            assert (result.returncode == 0) == (not change)
+
+
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     ci = _workflow('ci')
-    assert ci['concurrency']['group'] == '${{ github.workflow }}-${{ github.ref }}'
+    assert (
+        ci['concurrency']['group']
+        == "${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}"
+    )
     assert 'pull_request' in str(ci['concurrency']['cancel-in-progress'])
     jobs = ci['jobs']
 
@@ -309,14 +382,20 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             'retention-days': 1,
         }
         tests = [step for step in job['steps'] if 'pytest' in step.get('run', '')]
-        order = [job['steps'].index(step) for step in (*tests, save, image_upload)]
-        assert tests and order == sorted(order)
+        order = [job['steps'].index(step) for step in (save, image_upload, *tests)]
+        assert bool(tests) == (target == 'sim') and order == sorted(order)
 
     bc_runs = _runs(jobs['build-core'])
     assert 'docker rmi reference-core:ci' not in bc_runs
-    assert 'pytest -q -m core /opt/reference/tests' in bc_runs
-    assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in bc_runs
-    assert 'pytest -q -m repo /workspace/tests' in bc_runs
+    assert 'pytest' not in bc_runs
+    ws = _runs(jobs['workspace'])
+    assert (
+        ws.index('verify-local')
+        < ws.index('pytest -q -m repo /workspace/tests')
+        < ws.index('tools/demo dev-build --platform-dev')
+    )
+    assert 'tools/demo up pad_visit --check --software' in ws
+    assert 'dev-build' not in _runs(jobs['desktop-core'])
     bs_runs = _runs(jobs['build-sim'])
     assert 'pytest -q -m sim /opt/reference/tests' in bs_runs
     assert 'pytest -q -m sim /workspace/tests/repo/test_collection.py' in bs_runs
@@ -349,16 +428,25 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert arm_build['cache-to'] == 'type=gha,scope=core-arm64,mode=min'
     arm_runs = _runs(jobs['arm64'])
     assert 'arm64-image-id.txt' in arm_runs
-    assert 'pytest -q -m core /workspace/tests/repo/test_collection.py' in arm_runs
+    assert 'pytest' not in arm_runs
+    assert 'docker save reference-core:ci' in arm_runs
+    archive, logs = _action_steps(jobs['arm64'], 'actions/upload-artifact')
+    assert archive['with']['name'] == 'arm64-core'
+    assert archive['with']['path'] == '${{ runner.temp }}/core.tar.zst'
+    assert archive['with']['if-no-files-found'] == 'error'
+    assert archive['with']['retention-days'] == 1
+    assert logs['if'] == 'always()'
+    assert jobs['arm64']['outputs'] == jobs['build-core']['outputs']
 
     expected_artifacts = {
+        'workspace': 'workspace-logs',
         'desktop-core': 'desktop-core-logs',
         'desktop-missions': 'desktop-missions-logs',
         'desktop-aruco': 'desktop-aruco-logs',
     }
     for job_name, artifact_name in expected_artifacts.items():
         job = jobs[job_name]
-        assert _needs(job) == {'build-core', 'build-sim'}
+        assert _needs(job) == {'build-core', 'build-sim'} | ({'host-repo'} if job_name == 'workspace' else set())
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
         # Only images of this run: no build, no shared cache and no registry in a test job.
@@ -562,7 +650,7 @@ def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):
     calls = tmp_path / 'calls'
     env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'CALLS': str(calls)}
     jobs = _workflow('ci')['jobs']
-    for name in ('desktop-core', 'desktop-missions', 'desktop-aruco'):
+    for name in ('desktop-core', 'desktop-missions', 'desktop-aruco', 'workspace'):
         (load,) = [step['run'] for step in jobs[name]['steps'] if 'docker load' in step.get('run', '')]
         for bad in (None, 'core', 'sim'):
             for image in ('core', 'sim'):
@@ -571,7 +659,7 @@ def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):
             result = subprocess.run(['/bin/bash', '-e', '-c', load], cwd=tmp_path, env=env)
             assert (result.returncode == 0) == (bad is None), (name, bad)
             if bad is None:
-                assert calls.read_text().splitlines() == [
+                assert sorted(calls.read_text().splitlines()) == [
                     f'load --input {images}/{image}.tar.zst' for image in ('core', 'sim')
                 ]
 
@@ -646,7 +734,7 @@ def test_workflows_use_fork_safe_runner_variables():
     arm64_expr = "${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}"
 
     ci = _workflow('ci')
-    for job_name in ('build-core', 'build-sim', 'desktop-core', 'desktop-missions', 'desktop-aruco'):
+    for job_name in ('build-core', 'build-sim', 'desktop-core', 'desktop-missions', 'desktop-aruco', 'workspace'):
         assert ci['jobs'][job_name]['runs-on'] == desktop_expr, job_name
     assert ci['jobs']['arm64']['runs-on'] == arm64_expr
 

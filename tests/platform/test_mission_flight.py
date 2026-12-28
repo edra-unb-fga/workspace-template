@@ -111,6 +111,8 @@ class Demo(Program):
         self.world, self.tree = world, mission['tree']
         scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
         vehicle = scenarios.load_vehicle('x500') | {'cameras': {'camera': CAMERA}} | vehicle
+        if world.quiet_after_start is not None:
+            vehicle['flight'] = vehicle['flight'] | {'quiet_after_start_s': world.quiet_after_start}
         scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'perception': {'kind': 'none'}}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
@@ -131,7 +133,7 @@ ready = VehicleState.GROUND_CAN_BE_PREPARED
 
 @pytest.fixture
 def world():
-    stand_in = StandIn(domain=172)
+    stand_in = StandIn(domain=172, quiet_after_start=0.5)
     try:
         yield stand_in
     finally:
@@ -398,6 +400,7 @@ demo._Ending._hear, demo._Ending.after_landing = hear, after_landing
 
 
 def test_the_demo_does_not_wait_for_a_landing_without_end(world, program):
+    world.quiet_after_start = None  # Launch with the shipped vehicle's startup settings.
     demo = program(LEG, launched=['landing_timeout_s:=2'])
     demo.start_mission()
     world.run(60.0, until=world.phase('MOVING'))
