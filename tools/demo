@@ -256,10 +256,25 @@ if ((consumer)); then
     if [[ "$arg" == --platform-dev ]]; then echo '--platform-dev is upstream-only' >&2; exit 2; fi
   done
   case "$action" in
-    build) echo 'build is upstream-only' >&2; exit 2;;
+    help|-h|--help)
+      cat <<'HELP'
+From your workspace, run edra with one of these commands:
+  dev-build [--clean]                   Build your packages
+  test [-m core|-m sim] [pytest args]   Run tests in tests/
+  up|gui <scenario> [--software] [--check] [--restart]
+                                        Start the simulator, or validate with --check
+  camera                                Check camera images
+  mission [--cancel]                    Fly or cancel a mission
+  land                                  Land now
+  logs [--no-follow]                    Show container logs
+  shell [core|sim]                      Open a container shell
+  down                                  Stop the simulator
+HELP
+      exit 0;;
+    build|benchmark|measure) echo "$action is upstream-only" >&2; exit 2;;
     check)
       echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
-    logs|down|help|_compose-ps) ;;
+    logs|down|_compose-ps) ;;
     dev-build|test) _dev_overlays;;
     *)
       if ((!landing)); then

@@ -19,9 +19,6 @@ LAUNCHER_TOOL_FILES = (
     'platform_meta.py',
     'yamlio.py',
     'image_fingerprint.py',
-    'measure.sh',
-    'benchmark.py',
-    'benchmark_sample.py',
 )
 FORBIDDEN_OUTPUT_NAMES = (
     frozenset({'compose.build.yaml', 'compose.platform-dev.yaml', '.git', '.runtime', 'artifacts', 'models'})
