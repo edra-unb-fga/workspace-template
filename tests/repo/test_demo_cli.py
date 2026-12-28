@@ -1491,7 +1491,7 @@ def consumer(tmp_path, monkeypatch):
         'contract': {
             'ros_distro': 'lyrical',
             'python': '3.14',
-            'scenario_schema': [1, 2],
+            'scenario_schema': [2],
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {

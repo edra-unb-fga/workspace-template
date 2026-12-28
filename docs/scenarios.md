@@ -1,8 +1,9 @@
 # Scenario contract
 
 `scenarios/*.yaml` use schema version `2` and bind a [vehicle](vehicles.md), world,
-launch resource, perception choice and mission configuration. Schema 1
-is accepted with a migration warning. The Docker backed launcher validates the file and
+launch resource, perception choice and mission configuration. To update a schema 1 scenario, set `schema: 2`
+and move the old `mission` mapping under `mission.parameters`. The default mission is `waypoint`.
+The launcher validates the file and
 optional `--vehicle`, `--world`, `--arena`, `--mission` and graphics overrides before starting a simulator.
 Any vehicle fits any scenario, but a scenario with perception needs a vehicle with a camera, and
 ArUco needs one called `camera`.

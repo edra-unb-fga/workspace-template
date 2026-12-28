@@ -201,7 +201,7 @@ def manifest():
         'contract': {
             'ros_distro': 'lyrical',
             'python': '3.14',
-            'scenario_schema': [1, 2],
+            'scenario_schema': [2],
         },
         'px4_binary_sha256': PX4_SHA,
         'abi_packages': {
@@ -311,7 +311,7 @@ def test_missing_manifest_release_id(manifest):
     [
         ('ros_distro', ''),
         ('python', 3.14),
-        ('scenario_schema', [True, 2]),
+        ('scenario_schema', [2.0]),
         ('scenario_schema', [1]),
     ],
 )
