@@ -51,7 +51,12 @@ Relevant upstream references: [PX4 Offboard mode](https://docs.px4.io/main/en/fl
 python3 -m pytest tests/platform/test_flight_core_*.py        # needs only pytest and PyYAML
 python3 tests/platform/flight_random.py --flights 5000        # many more random flights
 python3 tests/platform/flight_random.py --flights 1 --first 7 # one of them again, by its seed
+python3 tests/platform/flight_random.py --restart --flights 50
 ```
+
+With `--restart`, the mission program dies during a climb and starts again with a fresh mission ID.
+The link repeats the old cancellation and progress message. Even if the new goal has the same
+number, only its own mission may cancel it. Replay with the same option, seed and Python version.
 
 A safety failure in a random flight is a fault in the core or in the simulated PX4.
 Find out which one, then keep that seed as a fixed test.
