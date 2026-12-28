@@ -14,6 +14,7 @@ import platform_meta
 
 LAUNCHER_TOOL_FILES = (
     'demo',
+    'edra_pytest.py',
     'packages.py',
     'platform_meta.py',
     'yamlio.py',

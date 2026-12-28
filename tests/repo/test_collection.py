@@ -199,3 +199,19 @@ def test_core_groups_partition_all_cases_and_reject_bad_inputs(tmp_path):
     result = collect('other')
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert 'test_mission_flight.py' in result.stderr
+
+
+@pytest.mark.repo
+def test_platform_only_rejects_an_extra_directory_after_pytest_parses_options(tmp_path):
+    (tmp_path / 'tests/platform').mkdir(parents=True)
+    (tmp_path / 'other_target').mkdir()
+    (tmp_path / 'other_target/test_extra.py').write_text('def test_extra(): pass')
+    args = edra_pytest._suite_args('core', str(tmp_path), '1', '--capture', 'sys', 'other_target')
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-p', 'edra_pytest', *args[1:]],
+        cwd=tmp_path,
+        env=os.environ | {'PYTHONPATH': str(ROOT / 'tools')},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0 and '--platform-only' in result.stderr

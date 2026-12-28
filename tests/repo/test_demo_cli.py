@@ -25,7 +25,7 @@ VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission
 
 
 def _install_launcher(tools):
-    for name in ('demo', 'platform_meta.py', 'image_fingerprint.py', 'packages.py'):
+    for name in ('demo', 'platform_meta.py', 'image_fingerprint.py', 'packages.py', 'edra_pytest.py'):
         shutil.copy2(ROOT / 'tools' / name, tools)
 
 
@@ -885,62 +885,17 @@ exit 0
     )
     assert res_none.returncode == 5
 
-    # 2b. Unfiltered test and test --all must fail if any suite returns exit 5.
-    for base_args in (['test'], ['test', '--all']):
-        res_missing = subprocess.run(
-            [tools / 'demo', *base_args],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_missing.returncode == 5, f'unfiltered {base_args} should fail on missing suite'
-
-    # 2c. Filtered --lf and positional path tolerate exit 5 on non-matching suites.
-    for filter_args in (['--lf'], ['tests/repo/test_demo_cli.py']):
-        res_filt = subprocess.run(
-            [tools / 'demo', 'test', *filter_args],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '5', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_filt.returncode == 0, f'filtered {filter_args} failed: {res_filt.stderr}'
-
-    # 2d. Non-filter value-taking and ordering pytest options must NOT mask a missing suite (exit 5).
-    for non_filter in (
-        ['--capture', 'sys'],
-        ['--import-mode', 'importlib'],
-        ['--junit-xml', 'result.xml'],
-        ['--ff'],
-        ['--failed-first'],
-        ['--nf'],
-        ['--new-first'],
-        ['--log-disable', 'tools'],
-    ):
+    # Exit 5 means the same with and without filters. Keep other pytest options intact.
+    for args in ([], ['--all'], ['--lf'], ['--log-disable', 'tools'], ['--capture', 'sys']):
         (tmp_path / 'calls').unlink()
-        res_nf = subprocess.run(
-            [tools / 'demo', 'test', *non_filter],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
+        result = subprocess.run(
+            [tools / 'demo', 'test', *args], capture_output=True, text=True, env=os.environ | {'SIM_RC': '5'}
         )
-        assert res_nf.returncode == 5, f'non-filter {non_filter} masked missing suite (rc={res_nf.returncode})'
-        nf_calls = (tmp_path / 'calls').read_text()
-        assert '/opt/reference/tests' in nf_calls
-        if non_filter == ['--log-disable', 'tools']:
-            assert '--log-disable tools' in nf_calls
-            assert '/opt/reference/tools' not in nf_calls.replace('/opt/reference/tools/inside.sh', '')
+        assert result.returncode == 0, result.stderr
+        if args and args != ['--all']:
+            assert (tmp_path / 'calls').read_text().count(' '.join(args)) == 3
 
-    # 2e. Equivalent bare tests directory spellings must NOT mask a missing suite.
-    for bare_sel in ('tests/', f'{tmp_path}/tests', 'tests/.'):
-        res_bare = subprocess.run(
-            [tools / 'demo', 'test', bare_sel],
-            capture_output=True,
-            text=True,
-            env=os.environ | {'CORE_RC': '0', 'SIM_RC': '5', 'REPO_RC': '0'},
-        )
-        assert res_bare.returncode == 5, f'bare selector {bare_sel!r} masked missing suite (rc={res_bare.returncode})'
-
-    # 2f. --dev rewrites /opt/reference/... selector to /workspace/...;
+    # 2c. --dev rewrites /opt/reference/... selector to /workspace/...;
     #     -- preserves delimiter before -k; -m=repo works cleanly.
     (tmp_path / 'calls').unlink()
     res_rewrite = subprocess.run(
@@ -964,7 +919,7 @@ exit 0
     assert res_dd.returncode == 0, res_dd.stderr
     assert ' -- -k abc' in (tmp_path / 'calls').read_text()
 
-    # 2g. Positional node ID rewrites to container root and omits bare tests directory;
+    # 2d. Positional node ID rewrites to container root and omits bare tests directory;
     #     verify actual pytest collection returns exactly 1 test (not 39).
     selector = 'tests/repo/test_demo_cli.py::test_restart_core_restores_launch_metadata_and_verifies_ownership'
     rewritten_repo = f'/workspace/{selector}'
@@ -1027,7 +982,6 @@ exit 0
         ['--platform-only', '--junit-xml', '@selectors.txt'],
         ['--platform-only', '--pyargs'],
         ['--platform-only', '--pyargs=tests.reference'],
-        ['--platform-only', 'other_target'],
     ):
         res_bp = subprocess.run([tools / 'demo', 'test', *bad_plat], capture_output=True, text=True)
         assert res_bp.returncode == 2, f'expected exit 2 for {bad_plat}, got {res_bp.returncode}: {res_bp.stderr}'

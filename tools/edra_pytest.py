@@ -5,9 +5,11 @@ import inspect
 import itertools
 import os
 import subprocess
+import sys
 from pathlib import Path
 
-import pytest
+if __name__ != '__main__':
+    import pytest
 
 SUITE_MARKERS = {'core', 'sim', 'repo'}
 OWNERSHIP_MARKERS = {'platform', 'reference'}
@@ -15,6 +17,7 @@ MISSION_FILES = {'tests/platform/test_mission_flight.py', 'tests/platform/test_f
 
 
 def pytest_addoption(parser):
+    parser.addoption('--edra-platform-root', help='Restrict collection to this platform test directory')
     parser.addoption('--core-group', choices=('missions', 'other'), help='Run one part of the complete core suite')
 
 
@@ -79,6 +82,11 @@ def _file_suite_markers(path):
 
 
 def pytest_sessionstart(session):
+    platform = session.config.getoption('--edra-platform-root')
+    if platform:
+        for arg in session.config.args:
+            if not Path(arg.partition('::')[0]).resolve().is_relative_to(Path(platform).resolve()):
+                raise pytest.UsageError('--platform-only requires paths inside tests/platform')
     # Tests publish mock telemetry and flight commands on dedicated DDS domains.
     if 171 <= int(os.environ.get('ROS_DOMAIN_ID', '0') or 0) <= 180:
         raise pytest.UsageError('Domains 171-180 are reserved for mock ROS tests. Use a separate domain for SITL.')
@@ -131,6 +139,53 @@ def _satisfiable_suites(markexpr):
         }
     except ValueError:
         return None
+
+
+def _suite_args(suite, root, platform_only, *args):
+    """Translate test paths, leaving pytest in charge of its own options."""
+    default = 'tests/platform' if platform_only == '1' else 'tests'
+    result = []
+    named = included = False
+    for arg in args:
+        if platform_only == '1' and arg.startswith(('@', '--pyargs')):
+            sys.exit('--platform-only does not support @files or --pyargs')
+        path, sep, node = arg.partition('::')
+        for prefix in (str(Path.cwd()), '/opt/reference', '/workspace', '/project', '.'):
+            path = path.removeprefix(prefix + '/')
+        if path != 'tests' and not path.startswith('tests/'):
+            result.append(arg)
+            continue
+        path = os.path.normpath(path)
+        if platform_only == '1' and not Path(path).is_relative_to(default):
+            sys.exit('--platform-only cannot be combined with selectors outside tests/platform')
+        named = True
+        file = Path(path)
+        if file.is_file() and file.suffix == '.py' and suite not in _file_suite_markers(file):
+            continue
+        if path == 'tests/repo' and suite != 'repo':
+            continue
+        included = True
+        result.append(f'{root}/{path}{sep}{node}')
+    if not named:
+        result.insert(0, f'{root}/{default}')
+    elif not included:
+        return ['skip']
+    if platform_only == '1':
+        result.insert(result.index('--') if '--' in result else len(result), f'--edra-platform-root={root}/{default}')
+    return ['run', *result]
+
+
+if __name__ == '__main__':
+    # The host needs only Python. Pytest itself runs in the selected images.
+    if sys.argv[1] == 'marker':
+        targets = _satisfiable_suites(sys.argv[2])
+        if not targets or len(targets) != 1:
+            sys.exit('Scope -m to core, sim, or repo (or omit -m).')
+        print(targets.pop())
+    else:
+        for value in _suite_args(*sys.argv[1:]):
+            print(value, end='\0')
+    sys.exit(0)
 
 
 def _in_other_suite(path, config):
