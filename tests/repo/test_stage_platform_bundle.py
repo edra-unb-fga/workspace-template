@@ -257,5 +257,23 @@ def test_the_guide_stops_instead_of_mixing_two_versions(tmp_path):
     (old / '.image-ref').write_text('new')
     workspace = tmp_path / 'pad-workspace'
     workspace.mkdir()
-    assert 'exists already' in paste(blocks[1], tmp_path).stderr
+    result = paste(blocks[1], tmp_path)
+    assert result.returncode != 0 and 'exists already' in result.stderr
     assert not list(workspace.iterdir())
+    workspace.rmdir()
+    result = paste(blocks[1] + 'pwd', tmp_path)
+    assert result.stdout.strip() == str(workspace) and (workspace / '.edra-platform').read_text() == 'new'
+
+
+def test_the_guide_removes_its_container_when_the_copy_fails(tmp_path):
+    block = re.search(r'```bash\n(.*?)```', (ROOT / 'docs/published.md').read_text(), re.DOTALL).group(1)
+    docker = tmp_path / 'docker'
+    docker.write_text(
+        '#!/bin/sh\necho "$*" >> calls\n'
+        'case "$1" in pull) echo "Digest: sha256:1";; create) echo box;; cp) exit 7;; esac\n'
+    )
+    docker.chmod(0o755)
+    env = os.environ | {'PATH': f'{tmp_path}:{os.environ["PATH"]}'}
+    result = subprocess.run(['bash', '-c', block], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 7
+    assert (tmp_path / 'calls').read_text().splitlines()[-1] == 'rm box'

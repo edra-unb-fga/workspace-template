@@ -65,6 +65,7 @@ _checkout_project_name() {
 }
 
 _lock_runtime() {
+  command -v flock >/dev/null || { echo 'flock is missing. Install util-linux.' >&2; exit 2; }
   exec {startup_lock}<.runtime
   flock -n "$startup_lock" || { echo 'Another startup is in progress or teardown holds the checkout lock.' >&2; exit 2; }
 }
