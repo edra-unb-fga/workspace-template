@@ -136,15 +136,10 @@ jobs:
       - &load-images
         name: Load the images this run built
         run: |
-          docker load --input "$RUNNER_TEMP/images/core.tar.zst" &
-          core_pid=$!
-          docker load --input "$RUNNER_TEMP/images/sim.tar.zst" &
-          sim_pid=$!
-          status=0
-          wait "$core_pid" || status=1
-          wait "$sim_pid" || status=1
-          rm "$RUNNER_TEMP/images/"{core,sim}.tar.zst
-          exit "$status"
+          for image in core sim; do
+            docker load --input "$RUNNER_TEMP/images/$image.tar.zst"
+            rm "$RUNNER_TEMP/images/$image.tar.zst"
+          done
       - &verify-images
         name: Verify built image digests
         run: |
