@@ -152,19 +152,22 @@ def check_control(data, check, failures):
     land = first_land(commands, start)
     sent = land['t'] if land else math.inf
     planned = data.get('land', math.inf)
-    controlled = False
+    armed_at = None
     takeover = math.inf
     for r in window(data['status'], start, end):
-        controlled |= r['offboard'] and r['armed']
+        if armed_at is None and r['armed']:
+            armed_at = r['t']
+            if not r['offboard'] or r['failsafe'] or armed_at >= planned:
+                raise ValueError('lost control: expected armed Offboard before Land from the first arm')
         observed = max(r['t'], r['seen'])
         expected = (r['landing'] or not r['armed']) and observed >= sent
-        if controlled and (r['failsafe'] or not r['offboard'] or not r['armed']):
+        if armed_at is not None and (r['failsafe'] or not r['offboard'] or not r['armed']):
             if observed < planned and 'lost control' not in failures:
                 failures.append('lost control')
             if not expected:
                 takeover = r['seen']
                 break
-    if not controlled:
+    if armed_at is None:
         raise ValueError('no armed Offboard status')
     check('commands_after_takeover', sum(max(c['t'], c.get('seen', c['t'])) > takeover for c in data['commands']), 0)
     if not land:
