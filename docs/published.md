@@ -8,10 +8,14 @@ Use the tag of a successful release in place of the example version below.
 
 Run each block in the same Bash shell. Stop if any command fails. The platform is a
 file bundle. Create a stopped container to copy it out, using the digest Docker reports.
+The block stops when `platform` exists already, so that two versions never mix.
 
 ```bash
-repo=ghcr.io/edra-unb-fga/workspace-template
 version=v0.2.0-rc1
+(
+set -eo pipefail
+if [ -e platform ]; then echo 'The folder platform exists already. See "Upgrade" in the guide.' >&2; exit 1; fi
+repo=ghcr.io/edra-unb-fga/workspace-template
 docker compose version
 docker pull "$repo/platform:$version" | tee pull.log
 ref="$repo/platform@$(awk '/^Digest:/ {print $2}' pull.log)"
@@ -22,14 +26,22 @@ printf '%s\n' "$ref" > platform/.image-ref
 python3 -c 'import json, subprocess
 for image in json.load(open("platform/platform.json"))["images"].values():
     subprocess.run(["docker", "pull", image["ref"]], check=True)'
+)
 ```
 
 This pulls core, sim and tools at the exact digests in the bundle. Keep the extracted
-directory intact. Copy the example and pin that copy to the same platform.
+directory intact. If the block stops halfway, remove the new `platform` folder and run it again.
+
+Copy the example and pin that copy to the same platform. Do this only once: the copy is
+your workspace.
 
 ```bash
+(
+set -e
+if [ -e pad-workspace ]; then echo 'pad-workspace exists already. It is your workspace: keep it.' >&2; exit 1; fi
 cp -R platform/example_workspace pad-workspace
 cp platform/.image-ref pad-workspace/.edra-platform
+)
 cd pad-workspace
 ```
 
@@ -60,5 +72,26 @@ Always run `pad_demo down` after the flight, including after errors, and before 
 The README in the copy explains the pad visit and how to edit it.
 
 Keep `.edra-platform` with your project. A different platform digest stops startup.
-To upgrade, finish the flight, run `down`, extract the new version in a fresh directory,
-copy its `.image-ref` over the project lock and run the new launcher's `dev-build --clean`.
+
+## Upgrade to a new version
+
+Finish the flight first. In your workspace, with `pad_demo` defined as above:
+
+```bash
+pad_demo down
+cd ..
+rm -rf platform
+```
+
+`platform` holds only files from the image. Your work is in `pad-workspace`, which stays.
+Now run the first block under "Get the platform once" again, with the new tag in its
+`version=` line. Do not copy the example again. Then pin your workspace to the new
+platform and rebuild:
+
+```bash
+cp platform/.image-ref pad-workspace/.edra-platform
+cd pad-workspace
+pad_demo dev-build --clean
+```
+
+`pad_demo` works as before, because the new launcher is in the same place.

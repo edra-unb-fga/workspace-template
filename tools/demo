@@ -23,6 +23,7 @@ cd "$PROJECT_ROOT"
 REFERENCE_UID="$(id -u)"
 REFERENCE_GID="$(id -g)"
 export REFERENCE_UID REFERENCE_GID
+export REFERENCE_WORKSPACE="$PROJECT_ROOT"
 export COMPOSE_REMOVE_ORPHANS=false
 action="${1:-help}"
 if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* ) ]]; then
@@ -258,9 +259,12 @@ if ((consumer)); then
     logs|down|help|_compose-ps) ;;
     dev-build|test) _dev_overlays;;
     *)
-      _resolve_images core sim
-      # A half-written package.xml must not block an emergency landing.
-      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then _dev_overlays; fi
+      # land and mission --cancel must always reach a running drone. A changed or missing lock,
+      # another platform or a half-written package.xml must not block them.
+      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then
+        _resolve_images core sim
+        _dev_overlays
+      fi
       ;;
   esac
 fi
@@ -1097,12 +1101,16 @@ PY
     if ((platform_dev)); then overlays+=(compose.platform-dev.yaml); fi
     if ((local_project)); then overlays+=(compose.project.yaml); fi
     _compose_config
-    # A live client sources its mounted stamp even for land and mission --cancel.
-    # Check the directory under the startup lock, independent of the Compose project name.
-    for label in com.docker.compose.project.working_dir reference.local_platform; do
-      live=$(docker ps -q --filter "label=$label=$PROJECT_ROOT") || exit 2
-      if [[ -n "$live" ]]; then
+    # A live client sources its mounted stamp even for land and mission --cancel. Only containers
+    # that mount a build carry these labels, so a plain up does not block a rebuild.
+    # Checked under the startup lock, independent of the Compose project name.
+    for label in reference.workspace reference.local_platform; do
+      live=$(docker ps --format '{{.Label "com.docker.compose.oneoff"}}' --filter "label=$label=$PROJECT_ROOT") || exit 2
+      if grep -qx False <<< "$live"; then
         echo 'Cannot rebuild a workspace in use. Land and run down in the running project first.' >&2
+        exit 2
+      elif [[ -n "$live" ]]; then
+        echo 'Cannot rebuild: a test or build is using this workspace. Wait for it to end.' >&2
         exit 2
       fi
     done
@@ -1302,6 +1310,12 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
+    if ((!consumer && dev_flag)); then
+      # New containers compare each development build with its image. The launch record is not compared here.
+      saved_identity=$image_identity
+      if [[ "$mark_expr" == core || "$mark_expr" == repo ]]; then _resolve_images core; else _resolve_images core sim; fi
+      image_identity=$saved_identity
+    fi
     if ((consumer)); then
       pytest_args=(-p edra_pytest "${pytest_args[@]}")
       if [[ "$test_root" != "$workspace" ]]; then

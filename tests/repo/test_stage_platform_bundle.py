@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -234,3 +235,27 @@ def test_stage_platform_bundle_fails_closed(tmp_path):
     (sym_repo / 'tools').symlink_to(external_tools)
     with pytest.raises(ValueError, match='symlink'):
         stager.stage_platform_bundle(sym_repo, manifest_path, tmp_path / 'out-symtools')
+
+
+def test_the_guide_stops_instead_of_mixing_two_versions(tmp_path):
+    blocks = re.findall(r'```bash\n(.*?)```', (ROOT / 'docs/published.md').read_text(), re.DOTALL)
+    docker = tmp_path / 'docker'
+    docker.write_text('#!/bin/sh\necho "$*" >> calls\n')
+    docker.chmod(0o755)
+    env = os.environ | {'PATH': f'{tmp_path}:{os.environ["PATH"]}'}
+
+    def paste(block, folder):
+        return subprocess.run(['bash', '-c', block], cwd=folder, env=env, capture_output=True, text=True)
+
+    old = tmp_path / 'platform'
+    old.mkdir()
+    result = paste(blocks[0], tmp_path)
+    assert result.returncode != 0 and 'exists already' in result.stderr
+    assert not (tmp_path / 'calls').exists() and not list(old.iterdir())
+
+    (old / 'example_workspace').mkdir()
+    (old / '.image-ref').write_text('new')
+    workspace = tmp_path / 'pad-workspace'
+    workspace.mkdir()
+    assert 'exists already' in paste(blocks[1], tmp_path).stderr
+    assert not list(workspace.iterdir())
