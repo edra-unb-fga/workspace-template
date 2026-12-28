@@ -144,7 +144,8 @@ def _satisfiable_suites(markexpr):
 # Their value can look like a test path, but it does not select tests to run.
 _PATH_OPTIONS = {
     *('-c', '-k', '--basetemp', '--confcutdir', '--config-file', '--deselect', '--ignore', '--ignore-glob'),
-    *('--junit-xml', '--junitxml', '--log-file', '--rootdir'),
+    *('--junit-xml', '--junitxml', '--junit-prefix', '--junitprefix', '--log-file', '--rootdir'),
+    *('--cov', '--cov-config', '--doctest-glob', '--html'),
 }
 
 

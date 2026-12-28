@@ -225,6 +225,7 @@ def test_platform_only_rejects_an_extra_directory_after_pytest_parses_options(tm
         ['--deselect', 'tests/platform/test_sim_assets.py::test_x'],
         ['-k', 'tests/x'],
         ['--junit-xml', 'tests/out.xml'],
+        ['--doctest-glob', 'tests/*.rst'],
     ],
 )
 def test_the_value_of_an_option_selects_no_tests(args):
