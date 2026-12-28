@@ -12,7 +12,7 @@ or [copy the example from a local build](example_workspace/README.md).
 
 ## Run the demonstration
 
-You need a Linux x86-64 host with Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) and Python 3.11 or newer. The GUI also needs an X11 desktop and `xauth`. The first build compiles PX4 and takes long; the finished images use about 11 GB.
+You need a Linux x86-64 host with Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) and Python 3.11 or newer. The GUI also needs an X11 desktop and `xauth`. The first build compiles PX4 and takes long; the finished images use about 11 GB. Windows and macOS are not supported, and AMD and NVIDIA graphics are experimental: see [which computers work](docs/graphics.md#which-computers-work).
 
 ```bash
 docker compose version
