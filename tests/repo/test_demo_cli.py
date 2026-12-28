@@ -17,6 +17,7 @@ import pytest
 import edra_pytest
 import image_fingerprint
 import stage_platform_bundle
+import workspace_images
 import yamlio
 
 pytestmark = pytest.mark.repo
@@ -1591,8 +1592,20 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     for service, packages in [('core', 'python3-serial'), ('sim', 'jq')]:
         recipe = (project / f'{service}.recipe').read_text()
         assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN dpkg -l ')
-        assert ' | xargs -r apt-mark hold && ' in recipe and f'--no-remove --no-upgrade {packages} && ' in recipe
+        assert f'$2 ~ /{workspace_images.HELD}/' in recipe and ' | xargs -r apt-mark hold && ' in recipe
+        assert f'--no-remove --no-upgrade {packages} && ' in recipe
     _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'viewer', description='other words')
+    # An upgrade below the tested versions would go unnoticed.
+    for name in [
+        'ros-lyrical-rclpy',
+        'libgz-sim10',
+        'gz-jetty',
+        'libsdformat16',
+        'libopencv-core410:amd64',
+        'python3-numpy',
+    ]:
+        assert re.search(workspace_images.HELD, name), name
+    assert not re.search(workspace_images.HELD, 'libssl3')
     for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
         result, calls = run(*command)
         assert result.returncode == 0, result.stderr

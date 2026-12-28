@@ -45,13 +45,17 @@ def _rosdep(base, chosen, own):
     return sorted(names)
 
 
+# What the platform was tested with. Not every package: a new -dev package often needs an update of its own library.
+HELD = '^(ros-|gz-|libgz-|(lib)?sdformat|libogre|libopencv|python3-(gz-|sdformat|numpy|opencv))'
+
+
 def derived_image(service, base, names, *, build):
     wanted = ' '.join(names)
     # Docker reads just the recipe on stdin. No workspace files are sent or mounted.
-    # The hold stops apt from upgrading an installed ROS or platform library for a new package.
+    # Without the hold, apt upgrades an installed library when a new package asks for it.
     recipe = (
         f'FROM {base}\n'
-        "RUN dpkg -l 'ros-*' python3-numpy python3-opencv | awk '/^ii/{print $2}' | xargs -r apt-mark hold && "
+        f"RUN dpkg -l | awk '/^ii/ && $2 ~ /{HELD}/ {{print $2}}' | xargs -r apt-mark hold && "
         'apt-get update --error-on=any && '
         'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove --no-upgrade '
         f'{wanted} && dpkg-query -W {wanted} && rm -rf /var/lib/apt/lists/*\n'

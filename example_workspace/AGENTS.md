@@ -1,7 +1,8 @@
 # Visit a landing pad in simulation
 
 This copy is the team's ROS 2 workspace. Edit it here and read its README. With
-published images, keep `../platform/` and the `.edra-platform` pin intact. A copy
+published images, `../platform/README.md` explains `deps`, `check` and upgrades;
+keep `../platform/` and the `.edra-platform` pin intact. A copy
 made from a source checkout has no `../platform/`: define `pad_demo` as this
 workspace's README says. Either platform's `docs/` covers missions, vehicles,
 cameras and the flight control boundary.
