@@ -6,15 +6,21 @@ on:
     branches: [main]
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   static-checks:
     uses: ./.github/workflows/static-checks.yaml
     with:
+      mode: checks
       event_name: ${{ github.event_name }}
       base_sha: ${{ github.event.pull_request.base.sha }}
       head_sha: ${{ github.event.pull_request.head.sha }}
+
+  host-repo:
+    uses: ./.github/workflows/static-checks.yaml
+    with:
+      mode: repo
 
   build-core:
     needs: static-checks
@@ -50,11 +56,6 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
             /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
-      - name: Core and repo unit tests
-        run: |
-          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
       - name: Save the core image for the test jobs of this run
         shell: bash
         run: docker save reference-core:ci | zstd -T0 -3 -o "$RUNNER_TEMP/core.tar.zst"
@@ -100,10 +101,6 @@ jobs:
           printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
           mkdir -p artifacts
           printf 'sim=%s\nsim_fingerprint=%s\n' "$image_id" "$fingerprint" > artifacts/sim-image-id.txt
-      - name: Sim unit tests
-        run: |
-          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /workspace/tests/repo/test_collection.py
       - name: Save the sim image for the test jobs of this run
         shell: bash
         run: docker save reference-sim:ci | zstd -T0 -3 -o "$RUNNER_TEMP/sim.tar.zst"
@@ -114,6 +111,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - name: Sim unit tests
+        run: |
+          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /opt/reference/tests
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-sim:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m sim /workspace/tests/repo/test_collection.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -126,18 +127,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - &download-images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-*
           path: ${{ runner.temp }}/images
           merge-multiple: true
-      - name: Load the images this run built
+      - &load-images
+        name: Load the images this run built
         run: |
-          for image in core sim; do
-            docker load --input "$RUNNER_TEMP/images/$image.tar.zst"
-            rm "$RUNNER_TEMP/images/$image.tar.zst"
-          done
-      - name: Verify built image digests
+          docker load --input "$RUNNER_TEMP/images/core.tar.zst" &
+          core_pid=$!
+          docker load --input "$RUNNER_TEMP/images/sim.tar.zst" &
+          sim_pid=$!
+          status=0
+          wait "$core_pid" || status=1
+          wait "$sim_pid" || status=1
+          rm "$RUNNER_TEMP/images/"{core,sim}.tar.zst
+          exit "$status"
+      - &verify-images
+        name: Verify built image digests
         run: |
           mkdir -p .runtime artifacts
           core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
@@ -147,10 +156,10 @@ jobs:
           printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
             "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
             "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
-      - name: Default flight, camera, and multi-flight
-        run: |
           docker tag reference-core:ci reference-core:local
           docker tag reference-sim:ci reference-sim:local
+      - name: Default flight, camera, and multi-flight
+        run: |
           tools/demo up x500_down
           tools/demo verify
           bash tools/measure.sh
@@ -166,6 +175,30 @@ jobs:
           tools/demo failsafe > artifacts/failsafe.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/failsafe-container.log || true
           tools/demo down
+      - name: Logs and cleanup
+        if: always()
+        run: |
+          mkdir -p artifacts
+          tools/demo logs --no-follow --no-color > artifacts/container.log || true
+          tools/demo down
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: desktop-core-logs
+          path: artifacts/
+  workspace:
+    needs: [build-core, build-sim, host-repo]
+    runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - *download-images
+      - *load-images
+      - *verify-images
+      - name: Test repository inside core
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
       - name: Build and check a separate workspace
         run: |
           tools/demo dev-build --platform-dev
@@ -183,7 +216,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: desktop-core-logs
+          name: workspace-logs
           path: artifacts/
   desktop-missions:
     needs: [build-core, build-sim]
@@ -192,29 +225,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: ${{ runner.temp }}/images
-          merge-multiple: true
-      - name: Load the images this run built
-        run: |
-          for image in core sim; do
-            docker load --input "$RUNNER_TEMP/images/$image.tar.zst"
-            rm "$RUNNER_TEMP/images/$image.tar.zst"
-          done
+      - *download-images
+      - *load-images
+      - *verify-images
       - name: Downstream example, route mission and flight report
         run: |
-          mkdir -p .runtime artifacts
-          core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
-          sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"
-          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"
-          printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
-            "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
-            "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
-          docker tag reference-core:ci reference-core:local
-          docker tag reference-sim:ci reference-sim:local
           for scenario in downstream_example mission_route flight_report; do
             tools/demo up "$scenario"
             tools/demo verify > "artifacts/$scenario.log" 2>&1
@@ -239,29 +254,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: ${{ runner.temp }}/images
-          merge-multiple: true
-      - name: Load the images this run built
-        run: |
-          for image in core sim; do
-            docker load --input "$RUNNER_TEMP/images/$image.tar.zst"
-            rm "$RUNNER_TEMP/images/$image.tar.zst"
-          done
+      - *download-images
+      - *load-images
+      - *verify-images
       - name: Calibrated fiducial observations
         run: |
-          mkdir -p .runtime artifacts
-          core_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
-          sim_id="$(docker image inspect reference-sim:ci --format '{{.Id}}')"
-          python3 tools/image_fingerprint.py verify-local reference-core:ci "${{ needs.build-core.outputs.core_fingerprint }}"
-          python3 tools/image_fingerprint.py verify-local reference-sim:ci "${{ needs.build-sim.outputs.sim_fingerprint }}"
-          printf 'core=%s\ncore_fingerprint=%s\nsim=%s\nsim_fingerprint=%s\n' \
-            "$core_id" "${{ needs.build-core.outputs.core_fingerprint }}" \
-            "$sim_id" "${{ needs.build-sim.outputs.sim_fingerprint }}" > artifacts/image-id.txt
-          docker tag reference-core:ci reference-core:local
-          docker tag reference-sim:ci reference-sim:local
           tools/demo up aruco_inspection --camera-resolution 360p
           evaluation_pid=""
           trap 'if [[ -n "$evaluation_pid" ]]; then kill "$evaluation_pid" 2>/dev/null || true; fi' EXIT
@@ -302,6 +299,8 @@ jobs:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
     runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 45
+    outputs:
+      core_fingerprint: ${{ steps.core-id.outputs.fingerprint }}
     steps:
       - name: Require a native ARM64 runner
         run: |
@@ -331,25 +330,79 @@ jobs:
             echo "Expected linux/arm64, got $platform" >&2
             exit 1
           fi
-      - name: Verify ARM64 core isolation and unit tests
+      - name: Record core image digest
+        id: core-id
         run: |
+          image_id="$(docker image inspect reference-core:ci --format '{{.Id}}')"
+          fingerprint="$(python3 tools/image_fingerprint.py local reference-core:ci)"
+          printf 'image_id=%s\nfingerprint=%s\n' "$image_id" "$fingerprint" >> "$GITHUB_OUTPUT"
           mkdir -p artifacts
-          docker image inspect reference-core:ci --format '{{.Id}}' > artifacts/arm64-image-id.txt
-          cat artifacts/arm64-image-id.txt >> "$GITHUB_STEP_SUMMARY"
+          printf 'core=%s\ncore_fingerprint=%s\n' "$image_id" "$fingerprint" > artifacts/arm64-image-id.txt
+      - name: Verify core isolation
+        run: |
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci \
             /opt/reference/tools/inside.sh /workspace/tools/check_core_isolation.sh
-          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests
-          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
+      - name: Save the core image for the test jobs of this run
+        shell: bash
+        run: docker save reference-core:ci | zstd -T0 -3 -o "$RUNNER_TEMP/core.tar.zst"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: arm64-core
+          path: ${{ runner.temp }}/core.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: arm64-core-logs
           path: artifacts/
 
+  core-tests:
+    needs: [build-core, arm64]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        group: [missions, other]
+    runs-on: ${{ matrix.arch == 'arm64' && (vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm') || vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.arch == 'arm64' && 'arm64-core' || 'image-core' }}
+          path: ${{ runner.temp }}
+      - name: Load and verify this run's native core image
+        env:
+          ARCH: ${{ matrix.arch }}
+          AMD64_FP: ${{ needs.build-core.outputs.core_fingerprint }}
+          ARM64_FP: ${{ needs.arm64.outputs.core_fingerprint }}
+        run: |
+          case "$ARCH:$(uname -m)" in
+            amd64:x86_64) expected="$AMD64_FP" ;;
+            arm64:aarch64|arm64:arm64) expected="$ARM64_FP" ;;
+            *) echo "Expected native $ARCH runner" >&2; exit 1 ;;
+          esac
+          docker load --input "$RUNNER_TEMP/core.tar.zst"
+          platform="$(docker image inspect reference-core:ci --format '{{.Os}}/{{.Architecture}}')"
+          test "$platform" = "linux/$ARCH"
+          python3 tools/image_fingerprint.py verify-local reference-core:ci "$expected"
+      - name: Check the full core collection once per architecture
+        if: matrix.group == 'missions'
+        run: |
+          docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /workspace/tests/repo/test_collection.py
+      - name: Run core group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          docker run --rm -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m core /opt/reference/tests --core-group "$GROUP" --durations=15
+
   gate:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-draft' || 'ci-gate' }}
     if: always()
-    needs: [static-checks, build-core, build-sim, desktop-core, desktop-missions, desktop-aruco, arm64]
+    needs: [static-checks, host-repo, build-core, build-sim, arm64, core-tests, workspace, desktop-core, desktop-missions, desktop-aruco]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
