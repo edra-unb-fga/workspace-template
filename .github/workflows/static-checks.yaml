@@ -2,6 +2,10 @@ name: Static checks
 on:
   workflow_call:
     inputs:
+      mode:
+        description: Run all checks by default, or split checks and repo tests in CI
+        type: string
+        default: all
       event_name:
         type: string
         required: false
@@ -35,12 +39,16 @@ jobs:
           python3 tools/install_ci_binaries.py --dest "$RUNNER_TEMP/ci/bin"
           echo "$RUNNER_TEMP/ci/bin" >> "$GITHUB_PATH"
       - name: Check sources and workflows
+        if: inputs.mode != 'repo'
         run: bash tools/check.sh
       - name: Verify ignored revisions in full history
+        if: inputs.mode != 'repo'
         run: PYTHONPATH=tools python3 -m edra_lint.blame_revs --check-ancestry .git-blame-ignore-revs
       - name: Test repository without ROS
+        if: inputs.mode != 'checks'
         run: pytest -q -m repo tests
       - name: Classify changes
+        if: inputs.mode != 'repo'
         id: changes
         env:
           EVENT_NAME: ${{ inputs.event_name }}

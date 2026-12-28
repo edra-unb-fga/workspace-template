@@ -9,6 +9,7 @@ parameters:
   stop_early: true
   target_count: 1
   watch_s: 7.0
+  last_look_m: 1.0
   max_sighting_age_s: 1.0
   max_shift_m: 0.15
   mission_timeout_s: 300.0

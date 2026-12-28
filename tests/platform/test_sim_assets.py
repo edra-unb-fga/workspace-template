@@ -767,3 +767,60 @@ def test_mount_takes_a_loose_file_without_the_folder_around_it(two_eyes, tmp_pat
     sim.prepare(data, tmp_path / 'output')
     assert data['vehicle']['cameras']['front']['extrinsics']['translation'] == pytest.approx([0.3, 0, -0.08])
     assert not list((tmp_path / 'output/models').glob('camera_*/private.txt'))
+
+
+FISHEYE = EYE_LINK.replace('type="camera"', 'type="wideanglecamera"').replace(
+    '<camera/>',
+    '<camera><horizontal_fov>1.8</horizontal_fov><image><width>640</width><height>480</height></image>'
+    '<lens><type>equidistant</type><scale_to_hfov>true</scale_to_hfov></lens></camera>',
+)
+
+
+def test_only_the_wide_angle_sensor_needs_corrected_calibration(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    model.write_text(TWO_EYES.replace('</model>', f'{FISHEYE}</model>'))
+    data = load(cameras={'camera': {'image_sensor': 'belly::camera_link::camera'}, 'front': {'image_sensor': 'eye'}})
+    data['graphics']['camera_resolution'] = '720p'
+    sim.prepare(data, tmp_path / 'output')
+    cameras = data['vehicle']['cameras']
+    assert 'equidistant_hfov_rad' not in cameras['camera']
+    assert cameras['front']['equidistant_hfov_rad'] == pytest.approx(1.8)
+    assert cameras['front']['gazebo'] == {'image_topic': '/eye/image', 'info_topic': '/eye/camera_info'}
+
+
+@pytest.mark.parametrize(
+    ('old', 'new', 'message'),
+    [
+        ('equidistant', 'stereographic', 'equidistant'),
+        ('>true<', '>false<', 'scale_to_hfov'),
+        ('1.8', '4', 'horizontal_fov'),
+        ('</camera>', '<distortion><k1>0.1</k1></distortion></camera>', 'distortion'),
+        ('</lens>', '<intrinsics><fx>500</fx></intrinsics></lens>', 'intrinsics'),
+        ('</lens>', '<projection><p_fx>500</p_fx></projection></lens>', 'projection'),
+    ],
+)
+def test_unknown_wide_angle_calibration_is_refused_before_start(two_eyes, tmp_path, old, new, message):
+    sim, load, model = two_eyes
+    sensor = FISHEYE.replace(old, new)
+    model.write_text(TWO_EYES.replace('</model>', f'{sensor}</model>'))
+    data = load(cameras={'front': {'image_sensor': 'eye'}})
+    with pytest.raises(ValueError, match=rf'cameras.front.image_sensor: wideanglecamera.*{message}'):
+        sim.prepare(data, tmp_path / 'output')
+
+
+def test_camera_rate_override_survives_a_mount_edit(two_eyes, tmp_path):
+    sim, load, model = two_eyes
+    text = TWO_EYES.replace('<sdf ', '<sdf xmlns:experimental="http://sdformat.org/schemas/experimental" ')
+    override = (
+        '<experimental:params><sensor element_id="camera_link::camera" action="modify">'
+        '<update_rate>6.25</update_rate></sensor></experimental:params>'
+    )
+    model.write_text(text.replace('<name>nose</name>', f'<name>nose</name>{override}'))
+    data = load()
+    data['vehicle']['cameras']['front']['mount'] = {'position_m': [0.2, 0, 0], 'rpy_deg': [0, 0, 0]}
+    sim.prepare(data, tmp_path / 'output')
+    models = tmp_path / 'output/models'
+    _root, prepared = sim.load_model(models / 'two_eyes', [models, Path('/opt/px4/Tools/simulation/gz/models')])
+    sensors = {name: sensor for name, _, sensor, _ in sim.model_sensors(prepared)}
+    assert sensors['nose::camera_link::camera'].update_rate() == 6.25
+    assert sensors['belly::camera_link::camera'].update_rate() == 30

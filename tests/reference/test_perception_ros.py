@@ -167,7 +167,9 @@ def test_marker_without_a_pose_is_named_next_to_a_good_one(monkeypatch):
         node.targets = {7, 8}
         good = module.pose_candidates
         monkeypatch.setattr(
-            module, 'pose_candidates', lambda c, *rest: good(c, *rest) if c.reshape(4, 2)[:, 0].min() < 300 else []
+            module,
+            'pose_candidates',
+            lambda c, *rest, **kwargs: good(c, *rest, **kwargs) if c.reshape(4, 2)[:, 0].min() < 300 else [],
         )
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         view = np.full((400, 800), 255, dtype=np.uint8)

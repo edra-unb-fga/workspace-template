@@ -11,6 +11,11 @@ import pytest
 
 SUITE_MARKERS = {'core', 'sim', 'repo'}
 OWNERSHIP_MARKERS = {'platform', 'reference'}
+MISSION_FILES = {'tests/platform/test_mission_flight.py', 'tests/platform/test_flight_core_random.py'}
+
+
+def pytest_addoption(parser):
+    parser.addoption('--core-group', choices=('missions', 'other'), help='Run one part of the complete core suite')
 
 
 def repo_root(start: str | os.PathLike[str] | None = None) -> Path:
@@ -146,7 +151,7 @@ def pytest_ignore_collect(collection_path, config):
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items):
+def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker('sim') is None and item.get_closest_marker('repo') is None:
             item.add_marker(pytest.mark.core)
@@ -158,6 +163,21 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.platform)
         elif rel_parts[:1] == ('reference',):
             item.add_marker(pytest.mark.reference)
+
+    group = config.getoption('--core-group')
+    if group is None:
+        return
+    if config.getoption('markexpr') != 'core':
+        raise pytest.UsageError('--core-group requires -m core')
+    missing = MISSION_FILES - {item.nodeid.partition('::')[0] for item in items}
+    if missing:
+        raise pytest.UsageError(f'Core group files missing from collection: {sorted(missing)}')
+    selected, excluded = [], []
+    for item in items:
+        mission = item.nodeid.partition('::')[0] in MISSION_FILES
+        (selected if mission == (group == 'missions') else excluded).append(item)
+    config.hook.pytest_deselected(items=excluded)
+    items[:] = selected
 
 
 @pytest.fixture(name='repo_root')

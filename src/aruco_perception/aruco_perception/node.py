@@ -27,6 +27,8 @@ def diagnostic_fields(error, visible_ids, decode_counts=None, rejected_ids=()):
 
 
 class ArucoNode(DetectorNode):
+    distortion_models = (*DetectorNode.distortion_models, 'equidistant')
+
     def __init__(self):
         super().__init__('aruco_observer', '/perception/aruco')
 
@@ -67,7 +69,7 @@ class ArucoNode(DetectorNode):
         for square, marker_id in zip(corners, visible_ids, strict=True):
             if marker_id not in self.targets:
                 continue
-            candidates = pose_candidates(square, self.size, matrix, distortion)
+            candidates = pose_candidates(square, self.size, matrix, distortion, distortion_model=info.distortion_model)
             if not candidates:
                 rejected_ids.append(marker_id)
                 continue
@@ -77,7 +79,14 @@ class ArucoNode(DetectorNode):
                     f'{self.dictionary_name}:{marker_id}',
                     1.0,
                     translation,
-                    pose_covariance(candidates, self.size, matrix, distortion, self.corner_error),
+                    pose_covariance(
+                        candidates,
+                        self.size,
+                        matrix,
+                        distortion,
+                        self.corner_error,
+                        distortion_model=info.distortion_model,
+                    ),
                     orientation=quaternion_from_matrix(cv2.Rodrigues(rotation)[0]),
                     size=(self.size, self.size, 0.0),
                 )
