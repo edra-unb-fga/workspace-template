@@ -23,6 +23,7 @@ from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
 from camera_tools.freshness import AgeLimit
+from camera_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
 from px4_flight_adapter.image_pose import ImagePose, NoPose
 
 from . import map_core, settings
@@ -101,9 +102,9 @@ class TargetMapNode(Node):
         self.seen_t = 0.0  # the stamp of its newest message
         self.named = set()  # classes that the log has said something about
         self.published = None  # what the last list said about the map itself
-        self.publisher = self.create_publisher(TargetList, 'targets', 10)
-        self.create_subscription(VehicleState, 'flight/state', self.on_state, 50)
-        self.create_subscription(Detection3DArray, self.settings.detections, self.on_detections, 50)
+        self.publisher = self.create_publisher(TargetList, 'targets', OBSERVATIONS)
+        self.create_subscription(VehicleState, 'flight/state', self.on_state, FLIGHT_HISTORY)
+        self.create_subscription(Detection3DArray, self.settings.detections, self.on_detections, MAP_INPUT)
         self.create_service(MarkTarget, 'targets/mark', self.on_mark)
         # The computer's clock: the list must also go on while the simulator stands.
         wall = Clock(clock_type=ClockType.STEADY_TIME)

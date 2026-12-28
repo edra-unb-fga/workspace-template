@@ -189,39 +189,33 @@ def subscribe(node, sample):
     from flight_interfaces.msg import VehicleState
     from nav_msgs.msg import Odometry
     from px4_msgs.msg import VehicleCommand, VehicleCommandAck
-    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Image
 
+    from camera_tools.qos import BENCHMARK, FLIGHT, SENSOR
     from camera_tools.topics import CAMERA_IMAGE_TOPIC
     from px4_flight_adapter.topics import VEHICLE_COMMAND_ACK_TOPIC, VEHICLE_COMMAND_TOPIC
 
-    out_qos = QoSProfile(
-        history=HistoryPolicy.KEEP_LAST,
-        depth=10,
-        reliability=ReliabilityPolicy.BEST_EFFORT,
-        durability=DurabilityPolicy.VOLATILE,
-    )
-    node.create_subscription(VehicleState, '/flight/state', sample.state, 10)
-    node.create_subscription(Odometry, '/flight/odometry', sample.height, 10)
-    node.create_subscription(Clock, '/clock', sample.clock, out_qos)
+    node.create_subscription(VehicleState, '/flight/state', sample.state, FLIGHT)
+    node.create_subscription(Odometry, '/flight/odometry', sample.height, FLIGHT)
+    node.create_subscription(Clock, '/clock', sample.clock, BENCHMARK)
     node.create_subscription(
         Image,
         CAMERA_IMAGE_TOPIC,
         lambda msg: sample.image(msg, time.monotonic(), node.get_clock().now().nanoseconds / 1e9),
-        qos_profile_sensor_data,
+        SENSOR,
     )
     node.create_subscription(
         VehicleCommand,
         VEHICLE_COMMAND_TOPIC,
         lambda msg: sample.commands.sent(msg.command, time.monotonic()),
-        out_qos,
+        BENCHMARK,
     )
     node.create_subscription(
         VehicleCommandAck,
         VEHICLE_COMMAND_ACK_TOPIC,
         lambda msg: sample.commands.ack(msg.command, msg.result, time.monotonic()),
-        out_qos,
+        BENCHMARK,
     )
 
 

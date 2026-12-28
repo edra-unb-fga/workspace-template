@@ -386,7 +386,7 @@ public:
   TargetPlace(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
   : ListNode(name, config, params),
-    drone_(mission_executor::detail::lockNode(params), "flight/state", unsure)
+    drone_(mission_executor::detail::lockNode(params), mission_executor::topics::kState, unsure)
   {
   }
 

@@ -48,10 +48,11 @@ from rclpy.action import ActionServer, CancelResponse
 from rclpy.clock import Clock, ClockType
 from rclpy.experimental import EventsExecutor
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.task import Future
 from tf2_ros import TransformBroadcaster
+
+from camera_tools.qos import FLIGHT, FROM_PX4, ORDERS, TO_PX4
 
 from . import flight_messages as translate, flight_types as ft, topics
 from .flight_core import FlightCore
@@ -62,12 +63,6 @@ LATE = 0.2  # s. A tick that waited longer than this sends no heartbeat
 GOALS_AT_ONCE = 50  # new ones between two ticks. One costs about 1 ms, so all of them are done well before LATE
 STATE_EVERY = 0.15  # s, also when nothing changed. The contract asks for 5 a second at least
 STOP = (signal.SIGINT, signal.SIGTERM)
-
-# For everything that can end a mission, land or cancel. Only the computer's memory bounds this queue. It grows only
-# while this node takes longer than the orders need to arrive. PX4's messages wait in the same line then. On a real
-# drone they are too old when their turn comes, so the core falls silent and PX4 lands. A sender has a queue of its
-# own for the answers. With ROS's usual 10, it loses the answers to more open requests than that, not the requests.
-ORDERS = QoSProfile(history=HistoryPolicy.KEEP_ALL)
 
 ACTIONS = {'takeoff': Takeoff, 'go_to': GoTo, 'hold': Hold, 'land': Land}
 ACTION_OF = {ft.Takeoff: Takeoff, ft.GoTo: GoTo, ft.Hold: Hold, ft.Land: Land}  # by the core's goal
@@ -117,7 +112,7 @@ class FlightNode(Node):
         self.epoch, self.last_jump = 0, 0.0  # in ROS time, worked out once
 
         self.to_px4 = {
-            kind: self.create_publisher(kind, topic, 10)
+            kind: self.create_publisher(kind, topic, TO_PX4)
             for kind, topic in (
                 (OffboardControlMode, topics.OFFBOARD_CONTROL_MODE_TOPIC),
                 (GotoSetpoint, topics.GOTO_SETPOINT_TOPIC),
@@ -125,11 +120,10 @@ class FlightNode(Node):
                 (VehicleCommand, topics.VEHICLE_COMMAND_TOPIC),
             )
         }
-        self.state_pub = self.create_publisher(VehicleState, 'flight/state', 10)
-        self.odometry_pub = self.create_publisher(Odometry, 'flight/odometry', 10)
+        self.state_pub = self.create_publisher(VehicleState, 'flight/state', FLIGHT)
+        self.odometry_pub = self.create_publisher(Odometry, 'flight/odometry', FLIGHT)
         self.tf = TransformBroadcaster(self)
 
-        from_px4 = QoSProfile(depth=50, reliability=ReliabilityPolicy.BEST_EFFORT)
         for kind, topic, callback in (
             (VehicleStatus, topics.VEHICLE_STATUS_TOPIC, self._on_status),
             (VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, self._on_landed),
@@ -140,7 +134,7 @@ class FlightNode(Node):
             (FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, self._on_failsafe_flags),
             (BatteryStatus, topics.BATTERY_STATUS_TOPIC, self._on_battery),
         ):
-            self.create_subscription(kind, topic, self._or_silence(callback), from_px4)
+            self.create_subscription(kind, topic, self._or_silence(callback), FROM_PX4)
         self.create_subscription(
             MissionProgress, 'flight/mission_progress', self._or_silence(self._on_progress), ORDERS
         )

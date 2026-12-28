@@ -8,6 +8,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
+from camera_tools.qos import OBSERVATIONS
 
 from .geometry import CORNER_ERROR_PX, pose_candidates, pose_covariance, quaternion_from_matrix
 
@@ -46,7 +47,7 @@ class ArucoNode(DetectorNode):
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         self.detector = cv2.aruco.ArucoDetector(dictionary, parameters)
-        self.markers = self.create_publisher(MarkerArray, '/perception/aruco/markers', 10)
+        self.markers = self.create_publisher(MarkerArray, '/perception/aruco/markers', OBSERVATIONS)
         self._decode_counts: dict[int, int] = {}
 
     @property

@@ -15,21 +15,12 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import PoseStamped
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from vision_msgs.msg import Detection3DArray
 
-from camera_tools.probe import CALIBRATION_READY_TIMEOUT_S, CAMERA_INFO_QOS, wait_for_topic_publishers
+from camera_tools.probe import CALIBRATION_READY_TIMEOUT_S, wait_for_topic_publishers
+from camera_tools.qos import CAMERA_IMAGE_EVAL_QOS, CAMERA_INFO_QOS, FLIGHT, OBSERVATIONS
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
-
-# BEST_EFFORT stays RxO-compatible with the SENSOR_DATA Image publisher; the deeper queue absorbs Python
-# scheduling and GC pauses that would otherwise drop frames before the callback runs.
-CAMERA_IMAGE_EVAL_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_EFFORT,
-    durability=DurabilityPolicy.VOLATILE,
-    history=HistoryPolicy.KEEP_LAST,
-    depth=32,
-)
 
 DEFAULT_MIN_POSITIONS = 20
 DEFAULT_MAX_POS_P95_M = 0.15
@@ -889,10 +880,10 @@ def main():
         wait_for_topic_publishers(node, [info_topic], CALIBRATION_READY_TIMEOUT_S)
         if not rclpy.ok():
             return 1
-        node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, 10)
-        node.create_subscription(VehicleState, '/flight/state', flight_state_cb, 10)
-        node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, 10)
-        node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
+        node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', truth_pose, OBSERVATIONS)
+        node.create_subscription(VehicleState, '/flight/state', flight_state_cb, FLIGHT)
+        node.create_subscription(Detection3DArray, '/perception/aruco/body', observations, OBSERVATIONS)
+        node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, OBSERVATIONS)
         node.create_subscription(Image, image_topic, camera_frame, CAMERA_IMAGE_EVAL_QOS)
         node.create_subscription(CameraInfo, info_topic, camera_info_cb, CAMERA_INFO_QOS)
         deadline = time.monotonic() + args.seconds

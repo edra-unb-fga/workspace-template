@@ -12,6 +12,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from vision_msgs.msg import Detection3DArray
 
+from camera_tools.qos import OBSERVATIONS
 from camera_tools.topics import OPTICAL_FRAME
 
 
@@ -63,9 +64,11 @@ def main():
                     if value.key == 'visible_marker_ids':
                         visible_ids.update(int(item) for item in value.value.split(',') if item)
 
-    node.create_subscription(Detection3DArray, '/perception/aruco/optical', lambda msg: observe('optical', msg), 10)
-    node.create_subscription(Detection3DArray, '/perception/aruco/body', lambda msg: observe('body', msg), 10)
-    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, 10)
+    node.create_subscription(
+        Detection3DArray, '/perception/aruco/optical', lambda msg: observe('optical', msg), OBSERVATIONS
+    )
+    node.create_subscription(Detection3DArray, '/perception/aruco/body', lambda msg: observe('body', msg), OBSERVATIONS)
+    node.create_subscription(DiagnosticArray, '/diagnostics', diagnostics, OBSERVATIONS)
     deadline = time.monotonic() + args.seconds
     try:
         while time.monotonic() < deadline:

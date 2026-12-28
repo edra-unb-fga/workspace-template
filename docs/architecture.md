@@ -66,3 +66,20 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 
 This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).
+
+## ROS topic settings
+
+The [Python profiles](../src/camera_tools/camera_tools/qos.py) and
+[C++ profiles](../src/mission_executor/include/mission_executor/topics.hpp) use reliable,
+volatile delivery and keep the last N samples unless listed otherwise. Sensor data means
+best effort, volatile, depth 5. The simulator has its own [bridge](../tools/bridge.py).
+
+| Topic | Publisher | Subscribers |
+| --- | --- | --- |
+| Flight state and odometry | 10 | 10, verification 1, pose and map history 50, tree inputs sensor data |
+| Mission progress | 10 | Keep all at the adapter |
+| Mission state, transitions | 1 transient local, 100 respectively | Mission client reads state at 1 transient local |
+| PX4 commands and telemetry | Commands 10 | Adapter reads telemetry best effort 50, probes sensor data, recorder reads commands at 100 |
+| Images and calibration | Sensor data, calibration 128 | Sensor data, image evaluation best effort 32, calibration probes best available 128 |
+| Detections, markers, diagnostics and targets | 10, error relay 50 | Probes 10, map 50, tree inputs and relay sensor data |
+| TF and static TF | ROS TF defaults | Pose history 100, static transient local, tree inputs sensor data |

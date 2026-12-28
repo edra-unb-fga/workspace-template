@@ -13,10 +13,11 @@ from collections import deque
 from operator import itemgetter
 
 from flight_interfaces.msg import VehicleState
-from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
+
+from camera_tools.qos import FLIGHT_HISTORY, STATIC_TF, TF
 
 # In whole nanoseconds, as the stamps are.
 GAP = 100_000_000  # between the two transforms around the image. Not above NEAR_JUMP: the states must reach as far
@@ -45,11 +46,11 @@ class ImagePose:
             TFMessage,
             '/tf_static',
             self._on_tf_static,
-            QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            STATIC_TF,
         )
         # The same message goes into the buffer and into our own list, so they cannot have different gaps.
-        node.create_subscription(TFMessage, '/tf', self._on_tf, 100)
-        node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
+        node.create_subscription(TFMessage, '/tf', self._on_tf, TF)
+        node.create_subscription(VehicleState, 'flight/state', self._on_state, FLIGHT_HISTORY)
 
     def _on_tf_static(self, msg):
         self.fixed |= {item.child_frame_id: item for item in msg.transforms}

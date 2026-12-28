@@ -10,9 +10,9 @@ from pathlib import Path
 
 import rclpy
 from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 
+from camera_tools.qos import SENSOR
 from camera_tools.topics import CAMERA_IMAGE_TOPIC
 
 
@@ -47,7 +47,7 @@ def main():
             stamps.append(msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9)
             dimensions.add((msg.width, msg.height))
 
-    node.create_subscription(Image, CAMERA_IMAGE_TOPIC, receive, qos_profile_sensor_data, raw=args.raw)
+    node.create_subscription(Image, CAMERA_IMAGE_TOPIC, receive, SENSOR, raw=args.raw)
     try:
         deadline = time.monotonic() + args.warmup
         while time.monotonic() < deadline:

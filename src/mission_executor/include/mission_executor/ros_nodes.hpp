@@ -25,6 +25,7 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 
 #include "mission_executor/mission_timer.hpp"
+#include "mission_executor/topics.hpp"
 
 namespace mission_executor
 {
@@ -569,7 +570,7 @@ public:
     options.callback_group = group_;
     // This quality of service accepts every publisher, reliable or not.
     subscription_ =
-      node->create_subscription<MessageT>(topic_, rclcpp::SensorDataQoS(), callback, options);
+      node->create_subscription<MessageT>(topic_, topics::kInputQoS, callback, options);
   }
 
   const std::string & topic() const { return topic_; }

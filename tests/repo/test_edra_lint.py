@@ -344,7 +344,7 @@ def test_shared_detector_is_an_observer_itself(tmp_path):
     path = 'src/camera_tools/camera_tools/detector.py'
     write(tmp_path, path, source)
     assert lint(tmp_path, {'EDRA003'})[0] == []
-    write(tmp_path, path, source.replace('self.image, qos_profile_sensor_data', 'self.image, 10'))
+    write(tmp_path, path, source.replace('self.image, SENSOR', 'self.image, 10'))
     assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]
     write(tmp_path, path, 'from flight_interfaces.action import Land\n' + source)
     assert [(f.path, f.rule) for f in lint(tmp_path, {'EDRA003'})[0]] == [(path, 'EDRA003')]

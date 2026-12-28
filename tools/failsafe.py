@@ -16,11 +16,11 @@ from px4_msgs.msg import VehicleLandDetected, VehicleLocalPosition, VehicleStatu
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.parameter import Parameter
-from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
 from camera_tools.freshness import Silence
+from camera_tools.qos import FLIGHT, SENSOR
 from px4_flight_adapter.service import RepeatableRequest
 from px4_flight_adapter.topics import (
     VEHICLE_LAND_DETECTED_TOPIC,
@@ -100,7 +100,7 @@ def run_test(node):
     state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
     adapter_state = {'msg': None, 'at': 0.0}
     node.create_subscription(
-        VehicleState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), 10
+        VehicleState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), FLIGHT
     )
     node.create_subscription(
         VehicleStatus,
@@ -111,19 +111,19 @@ def run_test(node):
             armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED,
             disarmed=msg.arming_state == VehicleStatus.ARMING_STATE_DISARMED,
         ),
-        qos_profile_sensor_data,
+        SENSOR,
     )
     node.create_subscription(
         VehicleLocalPosition,
         VEHICLE_LOCAL_POSITION_TOPIC,
         lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
-        qos_profile_sensor_data,
+        SENSOR,
     )
     node.create_subscription(
         VehicleLandDetected,
         VEHICLE_LAND_DETECTED_TOPIC,
         lambda msg: state.update(landed=msg.landed),
-        qos_profile_sensor_data,
+        SENSOR,
     )
     if not spin_until(node, lambda: state['ready'] and state['position'], 60):
         raise SystemExit('PX4 preflight or local position unavailable')
@@ -143,7 +143,7 @@ def run_test(node):
     if not begin.wait_for_service(timeout_sec=10):
         raise SystemExit('flight mission service unavailable')
     # This test is the mission program, so it gives the sign of life. It must be PX4 that lands, and not the adapter.
-    progress = node.create_publisher(MissionProgress, '/flight/mission_progress', 10)
+    progress = node.create_publisher(MissionProgress, '/flight/mission_progress', FLIGHT)
     alive = MissionProgress(mission_id=mission_id)
 
     def sign_of_life():

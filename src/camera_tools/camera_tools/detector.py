@@ -13,7 +13,6 @@ from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
@@ -26,6 +25,7 @@ from camera_tools.perception import (
     evaluate_freshness,
     stamp_ns,
 )
+from camera_tools.qos import OBSERVATIONS, SENSOR
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from camera_tools.validation import calibration_error, image_error
 
@@ -74,11 +74,11 @@ class DetectorNode(Node):
         )
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
-        self.optical = self.create_publisher(Detection3DArray, f'{topic}/optical', 10)
-        self.body = self.create_publisher(Detection3DArray, f'{topic}/body', 10)
-        self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
-        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
+        self.optical = self.create_publisher(Detection3DArray, f'{topic}/optical', OBSERVATIONS)
+        self.body = self.create_publisher(Detection3DArray, f'{topic}/body', OBSERVATIONS)
+        self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', OBSERVATIONS)
+        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, SENSOR)
+        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, SENSOR)
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self.health, clock=self.wall_clock)
         self.worker.start()
