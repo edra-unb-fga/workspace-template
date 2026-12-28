@@ -189,6 +189,7 @@ def record_flight_state(state, msg):
 
 def record_height(state, msg):
     state['z'], state['z_at'] = msg.pose.pose.position.z, time.monotonic()
+    state['z_stamp'] = state_stamp(msg) if msg.header.frame_id == 'map' else 0
 
 
 def on_the_ground(msg):
@@ -229,14 +230,19 @@ class FlightEvidence:
 
     def __init__(self, state, params):
         self.state, msg = state, state['msg']
-        self.baseline_z = self.height(time.monotonic())
+        self.epoch = getattr(msg, 'estimate_epoch', None)
+        self.baseline_z = self.height(msg, time.monotonic())
+        self.height_stamp = state.get('z_stamp', 0)
         if not (
             on_the_ground(msg)
+            and self.epoch is not None
             and math.isfinite(self.baseline_z)
             and state_stamp(msg) > 0
             and 0 <= time.monotonic() - state['at'] <= STATE_MAX_GAP_S
         ):
-            raise RuntimeError('missing fresh grounded /flight/state and /flight/odometry baseline')
+            raise RuntimeError(
+                'missing fresh grounded /flight/state and /flight/odometry baseline in map with estimate_epoch'
+            )
         self.threshold_m = min(0.5 * params['takeoff_m'], 1.0) if 'takeoff_m' in params else 0.5
         self.at = state['at']
         self.stamp, self.stamp_at = state_stamp(msg), state['at']
@@ -245,10 +251,18 @@ class FlightEvidence:
         self.longest_s = 0.0
         self.error = None
 
-    def height(self, now):
-        """In the map frame, so only differences count. Not a number without a recent one."""
-        fresh = 0 <= now - self.state.get('z_at', -math.inf) <= STATE_MAX_GAP_S
-        return self.state['z'] if fresh else math.nan
+    def height(self, msg, now):
+        """The two topics can arrive in either order. Allow one state period between measurements."""
+        stamp = self.state.get('z_stamp', 0)
+        if (
+            stamp > 0
+            and abs(state_stamp(msg) - stamp) <= 200_000_000
+            and stamp >= msg.last_jump.sec * 1_000_000_000 + msg.last_jump.nanosec
+            and 0 <= now - self.state.get('z_at', -math.inf) <= STATE_MAX_GAP_S
+            and getattr(msg, 'estimate_epoch', None) == self.epoch
+        ):
+            return self.state['z']
+        return math.nan
 
     def observe(self, msg, at):
         # Do not interrupt an in-flight action on evidence failure. Let the
@@ -258,7 +272,8 @@ class FlightEvidence:
             self.error = 'stale or non-monotonic /flight/state'
         # The stamp is when PX4 measured the position. A state that is published because something else changed can
         # repeat it. That neither proves flight nor ends it, but without a new one for this long there is no proof.
-        self.at, advancing = at, stamp > self.stamp
+        previous = self.stamp
+        self.at, advancing = at, stamp > previous
         silent = at - self.stamp_at > STATE_MAX_GAP_S
         if advancing:
             self.stamp, self.stamp_at = stamp, at
@@ -272,10 +287,15 @@ class FlightEvidence:
             and not msg.mission_ending
             and msg.armed
             and msg.ground == VehicleState.GROUND_UNKNOWN
-            and self.height(at) - self.baseline_z >= self.threshold_m
+            and self.height(msg, at) - self.baseline_z >= self.threshold_m
         ):
             self.since = None
         elif advancing:
+            # Re-delivery cannot refresh the start or the end of a flight interval.
+            if self.state['z_stamp'] <= max(self.height_stamp, previous):
+                self.since = None
+                return
+            self.height_stamp = self.state['z_stamp']
             if self.since is None or silent:
                 self.since = at
             self.longest_s = max(self.longest_s, at - self.since)
@@ -287,7 +307,10 @@ class FlightEvidence:
         if not run_id or run_id != self.owner:
             raise RuntimeError('no matching active mission observed on /flight/state')
         if self.longest_s < 1.0:
-            raise RuntimeError(f'{run_id}: no continuous 1 s flight at least {self.threshold_m:g} m above baseline')
+            raise RuntimeError(
+                f'{run_id}: no continuous 1 s flight at least {self.threshold_m:g} m above baseline '
+                'with fresh advancing /flight/odometry in the same map epoch'
+            )
 
         # The adapter reports the release before the action result. Insist on a
         # new publication after the result, including an advancing stamp.

@@ -712,6 +712,7 @@ def verify_execution(monkeypatch):
         mission_state='ready',
         server_ready=True,
         flight_updates=None,
+        change_odometry=None,
     ):
         now = [10.0]
         monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
@@ -750,7 +751,11 @@ def verify_execution(monkeypatch):
             msg, height = sample
             if verify and height is not None:
                 odometry = Odometry()
+                odometry.header.stamp = rclpy.time.Time(nanoseconds=run_mission.state_stamp(msg)).to_msg()
+                odometry.header.frame_id = 'map'
                 odometry.pose.pose.position.z = 12.0 + height
+                if change_odometry and dispatched:
+                    change_odometry(odometry)
                 callbacks['/flight/odometry'](odometry)
             callbacks['/flight/state'](msg)
             delivered.append(msg)
@@ -952,6 +957,27 @@ def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
         samples[2][1][0].mission_id = 'another-run'
     with pytest.raises(RuntimeError, match=r'non-monotonic|no continuous|inconsistent|stale'):
         verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
+
+
+@pytest.mark.parametrize('problem', ['repeated', 'old', 'future', 'frame', 'reset', 'unstamped'])
+def test_height_must_advance_in_the_same_map_as_the_baseline(verify_execution, problem):
+    samples = _flight()
+    if problem == 'reset':
+        for _, (msg, _) in samples:
+            msg.estimate_epoch = 1
+
+    def change(odom):
+        if problem == 'repeated':
+            odom.header.stamp = _sample(10.5)[0].header.stamp
+        elif problem in ('old', 'future'):
+            odom.header.stamp.sec += 4 if problem == 'future' else -4
+        elif problem == 'frame':
+            odom.header.frame_id = 'mission'
+        elif problem == 'unstamped':
+            odom.header.stamp = _sample(0)[0].header.stamp
+
+    with pytest.raises(RuntimeError, match=r'odometry|epoch'):
+        verify_execution(samples, change_odometry=change)
 
 
 def test_a_state_between_two_positions_does_not_interrupt_a_flight(verify_execution):
@@ -1594,8 +1620,10 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
 
     run_mission.rclpy.create_node.return_value.create_subscription.side_effect = subscribe
 
-    def odom(z):
+    def odom(t, z):
         msg = Odometry()
+        msg.header.stamp = rclpy.time.Time(seconds=t).to_msg()
+        msg.header.frame_id = 'map'
         msg.pose.pose.position.z = z
         return msg
 
@@ -1605,7 +1633,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
         now[0] += 0.2
         if stage[0] == 0:
             callbacks['/mission/state'](SimpleNamespace(mission='Tree', state='ready'))
-            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/odometry'](odom(10.0, 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     10.0,
@@ -1617,7 +1645,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
             )
             stage[0] = 1
         elif stage[0] == 1:
-            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/odometry'](odom(10.5, 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     10.5,
@@ -1646,7 +1674,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
     def execute(_node, _client, _goal, _params, _state, **_kwargs):
         for i, t in enumerate((11.0, 11.5, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0)):
             now[0] += 0.5
-            callbacks['/flight/odometry'](odom(2.0 if t < 17.5 else 0.0))
+            callbacks['/flight/odometry'](odom(t, 2.0 if t < 17.5 else 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     t,
