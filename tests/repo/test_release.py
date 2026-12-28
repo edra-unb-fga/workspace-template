@@ -53,8 +53,6 @@ def run_verify_step(folder):
     (folder / 'artifacts').mkdir()
     (folder / 'tools/image_fingerprint.py').write_text(
         'import json\n'
-        'def fetch_registry_manifest(ref, **_):\n'
-        '    return None\n'
         'def parse_index_platforms(raw, context):\n'
         "    return {(m['platform']['os'], m['platform']['architecture']): m['digest']\n"
         "            for m in json.loads(raw)['manifests']}\n"

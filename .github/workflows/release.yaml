@@ -397,11 +397,9 @@ jobs:
             echo "EDRA_RELEASE_ID=${EDRA_VERSION}+${EDRA_REVISION}"
             echo "SOURCE_DATE_EPOCH=$source_date_epoch"
           } >> "$GITHUB_ENV"
-      - name: Idempotently publish core, sim, and tools tags for staging and generate platform.json
+      - name: Stage core, sim and tools and generate platform.json
         env:
           REPO_NAME: ${{ github.repository }}
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           CORE_AMD64_DIGEST: ${{ needs.test-amd64.outputs.core_amd64_digest }}
           CORE_ARM64_DIGEST: ${{ needs.test-arm64.outputs.core_arm64_digest }}
           SIM_AMD64_DIGEST: ${{ needs.test-amd64.outputs.sim_amd64_digest }}
@@ -420,21 +418,10 @@ jobs:
 
           repo = os.environ['GHCR_REPO']
           tag = os.environ['STAGING_TAG']
-          username = os.environ.get('REGISTRY_USERNAME') or None
-          password = os.environ.get('REGISTRY_PASSWORD') or None
 
-          def inspect_existing(ref):
-              return fp.fetch_registry_manifest(ref, username=username, password=password)
-
-          def ensure_multiarch_tag(name, amd64_digest, arm64_digest):
+          def stage_multiarch_tag(name, amd64_digest, arm64_digest):
               ref = f'{repo}/{name}:{tag}'
               expected = {('linux', 'amd64'): amd64_digest, ('linux', 'arm64'): arm64_digest}
-              raw = inspect_existing(ref)
-              if raw is not None:
-                  platforms = fp.parse_index_platforms(raw, context=ref)
-                  if platforms != expected:
-                      raise SystemExit(f'Existing tag {ref} conflicts with expected {expected}: got {platforms}')
-                  return 'sha256:' + hashlib.sha256(raw).hexdigest()
               subprocess.run(
                   ['docker', 'buildx', 'imagetools', 'create', '-t', ref, f'{repo}/{name}@{amd64_digest}', f'{repo}/{name}@{arm64_digest}'],
                   check=True,
@@ -445,15 +432,8 @@ jobs:
                   raise SystemExit(f'Published {ref} missing expected platforms {expected}: got {platforms}')
               return 'sha256:' + hashlib.sha256(raw).hexdigest()
 
-          def ensure_singlearch_tag(name, amd64_digest):
+          def stage_singlearch_tag(name, amd64_digest):
               ref = f'{repo}/{name}:{tag}'
-              raw = inspect_existing(ref)
-              if raw is not None:
-                  digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
-                  doc = json.loads(raw)
-                  if 'manifests' in doc or digest != amd64_digest:
-                      raise SystemExit(f'Existing tag {ref} conflicts with expected {amd64_digest}: got {digest}')
-                  return digest
               subprocess.run(
                   ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false', '-t', ref, f'{repo}/{name}@{amd64_digest}'],
                   check=True,
@@ -471,9 +451,9 @@ jobs:
           tools_amd64 = os.environ['TOOLS_AMD64_DIGEST']
           tools_arm64 = os.environ['TOOLS_ARM64_DIGEST']
 
-          core_index = ensure_multiarch_tag('core', core_amd64, core_arm64)
-          sim_digest = ensure_singlearch_tag('sim', sim_amd64)
-          tools_index = ensure_multiarch_tag('tools', tools_amd64, tools_arm64)
+          core_index = stage_multiarch_tag('core', core_amd64, core_arm64)
+          sim_digest = stage_singlearch_tag('sim', sim_amd64)
+          tools_index = stage_multiarch_tag('tools', tools_amd64, tools_arm64)
 
           manifest = {
               'schema': platform_meta.PLATFORM_JSON_SCHEMA,
@@ -534,7 +514,7 @@ jobs:
             EDRA_REVISION=${{ env.EDRA_REVISION }}
             SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/platform,push-by-digest=true,name-canonical=true,push=true
-      - name: Idempotently publish platform tag for staging and verify all four tags and labels
+      - name: Stage platform and verify all four tags and labels
         id: verify
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
@@ -561,27 +541,12 @@ jobs:
           release_id = os.environ['EDRA_RELEASE_ID']
           revision = os.environ['EDRA_REVISION']
           platform_digest = os.environ['PLATFORM_DIGEST']
-          username = os.environ.get('REGISTRY_USERNAME') or None
-          password = os.environ.get('REGISTRY_PASSWORD') or None
-
-          def inspect_existing(ref):
-              return fp.fetch_registry_manifest(ref, username=username, password=password)
 
           platform_ref = f'{repo}/platform:{tag}'
-          raw_platform = inspect_existing(platform_ref)
-          if raw_platform is not None:
-              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
-              if existing_digest != platform_digest:
-                  raise SystemExit(f'Existing tag {platform_ref} conflicts with expected {platform_digest}: got {existing_digest}')
-          else:
-              subprocess.run(
-                  ['docker', 'buildx', 'imagetools', 'create', '-t', platform_ref, f'{repo}/platform@{platform_digest}'],
-                  check=True,
-              )
-              raw_platform = subprocess.check_output(['docker', 'buildx', 'imagetools', 'inspect', '--raw', platform_ref])
-              existing_digest = 'sha256:' + hashlib.sha256(raw_platform).hexdigest()
-              if existing_digest != platform_digest:
-                  raise SystemExit(f'Published {platform_ref} digest mismatch: got {existing_digest}, expected {platform_digest}')
+          subprocess.run(
+              ['docker', 'buildx', 'imagetools', 'create', '-t', platform_ref, f'{repo}/platform@{platform_digest}'],
+              check=True,
+          )
 
           def verify_child(service, digest, expected_fp=None):
               cmd = ['python3', 'tools/image_fingerprint.py', 'verify-registry', f'{repo}/{service}@{digest}']
