@@ -72,6 +72,15 @@ fixes and review the edits. The checks skip the platform's detector pattern
 Unmarked tests run in core. A project with only core tests can show “no tests ran”
 in the simulator after the core results. Use `pad_demo test -m core` to run only core.
 
+Nothing runs `colcon test`, so `pad_demo test` does not run your packages' own tests: to run
+them by hand, start the simulator with `up`, open `pad_demo shell core` and type:
+
+```bash
+colcon --log-base log-core test --base-paths src --build-base build-core \
+  --install-base install-core --packages-select pad_watch
+colcon test-result --test-result-base build-core --verbose
+```
+
 Look for two camera results with `errors=[]` and a mission result of `status=4`
 with landing and disarming confirmed. In another shell use `pad_demo land` to land now.
 Always run `pad_demo down` after the flight, including after errors, and before rebuilding.
@@ -81,87 +90,32 @@ Keep `.edra-platform` with your project. A different platform digest stops start
 
 ## Add a package that needs a system library
 
-For example, add a Python package that reads a serial port. The test uses a loopback
-port in memory, so you need no hardware. Start in your copy with `pad_demo` defined
-as above. Use new names if you already have these files.
+A ROS package names what it needs in its `package.xml`, by the
+[rosdep](https://docs.ros.org/en/lyrical/Tutorials/Intermediate/Rosdep.html) name. For example,
+to let `pad_watch` read a serial port, add this line to `src/pad_watch/package.xml`,
+beside its other dependencies:
 
-```bash
-pad_demo down
-mkdir -p src/radio/radio src/radio/resource tests
-touch src/radio/radio/__init__.py src/radio/resource/radio
-cat > src/radio/package.xml <<'XML'
-<package format="3">
-  <name>radio</name>
-  <version>0.1.0</version>
-  <description>Read a radio over a serial port</description>
-  <maintainer email="team@example.org">Team</maintainer>
-  <license>Apache-2.0</license>
-  <buildtool_depend>ament_python</buildtool_depend>
-  <exec_depend>python3-serial</exec_depend>
-  <export>
-    <build_type>ament_python</build_type>
-    <edra_service>core</edra_service>
-  </export>
-</package>
-XML
-cat > src/radio/setup.py <<'PY'
-from setuptools import setup
-
-setup(
-    name='radio',
-    version='0.1.0',
-    packages=['radio'],
-    data_files=[
-        ('share/ament_index/resource_index/packages', ['resource/radio']),
-        ('share/radio', ['package.xml']),
-    ],
-)
-PY
-cat > src/radio/radio/receiver.py <<'PY'
-import serial
-
-
-def open_port(url):
-    return serial.serial_for_url(url, timeout=1)
-PY
-cat > tests/test_radio.py <<'PY'
-from radio.receiver import open_port
-
-
-def test_loopback():
-    with open_port('loop://') as port:
-        port.write(b'hello')
-        assert port.read(5) == b'hello'
-PY
+```xml
+<exec_depend>python3-serial</exec_depend>
 ```
 
-The service in `package.xml` tells the launcher where to build your code.
-List the **apt names** you need there in `edra-apt.toml` at the workspace root.
-Use `core` for flight programs and `sim` for simulator packages. For ROS use the
-full name, for example `ros-lyrical-demo-nodes-cpp`. Omit any service you do not
-need. This example also installs the JSON reader `jq` in the simulator.
+Then, in your copy with `pad_demo` defined as above, run this and fly:
 
 ```bash
-cat > edra-apt.toml <<'TOML'
-core = ["python3-serial"]
-sim = ["jq"]
-TOML
-pad_demo deps
-pad_demo dev-build --clean
-pad_demo test -m core
+pad_demo down && pad_demo deps && pad_demo dev-build --clean
 ```
 
-Expect the loopback test to pass. Then fly as above. Keep the declaration with
-your code. On each computer, run `deps` after copying the project, changing the
-list or upgrading the platform. It needs internet access and builds a local image
-for each listed service from the exact base digest in the platform. Docker gets
-only the install instructions. Apt versions can change as repositories update.
-If apt cannot find a package, check its spelling and availability for Ubuntu
-Resolute and ROS Lyrical, then rerun `deps`. Stop on any error.
+`deps` asks `rosdep` in the platform images which system packages are missing and installs
+them in a local image for each service that needs one (`<edra_service>` says which). It needs
+internet access and gives the build only those names, never your files. Run it again after you
+copy the project, change dependencies or upgrade the platform. If you forget, `up` stops and
+says so. A changed description or comment needs nothing.
 
-The normal `dev-build` stays offline. After changing images, use `dev-build --clean`
-to discard code built with the previous libraries. Removing the declaration
-returns both services to the published images. Run `down` before making changes.
+ROS packages go by their ROS name, for example `demo_nodes_cpp`. The list of names is the one
+in the platform image. Do not list `ament_python`: it is not a rosdep name, and `<build_type>`
+is enough. `deps` installs apt packages only: no pip packages or vendor drivers. It does not
+upgrade ROS or platform libraries, so a package that needs a newer one does not install. Apt
+versions of other packages can change as repositories update.
 
 ## Upgrade to a new version
 

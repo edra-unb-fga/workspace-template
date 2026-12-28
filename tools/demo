@@ -137,9 +137,11 @@ def resolve():
     preparing = os.environ['EDRA_ACTION'] == 'deps'
     if manifest_path and services != ['tools']:
         import workspace_images
-        extras = workspace_images.read_packages()
+        extras = workspace_images.read_packages(bundle['images'], services or ('core', 'sim'))
         if preparing:
             services = list(extras)
+            if not services:
+                print('No extra system packages needed.', file=sys.stderr)
     actual_ids = {}
     for service in services:
         ref = None if service == 'tools' else os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
@@ -1510,7 +1512,7 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
   help|-h|--help) cat <<'HELP'
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
-  ../platform/launcher/edra deps             Prepare published images with packages from edra-apt.toml
+  ../platform/launcher/edra deps             Install the system packages your package.xml files name
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]

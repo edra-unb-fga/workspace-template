@@ -1479,7 +1479,7 @@ def consumer(tmp_path, monkeypatch):
     monkeypatch.setenv('BUNDLE_DIGEST', digest)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 args = sys.argv[1:]
 env = os.environ
@@ -1491,6 +1491,20 @@ if args[0] == 'build':
     Path(service + '.recipe').write_text(sys.stdin.read())
     Path(tag).write_text(args[args.index('--label') + 1])
     sys.exit(int(env.get('BUILD_RC', 0)))
+if args[0] == 'run' and 'rosdep' in args:
+    # Stands in for rosdep: every dependency it sees is missing, except rclpy and the skipped names.
+    skip = args[args.index('--skip-keys') + 1].split()
+    for mount in (args[i + 1] for i, arg in enumerate(args) if arg == '-v'):
+        source, target = mount.split(':')[:2]
+        for name in re.findall(r'depend>([^<]+)<', Path(source).read_text()):
+            if name in [*skip, 'rclpy']:
+                continue
+            if name.startswith('wrong'):
+                package = target.split('/')[2]
+                sys.exit(f'ERROR: could not resolve\\n{package}: Cannot locate rosdep definition for [{name}]')
+            installer, command = ('pip', 'pip3 install -U') if name.startswith('pip-') else ('apt', 'apt-get install -y')
+            print(f'#[{installer}] Installation commands:\\n  {command} {name}')
+    sys.exit(0)
 if args[:2] == ['image', 'inspect']:
     service = args[2].split('/')[-1].split('@')[0].removeprefix('reference-').removesuffix(':local')
     image, = json.loads(env['STUB_IMAGE'])
@@ -1552,21 +1566,37 @@ elif '-ec' in args:
     return platform, project, run
 
 
+def _write_manifest(project, name, service, *depends, description='d'):
+    manifest = project / 'src' / name / 'package.xml'
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        f'<package format="3"><name>{name}</name><description>{description}</description>'
+        + ''.join(f'<exec_depend>{depend}</exec_depend>' for depend in depends)
+        + f'<export><edra_service>{service}</edra_service></export></package>\n'
+    )
+
+
 def test_workspace_packages_use_pinned_images_offline(consumer):
     _, project, run = consumer
-    declaration = project / 'edra-apt.toml'
-    declaration.write_text('core = ["python3-serial", "ros-lyrical-demo-nodes-cpp"]\nsim = ["jq"]')
+    _write_manifest(project, 'radio', 'core', 'python3-serial', 'rclpy', 'viewer')
+    _write_manifest(project, 'viewer', 'sim', 'jq')
     missing, calls = run('dev-build')
-    assert missing.returncode == 2 and 'deps' in missing.stderr
+    assert missing.returncode == 2 and 'Run deps' in missing.stderr
     assert not any(args[0] == 'build' for args, _ in calls)
     prepared, calls = run('deps')
     assert prepared.returncode == 0, prepared.stderr
-    builds = [args for args, _ in calls if args[0] == 'build']
-    assert len(builds) == 2
-    for service, packages in [('core', 'python3-serial ros-lyrical-demo-nodes-cpp'), ('sim', 'jq')]:
+    assert len([args for args, _ in calls if args[0] == 'build']) == 2
+    resolve = next(args for args, _ in calls if 'rosdep' in args)
+    assert resolve[:6] == ['run', '--rm', '--network', 'none', '--pull', 'never']
+    assert [resolve[i + 1] for i, arg in enumerate(resolve) if arg == '-v'] == [
+        f'{project}/src/{name}/package.xml:/deps/{name}/package.xml:ro' for name in ('client', 'radio')
+    ]
+    assert resolve[resolve.index('--skip-keys') + 1] == 'client radio viewer'
+    for service, packages in [('core', 'python3-serial'), ('sim', 'jq')]:
         recipe = (project / f'{service}.recipe').read_text()
-        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\n')
-        assert packages in recipe
+        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN apt-mark hold ')
+        assert f'--no-remove --no-upgrade {packages} && ' in recipe
+    _write_manifest(project, 'radio', 'core', 'python3-serial', 'rclpy', 'viewer', description='other words')
     for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
         result, calls = run(*command)
         assert result.returncode == 0, result.stderr
@@ -1575,27 +1605,35 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
         assert env['REFERENCE_CORE_IMAGE'].startswith('edra-workspace-core:')
         stamp = json.loads((project / 'install-core/.edra-stamp').read_text())
         assert env['REFERENCE_CORE_FINGERPRINT'] == stamp['image_fingerprint']
-        if command[0] != 'dev-build':
-            assert env['REFERENCE_SIM_IMAGE'].startswith('edra-workspace-sim:')
-    declaration.unlink()
+    _write_manifest(project, 'radio', 'core', 'python3-serial', 'python3-smbus')
+    changed, _ = run('up', '--dev', '--software', '--check')
+    assert changed.returncode == 2 and 'Run deps, then dev-build --clean' in changed.stderr
+    _write_manifest(project, 'radio', 'core')
+    _write_manifest(project, 'viewer', 'sim')
     stale, _ = run('dev-build')
     assert stale.returncode == 2 and 'Stale development stamp' in stale.stderr
+    nothing, calls = run('deps')
+    assert nothing.returncode == 0 and 'No extra system packages' in nothing.stderr
+    assert not any(args[0] in ('build', 'image') for args, _ in calls)
 
 
-@pytest.mark.parametrize('value', ['other = ["jq"]', 'sim = "jq"', 'core = ["--help"]', 'core = ["jq; id"]'])
-def test_workspace_packages_validate_before_build(consumer, value):
+@pytest.mark.parametrize(
+    ('name', 'message'),
+    [('wrong-name', "package radio: rosdep does not know 'wrong-name'"), ('pip-thing', 'Only apt packages')],
+)
+def test_workspace_packages_refuse_what_apt_cannot_give(consumer, name, message):
     _, project, run = consumer
-    (project / 'edra-apt.toml').write_text(value)
+    _write_manifest(project, 'radio', 'core', name)
     bad, calls = run('deps')
-    assert bad.returncode == 2 and 'edra-apt.toml' in bad.stderr
-    assert not calls
+    assert bad.returncode == 2 and message in bad.stderr
+    assert not any(args[0] == 'build' for args, _ in calls)
 
 
 def test_workspace_packages_pin_and_apt_failure(consumer):
     _, project, run = consumer
-    (project / 'edra-apt.toml').write_text('core = ["unknown-package"]')
+    _write_manifest(project, 'radio', 'core', 'python3-serial')
     bad, _ = run('deps', BUILD_RC='1')
-    assert bad.returncode == 2 and 'unknown-package' in bad.stderr and 'core' in bad.stderr
+    assert bad.returncode == 2 and 'core: could not install python3-serial' in bad.stderr
     (project / '.edra-platform').unlink()
     bad, calls = run('deps')
     assert bad.returncode == 2 and 'platform_digest' in bad.stderr and not calls
