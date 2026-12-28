@@ -42,7 +42,7 @@ Where we use our own code although a standard one exists. Most of these reasons 
 | Matching a picture with its camera data in the detectors | `message_filters` (tried) | It paired a picture with calibration of another size and says nothing about pictures it left out | – |
 | Taking the newest picture (`LatestSlot`) | A subscription that keeps one message (tried) | The standard way works as well, but cannot count the dropped pictures we report | The count is no longer needed |
 | The position at the time of a picture (`image_pose`) | `tf2` alone (tried) | `tf2` draws a line across gaps in the data and answers too often | – |
-| The ArUco detector and the target map | `aruco_opencv`, `apriltag_ros` (read) | They report no uncertainty and not "looked and saw nothing", which the map counts | – |
+| The ArUco detector and the target map | `aruco_opencv`, `apriltag_ros` (read) | `aruco_opencv` reports no uncertainty, which the map needs. `apriltag_ros` reads other markers than ours | – |
 | Plain nodes, no lifecycle nodes | `rclpy.lifecycle`, Nav2's manager (read) | "Active" does not say whether the drone may take off. That comes from flight data, and a dead program is noticed anyway | – |
 | The platform's launcher and guides come as an image | A download on the release page | One reference pins the images, the launcher and the guides together | The first users find it confusing |
 
