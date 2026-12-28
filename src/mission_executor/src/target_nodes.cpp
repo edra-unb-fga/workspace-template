@@ -2,9 +2,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <limits>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,7 +31,6 @@ using target_interfaces::msg::TargetList;
 
 constexpr double kMaxAge = 1.0;  // s. An older list, or news of the drone, says nothing
 constexpr double kWait = 1.0;    // s. So long a node waits for a list that it can use
-constexpr double kAhead = 0.25;  // s. A time further after this clock's is a wrong clock
 constexpr const char * kAdd =
   "Does the scenario have a `target_map:` block? See docs/target-map.md";
 
@@ -44,83 +41,16 @@ std::string seconds(double value)
   return text;
 }
 
-/// One moment on two clocks. The node's own one can be set back, the steady one cannot.
-struct Moment
-{
-  std::chrono::steady_clock::time_point steady;
-  int64_t ros{0};  // ns
-};
+using mission_executor::detail::kAhead;
+using mission_executor::detail::Moment;
+using mission_executor::detail::Newest;
 
-/// Whether a message says by itself that what was known before is no proof any more.
 bool unsure(const VehicleState & state) { return !state.position_valid || state.dead_reckoning; }
-bool unsure(const TargetList &) { return false; }
-
-/// The newest message of a topic, how old it is in mission time, and when bad news last came.
-template <class MessageT>
-class Newest
-{
-public:
-  /// topic: its name, or the tree node whose port topic_name has it.
-  template <class TopicT>
-  Newest(const rclcpp::Node::SharedPtr & node, const TopicT & topic)
-  : clock_(node->get_clock()),
-    inbox_(std::make_shared<Inbox>()),
-    input_(
-      node, topic, [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
-        std::lock_guard<std::mutex> lock(inbox->mutex);
-        const auto now = clock->now().nanoseconds();
-        const auto stamp = rclcpp::Time(message->header.stamp).nanoseconds();  // 0: it has none
-        // A clock that went back, this one or the sender's, a time still to come, or a lost position.
-        const bool bad = now < inbox->now || (stamp != 0 && stamp < inbox->stamp) ||
-                         static_cast<double>(stamp - now) * 1e-9 > kAhead || unsure(*message);
-        inbox->came = std::chrono::steady_clock::now();
-        if (bad || inbox->bad) {  // the first good one after bad news is the recovery
-          inbox->lost = {inbox->came, now};
-        }
-        inbox->bad = bad;
-        inbox->now = now;
-        inbox->stamp = stamp != 0 ? stamp : inbox->stamp;
-        inbox->newest = std::move(message);
-        inbox->received = mission_executor::missionTime(*clock);
-      })
-  {
-  }
-
-  /// Null before the first one. age: in seconds, endless if nobody knows it. came: when it
-  /// did. lost: when bad news last came.
-  typename MessageT::ConstSharedPtr get(
-    double & age, std::chrono::steady_clock::time_point & came, Moment & lost) const
-  {
-    std::lock_guard<std::mutex> lock(inbox_->mutex);
-    came = inbox_->came;
-    lost = inbox_->lost;
-    const auto passed = mission_executor::missionTime(*clock_) - inbox_->received;
-    age = inbox_->received == 0 || passed < 0 ? std::numeric_limits<double>::infinity()
-                                              : static_cast<double>(passed) * 1e-9;
-    return inbox_->newest;
-  }
-
-private:
-  struct Inbox
-  {
-    std::mutex mutex;
-    typename MessageT::ConstSharedPtr newest;
-    int64_t received{0};
-    int64_t now{0}, stamp{0};  // this clock and the sender's, at the newest message
-    std::chrono::steady_clock::time_point came;
-    Moment lost;
-    bool bad{false};
-  };
-
-  rclcpp::Clock::SharedPtr clock_;
-  std::shared_ptr<Inbox> inbox_;
-  mission_executor::detail::TopicInput<MessageT> input_;
-};
 
 std::string waitingForList(
-  const TargetList::ConstSharedPtr & list, const FlightMission & mission, const rclcpp::Time & now,
-  double age, bool fresh)
+  const Newest<TargetList>::Sample & sample, const FlightMission & mission, bool fresh)
 {
+  const auto & list = sample.message;
   std::string waiting;
   if (!list) {
     waiting = std::string("no target list has arrived. ") + kAdd;
@@ -128,12 +58,10 @@ std::string waitingForList(
     const bool another = list->mission_id != mission.id;
     // Not for a map that is not usable: one that started again has no marks, and says why.
     const bool unmarked = list->usable && list->revision < mission.mark_revision;
-    // The list's own time counts too: an old one stays old when it arrives late.
-    const double old = (now - rclcpp::Time(list->header.stamp)).seconds();
     // A map that stopped is named as that, whatever its last list lacks.
-    if ((fresh || another || unmarked) && !(age <= kMaxAge && old <= kMaxAge)) {
+    if ((fresh || another || unmarked) && !sample.recent(kMaxAge)) {
       waiting = "the target map has sent nothing for more than 1 s. Has it stopped? See its log";
-    } else if (fresh && old < -kAhead) {
+    } else if (fresh && sample.ahead) {
       waiting = "the list is stamped after this moment: a clock was set back, or two clocks differ";
     } else if (another) {
       waiting = "the target map has not heard of this mission: does it get flight/state?";
@@ -177,13 +105,14 @@ public:
     if (!mission_) {
       throw BT::RuntimeError(name(), ": only a mission has targets");
     }
-    double age;
-    const auto list = list_.get(age, came_, lost_);
-    const auto waiting = waitingForList(list, *mission_, clock_->now(), age, needsFresh());
+    const auto sample = list_.get();
+    const auto waiting = waitingForList(sample, *mission_, needsFresh());
     if (!waiting.empty()) {
       return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING : fail(waiting);
     }
-    return decide(*list);
+    came_ = sample.came;
+    lost_ = sample.lost;
+    return decide(*sample.message);
   }
 
   void onHalted() final {}
@@ -264,11 +193,9 @@ public:
       begun_.restart();
       setStatus(NodeStatus::RUNNING);
     }
-    double age;
-    std::chrono::steady_clock::time_point came;
-    Moment lost;
-    const auto list = list_.get(age, came, lost);
-    const auto waiting = waitingForList(list, *mission_, clock_->now(), age, true);
+    const auto sample = list_.get();
+    const auto & list = sample.message;
+    const auto waiting = waitingForList(sample, *mission_, true);
     if (waiting.empty()) {
       if (!list->usable) {
         return fail("the target map is not usable: " + list->reason);
@@ -459,7 +386,7 @@ public:
   TargetPlace(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
   : ListNode(name, config, params),
-    drone_(mission_executor::detail::lockNode(params), "flight/state")
+    drone_(mission_executor::detail::lockNode(params), "flight/state", unsure)
   {
   }
 
@@ -543,14 +470,13 @@ private:
       return "the map's yes has run out, it was last seen " + seconds(since(target.last_seen)) +
              " ago: hover above it and watch it again";
     }
-    double age;
-    std::chrono::steady_clock::time_point came;
-    Moment lost;
-    const auto drone = drone_.get(age, came, lost);
-    if (!drone || !(age <= kMaxAge && since(drone->header.stamp) <= kMaxAge)) {
+    const auto sample = drone_.get();
+    const auto & drone = sample.message;
+    const auto & lost = sample.lost;
+    if (!drone || !sample.recent(kMaxAge)) {
       return "nothing heard from the drone (flight/state) for more than 1 s";
     }
-    if (since(drone->header.stamp) < -kAhead) {
+    if (sample.ahead) {
       return "flight/state is stamped after this moment: a clock was wrong, or two clocks differ";
     }
     if (drone->mission_id != mission_->id || drone->mission_ending) {

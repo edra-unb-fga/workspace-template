@@ -22,6 +22,7 @@ from tf2_ros import TransformException
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
+from camera_tools.freshness import AgeLimit
 from px4_flight_adapter.image_pose import ImagePose, NoPose
 
 from . import map_core, settings
@@ -31,6 +32,11 @@ CLOSED = (VehicleState.PHASE_IDLE, VehicleState.PHASE_HANDED_OVER)
 WAIT_FOR_POSE_S = 1.5  # an image whose pose is still unknown after this is dropped
 NO_IMAGES_S = 5.0  # in the air without a single answer of the detector, the log says so
 LATE_S = 5.0  # an image from longer ago than this was stamped by another clock
+
+
+# TF and detections can come from another clock. Allow the map's usual skew.
+IMAGE_AGE = AgeLimit(LATE_S, map_core.AHEAD)
+POSE_AGE = AgeLimit(map_core.STATE_MAX_AGE, map_core.AHEAD)
 
 
 def seconds(stamp):
@@ -140,7 +146,7 @@ class TargetMapNode(Node):
         while self.pending:
             msg = self.pending[0]
             off = seconds(msg.header.stamp) - self.now()
-            if not -LATE_S <= off <= map_core.AHEAD:
+            if not IMAGE_AGE.accepts(-off):
                 self.pending.popleft()  # waiting for its pose would hold up every image behind it
                 self.map.clocks_differ(self.now())
                 self.get_logger().warning(
@@ -187,7 +193,7 @@ class TargetMapNode(Node):
             found = self.poses.buffer.lookup_transform('mission', 'base_link', Time())
         except TransformException:
             return None
-        if not -map_core.AHEAD <= self.now() - seconds(found.header.stamp) <= map_core.STATE_MAX_AGE:
+        if not POSE_AGE.accepts(self.now() - seconds(found.header.stamp)):
             return None
         t = found.transform.translation
         return t.x, t.y, t.z
