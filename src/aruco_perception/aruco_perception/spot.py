@@ -7,7 +7,7 @@ import numpy as np
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
-from camera_tools.parameters import fixed
+from node_tools.parameters import fixed
 
 MIN_DIAMETER_PX = 12.0  # Smaller than this, a square looks round.
 EDGE_ERROR_PX = 1.0  # The outline follows whole pixels.

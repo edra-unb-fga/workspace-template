@@ -55,7 +55,7 @@ def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
 
-    from camera_tools.qos import RECORD, SENSOR
+    from node_tools.qos import RECORD, SENSOR
     from px4_flight_adapter import topics
 
     def now():

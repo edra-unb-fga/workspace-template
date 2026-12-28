@@ -11,7 +11,6 @@ from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image
 
 from camera_tools.perception import stamp_ns
-from camera_tools.qos import CAMERA_INFO_QOS, SENSOR
 from camera_tools.topics import (
     CAMERA_IMAGE_TOPIC,
     CAMERA_INFO_TOPIC,
@@ -20,6 +19,7 @@ from camera_tools.topics import (
     OPTICAL_FRAME,
 )
 from camera_tools.validation import calibration_error, image_error
+from node_tools.qos import CAMERA_INFO_QOS, SENSOR
 
 ASSOCIATION_TOLERANCE_NS = 50_000_000
 CALIBRATION_READY_TIMEOUT_S = 5.0

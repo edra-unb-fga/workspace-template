@@ -17,7 +17,7 @@ from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
 
-from camera_tools.qos import FLIGHT_HISTORY, STATIC_TF, TF
+from node_tools.qos import FLIGHT_HISTORY, STATIC_TF, TF
 
 # In whole nanoseconds, as the stamps are.
 GAP = 100_000_000  # between the two transforms around the image. Not above NEAR_JUMP: the states must reach as far

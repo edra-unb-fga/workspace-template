@@ -52,8 +52,8 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.task import Future
 from tf2_ros import TransformBroadcaster
 
-from camera_tools.parameters import check_parameters, fixed
-from camera_tools.qos import FLIGHT, FROM_PX4, ORDERS, TO_PX4
+from node_tools.parameters import check_parameters, fixed
+from node_tools.qos import FLIGHT, FROM_PX4, ORDERS, TO_PX4
 
 from . import flight_messages as translate, flight_types as ft, topics
 from .flight_core import FlightCore

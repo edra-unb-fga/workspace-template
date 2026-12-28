@@ -38,7 +38,7 @@ ignore = ["E501", "E731"]
 "src/*/setup.py" = ["EXE"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["px4_flight_adapter", "camera_tools", "aruco_perception", "edra_lint", "yamlio"]
+known-first-party = ["px4_flight_adapter", "camera_tools", "node_tools", "aruco_perception", "edra_lint", "yamlio"]
 combine-as-imports = true
 
 [tool.ruff.lint.flake8-tidy-imports]

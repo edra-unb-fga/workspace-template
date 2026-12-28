@@ -12,8 +12,8 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from vision_msgs.msg import Detection3DArray
 
-from camera_tools.qos import OBSERVATIONS
 from camera_tools.topics import OPTICAL_FRAME
+from node_tools.qos import OBSERVATIONS
 
 
 def main():

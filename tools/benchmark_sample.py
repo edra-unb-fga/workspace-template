@@ -192,8 +192,8 @@ def subscribe(node, sample):
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Image
 
-    from camera_tools.qos import BENCHMARK, FLIGHT, SENSOR
     from camera_tools.topics import CAMERA_IMAGE_TOPIC
+    from node_tools.qos import BENCHMARK, FLIGHT, SENSOR
     from px4_flight_adapter.topics import VEHICLE_COMMAND_ACK_TOPIC, VEHICLE_COMMAND_TOPIC
 
     node.create_subscription(VehicleState, '/flight/state', sample.state, FLIGHT)

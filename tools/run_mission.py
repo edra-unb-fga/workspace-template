@@ -22,9 +22,8 @@ from rclpy.action import ActionClient
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
-from camera_tools.freshness import Silence
-from camera_tools.qos import FLIGHT, MISSION_STATE_QOS, SENSOR, VERIFY
-from px4_flight_adapter.service import RepeatableRequest
+from node_tools.qos import FLIGHT, MISSION_STATE_QOS, SENSOR, VERIFY
+from node_tools.service import RepeatableRequest
 from px4_settings import (
     VISION_FORBIDDEN_ESTIMATOR,
     VISION_FORBIDDEN_LOCAL,
@@ -45,9 +44,6 @@ FLIGHT_READY_MAX_AGE_S = 3.0
 SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
-# The adapter publishes on a wall timer. Its stamp dates the pose, which can stand still.
-READY = Silence(FLIGHT_READY_MAX_AGE_S)
-EVIDENCE = Silence(STATE_MAX_GAP_S)
 STATE_WAIT_S = 3.0
 JUMP_MAX_GAP_NS = 500_000_000  # between the heights before and after a jump
 SERVER_GONE_GRACE_S = 0.5
@@ -102,7 +98,7 @@ def wait_for_result(node, client, future, seconds, state, launcher_token=None):
         if flight is not None and flight.mission_id:
             active_mission_id = flight.mission_id
         flight_ending = _flight_ending_state(flight, active_mission_id)
-        flight_fresh = flight is not None and READY.heard(now, state.get('at', -math.inf))
+        flight_fresh = flight is not None and 0 <= now - state.get('at', -math.inf) <= FLIGHT_READY_MAX_AGE_S
         mission_running = bool(flight_fresh and flight.mission_id and not flight_ending)
         if not client.server_is_ready() and not mission_running:
             if server_gone_since is None:
@@ -237,7 +233,7 @@ class FlightEvidence:
             and self.epoch is not None
             and math.isfinite(self.baseline_z)
             and state_stamp(msg) > 0
-            and EVIDENCE.heard(time.monotonic(), state['at'])
+            and 0 <= time.monotonic() - state['at'] <= STATE_MAX_GAP_S
         ):
             raise RuntimeError(
                 'missing fresh grounded /flight/state and /flight/odometry baseline in map with estimate_epoch'
@@ -257,7 +253,7 @@ class FlightEvidence:
             stamp > 0
             and abs(state_stamp(msg) - stamp) <= 200_000_000
             and stamp >= msg.last_jump.sec * 1_000_000_000 + msg.last_jump.nanosec
-            and EVIDENCE.heard(now, self.state.get('z_at', -math.inf))
+            and 0 <= now - self.state.get('z_at', -math.inf) <= STATE_MAX_GAP_S
             and getattr(msg, 'estimate_epoch', None) == self.epoch
         ):
             return self.state['z']
@@ -332,7 +328,7 @@ class FlightEvidence:
         # new publication after the result, including an advancing stamp.
         seq = state['seq']
         result_at = time.monotonic()
-        if not EVIDENCE.heard(result_at, self.at):
+        if not 0 <= result_at - self.at <= STATE_MAX_GAP_S:
             raise RuntimeError('stale /flight/state at mission result')
         deadline = result_at + STATE_WAIT_S
         while rclpy.ok():
@@ -344,7 +340,7 @@ class FlightEvidence:
             if (
                 state['seq'] > seq
                 and result_at < state['at']
-                and EVIDENCE.heard(now, state['at'])
+                and 0 <= now - state['at'] <= STATE_MAX_GAP_S
                 and now <= deadline
                 and state_stamp(state['msg']) > self.stamp
                 and released_by(state['msg'], run_id)
@@ -442,7 +438,7 @@ def reconcile_result(node, goal_uuid, state, timeout_s):
     while rclpy.ok():
         if (
             state.get('seq', 0) > seq
-            and Silence(3.0, inclusive=False).heard(time.monotonic(), state.get('at', 0.0))
+            and time.monotonic() - state.get('at', 0.0) < 3.0
             and released_by(state.get('msg'), mission_id)
         ):
             outcome = {
@@ -596,7 +592,7 @@ def main():
                 raise RuntimeError(
                     f'mission executor scenario mismatch: expected {target_tree}, running {mission.mission}'
                 )
-            on_ground = on_the_ground(flight) and READY.heard(time.monotonic(), state.get('at', 0.0))
+            on_ground = on_the_ground(flight) and time.monotonic() - state.get('at', 0.0) <= FLIGHT_READY_MAX_AGE_S
             flight_ready = on_ground and (
                 flight.ground == VehicleState.GROUND_CAN_BE_PREPARED or waiting_is_useless(flight)
             )

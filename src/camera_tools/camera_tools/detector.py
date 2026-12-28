@@ -17,7 +17,6 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import check_detection, in_frame
-from camera_tools.parameters import check_parameters, fixed
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,
@@ -25,10 +24,11 @@ from camera_tools.perception import (
     evaluate_freshness,
     stamp_ns,
 )
-from camera_tools.qos import OBSERVATIONS, SENSOR
-from camera_tools.runtime import run as run
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from camera_tools.validation import calibration_error, image_error
+from node_tools.parameters import check_parameters, fixed
+from node_tools.qos import OBSERVATIONS, SENSOR
+from node_tools.runtime import run as run
 
 
 @dataclass(frozen=True)

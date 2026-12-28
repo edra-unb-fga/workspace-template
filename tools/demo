@@ -197,6 +197,7 @@ try:
         'px4_flight_adapter',
         'mission_executor',
         'camera_tools',
+        'node_tools',
         'target_map',
         'px4_msgs',
     }

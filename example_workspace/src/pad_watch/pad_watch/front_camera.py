@@ -4,8 +4,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 
-from camera_tools.qos import OBSERVATIONS, SENSOR
-from camera_tools.runtime import run
+from node_tools.qos import OBSERVATIONS, SENSOR
+from node_tools.runtime import run
 
 
 class FrontCamera(Node):

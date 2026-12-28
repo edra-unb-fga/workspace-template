@@ -19,8 +19,8 @@ from sensor_msgs.msg import CameraInfo, Image
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.probe import CALIBRATION_READY_TIMEOUT_S, wait_for_topic_publishers
-from camera_tools.qos import CAMERA_IMAGE_EVAL_QOS, CAMERA_INFO_QOS, FLIGHT, OBSERVATIONS
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
+from node_tools.qos import CAMERA_IMAGE_EVAL_QOS, CAMERA_INFO_QOS, FLIGHT, OBSERVATIONS
 
 DEFAULT_MIN_POSITIONS = 20
 DEFAULT_MAX_POS_P95_M = 0.15

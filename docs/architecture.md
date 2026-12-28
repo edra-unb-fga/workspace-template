@@ -3,7 +3,7 @@
 Two Docker Compose services run on the same host over an isolated internal Docker bridge network (`N2` / `sim_bus` with `ipc: private`, `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`):
 
 - **`sim` (`reference-sim:local`, `amd64`, [`docker/entrypoint-sim.sh`](../docker/entrypoint-sim.sh)):** Hosts Gazebo Jetty, PX4 v1.18.0 SITL built from its pinned release commit, Micro XRCE-DDS Agent 2.4.x (isolated in `/opt/microxrce-install` with bundled FastDDS 2.14.8), `ros_gz_bridge` (`/clock`, selected camera streams, and optional evaluation ground-truth pose), `reference_sim`, `reference_bringup`, and RViz2 when GUI mode is active. PX4's built-in client connects to the local Agent on UDP 8888 inside `sim`, while the Agent speaks DDS across `sim_bus` (PX4's startup script takes the domain from `ROS_DOMAIN_ID`).
-- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `camera_tools`, `aruco_perception`, `target_interfaces`, `target_map`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
+- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `node_tools`, `camera_tools`, `aruco_perception`, `target_interfaces`, `target_map`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
 
 Gazebo `/clock` is bridged to ROS, the flight adapter and mission use `use_sim_time`, and PX4 XRCE-DDS time synchronization is disabled. Gazebo is then the common simulation clock even when the host runs far below real time, as described in the [PX4 ROS 2 time guide](https://docs.px4.io/main/en/ros2/user_guide). If the clock stops for 10 s, the flight node ends the mission.
 
@@ -58,6 +58,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `px4_flight_adapter` | `core` | `platform` | The [flight node](flight-node.md): sole PX4 Offboard owner, flight decisions, frames, heartbeat | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
 | `target_map` | `core` | `platform` | [One entry for each real target](target-map.md), from any detector's sightings; says whether a landing is allowed | Python node; runs when a scenario asks |
+| `node_tools` | `core` | `platform` | What every Python node does the same way: [topic settings](#ros-topic-settings), settings fixed at the start, stopping cleanly, asking a service again | Depends on no camera or flight code |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe`, and what every detector shares | Single source for camera topics and [detections](detections.md) |
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
@@ -69,7 +70,7 @@ This `sim` + `core` container split isolates simulator/PX4/Agent dependencies fr
 
 ## ROS topic settings
 
-The [Python profiles](../src/camera_tools/camera_tools/qos.py) and
+The [Python profiles](../src/node_tools/node_tools/qos.py) and
 [C++ profiles](../src/mission_executor/include/mission_executor/topics.hpp) use reliable,
 volatile delivery and keep the last N samples unless listed otherwise. Sensor data means
 best effort, volatile, depth 5. The simulator has its own [bridge](../tools/bridge.py).

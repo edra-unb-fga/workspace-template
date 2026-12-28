@@ -92,7 +92,7 @@ def main():
     from rclpy.executors import ExternalShutdownException
     from vision_msgs.msg import Detection3DArray
 
-    from camera_tools.qos import MAP_INPUT, SENSOR
+    from node_tools.qos import MAP_INPUT, SENSOR
 
     source, output, settings = sys.argv[1:4]
     plan = json.loads(settings)

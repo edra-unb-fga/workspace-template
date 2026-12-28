@@ -12,8 +12,8 @@ import rclpy
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Image
 
-from camera_tools.qos import SENSOR
 from camera_tools.topics import CAMERA_IMAGE_TOPIC
+from node_tools.qos import SENSOR
 
 
 def main():

@@ -7,8 +7,6 @@ from typing import Any
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 
-from camera_tools.freshness import AgeLimit, Silence
-
 
 def stamp_ns(header) -> int:
     return header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
@@ -75,7 +73,7 @@ class FreshnessResult:
 def evaluate_freshness(
     stamp_ns, now_sim_ns, received_wall_s, now_wall_s, *, max_age_s, max_wall_age_s=None
 ) -> FreshnessResult:
-    """A camera shares our clock (no lead). Bound processing time even if simulation is paused."""
+    """Bound both image age in simulation and time spent queued or processing."""
     if max_wall_age_s is None:
         max_wall_age_s = max_age_s
     sim_age = (now_sim_ns - stamp_ns) / 1e9 if stamp_ns else float('inf')
@@ -84,9 +82,9 @@ def evaluate_freshness(
         reason = 'missing_stamp'
     elif sim_age < 0 or wall_age < 0:
         reason = 'clock_rewind'
-    elif not AgeLimit(max_age_s).accepts(sim_age):
+    elif not 0 <= sim_age <= max_age_s:
         reason = 'sim_stale'
-    elif not Silence(max_wall_age_s).heard(now_wall_s, received_wall_s):
+    elif not 0 <= wall_age <= max_wall_age_s:
         reason = 'wall_stale'
     else:
         reason = 'ok'
@@ -127,8 +125,9 @@ def build_diagnostic_array(
         max_wall_age_s=max_wall_age_s,
     )
     state = snapshot.state
+    silence = now_wall_s - snapshot.last_received_wall_s
     if (
-        not Silence(silence_timeout_s).heard(now_wall_s, snapshot.last_received_wall_s)
+        not 0 <= silence <= silence_timeout_s
         or freshness.sim_age_s < 0
         or (
             not freshness.is_fresh

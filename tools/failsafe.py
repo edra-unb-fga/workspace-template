@@ -19,9 +19,8 @@ from rclpy.parameter import Parameter
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
-from camera_tools.freshness import Silence
-from camera_tools.qos import FLIGHT, SENSOR
-from px4_flight_adapter.service import RepeatableRequest
+from node_tools.qos import FLIGHT, SENSOR
+from node_tools.service import RepeatableRequest
 from px4_flight_adapter.topics import (
     VEHICLE_LAND_DETECTED_TOPIC,
     VEHICLE_LOCAL_POSITION_TOPIC,
@@ -30,8 +29,6 @@ from px4_flight_adapter.topics import (
 from run_mission import cancel_goal_by_uuid, released_by
 
 CLEANUP_TIMEOUT_S = 20.0
-# Require a reply less than one wall second old, even when PX4 time stands still.
-ADAPTER = Silence(1.0, inclusive=False)
 
 
 def adapter_pid():
@@ -63,7 +60,7 @@ def end_mission(node, mission_id, adapter_state, success, deadline):
     def released():
         return (
             started <= adapter_state['at']
-            and ADAPTER.heard(time.monotonic(), adapter_state['at'])
+            and time.monotonic() - adapter_state['at'] < 1.0
             and released_by(adapter_state['msg'], mission_id)
         )
 
@@ -131,7 +128,7 @@ def run_test(node):
     def adapter_ready():
         msg = adapter_state['msg']
         return msg is not None and (
-            ADAPTER.heard(time.monotonic(), adapter_state['at'])
+            time.monotonic() - adapter_state['at'] < 1
             and msg.phase == VehicleState.PHASE_IDLE
             and msg.ground == VehicleState.GROUND_CAN_BE_PREPARED
         )

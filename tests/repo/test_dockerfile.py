@@ -231,6 +231,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
     assert set(core_layers[1][1]) == {
         'px4_flight_adapter',
         'reference_missions',
+        'node_tools',
         'camera_tools',
         'aruco_perception',
         'target_map',

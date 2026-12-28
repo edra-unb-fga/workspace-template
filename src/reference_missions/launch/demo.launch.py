@@ -20,9 +20,9 @@ from launch_ros.ros_adapters import get_ros_node
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
 
-from camera_tools.qos import FLIGHT
 from launch import LaunchDescription
-from px4_flight_adapter.service import RepeatableRequest
+from node_tools.qos import FLIGHT
+from node_tools.service import RepeatableRequest
 from px4_flight_adapter.vehicle import flight_parameters, mission_parameters
 
 # No mission of the flight node, or a pilot or PX4 flies.

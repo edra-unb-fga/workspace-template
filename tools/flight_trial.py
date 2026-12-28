@@ -23,7 +23,6 @@ from flight_interfaces.msg import FlightCode, MissionProgress, VehicleState
 from flight_interfaces.srv import BeginMission, EndMission
 from rclpy.action import ActionClient
 
-from camera_tools.qos import FLIGHT, FLIGHT_HISTORY, TO_PX4
 from failsafe import adapter_pid
 from flight_report import (
     ARRIVAL,
@@ -45,6 +44,7 @@ from flight_report import (
     trial_route,
     window,
 )
+from node_tools.qos import FLIGHT, FLIGHT_HISTORY, TO_PX4
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes

@@ -8,8 +8,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
-from camera_tools.parameters import fixed
-from camera_tools.qos import OBSERVATIONS
+from node_tools.parameters import fixed
+from node_tools.qos import OBSERVATIONS
 
 from .geometry import CORNER_ERROR_PX, pose_candidates, pose_covariance, quaternion_from_matrix
 

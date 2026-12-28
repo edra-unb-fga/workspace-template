@@ -27,7 +27,7 @@ def main():
         request = LandNow.Request(reason='tools/demo land')
         # LandNow means land whoever is flying our mission now. It cannot restart a landing or take over from a pilot.
         try:
-            from px4_flight_adapter.service import RepeatableRequest
+            from node_tools.service import RepeatableRequest
         except (ImportError, OSError, SyntaxError):
             # Still send the emergency request if the adapter's Python files are missing or damaged.
             pending = client.call_async(request)

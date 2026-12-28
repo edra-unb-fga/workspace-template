@@ -68,7 +68,7 @@ def observers(files, report):
         callbacks = set()
         for call in subscriptions:
             qos = argument(call, 3, 'qos_profile')
-            if source.symbol(qos) not in {'rclpy.qos.qos_profile_sensor_data', 'camera_tools.qos.SENSOR'}:
+            if source.symbol(qos) not in {'rclpy.qos.qos_profile_sensor_data', 'node_tools.qos.SENSOR'}:
                 report(source, qos or call, 'Use qos_profile_sensor_data as the fourth argument or qos_profile keyword')
             topic = argument(call, 1, 'topic')
             if not source.symbol(topic).startswith('camera_tools.topics.'):
