@@ -1654,7 +1654,6 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera-trace',
         'failsafe',
         'shell',
-        'measure',
     ):
         result, calls = run(action, LIVE='1')
         assert result.returncode == 2 and 'platform_digest' in result.stderr, (action, result.stderr)

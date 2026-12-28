@@ -436,6 +436,15 @@ def test_px4_logs_survive_restarts_and_rotate_only_our_files(tmp_path):
         (session / 'log001.ulg').write_text(str(i))
     assert {p.read_text() for p in artifacts.rglob('log001.ulg')} == {str(i) for i in range(2, 12)}
     assert other.exists()
+    # One run that cannot be removed must not keep the later ones.
+    stuck = min(artifacts.glob('px4-logs-*')) / 'sess001'
+    stuck.chmod(0o500)
+    for i in range(12, 15):
+        work = tmp_path / str(i)
+        work.mkdir()
+        subprocess.run(['python3', helper, artifacts], cwd=work, check=True)
+    stuck.chmod(0o700)
+    assert len(list(artifacts.glob('px4-logs-*'))) == 11
     # An unavailable destination leaves PX4 free to use its normal local directory.
     subprocess.run(['python3', helper, other], cwd=tmp_path, check=True)
     assert not (tmp_path / 'log').is_symlink()

@@ -215,3 +215,21 @@ def test_platform_only_rejects_an_extra_directory_after_pytest_parses_options(tm
         text=True,
     )
     assert result.returncode != 0 and '--platform-only' in result.stderr
+
+
+@pytest.mark.repo
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['--ignore', 'tests/repo'],
+        ['--deselect', 'tests/platform/test_sim_assets.py::test_x'],
+        ['-k', 'tests/x'],
+        ['--junit-xml', 'tests/out.xml'],
+    ],
+)
+def test_the_value_of_an_option_selects_no_tests(args):
+    for suite in ('core', 'sim', 'repo'):
+        assert edra_pytest._suite_args(suite, '/r', '0', *args) == ['run', '/r/tests', *args]
+    scenario = 'tests/platform/test_scenario.py'
+    assert edra_pytest._suite_args('core', '/r', '0', *args, scenario) == ['run', *args, f'/r/{scenario}']
+    assert edra_pytest._suite_args('sim', '/r', '0', '.') == ['run', '/r/tests']
