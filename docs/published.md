@@ -77,7 +77,7 @@ them by hand, start the simulator with `up`, open `pad_demo shell core` and type
 
 ```bash
 colcon --log-base log-core test --base-paths src --build-base build-core \
-  --install-base install-core --packages-select pad_watch
+  --install-base install-core --python-testing pytest --packages-select pad_watch
 colcon test-result --test-result-base build-core --verbose
 ```
 
