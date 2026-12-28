@@ -39,14 +39,9 @@ def _valid_manifest() -> dict:
             'tools': image('tools', 'linux/amd64', 'linux/arm64'),
         },
         'contract': {
-            'id': 'sha256:' + 'c' * 64,
             'ros_distro': 'lyrical',
             'python': '3.14',
             'scenario_schema': [1, 2],
-            'launcher_api': 1,
-            'bootstrap_api': 1,
-            'package_tag_api': 1,
-            'runtime_env_api': 1,
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {

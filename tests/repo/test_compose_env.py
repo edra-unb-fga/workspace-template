@@ -38,7 +38,7 @@ def test_compose_n2_split_and_overlay_contract():
     for service, config in services.items():
         assert 'build' not in config
         assert builds[service]['build'] == {'context': '.', 'dockerfile': 'docker/Dockerfile', 'target': service}
-        for key in ('EDRA_EXPECT_RELEASE', 'EDRA_EXPECT_CONTRACT', 'REFERENCE_SCENARIO_PATH', 'REFERENCE_OVERLAYS'):
+        for key in ('EDRA_EXPECT_RELEASE', 'REFERENCE_SCENARIO_PATH', 'REFERENCE_OVERLAYS'):
             assert config['environment'][key] == '${' + key + ':-}'
         assert config['environment']['REFERENCE_PLATFORM_ROOT'] == '${REFERENCE_PLATFORM_ROOT:-/opt/reference}'
     assert sim['image'] == '${REFERENCE_SIM_IMAGE:-reference-sim:local}'
@@ -284,7 +284,7 @@ def test_env_order_skip_and_setup_failure(runtime_env, tmp_path):
 def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_path):
     meta = tmp_path / 'reference/platform-meta.json'
     stamp = tmp_path / 'workspace/install-core/.edra-stamp'
-    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    identity = {'release_id': 'v1+' + 'a' * 40, 'service': 'core'}
     data = identity | {
         'schema': 1,
         'image_fingerprint': 'sha256:' + 'b' * 64,
@@ -303,7 +303,6 @@ def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_pa
         {'overlays': data['overlays'][::-1]},
         {'overlay_id': 'stale'},
         {'release_id': 'v0+' + '0' * 40},
-        {'contract_id': 'sha256:' + '0' * 64},
     ):
         stamp.write_text(json.dumps(data | mutation))
         result = runtime_env()
@@ -317,7 +316,7 @@ def test_env_rejects_stale_or_unpaired_stamp_before_sourcing(runtime_env, tmp_pa
 def test_env_rejects_unnormalized_and_symlink_overlay_paths_and_normalizes_blank_overlay_id(runtime_env, tmp_path):
     meta = tmp_path / 'reference/platform-meta.json'
     stamp = tmp_path / 'workspace/install-core/.edra-stamp'
-    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    identity = {'release_id': 'v1+' + 'a' * 40, 'service': 'core'}
     meta.write_text(json.dumps(identity))
     # Blank/whitespace overlay-id normalizes to None, matching dev-build.
     (tmp_path / 'overlay/overlay-id').write_text('   \n')
@@ -352,12 +351,12 @@ def test_env_rejects_unnormalized_and_symlink_overlay_paths_and_normalizes_blank
 
 
 @pytest.mark.parametrize('service', ['core', 'sim'])
-def test_entrypoints_require_release_even_for_same_contract(runtime_env, tmp_path, service):
+def test_entrypoints_require_release(runtime_env, tmp_path, service):
     script = f'docker/entrypoint-{service}.sh'
-    expected = {'EDRA_EXPECT_RELEASE': 'R2', 'EDRA_EXPECT_CONTRACT': 'same', 'REFERENCE_OVERLAYS': ''}
+    expected = {'EDRA_EXPECT_RELEASE': 'R2', 'REFERENCE_OVERLAYS': ''}
     missing = runtime_env(script, **expected)
     assert missing.returncode == 2 and 'R2' in missing.stderr and 'platform-meta.json' in missing.stderr
-    meta = {'service': service, 'release_id': 'R1', 'contract_id': 'same'}
+    meta = {'service': service, 'release_id': 'R1'}
     (tmp_path / 'reference/platform-meta.json').write_text(json.dumps(meta))
     skew = runtime_env(script, **expected)
     assert skew.returncode == 2 and 'R1' in skew.stderr and 'R2' in skew.stderr
@@ -395,7 +394,7 @@ def test_inside_respects_baked_service_and_legacy_detection(runtime_env, tmp_pat
 
 @pytest.mark.parametrize('building', ['0', '1'])
 def test_local_project_checks_platform_stamp_before_sourcing(runtime_env, tmp_path, building):
-    identity = {'release_id': 'v1+' + 'a' * 40, 'contract_id': 'sha256:' + 'c' * 64, 'service': 'core'}
+    identity = {'release_id': 'v1+' + 'a' * 40, 'service': 'core'}
     (tmp_path / 'reference/platform-meta.json').write_text(json.dumps(identity))
     stamp = tmp_path / 'workspace/install-core/.edra-stamp'
     (tmp_path / 'workspace/tools').symlink_to(ROOT / 'tools')

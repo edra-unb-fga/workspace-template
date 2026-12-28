@@ -1489,14 +1489,9 @@ def consumer(tmp_path, monkeypatch):
             for service in ('core', 'sim', 'tools')
         },
         'contract': {
-            'id': digest,
             'ros_distro': 'lyrical',
             'python': '3.14',
             'scenario_schema': [1, 2],
-            'launcher_api': 1,
-            'bootstrap_api': 1,
-            'package_tag_api': 1,
-            'runtime_env_api': 1,
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {
@@ -1516,7 +1511,7 @@ def consumer(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     monkeypatch.setenv('PREFLIGHT', VALID)
     monkeypatch.setenv('RELEASE', manifest['release_id'])
-    monkeypatch.setenv('CONTRACT', digest)
+    monkeypatch.setenv('BUNDLE_DIGEST', digest)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env python3
 import json, os, sys
@@ -1532,7 +1527,6 @@ if args[:2] == ['image', 'inspect']:
     image['Config']['Labels'] = {
         'org.edra.platform.service': env.get('SERVICE', service),
         'org.edra.platform.release': env.get('SIM_RELEASE', env['RELEASE']) if service == 'sim' else env['RELEASE'],
-        'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
     print(json.dumps([image]))
 elif args[0] == 'ps' and '--format' in args:
@@ -1585,8 +1579,6 @@ def test_consumer_release_guard_and_platform_boundary(consumer):
     skew, calls = run('up', SIM_RELEASE=old)
     assert skew.returncode == 2 and old in skew.stderr and os.environ['RELEASE'] in skew.stderr
     assert all(args[0] == 'image' for args, _ in calls)
-    contract, _ = run('up', IMAGE_CONTRACT='wrong')
-    assert contract.returncode == 2 and 'wrong' in contract.stderr and os.environ['CONTRACT'] in contract.stderr
     wrong_service, _ = run('up', SERVICE='core')
     assert wrong_service.returncode == 2 and 'expected service sim' in wrong_service.stderr
     for args in (['up', '--platform-dev'], ['test', '--platform-dev'], ['dev-build', '--platform-dev'], ['build']):
@@ -1612,7 +1604,6 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert data['overlay_id'] == 'base-overlay'
     assert data['overlays'] == ['/workspace/install-core']
     assert data['release_id'] == os.environ['RELEASE']
-    assert data['contract_id'] == os.environ['CONTRACT']
     launched, calls = run('up', '--dev', '--software')
     assert launched.returncode == 0, launched.stderr
     args, env = next((a, e) for a, e in calls if '/opt/reference/tools/scenario.py' in a)
@@ -1621,7 +1612,6 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert f'{project}/scenarios:/workspace/scenarios:ro' in args
     assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
     assert env['EDRA_EXPECT_RELEASE'] == data['release_id']
-    assert env['EDRA_EXPECT_CONTRACT'] == data['contract_id']
     assert env['REFERENCE_SIM_OVERLAYS'] == ''
     assert '/workspace/tools/' not in str(calls)
     launch = json.loads((project / '.runtime/launch.json').read_text())
@@ -1629,7 +1619,7 @@ def test_consumer_dev_build_and_core_only_launch(consumer):
     assert launch['core_fingerprint'] == data['image_fingerprint']
     assert launch['sim_fingerprint'].startswith('sha256:')
     assert launch['core_image_id'] == 'id-core' and launch['sim_image_id'] == 'id-sim'
-    assert launch['platform_digest'] == os.environ['CONTRACT']
+    assert launch['platform_digest'] == os.environ['BUNDLE_DIGEST']
     assert launch['sim_overlays'] == ''
 
 

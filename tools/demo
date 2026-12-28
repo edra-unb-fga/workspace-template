@@ -117,10 +117,10 @@ import image_fingerprint, platform_meta as pm
 def resolve():
     identity = {'platform_digest': None}
     manifest_path = os.getenv(pm.ENV_PLATFORM_JSON)
-    expected = (os.getenv(pm.ENV_EXPECT_RELEASE), os.getenv(pm.ENV_EXPECT_CONTRACT))
+    expected = os.getenv(pm.ENV_EXPECT_RELEASE)
     if manifest_path:
         bundle = pm.validate_platform_json(json.loads(Path(manifest_path).read_text()))
-        expected = (bundle['release_id'], bundle['contract']['id'])
+        expected = bundle['release_id']
         lock = Path(pm.PLATFORM_LOCK_FILENAME)
         # The bundle cannot contain its own digest. Extraction records the exact
         # reference used for docker create, independently of the project lock.
@@ -139,21 +139,20 @@ def resolve():
             ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
         image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
         labels = image['Config'].get('Labels') or {}
-        actual_ids[service] = (labels.get(pm.LABEL_RELEASE_ID), labels.get(pm.LABEL_CONTRACT_ID))
-        if not any(expected) and any(actual_ids[service]):
+        actual_ids[service] = labels.get(pm.LABEL_RELEASE_ID)
+        if not expected and actual_ids[service]:
             expected = actual_ids[service]
         if (manifest_path or labels.get(pm.LABEL_SERVICE)) and labels.get(pm.LABEL_SERVICE) != service:
             raise ValueError(f'expected service {service}, actual {labels.get(pm.LABEL_SERVICE)}')
         identity[f'{service}_image'] = ref
         identity[f'{service}_image_id'] = image['Id']
         identity[f'{service}_fingerprint'] = image_fingerprint.fingerprint_from_docker_inspect(image)
-    if any(expected):
+    if expected:
         for service, actual in actual_ids.items():
-            errors = pm.check_release_pairing(*expected, *actual)
-            if errors:
-                raise ValueError(f'{service}: expected release_id/contract_id {expected}, actual {actual}: {", ".join(errors)}')
-    identity['release_id'], identity['contract_id'] = expected
-    for value in (identity.get('core_image'), identity.get('sim_image'), *expected):
+            if expected != actual or not expected.strip():
+                raise ValueError(f'{service}: expected release_id {expected!r}, actual {actual!r}')
+    identity['release_id'] = expected
+    for value in (identity.get('core_image'), identity.get('sim_image'), expected):
         if value and any(c in value for c in '\n\r\0'):
             raise ValueError('Invalid image identity')
         print(value or '')
@@ -173,11 +172,11 @@ PY
   if [[ -n "${fields[0]}" ]]; then export REFERENCE_CORE_IMAGE="${fields[0]}"; fi
   if [[ -n "${fields[1]}" ]]; then export REFERENCE_SIM_IMAGE="${fields[1]}"; fi
   if ((consumer)); then
-    export EDRA_EXPECT_RELEASE="${fields[2]}" EDRA_EXPECT_CONTRACT="${fields[3]}"
+    export EDRA_EXPECT_RELEASE="${fields[2]}"
   fi
   image_release="${fields[2]}"
-  image_identity="${fields[4]}"
-  export REFERENCE_CORE_FINGERPRINT="${fields[5]:-}" REFERENCE_SIM_FINGERPRINT="${fields[6]:-}"
+  image_identity="${fields[3]}"
+  export REFERENCE_CORE_FINGERPRINT="${fields[4]:-}" REFERENCE_SIM_FINGERPRINT="${fields[5]:-}"
 }
 
 _dev_overlays() {
@@ -223,7 +222,7 @@ PY
 _check_live_identity() {
   local service=$1 cid=$2 actual
   if [[ ! -r .runtime/launch.json ]]; then
-    if ((consumer)) || [[ -n "${EDRA_EXPECT_RELEASE:-}${EDRA_EXPECT_CONTRACT:-}" ]]; then
+    if ((consumer)) || [[ -n "${EDRA_EXPECT_RELEASE:-}" ]]; then
       echo "Missing launch.json for $service, run down before upgrading" >&2
       exit 2
     fi
@@ -236,9 +235,8 @@ from pathlib import Path
 service, actual, identity = sys.argv[1:]
 launch = json.loads(Path('.runtime/launch.json').read_text())
 current = json.loads(identity)
-for key, env in [('release_id', 'EDRA_EXPECT_RELEASE'), ('contract_id', 'EDRA_EXPECT_CONTRACT')]:
-    if os.getenv(env):
-        current[key] = os.environ[env]
+if os.getenv('EDRA_EXPECT_RELEASE'):
+    current['release_id'] = os.environ['EDRA_EXPECT_RELEASE']
 for key, expected in current.items():
     if launch.get(key) != expected:
         sys.exit(f'Stale launch {key}: expected {expected}, actual {launch.get(key)}. Run down before upgrading.')
@@ -1161,7 +1159,7 @@ try:
     if identity.get('release_id'):
         candidate = pm.validate_dev_stamp({
             'schema': pm.DEV_STAMP_SCHEMA, 'service': service,
-            'release_id': identity['release_id'], 'contract_id': identity['contract_id'],
+            'release_id': identity['release_id'],
             'image_fingerprint': identity[f'{service}_fingerprint'],
             'overlay_id': overlay_id.strip() or None,
             'overlays': os.environ[f'REFERENCE_{service.upper()}_OVERLAYS'].split(':'),

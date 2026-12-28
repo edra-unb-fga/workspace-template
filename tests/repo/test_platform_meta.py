@@ -11,7 +11,6 @@ ROOT = edra_pytest.repo_root()
 COMMIT = 'a1' * 20
 R1 = f'v1.0.0+{COMMIT}'
 R2 = 'v1.0.1+' + 'b' * 40
-CONTRACT = 'sha256:' + 'c' * 64
 FINGERPRINT = 'sha256:' + 'd' * 64
 PX4_SHA = 'e' * 64
 
@@ -32,30 +31,36 @@ def test_invalid_commit(commit):
         meta.format_release_id('v1', commit)
 
 
-def test_exact_pairing():
-    assert meta.check_release_pairing(R1, CONTRACT, R1, CONTRACT) == []
+def test_cross_arch_abi_parity_ignores_ros_bloom_timestamps_only():
+    amd64 = {
+        'ros-lyrical-behaviortree-cpp': '4.11.2-1resolute.20261215.234912',
+        'ros-lyrical-rclcpp': '32.0.7-1resolute.20261215.224951',
+        'ros-lyrical-cv-bridge': '4.1.0-3resolute.20261215.234643',
+        'python3-opencv': '4.10.0+dfsg-1',
+        'python3-numpy': '2.3.5-1',
+    }
+    arm64 = {
+        'ros-lyrical-behaviortree-cpp': '4.11.2-1resolute.20261215.235535',
+        'ros-lyrical-rclcpp': '32.0.7-1resolute.20261215.224942',
+        'ros-lyrical-cv-bridge': '4.1.0-3resolute.20261216.083119',
+        'python3-opencv': '4.10.0+dfsg-1',
+        'python3-numpy': '2.3.5-1',
+    }
+    assert meta.check_cross_arch_abi_parity(amd64, arm64) == []
+    assert meta.normalize_abi_version('ros-lyrical-rclcpp', amd64['ros-lyrical-rclcpp']) == '32.0.7-1resolute'
 
+    # Debian revision bump fails even when timestamps differ.
+    bad_rev = dict(arm64, **{'ros-lyrical-cv-bridge': '4.1.0-4resolute.20261216.083119'})
+    assert len(meta.check_cross_arch_abi_parity(amd64, bad_rev)) == 1
 
-def test_r2_cannot_replace_r1_even_with_the_same_contract():
-    (error,) = meta.check_release_pairing(R1, CONTRACT, R2, CONTRACT)
-    assert 'release_id' in error and R1 in error and R2 in error
+    # Non-ROS package timestamp difference fails closed.
+    bad_non_ros = dict(arm64, **{'python3-opencv': '4.10.0+dfsg-1.20261216.083119'})
+    assert len(meta.check_cross_arch_abi_parity(amd64, bad_non_ros)) == 1
 
-
-def test_contract_mismatch_is_independent_of_release():
-    other = 'sha256:' + '0' * 64
-    (error,) = meta.check_release_pairing(R1, CONTRACT, R1, other)
-    assert 'contract_id' in error
-    assert len(meta.check_release_pairing(R1, CONTRACT, R2, other)) == 2
-
-
-@pytest.mark.parametrize('missing', ['', None, '  '])
-def test_missing_pairing_values_fail_even_when_equal(missing):
-    for index in range(4):
-        ids = [R1, CONTRACT, R1, CONTRACT]
-        ids[index] = missing
-        assert meta.check_release_pairing(*ids)
-    assert meta.check_release_pairing(missing, CONTRACT, missing, CONTRACT)
-    assert meta.check_release_pairing(R1, missing, R1, missing)
+    # Missing package fails closed.
+    missing_pkg = dict(arm64)
+    missing_pkg.pop('python3-numpy')
+    assert 'missing in arm64' in meta.check_cross_arch_abi_parity(amd64, missing_pkg)[0]
 
 
 @pytest.fixture
@@ -65,7 +70,6 @@ def image_meta():
         'version': 'v1.0.0',
         'commit': COMMIT,
         'release_id': R1,
-        'contract_id': CONTRACT,
         'service': 'core',
         'abi_packages': dict.fromkeys(meta.CORE_ABI_APT_PACKAGES, '1.0'),
     }
@@ -116,8 +120,6 @@ def test_platform_meta_requires_service_abi_packages(image_meta):
     [
         ('service', 'platform'),
         ('release_id', R2),
-        ('contract_id', PX4_SHA),
-        ('contract_id', CONTRACT[:-1]),
         ('abi_packages', []),
         ('abi_packages', {'': '1'}),
         ('abi_packages', {1: '1'}),
@@ -137,7 +139,6 @@ def stamp():
         'service': 'core',
         'image_fingerprint': FINGERPRINT,
         'release_id': R1,
-        'contract_id': CONTRACT,
         'overlays': ['/workspace/install-core'],
     }
 
@@ -164,7 +165,6 @@ def test_core_only_consumer_has_no_sim_overlays(stamp):
         ('release_id', f'v 1+{COMMIT}'),
         ('release_id', f'v1+extra+{COMMIT}'),
         ('release_id', R1[:-1]),
-        ('contract_id', 'sha256:' + 'X' * 64),
         ('overlay_id', 1),
         ('overlay_id', ''),
         ('overlay_id', '   '),
@@ -199,14 +199,9 @@ def manifest():
             'tools': image('tools', 'linux/amd64', 'linux/arm64'),
         },
         'contract': {
-            'id': CONTRACT,
             'ros_distro': 'lyrical',
             'python': '3.14',
             'scenario_schema': [1, 2],
-            'launcher_api': 1,
-            'bootstrap_api': 1,
-            'package_tag_api': 1,
-            'runtime_env_api': 1,
         },
         'px4_binary_sha256': PX4_SHA,
         'abi_packages': {
@@ -263,7 +258,7 @@ def test_required_manifest_fields(manifest, section):
     ('field', 'invalid'),
     [
         ('release_id', R2),
-        ('px4_binary_sha256', CONTRACT),
+        ('px4_binary_sha256', FINGERPRINT),
         ('px4_binary_sha256', 'g' * 64),
         ('abi_packages', []),
         ('abi_packages', {}),
@@ -314,15 +309,10 @@ def test_missing_manifest_release_id(manifest):
 @pytest.mark.parametrize(
     ('field', 'invalid'),
     [
-        ('id', PX4_SHA),
         ('ros_distro', ''),
         ('python', 3.14),
         ('scenario_schema', [True, 2]),
         ('scenario_schema', [1]),
-        ('launcher_api', True),
-        ('bootstrap_api', 1.0),
-        ('package_tag_api', 2),
-        ('runtime_env_api', '1'),
     ],
 )
 def test_invalid_contract(manifest, field, invalid):
