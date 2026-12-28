@@ -74,6 +74,90 @@ The README in the copy explains the pad visit and how to edit it.
 
 Keep `.edra-platform` with your project. A different platform digest stops startup.
 
+## Add a package that needs a system library
+
+For example, add a Python package that reads a serial port. The test uses a loopback
+port in memory, so you need no hardware. Start in your copy with `pad_demo` defined
+as above. Use new names if you already have these files.
+
+```bash
+pad_demo down
+mkdir -p src/radio/radio src/radio/resource tests
+touch src/radio/radio/__init__.py src/radio/resource/radio
+cat > src/radio/package.xml <<'XML'
+<package format="3">
+  <name>radio</name>
+  <version>0.1.0</version>
+  <description>Read a radio over a serial port</description>
+  <maintainer email="team@example.org">Team</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>python3-serial</exec_depend>
+  <export>
+    <build_type>ament_python</build_type>
+    <edra_service>core</edra_service>
+  </export>
+</package>
+XML
+cat > src/radio/setup.py <<'PY'
+from setuptools import setup
+
+setup(
+    name='radio',
+    version='0.1.0',
+    packages=['radio'],
+    data_files=[
+        ('share/ament_index/resource_index/packages', ['resource/radio']),
+        ('share/radio', ['package.xml']),
+    ],
+)
+PY
+cat > src/radio/radio/receiver.py <<'PY'
+import serial
+
+
+def open_port(url):
+    return serial.serial_for_url(url, timeout=1)
+PY
+cat > tests/test_radio.py <<'PY'
+from radio.receiver import open_port
+
+
+def test_loopback():
+    with open_port('loop://') as port:
+        port.write(b'hello')
+        assert port.read(5) == b'hello'
+PY
+```
+
+The service in `package.xml` tells the launcher where to build your code.
+List the **apt names** you need there in `edra-apt.toml` at the workspace root.
+Use `core` for flight programs and `sim` for simulator packages. For ROS use the
+full name, for example `ros-lyrical-demo-nodes-cpp`. Omit any service you do not
+need. This example also installs the JSON reader `jq` in the simulator.
+
+```bash
+cat > edra-apt.toml <<'TOML'
+core = ["python3-serial"]
+sim = ["jq"]
+TOML
+pad_demo deps
+pad_demo dev-build --clean
+pad_demo test -m core
+```
+
+Expect the loopback test to pass. Then fly as above. Keep the declaration with
+your code. On each computer, run `deps` after copying the project, changing the
+list or upgrading the platform. It needs internet access and builds a local image
+for each listed service from the exact base digest in the platform. Docker gets
+only the install instructions. Apt versions can change as repositories update.
+If apt cannot find a package, check its spelling and availability for Ubuntu
+Resolute and ROS Lyrical, then rerun `deps`. Stop on any error.
+
+The normal `dev-build` stays offline. After changing images, use `dev-build --clean`
+to discard code built with the previous libraries. Removing the declaration
+returns both services to the published images. Run `down` before making changes.
+
 ## Upgrade to a new version
 
 Finish the flight first. In your workspace, with `pad_demo` defined as above:
@@ -90,6 +174,7 @@ platform and rebuild:
 ```bash
 cp platform/.image-ref pad-workspace/.edra-platform &&
   cd pad-workspace &&
+  pad_demo deps &&
   pad_demo dev-build --clean
 ```
 

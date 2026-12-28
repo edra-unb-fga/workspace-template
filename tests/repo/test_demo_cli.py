@@ -25,7 +25,7 @@ VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission
 
 
 def _install_launcher(tools):
-    for name in ('demo', 'platform_meta.py', 'image_fingerprint.py', 'packages.py'):
+    for name in ('demo', 'platform_meta.py', 'workspace_images.py', 'image_fingerprint.py', 'packages.py'):
         shutil.copy2(ROOT / 'tools' / name, tools)
 
 
@@ -1525,15 +1525,29 @@ args = sys.argv[1:]
 env = os.environ
 with open('calls', 'a') as stream:
     print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('EDRA_', 'REFERENCE_'))}]), file=stream)
+if args[0] == 'build':
+    tag = args[args.index('-t') + 1]
+    service = tag.split(':')[0].removeprefix('edra-workspace-')
+    Path(service + '.recipe').write_text(sys.stdin.read())
+    Path(tag).write_text(args[args.index('--label') + 1])
+    sys.exit(int(env.get('BUILD_RC', 0)))
 if args[:2] == ['image', 'inspect']:
     service = args[2].split('/')[-1].split('@')[0].removeprefix('reference-').removesuffix(':local')
     image, = json.loads(env['STUB_IMAGE'])
+    if service.startswith('edra-workspace-'):
+        if not Path(args[2]).exists():
+            sys.exit(1)
+        service = service.split(':')[0].removeprefix('edra-workspace-')
+        image['RootFS']['Layers'].append('sha256:' + 'f' * 64)
     image['Id'] = 'id-' + service
     image['Config']['Labels'] = {
         'org.edra.platform.service': env.get('SERVICE', service),
         'org.edra.platform.release': env.get('SIM_RELEASE', env['RELEASE']) if service == 'sim' else env['RELEASE'],
         'org.edra.platform.contract': env.get('IMAGE_CONTRACT', env['CONTRACT']),
     }
+    if args[2].startswith('edra-workspace-'):
+        key, value = Path(args[2]).read_text().split('=')
+        image['Config']['Labels'][key] = value
     print(json.dumps([image]))
 elif args[0] == 'ps' and '--format' in args:
     # The running containers that carry one label, and whether each is a one-off test or build.
@@ -1577,6 +1591,55 @@ elif '-ec' in args:
         return result, [json.loads(line) for line in log.read_text().splitlines()]
 
     return platform, project, run
+
+
+def test_workspace_packages_use_pinned_images_offline(consumer):
+    _, project, run = consumer
+    declaration = project / 'edra-apt.toml'
+    declaration.write_text('core = ["python3-serial", "ros-lyrical-demo-nodes-cpp"]\nsim = ["jq"]')
+    missing, calls = run('dev-build')
+    assert missing.returncode == 2 and 'deps' in missing.stderr
+    assert not any(args[0] == 'build' for args, _ in calls)
+    prepared, calls = run('deps')
+    assert prepared.returncode == 0, prepared.stderr
+    builds = [args for args, _ in calls if args[0] == 'build']
+    assert len(builds) == 2
+    for service, packages in [('core', 'python3-serial ros-lyrical-demo-nodes-cpp'), ('sim', 'jq')]:
+        recipe = (project / f'{service}.recipe').read_text()
+        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["CONTRACT"]}\n')
+        assert packages in recipe
+    for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
+        result, calls = run(*command)
+        assert result.returncode == 0, result.stderr
+        assert not any(args[0] == 'build' for args, _ in calls)
+        env = next(e for a, e in calls if 'colcon' in a or 'pytest' in a or 'scenario.py' in str(a))
+        assert env['REFERENCE_CORE_IMAGE'].startswith('edra-workspace-core:')
+        stamp = json.loads((project / 'install-core/.edra-stamp').read_text())
+        assert env['REFERENCE_CORE_FINGERPRINT'] == stamp['image_fingerprint']
+        if command[0] != 'dev-build':
+            assert env['REFERENCE_SIM_IMAGE'].startswith('edra-workspace-sim:')
+    declaration.unlink()
+    stale, _ = run('dev-build')
+    assert stale.returncode == 2 and 'Stale development stamp' in stale.stderr
+
+
+@pytest.mark.parametrize('value', ['other = ["jq"]', 'sim = "jq"', 'core = ["--help"]', 'core = ["jq; id"]'])
+def test_workspace_packages_validate_before_build(consumer, value):
+    _, project, run = consumer
+    (project / 'edra-apt.toml').write_text(value)
+    bad, calls = run('deps')
+    assert bad.returncode == 2 and 'edra-apt.toml' in bad.stderr
+    assert not calls
+
+
+def test_workspace_packages_pin_and_apt_failure(consumer):
+    _, project, run = consumer
+    (project / 'edra-apt.toml').write_text('core = ["unknown-package"]')
+    bad, _ = run('deps', BUILD_RC='1')
+    assert bad.returncode == 2 and 'unknown-package' in bad.stderr and 'core' in bad.stderr
+    (project / '.edra-platform').unlink()
+    bad, calls = run('deps')
+    assert bad.returncode == 2 and 'platform_digest' in bad.stderr and not calls
 
 
 def test_consumer_release_guard_and_platform_boundary(consumer):

@@ -107,7 +107,7 @@ PY
 # Only the platform's Python helpers may interpret image and launch identities.
 _resolve_images() {
   local result
-  result=$(python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
+  result=$(EDRA_ACTION="$action" python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
 import json, os, re, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -131,13 +131,32 @@ def resolve():
         if digest != locked or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
             raise ValueError(f'platform_digest mismatch: expected {locked}, actual {digest}')
         identity['platform_digest'] = digest
+    services = sys.argv[2:]
+    extras = {}
+    preparing = os.environ['EDRA_ACTION'] == 'deps'
+    if manifest_path:
+        import workspace_images
+        extras = workspace_images.read_packages()
+        if preparing:
+            services = list(extras)
     actual_ids = {}
-    for service in sys.argv[2:]:
+    for service in services:
         ref = os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
         if not ref:
             ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
-        image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
+        if service in extras:
+            ref, recipe = workspace_images.derived_image(
+                service, bundle['images'][service]['ref'], extras[service], build=preparing
+            )
+        try:
+            image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
+        except subprocess.CalledProcessError as exc:
+            if service in extras:
+                raise ValueError(f'Missing {service} packages. Run deps, then dev-build --clean.') from exc
+            raise
         labels = image['Config'].get('Labels') or {}
+        if service in extras and labels.get(workspace_images.LABEL) != recipe:
+            raise ValueError(f'Unexpected {service} image. Run deps, then dev-build --clean.')
         actual_ids[service] = (labels.get(pm.LABEL_RELEASE_ID), labels.get(pm.LABEL_CONTRACT_ID))
         if not any(expected) and any(actual_ids[service]):
             expected = actual_ids[service]
@@ -249,7 +268,7 @@ PY
 
 # Lock before reading launch metadata so down cannot act on a superseded project.
 case "$action" in
-  down|dev-build) _lock_runtime;;
+  down|dev-build|deps) _lock_runtime;;
 esac
 image_identity='{}'
 if ((consumer)); then
@@ -260,7 +279,7 @@ if ((consumer)); then
     build) echo 'build is upstream-only' >&2; exit 2;;
     check)
       echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
-    logs|down|help|_compose-ps) ;;
+    logs|down|help|_compose-ps|deps) ;;
     dev-build|test) _dev_overlays;;
     *)
       if ((!landing)); then
@@ -941,6 +960,13 @@ PY
     overlays=(compose.build.yaml)
     _compose_config
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
+    ;;
+  deps)
+    if [[ -z "${EDRA_PLATFORM_JSON:-}" || $# != 0 ]]; then
+      echo 'Usage: run deps without arguments in a workspace using published images.' >&2
+      exit 2
+    fi
+    _resolve_images
     ;;
   dev-build)
     if ((local_project && source_checkout)) && [[ ! -r "$PLATFORM_DIR/install-core/local_setup.bash" || ! -r "$PLATFORM_DIR/install-sim/local_setup.bash" ]]; then
@@ -1823,6 +1849,7 @@ PY
   help|-h|--help) cat <<'HELP'
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
+  ../platform/launcher/edra deps             Prepare published images with packages from edra-apt.toml
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]

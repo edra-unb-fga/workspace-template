@@ -17,6 +17,7 @@ LAUNCHER_TOOL_FILES = (
     'packages.py',
     'platform_meta.py',
     'yamlio.py',
+    'workspace_images.py',
     'image_fingerprint.py',
     'measure.sh',
     'benchmark.py',
