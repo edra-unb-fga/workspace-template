@@ -418,3 +418,24 @@ def test_local_project_checks_platform_stamp_before_sourcing(runtime_env, tmp_pa
     assert ok.returncode == 0, ok.stderr
     expected = ['local-workspace/install-core'] + (['local-extra'] if building == '0' else [])
     assert ok.stdout.splitlines()[-len(expected) :] == expected
+
+
+def test_px4_logs_survive_restarts_and_rotate_only_our_files(tmp_path):
+    artifacts = tmp_path / 'artifacts'
+    artifacts.mkdir()
+    other = artifacts / 'other.ulg'
+    other.touch()
+    helper = ROOT / 'tools/bin/px4_logs.py'
+    for i in range(12):
+        work = tmp_path / str(i)
+        work.mkdir()
+        subprocess.run(['python3', helper, artifacts], cwd=work, check=True)
+        # PX4 can reuse both names after a restart.
+        session = work / 'log/sess001'
+        session.mkdir()
+        (session / 'log001.ulg').write_text(str(i))
+    assert {p.read_text() for p in artifacts.rglob('log001.ulg')} == {str(i) for i in range(2, 12)}
+    assert other.exists()
+    # An unavailable destination leaves PX4 free to use its normal local directory.
+    subprocess.run(['python3', helper, other], cwd=tmp_path, check=True)
+    assert not (tmp_path / 'log').is_symlink()
