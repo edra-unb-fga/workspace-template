@@ -8,7 +8,7 @@ Accessible Intel/AMD DRI is selected by default, using the render node's PCI ven
 
 | Computer | State |
 | --- | --- |
-| Linux x86-64 with Docker, Intel graphics built into the processor | **Supported.** Tested, also with windows |
+| Linux x86-64 with Docker, Intel graphics built into the processor | **Supported.** Tested without the GUI. The GUI was last tested in December 2026, before the simulator was split into two containers |
 | Linux x86-64 with Docker, software rendering | **Supported.** Every CI flight uses it. Slow with cameras |
 | Linux x86-64, AMD graphics or an Intel graphics card | **Experimental.** Same path as Intel's built-in graphics; never tried |
 | Linux x86-64, NVIDIA graphics card | **Experimental.** The option `--nvidia` exists; never tried |

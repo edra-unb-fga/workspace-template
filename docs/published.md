@@ -1,7 +1,7 @@
 # Fly the example with published images
 
 Use Linux x86-64, Docker Engine 28 or newer with the Compose plugin, Bash and Python 3.11+.
-Windows and macOS are not supported. Graphics cards are experimental: see [which computers work](https://github.com/edra-unb-fga/workspace-template/blob/main/docs/graphics.md#which-computers-work).
+Windows and macOS are not supported. AMD and NVIDIA graphics are experimental: see [which computers work](https://github.com/edra-unb-fga/workspace-template/blob/main/docs/graphics.md#which-computers-work).
 You need no Git checkout, ROS installation or registry login. Start in an empty directory.
 Use the tag of a successful release in place of the example version below.
 
