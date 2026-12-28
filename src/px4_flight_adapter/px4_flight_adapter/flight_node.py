@@ -52,6 +52,7 @@ from rclpy.signals import SignalHandlerOptions
 from rclpy.task import Future
 from tf2_ros import TransformBroadcaster
 
+from camera_tools.parameters import check_parameters, fixed
 from camera_tools.qos import FLIGHT, FROM_PX4, ORDERS, TO_PX4
 
 from . import flight_messages as translate, flight_types as ft, topics
@@ -101,8 +102,8 @@ class FlightNode(Node):
             return self.get_clock().now().nanoseconds / 1e9
 
         # The clocks below are chosen once.
-        fixed = ParameterDescriptor(type=ParameterType.PARAMETER_BOOL, read_only=True)
-        self.set_descriptor('use_sim_time', fixed)
+        descriptor = ParameterDescriptor(type=ParameterType.PARAMETER_BOOL, read_only=True)
+        self.set_descriptor('use_sim_time', descriptor)
         simulated = self.get_parameter('use_sim_time').value
         self.time = SimulatorTime(ros_now) if simulated else ComputerTime(ros_now)
         self.goals = {}  # id of the core's goal: (that goal, its ROS handle, the future of its result)
@@ -167,15 +168,8 @@ class FlightNode(Node):
 
     def _numbers(self):
         """The vehicle's own numbers, as parameters with the names of flight_types.Numbers. Fixed at the start."""
-        values = {
-            f.name: self.declare_parameter(f.name, f.default, ParameterDescriptor(read_only=True)).value
-            for f in fields(ft.Numbers)
-        }
-        # ROS says nothing about a parameter that nobody declares. Its own ones are declared by now.
-        given = self._parameter_overrides
-        unknown = [name for name in given if not self.has_parameter(name) and not name.startswith('qos_overrides.')]
-        if unknown:
-            raise ValueError(f'unknown parameters: {", ".join(sorted(unknown))}')
+        values = {f.name: fixed(self, f.name, f.default) for f in fields(ft.Numbers)}
+        check_parameters(self, label='unknown parameters')
         return ft.Numbers.of(values)
 
     # ---- the core ----

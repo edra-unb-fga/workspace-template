@@ -21,6 +21,7 @@ from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
 from camera_tools.freshness import AgeLimit
+from camera_tools.parameters import check_parameters
 from camera_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
 from camera_tools.runtime import run
 from px4_flight_adapter.image_pose import ImagePose, NoPose
@@ -86,10 +87,7 @@ class TargetMapNode(Node):
         super().__init__('target_map')
         # One text with every setting, so that nothing can be left out or go to a name that nobody reads.
         given = self.declare_parameter('settings', '{}').value
-        # ROS says nothing about a parameter that nobody declares, such as a misspelled `settings`.
-        for name in self._parameter_overrides:
-            if not self.has_parameter(name) and not name.startswith('qos_overrides.'):
-                raise ValueError(f'unknown parameter: {name}')
+        check_parameters(self)
         self.get_logger().info(f'runs with: {given}')
         self.settings = settings.parse(json.loads(given))
         for line in settings.warnings(self.settings):

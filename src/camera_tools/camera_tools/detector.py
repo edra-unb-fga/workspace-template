@@ -17,6 +17,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import check_detection, in_frame
+from camera_tools.parameters import check_parameters, fixed
 from camera_tools.perception import (
     DiagnosticSnapshot,
     LatestSlot,
@@ -51,9 +52,9 @@ class DetectorNode(Node):
 
     def __init__(self, name, topic):
         super().__init__(name)
-        self.max_age = float(self.declare_parameter('max_age_s', 0.5).value)
-        self.optical_frame = self.declare_parameter('optical_frame', OPTICAL_FRAME).value
-        self.body_frame = self.declare_parameter('body_frame', 'base_link').value
+        self.max_age = float(fixed(self, 'max_age_s', 0.5))
+        self.optical_frame = fixed(self, 'optical_frame', OPTICAL_FRAME)
+        self.body_frame = fixed(self, 'body_frame', 'base_link')
         self.bridge = CvBridge()
         self.latest = LatestSlot()
         self.infos = deque(maxlen=64)
@@ -61,6 +62,7 @@ class DetectorNode(Node):
         self._stopped = False
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.setup()
+        check_parameters(self)
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
             state='waiting',

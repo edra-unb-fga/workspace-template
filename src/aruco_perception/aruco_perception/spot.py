@@ -7,6 +7,7 @@ import numpy as np
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
+from camera_tools.parameters import fixed
 
 MIN_DIAMETER_PX = 12.0  # Smaller than this, a square looks round.
 EDGE_ERROR_PX = 1.0  # The outline follows whole pixels.
@@ -17,8 +18,8 @@ class SpotNode(DetectorNode):
         super().__init__('spot_observer', '/perception/spot')
 
     def setup(self):
-        self.diameter = float(self.declare_parameter('diameter_m', 0.3).value)
-        self.threshold = int(self.declare_parameter('threshold', 200).value)
+        self.diameter = float(fixed(self, 'diameter_m', 0.3))
+        self.threshold = int(fixed(self, 'threshold', 200))
 
     def detect(self, frame, info):
         bright = cv2.threshold(frame, self.threshold, 255, cv2.THRESH_BINARY)[1]

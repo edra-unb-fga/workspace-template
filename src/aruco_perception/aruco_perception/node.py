@@ -8,6 +8,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
+from camera_tools.parameters import fixed
 from camera_tools.qos import OBSERVATIONS
 
 from .geometry import CORNER_ERROR_PX, pose_candidates, pose_covariance, quaternion_from_matrix
@@ -34,13 +35,13 @@ class ArucoNode(DetectorNode):
         super().__init__('aruco_observer', '/perception/aruco')
 
     def setup(self):
-        self.size = float(self.declare_parameter('marker_size_m', 0.5).value)
-        self.corner_error = float(self.declare_parameter('corner_error_px', CORNER_ERROR_PX).value)
+        self.size = float(fixed(self, 'marker_size_m', 0.5))
+        self.corner_error = float(fixed(self, 'corner_error_px', CORNER_ERROR_PX))
         if not 0.0 < self.corner_error < math.inf:
             raise ValueError('corner_error_px must be a positive number of pixels')
-        self.dictionary_name = self.declare_parameter('dictionary', 'DICT_4X4_50').value
-        target = int(self.declare_parameter('target_id', 7).value)
-        self.targets = set(self.declare_parameter('target_ids', [target]).value or ())
+        self.dictionary_name = fixed(self, 'dictionary', 'DICT_4X4_50')
+        target = int(fixed(self, 'target_id', 7))
+        self.targets = set(fixed(self, 'target_ids', [target]) or ())
         if not self.targets:
             raise ValueError('target_ids is empty: name at least one marker, or leave it out to use target_id')
         dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, self.dictionary_name))

@@ -61,6 +61,10 @@ shares that clock.
 
 ## Write a detector
 
+Detectors and `camera_frames` refuse unknown startup settings. Restart to change a fixed
+setting such as `max_age_s` or `optical_frame`. In your detector's `setup()`, use
+`camera_tools.parameters.fixed(self, name, default)` for each value you read just once.
+
 `camera_tools.detector.DetectorNode` takes care of time, frame, calibration, stale images,
 silence and diagnostics. A detector says what to look for in `setup()` and returns what it saw
 from `detect()`. `make_detection()` refuses a detection without uncertainty:
