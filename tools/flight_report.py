@@ -286,6 +286,19 @@ def check_arrival(leg, estimate, go, cut, target, heading, check):
     )
 
 
+def check_flight_end(data, cut, z, check, failures):
+    start, go, end, truth = data['takeoff'], data['goto'], data['end'], data['truth']
+    sent = check_control(data, check, failures)
+    failures.extend(check_localization(data, start, end))
+    if (
+        data['status'][-1]['armed']
+        or not data['landed'][-1]['value']
+        or not any(not r['value'] for r in window(data['landed'], go, end))
+    ):
+        raise ValueError('missing flight or landing evidence')
+    check_landing(data, truth, sent, cut, z, check)
+
+
 def judge(data):
     failures = []
     metrics = {}
@@ -375,15 +388,7 @@ def judge(data):
         ):
             failures.append('stay airborne')
 
-    sent = check_control(data, check, failures)
-    failures.extend(check_localization(data, start, end))
-    if (
-        data['status'][-1]['armed']
-        or not data['landed'][-1]['value']
-        or not any(not r['value'] for r in window(data['landed'], go, end))
-    ):
-        raise ValueError('missing flight or landing evidence')
-    check_landing(data, truth, sent, cut, z, check)
+    check_flight_end(data, cut, z, check, failures)
     return metrics, failures
 
 
@@ -391,7 +396,10 @@ def report(data):
     try:
         json.dumps(data, allow_nan=False)
         metrics, failures = judge(data)
-    except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError) as exc:
+    except KeyError as exc:
+        print('FAIL recording: missing', exc.args[0])
+        return 1
+    except (ValueError, TypeError, IndexError, StopIteration, OverflowError, AttributeError) as exc:
         print('FAIL recording:', exc)
         return 1
     print(' '.join(f'{k}={v:.3f}' for k, v in metrics.items()))

@@ -195,6 +195,15 @@ def main():
         print(path)
     if case == 'round-trip':
         return 0
+    if case == 'tour':
+        from flight_trial import judge_tour
+
+        try:
+            judge_tour(data)
+        except (ValueError, RuntimeError) as exc:
+            print('FAIL tour:', exc)
+            return 1
+        return 0
     if case in OWN_CASES:
         failures = check_localization(data, data['takeoff'], data['end'])
         if failures:

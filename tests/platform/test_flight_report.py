@@ -590,16 +590,60 @@ def test_cancel_stamp_includes_trigger(clock, sample):
 def tour():
     """A good one: the leg, the turn, the hold, back at 3 m/s until the cancel, a stop within 3 m, and home."""
     data = {'takeoff': 0, 'goto': 5, 'turn': 13, 'hold': 17, 'second': 22, 'cancel': 24, 'third': 34, 'land': 38}
-    data.update(heading_deg=10, truth=[], estimate=[])
-    way = [(0, 0), (5, 0), (12, 12), (22, 12), (24, 6), (26, 3), (34, 3), (37, 0), (39, 0)]
-    for i in range(391):
+    data.update(heading_deg=10, truth=[], estimate=[], status=[], landed=[], commands=[], end=42)
+    way = [(0, 0), (5, 0), (12, 12), (22, 12), (24, 6), (26, 3), (34, 3), (37, 0), (42, 0)]
+    for i in range(421):
         t = i / 10
         (t0, x0), (t1, x1) = next((a, b) for a, b in itertools.pairwise(way) if t <= b[0])
         speed = (x1 - x0) / (t1 - t0)
-        place = [1 + x0 + speed * (t - t0), 2, 0.2 + min(t, 3)]
-        data['truth'].append({'t': t, 'p': place, 'v': [speed, 0, 0]})
-        data['estimate'].append({'t': t, 'heading': 10 if t < 14 else 100})
+        place = [1 + x0 + speed * (t - t0), 2, 0.2 + max(0, min(t, 3, 41 - t))]
+        data['truth'].append({'t': t, 'p': place, 'v': [speed, 0, 0], 'q': [0, 0, 0, 1]})
+        data['estimate'].append({'t': t, 'heading': 10 if t < 14 else 100, 'valid': True, 'speed': abs(speed), 'vz': 0})
+        data['status'].append(
+            {'t': t, 'seen': t, 'armed': 0.1 <= t < 41.5, 'offboard': t < 38, 'landing': t >= 38, 'failsafe': False}
+        )
+        data['landed'].append({'t': t, 'value': not 0.2 <= t < 41})
+        if t < 38:
+            data['commands'].extend({'kind': kind, 't': t} for kind in ('heartbeat', 'goto'))
+    data['commands'].append({'kind': 'command', 'code': 21, 't': 38})
     return data
+
+
+@pytest.mark.parametrize(
+    'problem, expected',
+    [
+        ('short', 'Hold'),
+        ('sparse', 'truth'),
+        ('status', 'status'),
+        ('landed', 'landed'),
+        ('commands', 'commands'),
+        ('offboard', 'lost control'),
+        ('disarm', 'landing evidence'),
+        ('impact', 'touchdown_down'),
+        ('slow cancel', 'cancel at speed'),
+    ],
+)
+def test_tour_needs_the_whole_recording(problem, expected):
+    from flight_trial import judge_tour
+
+    data = tour()
+    if problem == 'short':
+        data['second'] = data['hold'] + 0.01
+    elif problem == 'sparse':
+        del data['truth'][60:90]
+    elif problem == 'offboard':
+        data['status'][60]['offboard'] = False
+    elif problem == 'disarm':
+        data['status'][-1]['armed'] = True
+    elif problem == 'impact':
+        data['truth'][410]['v'][2] = -2
+    elif problem == 'slow cancel':
+        for row in data['estimate']:
+            row['speed'] = 0
+    else:
+        del data[problem]
+    with pytest.raises((RuntimeError, ValueError), match=expected):
+        judge_tour(data)
 
 
 @pytest.mark.parametrize(
@@ -748,13 +792,16 @@ def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch
     monkeypatch.setattr('rclpy.node.Node', FakeNode)
 
     def fake_fly(_node, data, _now, _wait, _ready):
-        sample = trial('leg')
+        sample = tour() if case == 'tour' else trial('leg')
+        if case == 'tour':
+            sim_now[0] = sample['end']
+            data.update({key: sample[key] for key in ('turn', 'hold', 'second', 'cancel', 'third')})
         data.update(
             takeoff=sample['takeoff'],
             goto=sample['goto'],
             land=sample['land'],
-            height=sample['height'],
-            target=sample['target'],
+            height=sample.get('height'),
+            target=sample.get('target'),
             heading_deg=sample['heading_deg'],
             truth=sample['truth'],
             status=sample['status'],

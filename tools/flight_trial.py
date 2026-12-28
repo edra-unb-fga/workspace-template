@@ -9,6 +9,7 @@ The report judges its own trials, see ROUTES there. The others are judged here:
 - killed: the node is killed in the air. Start the demo again afterwards.
 """
 
+import itertools
 import json
 import math
 import os
@@ -35,7 +36,8 @@ from flight_report import (
     SETTLE,
     STOP_DISTANCE,
     TEST_LEG_PEAK,
-    check_localization,
+    check_flight_end,
+    check_streams,
     from_line,
     hold_error,
     speed_now,
@@ -198,11 +200,25 @@ def tour(trial):
     trial.complete(trial.go_to(0.0, 0.0, 3.0))
     data['land'] = now()
     trial.complete(trial.send(Land))
-    judge_tour(data)
 
 
 def judge_tour(data):
+    try:
+        judge_tour_recording(data)
+    except KeyError as exc:
+        raise ValueError(f'missing {exc.args[0]} in tour recording') from exc
+    except (TypeError, IndexError, StopIteration, OverflowError, AttributeError, ZeroDivisionError) as exc:
+        raise ValueError(f'incomplete tour recording: {exc}') from exc
+
+
+def judge_tour_recording(data):
     json.dumps(data, allow_nan=False)  # max() can pass over a value that is not a number. This cannot
+    stages = ('takeoff', 'goto', 'turn', 'hold', 'second', 'cancel', 'third', 'land', 'end')
+    if any(data[a] >= data[b] for a, b in itertools.pairwise(stages)):
+        raise ValueError('invalid tour order')
+    if data['second'] - data['hold'] < 5.0 - 1e-9:
+        raise ValueError('Hold lasted less than 5 s')
+    check_streams(data, data['takeoff'], data['end'], data['goto'])
     truth, estimate = data['truth'], data['estimate']
     before, turned = data['heading_deg'], data['heading_deg'] + 90.0
     start = next(row['p'] for row in reversed(truth) if row['t'] <= data['takeoff'])
@@ -236,8 +252,14 @@ def judge_tour(data):
     }
     print(' '.join(f'{name}={value:.3f}' for name, (value, _) in numbers.items()))
     outside = [name for name, (value, limit) in numbers.items() if not value <= limit]
-    end = data.get('end', data['estimate'][-1]['t'] if data.get('estimate') else data['land'])
-    outside.extend(check_localization(data, data['takeoff'], end))
+    if speed_now(window(estimate, data['second'], data['cancel'])) < CANCEL_SPEED:
+        outside.append('cancel at speed')
+
+    def check(name, value, limit):
+        if not value <= limit:
+            outside.append(name)
+
+    check_flight_end(data, data['land'], start[2], check, outside)
     if outside:
         raise RuntimeError(f'outside the limits: {", ".join(outside)}')
 
