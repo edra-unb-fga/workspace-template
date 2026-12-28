@@ -540,7 +540,7 @@ class Camera:
 
 @pytest.fixture
 def world():
-    stand_in = StandIn(domain=DOMAIN, speed=2.0)
+    stand_in = StandIn(domain=DOMAIN, speed=2.0, quiet_after_start=0.5)
     try:
         yield stand_in
     finally:

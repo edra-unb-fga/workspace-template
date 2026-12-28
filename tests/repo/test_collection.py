@@ -74,6 +74,8 @@ def _inventory():
     core_modules = {nodeid.split('::')[0] for nodeid in expected['core']}
     sim_modules = {nodeid.split('::')[0] for nodeid in expected['sim']}
     assert {'tests/repo/test_ci_changes.py', 'tests/repo/test_ci_gate.py'} <= repo_modules
+    # Only test_collection.py runs from the checkout for core and sim. Neither image copies tests/repo.
+    assert {m for m in core_modules | sim_modules if m.startswith('tests/repo/')} == {'tests/repo/test_collection.py'}
     assert 'tests/reference/test_reference_scenarios.py' in core_modules
     assert 'tests/reference/test_reference_assets.py' in sim_modules
     assert all(expected.values()), 'Every suite must have tests'
@@ -153,3 +155,47 @@ def test_a_suite_skips_the_others_when_another_plugin_answers_first(tmp_path):
         check=False,
     )
     assert result.returncode == 0 and '1 passed' in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.repo
+def test_core_groups_partition_all_cases_and_reject_bad_inputs(tmp_path):
+    (tmp_path / 'pytest.ini').write_text((ROOT / 'pytest.ini').read_text())
+    platform = tmp_path / 'tests/platform'
+    platform.mkdir(parents=True)
+    for name in ('test_mission_flight.py', 'test_flight_core_random.py', 'test_new.py'):
+        (platform / name).write_text('import pytest\n@pytest.mark.parametrize("x", [1, 2])\ndef test_case(x): pass\n')
+
+    def collect(group):
+        return subprocess.run(
+            [
+                sys.executable,
+                '-m',
+                'pytest',
+                '-q',
+                '-p',
+                'edra_pytest',
+                '-m',
+                'core',
+                '--collect-only',
+                'tests',
+                '--core-group',
+                group,
+            ],
+            cwd=tmp_path,
+            env=os.environ | {'PYTHONPATH': str(ROOT / 'tools')},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    for group, names in [('missions', ['test_flight_core_random', 'test_mission_flight']), ('other', ['test_new'])]:
+        result = collect(group)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert sorted(line for line in result.stdout.splitlines() if line.startswith('tests/')) == [
+            f'tests/platform/{name}.py::test_case[{x}]' for name in names for x in (1, 2)
+        ]
+    assert collect('unknown').returncode == pytest.ExitCode.USAGE_ERROR
+    (platform / 'test_mission_flight.py').unlink()
+    result = collect('other')
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert 'test_mission_flight.py' in result.stderr

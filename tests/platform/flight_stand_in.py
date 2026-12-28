@@ -111,7 +111,8 @@ class Seen:
 class StandIn:
     """PX4, the simulator's clock and a mission program. All of it runs in the test's own thread."""
 
-    def __init__(self, domain, speed=3.0, simulated=True):
+    def __init__(self, domain, speed=3.0, simulated=True, *, quiet_after_start=None):
+        self.quiet_after_start = quiet_after_start
         self.domain, self.speed = domain, speed  # speed: flight seconds in one real second
         # Otherwise as on a real drone: no /clock, PX4 stamps with the time since its start, and speed must be 1.
         self.simulated = simulated
@@ -174,6 +175,8 @@ class StandIn:
     def start(self, *parameters, before=''):
         """Start the node, and wait until it says something."""
         clock = f'use_sim_time:={str(self.simulated).lower()}'
+        if self.quiet_after_start is not None:
+            parameters = (*parameters, f'quiet_after_start:={self.quiet_after_start}')
         self.flight_node = NodeProcess(self.domain, clock, *parameters, before=before)
         heard = len(self.seen.states)
 
