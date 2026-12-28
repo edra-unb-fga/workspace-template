@@ -134,14 +134,14 @@ def resolve():
     services = sys.argv[2:]
     extras = {}
     preparing = os.environ['EDRA_ACTION'] == 'deps'
-    if manifest_path:
+    if manifest_path and services != ['tools']:
         import workspace_images
         extras = workspace_images.read_packages()
         if preparing:
             services = list(extras)
     actual_ids = {}
     for service in services:
-        ref = os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
+        ref = None if service == 'tools' else os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
         if not ref:
             ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
         if service in extras:
@@ -178,6 +178,7 @@ def resolve():
     print(json.dumps(identity))
     print(identity.get('core_fingerprint', ''))
     print(identity.get('sim_fingerprint', ''))
+    print(identity.get('tools_image', ''))
 
 try:
     resolve()
@@ -193,6 +194,7 @@ PY
   if ((consumer)); then
     export EDRA_EXPECT_RELEASE="${fields[2]}" EDRA_EXPECT_CONTRACT="${fields[3]}"
   fi
+  tools_image="${fields[7]:-}"
   image_release="${fields[2]}"
   image_identity="${fields[4]}"
   export REFERENCE_CORE_FINGERPRINT="${fields[5]:-}" REFERENCE_SIM_FINGERPRINT="${fields[6]:-}"
@@ -277,9 +279,7 @@ if ((consumer)); then
   done
   case "$action" in
     build) echo 'build is upstream-only' >&2; exit 2;;
-    check)
-      echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
-    logs|down|help|_compose-ps|deps) ;;
+    check|logs|down|help|_compose-ps|deps) ;;
     dev-build|test) _dev_overlays;;
     *)
       if ((!landing)); then
@@ -916,7 +916,13 @@ PY
       echo 'Usage: tools/demo check [--fix]' >&2
       exit 2
     fi
-    tag="$(python3 - <<'PY'
+    if ((consumer)); then fix_args=(--workspace "${fix_args[@]}"); fi
+    if [[ -n "${EDRA_PLATFORM_JSON:-}" ]]; then
+      _resolve_images tools
+      tag="$tools_image"
+    else
+      cd "$PLATFORM_DIR"
+      tag="$(python3 - <<'PY'
 import hashlib
 from pathlib import Path
 
@@ -937,11 +943,12 @@ for name in sorted(inputs):
 print('reference-tools:' + digest.hexdigest()[:12])
 PY
 )"
-    if ! docker image inspect "$tag" >/dev/null 2>&1; then
-      docker build -f docker/tools/Dockerfile -t "$tag" .
+      if ! docker image inspect "$tag" >/dev/null 2>&1; then
+        docker build -f docker/tools/Dockerfile -t "$tag" .
+      fi
     fi
     docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
-      -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
+      -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PROJECT_ROOT:/src:$mode" -w /src "$tag" "${fix_args[@]}"
     ;;
   build)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"

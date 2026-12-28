@@ -63,7 +63,11 @@ pad_demo down
 ```
 
 The first `up` checks the mission, scenario and simulator assets without starting a flight.
-The separate `check` command is for platform contributors. Put your tests in `tests/`.
+Run `pad_demo check` to check the files in your workspace with the platform's tools.
+It works offline. Use `pad_demo check --fix` to apply automatic Python and C/C++
+fixes and review the edits. The checks skip the platform's detector pattern
+(EDRA003), documentation map (EDRA014) and Git blame history. See
+`docs/linting.md` in the platform for the rules. Put your tests in `tests/`.
 Unmarked tests run in core. A project with only core tests can show “no tests ran”
 in the simulator after the core results. Use `pad_demo test -m core` to run only core.
 

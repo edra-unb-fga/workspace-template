@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ruff_args=()
+style="file"
+shell_args=()
+rules=()
+if [[ ${1:-} == --workspace ]]; then
+  shift
+  # A copied workspace has no platform configuration, module map or blame history.
+  config=/opt/edra-tools/config
+  ruff_args=(--config "$config/pyproject.toml")
+  style="file:$config/.clang-format"
+  shell_args=(--rcfile="$config/.shellcheckrc")
+  # EDRA003 assumes the platform detector pipeline. A camera monitor only counts frames.
+  rules=(--rules "EDRA000,EDRA001,EDRA002,EDRA004,EDRA005,EDRA006,EDRA007,EDRA009,EDRA012,EDRA015")
+  export PYTHONSAFEPATH=1
+fi
+
 if (( $# > 1 )) || [[ $# == 1 && $1 != --fix ]]; then
   echo 'Usage: tools/check.sh [--fix]' >&2
   exit 2
@@ -21,22 +37,24 @@ if [[ -n $sh_paths ]]; then mapfile -t sh <<< "$sh_paths"; fi
 
 status=0
 if [[ ${1:-} == --fix ]]; then
-  ruff check --fix . || status=1
-  ruff format . || status=1
+  ruff check "${ruff_args[@]}" --fix . || status=1
+  ruff format "${ruff_args[@]}" . || status=1
   if (( ${#cpp[@]} )); then
-    clang-format -i --style=file "${cpp[@]}" || status=1
+    clang-format -i --style="$style" "${cpp[@]}" || status=1
   fi
 fi
 
-ruff format --check --diff . || status=1
-ruff check --output-format=concise . || status=1
+ruff format "${ruff_args[@]}" --check --diff . || status=1
+ruff check "${ruff_args[@]}" --output-format=concise . || status=1
 if (( ${#cpp[@]} )); then
-  clang-format --dry-run -Werror --style=file "${cpp[@]}" || status=1
+  clang-format --dry-run -Werror --style="$style" "${cpp[@]}" || status=1
 fi
 if (( ${#sh[@]} )); then
-  shellcheck -x -S warning "${sh[@]}" || status=1
+  shellcheck "${shell_args[@]}" -x -S warning "${sh[@]}" || status=1
 fi
 python3 -m edra_lint.actionlint_all || status=1
-python3 -m edra_lint --root . || status=1
-python3 -m edra_lint.blame_revs .git-blame-ignore-revs || status=1
+python3 -m edra_lint --root . "${rules[@]}" || status=1
+if (( ! ${#rules[@]} )); then
+  python3 -m edra_lint.blame_revs .git-blame-ignore-revs || status=1
+fi
 exit "$status"

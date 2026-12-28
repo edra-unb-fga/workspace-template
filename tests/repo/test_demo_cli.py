@@ -1435,6 +1435,17 @@ def test_check_uses_isolated_tools_image_only_builds_on_miss(run_check, tmp_path
     assert run_check(*args) == [inspect, run]
 
 
+def test_local_workspace_check_builds_tools_from_platform_and_mounts_project(run_check, tmp_path, monkeypatch):
+    project = tmp_path / 'team workspace'
+    project.mkdir()
+    monkeypatch.setenv('EDRA_PROJECT_ROOT', str(project))
+    inspect, build, run = run_check(cached=False)
+    assert inspect.startswith('image inspect reference-tools:')
+    assert build.startswith('build -f docker/tools/Dockerfile')
+    assert f'-v {project}:/src:ro' in run
+    assert run.endswith(' --workspace')
+
+
 def test_check_hash_includes_paths_content_modes_but_ignores_bytecode(run_check, tmp_path):
     original = run_check()[0]
     folder = tmp_path / 'tools/edra_lint'
@@ -1827,11 +1838,20 @@ def test_platform_dev_selects_checkout_scripts_only_upstream(launch, tmp_path):
     assert overlays == ['compose.dev.yaml', 'compose.platform-dev.yaml', 'compose.software.yaml']
 
 
-def test_student_check_points_to_preflight(consumer):
-    _, _, run = consumer
-    result, calls = run('check')
-    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
-    assert not calls
+@pytest.mark.parametrize(('options', 'mode'), [((), 'ro'), (('--fix',), 'rw')])
+def test_workspace_check_runs_only_pinned_tools(consumer, options, mode):
+    _, project, run = consumer
+    result, calls = run('check', *options, REFERENCE_TOOLS_IMAGE='wrong')
+    assert result.returncode == 0, result.stderr
+    (inspect, _), (check, _) = calls
+    ref = 'ghcr.io/org/tools@' + os.environ['CONTRACT']
+    assert inspect == ['image', 'inspect', ref]
+    assert check[:5] == ['run', '--rm', '--network', 'none', '--read-only']
+    assert f'{project}:/src:{mode}' in check
+    assert check[check.index(ref) :] == [ref, '--workspace', *options]
+    (project / '.edra-platform').unlink()
+    bad, calls = run('check')
+    assert bad.returncode == 2 and 'platform_digest' in bad.stderr and not calls
 
 
 @pytest.mark.parametrize('actual', [None, 'sha256:' + 'a' * 64])
@@ -2568,8 +2588,6 @@ def test_local_workspace_names_missing_build_and_package_collisions(consumer, mo
     shutil.rmtree(platform / 'src/client')
     result, _ = run('up', '--check')
     assert result.returncode == 2 and 'dev-build' in result.stderr and 'project' in result.stderr
-    result, _ = run('check')
-    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
 
 
 @pytest.mark.parametrize('running', [False, True])
