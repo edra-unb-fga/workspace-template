@@ -1491,7 +1491,10 @@ from pathlib import Path
 args = sys.argv[1:]
 env = os.environ
 with open('calls', 'a') as stream:
-    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('EDRA_', 'REFERENCE_'))}]), file=stream)
+    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('BUILDX_', 'EDRA_', 'REFERENCE_'))}]), file=stream)
+if args[:2] == ['context', 'show']:
+    print('rootless')
+    sys.exit(0)
 if args[0] == 'build':
     tag = args[args.index('-t') + 1]
     service = tag.split(':')[0].removeprefix('edra-workspace-')
@@ -1499,12 +1502,12 @@ if args[0] == 'build':
     Path(tag).write_text(args[args.index('--label') + 1])
     sys.exit(int(env.get('BUILD_RC', 0)))
 if args[0] == 'run' and 'rosdep' in args:
-    # Stands in for rosdep: every dependency it sees is missing, except rclpy and the skipped names.
+    # Stands in for rosdep: the images lack only these names.
     skip = args[args.index('--skip-keys') + 1].split()
     for mount in (args[i + 1] for i, arg in enumerate(args) if arg == '-v'):
         source, target = mount.split(':')[:2]
         for name in re.findall(r'depend>([^<]+)<', Path(source).read_text()):
-            if name in [*skip, 'rclpy']:
+            if name in skip or not name.startswith(('python3-', 'jq', 'wrong', 'pip-')):
                 continue
             if name.startswith('wrong'):
                 package = target.split('/')[2]
@@ -1590,9 +1593,11 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     missing, calls = run('dev-build')
     assert missing.returncode == 2 and 'Run deps' in missing.stderr
     assert not any(args[0] == 'build' for args, _ in calls)
-    prepared, calls = run('deps')
+    prepared, calls = run('deps', BUILDX_BUILDER='a-container-builder')
     assert prepared.returncode == 0, prepared.stderr
-    assert len([args for args, _ in calls if args[0] == 'build']) == 2
+    builds = [env for args, env in calls if args[0] == 'build']
+    # A docker-container builder chosen by the user would keep the image in its cache.
+    assert [env['BUILDX_BUILDER'] for env in builds] == ['rootless', 'rootless']
     resolve = next(args for args, _ in calls if 'rosdep' in args)
     assert resolve[:6] == ['run', '--rm', '--network', 'none', '--pull', 'never']
     assert [resolve[i + 1] for i, arg in enumerate(resolve) if arg == '-v'] == [
@@ -1601,7 +1606,8 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     assert resolve[resolve.index('--skip-keys') + 1] == 'client radio viewer'
     for service, packages in [('core', 'python3-serial'), ('sim', 'jq')]:
         recipe = (project / f'{service}.recipe').read_text()
-        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN apt-mark hold ')
+        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN dpkg -l ')
+        assert ' | xargs -r apt-mark hold && ' in recipe
         assert f'--no-remove --no-upgrade {packages} && ' in recipe
     _write_manifest(project, 'radio', 'core', 'python3-serial', 'rclpy', 'viewer', description='other words')
     for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
@@ -1651,7 +1657,7 @@ def test_consumer_release_guard_and_platform_boundary(consumer):
     old = 'v1+' + '1' * 40
     skew, calls = run('up', SIM_RELEASE=old)
     assert skew.returncode == 2 and old in skew.stderr and os.environ['RELEASE'] in skew.stderr
-    assert all(args[0] == 'image' for args, _ in calls)
+    assert all(args[0] == 'image' or 'rosdep' in args for args, _ in calls)
     wrong_service, _ = run('up', SERVICE='core')
     assert wrong_service.returncode == 2 and 'expected service sim' in wrong_service.stderr
     for args in (['up', '--platform-dev'], ['test', '--platform-dev'], ['dev-build', '--platform-dev'], ['build']):
@@ -1799,7 +1805,7 @@ def test_consumer_suite_routing_and_platform_shadowing(consumer):
     for action in ('test', 'up', 'dev-build'):
         bad, calls = run(action)
         assert bad.returncode == 2 and 'mission_executor' in bad.stderr
-        assert not any('run' in args for args, _ in calls)
+        assert not any('run' in args and 'rosdep' not in args for args, _ in calls)
 
 
 @pytest.mark.parametrize('overlay', ['compose.build.yaml', 'compose.platform-dev.yaml', '../compose.dev.yaml'])

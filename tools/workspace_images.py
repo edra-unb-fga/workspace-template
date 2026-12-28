@@ -1,6 +1,7 @@
 """Extra system packages for a workspace using a published platform, as its package.xml files name them."""
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -53,7 +54,7 @@ def derived_image(service, base, names, *, build):
     # The hold stops apt from upgrading an installed ROS or platform library for a new package.
     recipe = (
         f'FROM {base}\n'
-        "RUN apt-mark hold $(dpkg -l 'ros-*' python3-numpy python3-opencv | awk '/^ii/{print $2}') && "
+        "RUN dpkg -l 'ros-*' python3-numpy python3-opencv | awk '/^ii/{print $2}' | xargs -r apt-mark hold && "
         'apt-get update --error-on=any && '
         'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove --no-upgrade '
         f'{wanted} && dpkg-query -W {wanted} && rm -rf /var/lib/apt/lists/*\n'
@@ -63,8 +64,12 @@ def derived_image(service, base, names, *, build):
     tag = f'edra-workspace-{service}:{workspace}-{key[:16]}'
     if build:
         print(f'Installing {wanted} in {tag}', file=sys.stderr)
+        # A docker-container builder would keep the image in its cache. The builder named like the Docker
+        # context builds into the local images. Docker without buildx ignores this.
+        context = subprocess.check_output(['docker', 'context', 'show'], text=True).strip()
         result = subprocess.run(
             ['docker', 'build', '--label', f'{LABEL}={key}', '-t', tag, '-'],
+            env=os.environ | {'BUILDX_BUILDER': context},
             input=recipe,
             text=True,
             stdout=sys.stderr,
