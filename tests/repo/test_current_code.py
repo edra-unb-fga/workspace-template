@@ -103,6 +103,8 @@ def checkout(tmp_path, monkeypatch):
     monkeypatch.setenv('STUB_CHECKOUT', str(work))
     monkeypatch.setenv('STUB_IMAGES', str(images))
     monkeypatch.setenv('STUB_IMAGE', json.dumps([image]))
+    # A small network buffer on this computer would add a warning of its own.
+    monkeypatch.setenv('REFERENCE_RMEM_MAX_FILE', str(tmp_path / 'missing'))
     for variable in ('COMPOSE_PROJECT_NAME', 'REFERENCE_CORE_IMAGE', 'REFERENCE_SIM_IMAGE', 'EDRA_PLATFORM_JSON'):
         monkeypatch.delenv(variable, raising=False)
 
