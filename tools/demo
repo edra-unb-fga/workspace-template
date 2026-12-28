@@ -33,6 +33,10 @@ if [[ "$action" == verify || ( "$action" == mission && " $* " != *' --cancel '* 
   done
 fi
 if (($#)); then shift; fi
+# These must always reach a running drone. A changed or missing lock or launch record, another
+# platform or a half-written package.xml must not block them. Another checkout's stack still does.
+landing=0
+if [[ "$action" == land || ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then landing=1; fi
 export REFERENCE_PLATFORM_ROOT=/opt/reference EDRA_SKIP_DEV_OVERLAY=0
 root=/opt/reference
 test_root=/opt/reference
@@ -259,9 +263,7 @@ if ((consumer)); then
     logs|down|help|_compose-ps) ;;
     dev-build|test) _dev_overlays;;
     *)
-      # land and mission --cancel must always reach a running drone. A changed or missing lock,
-      # another platform or a half-written package.xml must not block them.
-      if [[ "$action" != land && ! ( "$action" == mission && " $* " == *' --cancel '* ) ]]; then
+      if ((!landing)); then
         _resolve_images core sim
         _dev_overlays
       fi
@@ -408,7 +410,7 @@ PY
     fi
     case "$action" in
       down|logs|up|gui) ;;
-      *) _check_live_identity "$svc" "$cid";;
+      *) if ((!landing)); then _check_live_identity "$svc" "$cid"; fi;;
     esac
   done
 }
@@ -1314,17 +1316,20 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     fi
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
     export REFERENCE_SIM_IMAGE="${REFERENCE_SIM_IMAGE:-reference-sim:local}"
-    if ((!consumer && dev_flag)); then
+    _resolve_dev_image() { # <core|sim>, only when its tests really run: the other image may be absent
+      if ((consumer || !dev_flag)); then return 0; fi
       # New containers compare each development build with its image. The launch record is not compared here.
-      saved_identity=$image_identity
-      if [[ "$mark_expr" == core || "$mark_expr" == repo ]]; then _resolve_images core; else _resolve_images core sim; fi
+      local saved_identity=$image_identity
+      _resolve_images "$1"
       image_identity=$saved_identity
-    fi
+    }
     if ((consumer)); then
       pytest_args=(-p edra_pytest "${pytest_args[@]}")
       if [[ "$test_root" != "$workspace" ]]; then
         overlays=(compose.dev.yaml)
         if ((local_project)); then overlays+=(compose.platform-dev.yaml compose.project.yaml); fi
+        # A running stack without --dev has just restored its empty build paths.
+        _dev_overlays
         DEMO_FORCE_RUN=1
       fi
     elif ((dev_flag)) && [[ "$test_root" != /workspace ]]; then
@@ -1619,6 +1624,7 @@ PY
           continue
         fi
         rc=0
+        if [[ "$suite" == sim ]]; then _resolve_dev_image sim; else _resolve_dev_image core; fi
         if [[ "$suite" == repo ]]; then
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "${suite_pytest_args[@]}" || rc=$?
@@ -1697,16 +1703,19 @@ PY
         sim)
           mapfile -d '' -t _prep < <(_pytest_prepare sim "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image sim
           _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         repo)
           if ((consumer)); then echo "The repo suite is upstream-only" >&2; exit 2; fi
           mapfile -d '' -t _prep < <(_pytest_prepare repo /workspace 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image core
           "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
             python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         core)
           mapfile -d '' -t _prep < <(_pytest_prepare core "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
           if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
+          _resolve_dev_image core
           _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
         *)
           echo "Unsupported marker expression '$mark_expr'; scope -m to core, sim, or repo (or omit -m)." >&2

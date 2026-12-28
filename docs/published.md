@@ -78,20 +78,18 @@ Keep `.edra-platform` with your project. A different platform digest stops start
 Finish the flight first. In your workspace, with `pad_demo` defined as above:
 
 ```bash
-pad_demo down
-cd ..
-rm -rf platform
+pad_demo down && cd .. && rm -rf platform
 ```
 
-`platform` holds only files from the image. Your work is in `pad-workspace`, which stays.
+The folder is removed only if `down` succeeded. `platform` holds only files from the image. Your work is in `pad-workspace`, which stays.
 Now run the first block under "Get the platform once" again, with the new tag in its
 `version=` line. Do not copy the example again. Then pin your workspace to the new
 platform and rebuild:
 
 ```bash
-cp platform/.image-ref pad-workspace/.edra-platform
-cd pad-workspace
-pad_demo dev-build --clean
+cp platform/.image-ref pad-workspace/.edra-platform &&
+  cd pad-workspace &&
+  pad_demo dev-build --clean
 ```
 
 `pad_demo` works as before, because the new launcher is in the same place.

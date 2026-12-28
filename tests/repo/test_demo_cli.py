@@ -2697,27 +2697,72 @@ def test_checkout_gives_new_containers_the_image_fingerprints(consumer, monkeypa
     result = subprocess.run([platform / 'tools/demo', *args], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in (platform / 'calls').read_text().splitlines()]
-    runs = [env for args, env in calls if 'run' in args and str(platform / 'compose.dev.yaml') in args]
-    assert runs
+    runs = [(args, env) for args, env in calls if 'run' in args and str(platform / 'compose.dev.yaml') in args]
+    assert {'sim' in args for args, _ in runs} == ({False} if 'core' in command else {False, True})
     fingerprint = image_fingerprint.fingerprint_from_docker_inspect(json.loads(os.environ['STUB_IMAGE'])[0])
-    services = ['CORE'] if 'core' in command else ['CORE', 'SIM']
-    for env in runs:
-        assert [env.get(f'REFERENCE_{service}_FINGERPRINT') for service in services] == [fingerprint] * len(services)
+    for args, env in runs:
+        assert env['REFERENCE_SIM_FINGERPRINT' if 'sim' in args else 'REFERENCE_CORE_FINGERPRINT'] == fingerprint
 
 
-@pytest.mark.parametrize('broken', ['another lock', 'no lock', 'no image record'])
-def test_land_and_cancel_reach_a_running_drone_without_a_matching_lock(consumer, broken):
+@pytest.mark.parametrize(
+    'broken', ['another lock', 'no lock', 'no image record', 'no launch record', 'another release', 'another sim']
+)
+def test_land_and_cancel_always_reach_a_running_drone(consumer, broken):
     platform, project, run = consumer
+    env = {}
     assert run('up', '--software')[0].returncode == 0
     if broken == 'another lock':
         (project / '.edra-platform').write_text('sha256:' + 'f' * 64)
     elif broken == 'no lock':
         (project / '.edra-platform').unlink()
-    else:
+    elif broken == 'no image record':
         (platform / '.image-ref').unlink()
+    elif broken == 'no launch record':
+        (project / '.runtime/launch.json').unlink()
+    elif broken == 'another release':
+        env = {'EDRA_EXPECT_RELEASE': 'v9'}
+    else:
+        env = {'ACTUAL_SIM': 'id-other'}
     for command, script in ((('land',), 'land_now.py'), (('mission', '--cancel'), 'run_mission.py')):
-        result, calls = run(*command, LIVE='1')
+        result, calls = run(*command, LIVE='1', **env)
         assert result.returncode == 0, result.stderr
         assert any('exec' in args and f'/opt/reference/tools/{script}' in args for args, _ in calls)
-    refused, _ = run('mission', LIVE='1')
-    assert refused.returncode == 2 and 'platform_digest' in refused.stderr
+    if broken != 'another release':  # A new mission takes the expected release from the platform bundle.
+        refused, _ = run('mission', LIVE='1', **env)
+        assert refused.returncode == 2 and re.search('platform_digest|launch.json|Stale sim', refused.stderr)
+
+
+@pytest.mark.parametrize('options', [(), ('--dev',)])
+def test_tests_beside_a_stack_without_dev_use_the_project_build(consumer, options):
+    _, _, run = consumer
+    assert run('dev-build')[0].returncode == 0
+    assert run('up', '--software')[0].returncode == 0
+    result, calls = run('test', *options, '-m', 'core', LIVE='1')
+    assert result.returncode == 0, result.stderr
+    ((args, env),) = [(args, env) for args, env in calls if 'pytest' in args]
+    assert 'run' in args and '/workspace/tests' in args
+    assert env['REFERENCE_CORE_OVERLAYS'] == '/workspace/install-core'
+    assert env['REFERENCE_CORE_FINGERPRINT']
+
+
+@pytest.mark.parametrize(
+    'options,needed',
+    [
+        (('-m', 'core and platform'), 'core'),
+        (('-m', 'sim'), 'sim'),
+        (('-m', 'repo'), 'core'),
+        (('tests/test_core_only.py',), 'core'),
+        ((), 'core sim'),
+    ],
+)
+def test_checkout_tests_need_only_the_images_they_run_in(consumer, monkeypatch, options, needed):
+    platform, _, _ = consumer
+    for key in ('EDRA_PROJECT_ROOT', 'EDRA_PLATFORM_JSON'):
+        monkeypatch.delenv(key)
+    (platform / 'tests').mkdir()
+    (platform / 'tests/test_core_only.py').write_text('def test_it(): pass\n')
+    result = subprocess.run([platform / 'tools/demo', 'test', '--dev', *options], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line)[0] for line in (platform / 'calls').read_text().splitlines()]
+    inspected = {args[2] for args in calls if args[:2] == ['image', 'inspect']}
+    assert inspected == {f'reference-{service}:local' for service in needed.split()}
