@@ -22,6 +22,11 @@ def main(argv=None):
     parser.add_argument('--check-ancestry', action='store_true')
     parser.add_argument('file', type=Path)
     args = parser.parse_args(argv)
+    if args.check_ancestry:
+        shallow = subprocess.check_output(['git', 'rev-parse', '--is-shallow-repository'], text=True)
+        if shallow.strip() == 'true':
+            # The oldest commit here would pass as the start of a repository made from the template.
+            parser.error('cannot check ancestry in a shallow clone; run "git fetch --unshallow" first')
     for number, line in enumerate(args.file.read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip() or line.startswith('#'):
             continue

@@ -2,11 +2,24 @@
 
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
-from pathlib import Path
 
 import image_fingerprint as fp
+
+# The publish job's references, in the order they get their tags: platform last.
+REFERENCES = {'CORE_INDEX': 'core', 'SIM_AMD64': 'sim', 'TOOLS_INDEX': 'tools', 'PLATFORM_REF': 'platform'}
+
+
+def references():
+    refs = []
+    for variable, service in REFERENCES.items():
+        ref = os.environ.get(variable, '')
+        if not re.fullmatch(rf'ghcr\.io/[^\s@:]+/{service}@sha256:[0-9a-f]{{64}}', ref):
+            raise SystemExit(f'::error::{variable} must be ghcr.io/<repository>/{service}@sha256:<digest>, got {ref!r}')
+        refs.append(ref)
+    return refs
 
 
 def anonymous_pulls(refs):
@@ -56,7 +69,4 @@ def promote(version, images):
 
 
 if __name__ == '__main__':
-    refs = dict(line.split('=', 1) for line in Path('artifacts/image-digests.txt').read_text().splitlines())
-    promote(
-        os.environ['GITHUB_REF_NAME'], [refs[k] for k in ('core_index', 'sim_amd64', 'tools_index', 'platform_ref')]
-    )
+    promote(os.environ['GITHUB_REF_NAME'], references())

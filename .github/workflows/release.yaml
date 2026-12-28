@@ -378,9 +378,13 @@ jobs:
     env:
       STAGING_TAG: staging-${{ github.run_id }}-${{ github.run_attempt }}
     outputs:
-      evidence: ${{ steps.evidence.outputs.artifact-id }}
+      core_index: ${{ steps.verify.outputs.core_index }}
+      sim_amd64: ${{ steps.verify.outputs.sim_amd64 }}
+      tools_index: ${{ steps.verify.outputs.tools_index }}
+      platform_ref: ${{ steps.verify.outputs.platform_ref }}
     needs: [test-amd64, test-arm64]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -570,6 +574,7 @@ jobs:
             SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
           outputs: type=registry,name=${{ env.GHCR_REPO }}/platform,push-by-digest=true,name-canonical=true,push=true
       - name: Idempotently publish platform tag for staging and verify all four tags and labels
+        id: verify
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -585,8 +590,9 @@ jobs:
           TOOLS_AMD64_FP: ${{ needs.test-amd64.outputs.tools_amd64_fp }}
           TOOLS_ARM64_FP: ${{ needs.test-arm64.outputs.tools_arm64_fp }}
         run: |
-          PYTHONPATH=tools python3 - <<'PY' > artifacts/image-digests.txt
+          PYTHONPATH=tools python3 - <<'PY'
           import hashlib, json, os, subprocess
+          from pathlib import Path
           import image_fingerprint as fp
 
           repo = os.environ['GHCR_REPO']
@@ -668,18 +674,22 @@ jobs:
           verify_child('platform', platform_children[('linux', 'amd64')])
           verify_child('platform', platform_children[('linux', 'arm64')])
 
-          print(f'core_index={repo}/core@{core_index}')
-          print(f'core_amd64={repo}/core@{core_amd64}')
-          print(f'core_arm64={repo}/core@{core_arm64}')
-          print(f'sim_amd64={repo}/sim@{sim_amd64}')
-          print(f'tools_index={repo}/tools@{tools_index}')
-          print(f'tools_amd64={repo}/tools@{tools_amd64}')
-          print(f'tools_arm64={repo}/tools@{tools_arm64}')
-          print(f'platform_index={repo}/platform@{platform_index}')
-          print(f'platform_ref={repo}/platform@{platform_index}')
+          # Write the file here: docker and other child programs print to stdout.
+          Path('artifacts/image-digests.txt').write_text(
+              f'core_index={repo}/core@{core_index}\n'
+              f'core_amd64={repo}/core@{core_amd64}\n'
+              f'core_arm64={repo}/core@{core_arm64}\n'
+              f'sim_amd64={repo}/sim@{sim_amd64}\n'
+              f'tools_index={repo}/tools@{tools_index}\n'
+              f'tools_amd64={repo}/tools@{tools_amd64}\n'
+              f'tools_arm64={repo}/tools@{tools_arm64}\n'
+              f'platform_index={repo}/platform@{platform_index}\n'
+              f'platform_ref={repo}/platform@{platform_index}\n'
+          )
           PY
           echo 'Staged and verified. The promote job checks public pulls before assigning version tags.' >> "$GITHUB_STEP_SUMMARY"
           cat artifacts/image-digests.txt >> "$GITHUB_STEP_SUMMARY"
+          cat artifacts/image-digests.txt >> "$GITHUB_OUTPUT"
       - name: Clean up staged platform directory
         if: always()
         run: |
@@ -687,7 +697,6 @@ jobs:
             rm -rf "$STAGE_DIR"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        id: evidence
         with:
           name: image-digests-${{ github.run_attempt }}
           path: |
@@ -698,17 +707,13 @@ jobs:
     # Retry only this job after a partial promotion. Reuse the original tested digests.
     needs: publish
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.publish.outputs.evidence }}
-          merge-multiple: true
-          path: artifacts
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -716,4 +721,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Check anonymous pulls and promote the verified digests
+        env:
+          CORE_INDEX: ${{ needs.publish.outputs.core_index }}
+          SIM_AMD64: ${{ needs.publish.outputs.sim_amd64 }}
+          TOOLS_INDEX: ${{ needs.publish.outputs.tools_index }}
+          PLATFORM_REF: ${{ needs.publish.outputs.platform_ref }}
         run: python3 tools/promote_release.py

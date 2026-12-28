@@ -701,6 +701,19 @@ def test_blame_revs_checks_history_only_when_requested(git_repo):
         blame_revs.main(['--check-ancestry', str(path)])
 
 
+def test_blame_revs_refuses_a_shallow_clone(git_repo, tmp_path, monkeypatch, capsys):
+    path = Path('.git-blame-ignore-revs')
+    path.write_text('f' * 40 + '\n')
+    git_repo('add', str(path))
+    git_repo('commit', '-qm', 'wrong entry')
+    git_repo('clone', '-q', '--depth=1', tmp_path.as_uri(), 'shallow')
+    monkeypatch.chdir('shallow')
+    blame_revs.main([str(path)])
+    with pytest.raises(SystemExit):
+        blame_revs.main(['--check-ancestry', str(path)])
+    assert 'shallow clone' in capsys.readouterr().err
+
+
 def test_template_accepts_inherited_ignore_file_but_rejects_new_unknown_revision(git_repo):
     path = Path('.git-blame-ignore-revs')
     path.write_text((ROOT / path).read_text())
