@@ -189,7 +189,8 @@ def check_control(data, check, failures):
     beats = sorted(c['t'] for c in commands if c['kind'] == 'heartbeat' and c['t'] <= until)
     if not beats:
         raise ValueError('missing heartbeats')
-    check('heartbeat_gap_s', max(b - a for a, b in itertools.pairwise([*beats, until])), HEARTBEAT_GAP)
+    span = [min(armed_at, beats[0]), *beats, until]
+    check('heartbeat_gap_s', max(b - a for a, b in itertools.pairwise(span)), HEARTBEAT_GAP)
     return sent
 
 

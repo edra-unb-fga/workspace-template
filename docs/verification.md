@@ -91,7 +91,7 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
 - Count any output received more than 0.5 s after receipt of Land, even
   with an old source stamp. This requires a recording with receipt times.
 - Allow at most 0.1 s between truth samples during the flight and 1 s between
-  heartbeats from the first heartbeat through Land or takeover. Gaps before
+  heartbeats from the earlier of the first heartbeat and arming through Land or takeover. Gaps before
   takeoff do not count.
 
 ### Results, 2026-12-24

@@ -336,3 +336,13 @@ def test_offboard_required_from_the_first_armed_status(arm, capsys):
             row['offboard'] = False
     assert report(data) == 1
     assert 'lost control' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('arm', [1, 10])
+def test_one_heartbeat_just_before_land_is_not_enough(arm, capsys):
+    data = recording()
+    data['commands'] = [
+        row for row in data['commands'] if row['kind'] != 'heartbeat' or not arm - 0.2 <= row['t'] < arm + 4.9
+    ]
+    assert report(data) == 1
+    assert 'heartbeat_gap_s' in capsys.readouterr().out
