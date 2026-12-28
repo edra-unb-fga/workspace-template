@@ -176,7 +176,8 @@ marker-free stock `default` world, while `tools/prepare_sim.py` guards against
 `reference_marker` includes (by `<name>` or `<uri>model://reference_marker</uri>`) and
 inline `reference_marker` models when `expect_target: false` and rejects distractor
 `(dictionary, id)` collisions with `perception` (enforced in `tools/scenario.py` as well).
-In negative-control mode, the evaluator gates on healthy camera/observer streams
+In negative-control mode, the first decode counters set the baseline. Only increases in later
+diagnostics count as sightings. The evaluator gates on healthy camera/observer streams
 (`camera_frames >= 20`, `observer_frame_ratio >= 0.25`, `received_frames >= 20`),
 requires all configured same-dictionary `expected_distractor_ids` to appear in
 `observed_visible_marker_ids` (so a black camera or dead detector cannot pass), requires

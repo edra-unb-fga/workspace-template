@@ -326,3 +326,23 @@ def test_first_sustained_contact_in_a_gazebo_descent():
     # Model origin at rest is 13 mm below its feet. Keep the first impact, before settling.
     (landing,) = contacts(poses, [pad], ground=-0.013, feet=0.2)
     assert landing[0]['t'] == 78.644
+
+
+@pytest.mark.parametrize('arm', [1, 10])
+def test_offboard_required_from_the_first_armed_status(arm, capsys):
+    data = recording()
+    for row in data['status']:
+        if arm <= row['t'] < arm + 4.5:
+            row['offboard'] = False
+    assert report(data) == 1
+    assert 'lost control' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('arm', [1, 10])
+def test_one_heartbeat_just_before_land_is_not_enough(arm, capsys):
+    data = recording()
+    data['commands'] = [
+        row for row in data['commands'] if row['kind'] != 'heartbeat' or not arm - 0.2 <= row['t'] < arm + 4.9
+    ]
+    assert report(data) == 1
+    assert 'heartbeat_gap_s' in capsys.readouterr().out

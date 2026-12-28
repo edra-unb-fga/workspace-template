@@ -712,6 +712,7 @@ def verify_execution(monkeypatch):
         mission_state='ready',
         server_ready=True,
         flight_updates=None,
+        change_odometry=None,
     ):
         now = [10.0]
         monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
@@ -750,7 +751,11 @@ def verify_execution(monkeypatch):
             msg, height = sample
             if verify and height is not None:
                 odometry = Odometry()
+                odometry.header.stamp = rclpy.time.Time(nanoseconds=run_mission.state_stamp(msg)).to_msg()
+                odometry.header.frame_id = 'map'
                 odometry.pose.pose.position.z = 12.0 + height
+                if change_odometry and dispatched:
+                    change_odometry(odometry)
                 callbacks['/flight/odometry'](odometry)
             callbacks['/flight/state'](msg)
             delivered.append(msg)
@@ -952,6 +957,101 @@ def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
         samples[2][1][0].mission_id = 'another-run'
     with pytest.raises(RuntimeError, match=r'non-monotonic|no continuous|inconsistent|stale'):
         verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
+
+
+@pytest.mark.parametrize('problem', ['repeated', 'old', 'future', 'frame', 'unstamped'])
+def test_height_must_advance_in_the_same_map_as_the_baseline(verify_execution, problem):
+    samples = _flight()
+
+    def change(odom):
+        if problem == 'repeated':
+            odom.header.stamp = _sample(10.5)[0].header.stamp
+        elif problem in ('old', 'future'):
+            odom.header.stamp.sec += 4 if problem == 'future' else -4
+        elif problem == 'frame':
+            odom.header.frame_id = 'mission'
+        elif problem == 'unstamped':
+            odom.header.stamp = _sample(0)[0].header.stamp
+
+    with pytest.raises(RuntimeError, match=r'odometry|epoch'):
+        verify_execution(samples, change_odometry=change)
+
+
+@pytest.fixture
+def evidence(monkeypatch):
+    """Feed the real callbacks at 10 Hz. As in the adapter, a state arrives before the height of its position,
+    except in the steps of height_first."""
+
+    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=(), stalled=()):
+        now = [10.0]
+        monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+        state = {}
+
+        def odometry(i):
+            msg = Odometry()
+            msg.header.stamp, msg.header.frame_id = rclpy.time.Time(nanoseconds=i * 10**8).to_msg(), 'map'
+            msg.pose.pose.position.z = height(i / 10)
+            run_mission.record_height(state, msg)
+
+        def flight(i, **changes):
+            msg, _ = _sample(i / 10, estimate_epoch=epoch(i / 10), **changes)
+            if msg.estimate_epoch:
+                msg.last_jump = rclpy.time.Time(nanoseconds=round(jump * 10) * 10**8).to_msg()
+            run_mission.record_flight_state(state, msg)
+
+        odometry(100)
+        flight(100)
+        state['evidence'] = run_mission.FlightEvidence(state, {'takeoff_m': 2.0})
+        i = 100
+        for tick in range(101, 130):
+            now[0] = tick / 10
+            i += tick not in stalled  # after a stall the stamps go on from where they stopped
+            steps = [lambda i=i: flight(i, active=True, airborne=True), lambda i=i: odometry(i)]
+            for step in reversed(steps) if tick in height_first else steps:
+                step()
+        assert state['evidence'].error is None
+        return state['evidence'].longest_s
+
+    return run
+
+
+@pytest.mark.parametrize('height_first', [(), range(200)], ids=['state first', 'height first'])
+def test_the_order_of_state_and_height_does_not_matter(evidence, height_first):
+    assert evidence(lambda t: 2.0 if t > 10.5 else 0.0, height_first=height_first) > 1.0
+
+
+@pytest.mark.parametrize('height_first', [(), range(200)], ids=['state first', 'height first'])
+@pytest.mark.parametrize('step', [-3.0, 0.0, 3.0])
+def test_a_corrected_position_is_not_a_climb_and_does_not_spoil_a_flight(evidence, step, height_first):
+    def change(base):
+        return lambda t: base(t) + (step if t >= 11 else 0.0)
+
+    options = {'epoch': lambda t: int(t >= 11), 'jump': 11, 'height_first': height_first}
+    assert evidence(change(lambda t: 2.0 if t > 10.5 else 0.0), **options) > 1.0
+    assert evidence(change(lambda t: 0.0), **options) == 0.0
+    # A real climb after the correction counts, and a real descent ends the flight.
+    assert evidence(change(lambda t: 2.0 if t > 11.5 else 0.0), **options) > 1.0
+    assert evidence(change(lambda t: 2.0 if 10.5 < t < 11.5 else 0.0), **options) < 1.0
+
+
+def test_the_time_without_measurements_does_not_count(evidence):
+    """PX4 measures nothing for 1.6 s. The next state arrives before its height."""
+    assert evidence(lambda t: 2.0 if t > 10.2 else 0.0, stalled=range(106, 122), height_first=range(106)) < 1.0
+
+
+def test_an_unknown_step_proves_nothing(evidence):
+    """No height for 0.8 s around the jump. Taken as a step, the descent in that time would look like a flight."""
+    assert evidence(lambda t: 2.0 if 10 < t < 10.4 else 0.0, epoch=lambda t: int(t > 10.3), jump=11.1) < 1.0
+
+
+def test_baseline_waits_for_the_height_of_the_state(verify_execution):
+    """The state comes first. The old height is 3 s older, or from before a jump."""
+    first, late = _sample(10.1, owner=''), _sample(13.1, owner='')
+    updates = [first, (late[0], None), late]
+    flight = [(at, _sample(at + 4, active=True, airborne=True, height=h)) for at, (_, h) in _flight()]
+    assert verify_execution(flight, flight_updates=updates, release=_sample(17)) == 0
+    with pytest.raises(RuntimeError, match='baseline'):
+        verify_execution(_flight(), flight_updates=[first, (late[0], None)])
 
 
 def test_a_state_between_two_positions_does_not_interrupt_a_flight(verify_execution):
@@ -1594,8 +1694,10 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
 
     run_mission.rclpy.create_node.return_value.create_subscription.side_effect = subscribe
 
-    def odom(z):
+    def odom(t, z):
         msg = Odometry()
+        msg.header.stamp = rclpy.time.Time(seconds=t).to_msg()
+        msg.header.frame_id = 'map'
         msg.pose.pose.position.z = z
         return msg
 
@@ -1605,7 +1707,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
         now[0] += 0.2
         if stage[0] == 0:
             callbacks['/mission/state'](SimpleNamespace(mission='Tree', state='ready'))
-            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/odometry'](odom(10.0, 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     10.0,
@@ -1617,7 +1719,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
             )
             stage[0] = 1
         elif stage[0] == 1:
-            callbacks['/flight/odometry'](odom(0.0))
+            callbacks['/flight/odometry'](odom(10.5, 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     10.5,
@@ -1646,7 +1748,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
     def execute(_node, _client, _goal, _params, _state, **_kwargs):
         for i, t in enumerate((11.0, 11.5, 12.0, 12.5, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0)):
             now[0] += 0.5
-            callbacks['/flight/odometry'](odom(2.0 if t < 17.5 else 0.0))
+            callbacks['/flight/odometry'](odom(t, 2.0 if t < 17.5 else 0.0))
             callbacks['/flight/state'](
                 _flight_state_msg(
                     t,

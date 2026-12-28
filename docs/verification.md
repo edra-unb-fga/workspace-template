@@ -91,7 +91,7 @@ These checks supplement the contract. They are grouped in `tools/flight_report.p
 - Count any output received more than 0.5 s after receipt of Land, even
   with an old source stamp. This requires a recording with receipt times.
 - Allow at most 0.1 s between truth samples during the flight and 1 s between
-  heartbeats from the first heartbeat through Land or takeover. Gaps before
+  heartbeats from the earlier of the first heartbeat and arming through Land or takeover. Gaps before
   takeoff do not count.
 
 ### Results, 2026-12-24
@@ -181,7 +181,10 @@ successful mission and, by default, evidence of flight for that execution.
    of mission ID fails verification. Active samples must show an armed vehicle
    that is not on the ground, that the mission flies, and that is at
    least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
-   wall second with advancing simulation stamps. The last landing and a flight in
+   wall second with advancing state and odometry stamps. Heights must be in `map`, within
+   0.2 simulated seconds of the state and in the state's estimate epoch. When PX4 corrects its
+   position in flight, the baseline moves by the same step, so a correction is not a climb.
+   The last landing and a flight in
    the hands of a pilot do not count. A state that repeats a stamp neither proves
    flight nor ends it. Custom missions without `takeoff_m` use 0.5 m.
 3. The mission ID in `/flight/state` must match the executor's `run-<uuid>` in the action result.

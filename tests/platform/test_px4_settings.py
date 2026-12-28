@@ -475,6 +475,8 @@ def test_vision_aiding_check_passes_when_px4_reports_vision_without_gps(monkeypa
         ('failsafe_flags', {'local_position_invalid': True}, 'invalid local position'),
         ('sensor_gps', {'fix_type': 3}, 'published sensor_gps'),
         ('vehicle_gps_position', {'fix_type': 3}, 'published vehicle_gps_position'),
+        ('vehicle_global_position', {'timestamp': 100}, 'lat_lon_valid/alt_valid missing or not False'),
+        ('vehicle_global_position', {'lat_lon_valid': False, 'alt_valid': 'false'}, 'alt_valid missing or not False'),
         ('vehicle_global_position', {'lat_lon_valid': True, 'alt_valid': False}, 'valid vehicle_global_position'),
         ('vehicle_global_position', {'lat_lon_valid': False, 'alt_valid': True}, 'valid vehicle_global_position'),
     ],
