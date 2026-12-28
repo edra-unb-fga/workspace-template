@@ -23,6 +23,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
+from px4_flight_adapter.service import RepeatableRequest
 from px4_settings import (
     VISION_FORBIDDEN_ESTIMATOR,
     VISION_FORBIDDEN_LOCAL,
@@ -153,12 +154,10 @@ def wait(node, future, seconds, launcher_token=None):
 
 
 def action_request(node, service, name, request, timeout_s):
-    deadline = time.monotonic() + timeout_s
     client = node.create_client(service, name)
     try:
-        if not client.wait_for_service(timeout_sec=min(SERVICE_WAIT_TIMEOUT_S, timeout_s)):
-            return None
-        return wait(node, client.call_async(request), max(0.0, deadline - time.monotonic()))
+        # Both operations name one UUID. Reading its result or cancelling it again cannot start another goal.
+        return RepeatableRequest(node, client, request).call(timeout_s, SERVICE_WAIT_TIMEOUT_S)
     except (TimeoutError, RuntimeError):
         return None
     finally:
@@ -539,7 +538,7 @@ def main():
     node = rclpy.create_node('mission_cli')
     try:
         if args.cancel:
-            # This server admits at most one mission; explicit CLI cancellation targets it.
+            # Cancel-all has no UUID. Never repeat it: a different mission could have started.
             client = node.create_client(CancelGoal, '/mission/execute/_action/cancel_goal')
             if not client.wait_for_service(timeout_sec=SERVICE_WAIT_TIMEOUT_S):
                 raise RuntimeError('mission cancellation service unavailable')

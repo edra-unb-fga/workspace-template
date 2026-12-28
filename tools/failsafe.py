@@ -20,6 +20,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
+from px4_flight_adapter.service import RepeatableRequest
 from px4_flight_adapter.topics import (
     VEHICLE_LAND_DETECTED_TOPIC,
     VEHICLE_LOCAL_POSITION_TOPIC,
@@ -68,11 +69,13 @@ def end_mission(node, mission_id, adapter_state, success, deadline):
 
     end = node.create_client(EndMission, '/flight/end_mission')
     request = EndMission.Request(mission_id=mission_id, completed=success, reason='heartbeat interruption test')
-    # A lost answer to BeginMission can arrive after the first try. Repeat only this ID.
+    # A late BeginMission can arrive after the first try. EndMission only affects this ID.
+    call = RepeatableRequest(node, end, request)
     while remaining() > 0 and rclpy.ok():
-        if end.wait_for_service(timeout_sec=min(1.0, remaining())):
-            future = end.call_async(request)
+        future = call.ask(min(1.0, remaining()))
+        if future is not None:
             spin_until(node, lambda fut=future: fut.done() or released(), min(3.0, remaining()))
+            call.forget()
         if spin_until(node, released, min(1.0, remaining())):
             return True
     return False

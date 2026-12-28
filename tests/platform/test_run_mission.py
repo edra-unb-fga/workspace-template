@@ -1783,3 +1783,19 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
     else:
         with pytest.raises(RuntimeError, match=match):
             run_mission.main()
+
+
+def test_land_repeats_only_an_unanswered_request(monkeypatch):
+    import land_now
+
+    node, lost, reply = Mock(), Future(), Future()
+    reply.set_result(land_now.LandNow.Response(accepted=False, message='pilot in control'))
+    client = node.create_client.return_value
+    client.call_async.side_effect = [lost, reply]
+    monkeypatch.setattr(land_now.sys, 'argv', ['land_now'])
+    monkeypatch.setattr(rclpy, 'create_node', lambda _: node)
+    monkeypatch.setattr(rclpy, 'spin_until_future_complete', lambda *args, **kwargs: None)
+    assert land_now.main() == 1
+    client.remove_pending_request.assert_called_once_with(lost)
+    assert client.call_async.call_count == 2
+    node.get_logger().warning.assert_called_once()

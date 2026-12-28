@@ -209,19 +209,28 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
 
 
 class FakeNode:
-    """Stands in for AsyncParameterClient. Without numbers it never answers."""
+    """Stands in for the parameter service client. Without numbers it never answers."""
 
     def __init__(self, has):
         self.has, self.asked = has, 0
 
-    def services_are_ready(self):
+    def wait_for_service(self, timeout_sec):
         return True
 
-    def get_parameters(self, names, callback):
+    srv_name = 'flight_node/get_parameters'
+
+    def call_async(self, request):
+        from rclpy.task import Future
+
         self.asked += 1
+        pending = Future()
         if self.has is not None:
             values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has.items()]
-            callback(Mock(**{'result.return_value.values': values if self.has.keys() == set(names) else []}))
+            pending.set_result(Mock(values=values if self.has.keys() == set(request.names) else []))
+        return pending
+
+    def remove_pending_request(self, pending):
+        self.removed = getattr(self, 'removed', 0) + 1
 
 
 RIGHT = {'max_radius': 50.0, 'supervisor': 'nobody'}
@@ -236,8 +245,9 @@ def read_back(monkeypatch):
     launch_spec.loader.exec_module(app)
 
     def start(node):
-        monkeypatch.setattr(app, 'get_ros_node', Mock())
-        monkeypatch.setattr(app, 'AsyncParameterClient', lambda *_: node)
+        ros = Mock()
+        ros.create_client.return_value = node
+        monkeypatch.setattr(app, 'get_ros_node', lambda _: ros)
         monkeypatch.setattr(app.time, 'monotonic', lambda: start.now)
         return app._ReadBack(None, 'mine', RIGHT, ['the mission program'])
 
@@ -253,7 +263,7 @@ def test_the_mission_program_starts_once_the_numbers_are_right(read_back):
         assert later != 'the mission program'
     node.has = RIGHT
     check.ask(None)
-    assert node.asked == 3 and check.ask(None) == ['the mission program']
+    assert node.asked == 3 and node.removed == 2 and check.ask(None) == ['the mission program']
     assert [call.args[0] for call in check.log.info.call_args_list] == [
         'flight_node runs with: max_radius 50, supervisor nobody',
         'the flight node has all 2 numbers of the vehicle mine',
