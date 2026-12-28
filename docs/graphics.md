@@ -4,6 +4,19 @@ Gazebo and RViz render **inside** the `sim` container. The Linux host supplies a
 
 Accessible Intel/AMD DRI is selected by default, using the render node's PCI vendor. Use `--software` (or `--no-dri`) to disable access, `--dri` to require an accessible Intel/AMD render node, and `--nvidia` to request the separate NVIDIA path. Explicit `--dri` rejects NVIDIA render nodes and directs them to `--nvidia`, and NVIDIA requires `--nvidia` even if its host has render nodes. A missing or inaccessible supported device produces a warning and software fallback, which can be slow even headless when cameras render. GPU access remains configurable for machines without devices, driver diagnosis, renderer comparisons and restricted deployments.
 
+## Which computers work
+
+| Computer | State |
+| --- | --- |
+| Linux x86-64 with Docker, Intel graphics built into the processor | **Supported.** Tested, also with windows |
+| Linux x86-64 with Docker, software rendering | **Supported.** Every CI flight uses it. Slow with cameras |
+| Linux x86-64, AMD graphics or an Intel graphics card | **Experimental.** Same path as Intel's built-in graphics; never tried |
+| Linux x86-64, NVIDIA graphics card | **Experimental.** The option `--nvidia` exists; never tried |
+| Windows with WSL2 | **Not supported.** May work with software rendering; never tried |
+| macOS | **Not supported.** The simulator image is x86-64 only, and containers on a Mac cannot use its graphics |
+
+If you try an experimental one, please report what happened in [#18](https://github.com/edra-unb-fga/workspace-template/issues/18), also when it worked. Include the graphics card, the driver version and the output of `tools/demo logs`.
+
 ## Choose a runtime
 
 | Host graphics | Host setup | Container command | Image change |
