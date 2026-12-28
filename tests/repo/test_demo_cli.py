@@ -1,6 +1,7 @@
 """Exercise a private copy of the host launcher with a recording Docker stub."""
 
 import hashlib
+import itertools
 import json
 import os
 import pty
@@ -2595,7 +2596,7 @@ def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_p
 def _container_labels(args, env):
     """The labels Compose gives the core container of this `up` call."""
     labels = {}
-    for flag, name in zip(args, args[1:], strict=False):
+    for flag, name in itertools.pairwise(args):
         if flag == '-f':
             labels |= yamlio.load_unique(Path(name).read_text())['services'].get('core', {}).get('labels', {})
     return {
