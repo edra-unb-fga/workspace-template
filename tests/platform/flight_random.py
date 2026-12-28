@@ -84,7 +84,7 @@ class Judge:
         self.running = self.target = None  # live action and, for a GoTo, its fixed target in mission
         self.braking_until = -math.inf
         self.fast_at = -math.inf  # the newest position with a drone that is not slow, or from before the goal
-        self.seen_at = self.steered_at = self.asked_at = -math.inf
+        self.clock_moved_at = self.seen_at = self.steered_at = self.asked_at = -math.inf
         self.was_down = True  # the drone has been on the ground since the mission ended
         self.goals, self.results = {}, {}
         self.cancelled = set()  # (mission, number)
@@ -132,9 +132,14 @@ class Judge:
         now = self.world.now
         if now < self.seen_at:
             self._clock_went_back(now)
+        if now != self.seen_at:
+            self.clock_moved_at = self.world.real
         self.seen_at = now
+        # Reports already in flight can still settle a disarm during a pause. Only the clocks
+        # are observable, and a stopped flight clock counts as lost after ten real seconds.
+        stopped = self.world.real - self.clock_moved_at >= 10.0
         ages = [now - self.told[kind].stamp if kind in self.told else 0.0 for kind in (ft.Status, ft.Landed)]
-        if self.world.paused or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
+        if stopped or ages[0] > 2.5 - DT or ages[1] > 3.5 - DT:
             self.disarm_sent = self.disarm_done = None  # after a gap, the disarm is sent and answered again
         for item in inputs:
             self._hear(item, now)
@@ -154,6 +159,8 @@ class Judge:
                 if self.results[id(item.goal)] > 1:
                     self.fail('a goal was answered twice', item.goal)
                 self.ended |= item.code >= 300 and item.goal.mission_id == self.mission_id
+                if item.code == ft.Code.CANCELLED and (item.goal.mission_id, item.goal.sequence) not in self.cancelled:
+                    self.fail('a goal was cancelled without an order', item.goal)
                 if item.code == ft.Code.OK:
                     self._succeeded(item.goal)
                 if item.goal is self.running and item.code != ft.Code.REPLACED:
@@ -879,6 +886,47 @@ class BadConnection(Flight):
             self.asks.waiting += [(self.real, 0, ft.EndMission(self.mission_id)), (self.real + 0.3, *newest[1:])]
 
 
+class Restart(Flight):
+    """A program dies during takeoff. Its last cancellation can arrive again in the next mission."""
+
+    def _plan_faults(self):
+        # Keep Flight and BadConnection seeds reproducible. Vary the links, height and restart delay.
+        self.faults = []
+        self.at_height = self.rng.uniform(0.3, 0.9)
+        self.pause = self.rng.uniform(0.1, 12.0)
+        self.old_cancel = None
+        self.verdict.faults = [f'crash at {self.at_height:.2f} m, restart after {self.pause:.2f} s']
+
+    def tick(self):
+        if self.old_cancel is None and self.px4.place[2] >= self.at_height:
+            self.alive = False
+            self.old_cancel = ft.Cancel(self.mission_id, self.sequence)
+            self.asks.send(self.real, self.old_cancel)
+            self.cancelled_through = self.sequence
+            self.old_progress = self.progress()
+            self.give(self.old_progress)
+            self.undo.append((self.real + self.pause * self.slow, self._restart))
+        super().tick()
+
+    def _restart(self):
+        # A fresh program knows no mission. It waits for the old one to finish before asking to begin.
+        self.alive = True
+        self.mission_id, self.goal, self.next_at = '', None, self.now
+        self.ticks = self.sequence = self.cancelled_through = 0
+
+    def _decide(self):
+        if not self.mission_id and self.core.vehicle_state().phase != ft.Phase.IDLE:
+            return
+        super()._decide()
+
+    def _ask(self, kind, *args, **fields):
+        super()._ask(kind, *args, **fields)
+        if self.old_cancel and self.old_cancel.mission_id != self.mission_id and self.sequence == 1:
+            self.asks.send(self.real, self.old_cancel)
+            self.asks.send(self.real, self.old_progress)
+            self.judge.seen['old messages repeated in another mission'] += 1
+
+
 def fly(seed, *, low_flight=None, kind=Flight):
     # Keep the original mission generator available for replaying its exact fault sequences.
     return kind(seed, low_flight).fly()
@@ -889,11 +937,14 @@ def main():
     parser.add_argument('--flights', type=int, default=1000)
     parser.add_argument('--first', type=int, default=0, help='seed of the first flight')
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--bad-connection', action='store_true')
+    kinds = parser.add_mutually_exclusive_group()
+    kinds.add_argument('--bad-connection', dest='kind', action='store_const', const=BadConnection)
+    kinds.add_argument('--restart', dest='kind', action='store_const', const=Restart)
+    parser.set_defaults(kind=Flight)
     args = parser.parse_args()
     began, unsafe, late, seconds, seen = time.monotonic(), 0, 0, 0.0, Counter()
     with multiprocessing.Pool(args.jobs) as pool:
-        one = functools.partial(fly, kind=BadConnection if args.bad_connection else Flight)
+        one = functools.partial(fly, kind=args.kind)
         for verdict in pool.imap(one, range(args.first, args.first + args.flights), chunksize=20):
             seconds += verdict.seconds
             seen += verdict.seen
