@@ -489,13 +489,19 @@ REAL_TIME = 1.0
 
 
 def demo_land(world):
-    """What tools/demo land runs in the core container."""
+    """What tools/demo land runs in the core container: its exit code and its answer.
+
+    ROS and the network library may print warnings around the answer.
+    """
     script = edra_pytest.repo_root() / 'tools/land_now.py'
     fast, world.speed = world.speed, REAL_TIME
     process = subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         world.run(60.0, until=lambda: process.poll() is not None)
-        return process.returncode, process.stdout.read()
+        output = process.stdout.read()
+        answers = [line for line in output.splitlines() if line.startswith(('land now ', 'No answer'))]
+        assert len(answers) == 1, output
+        return process.returncode, answers[0]
     finally:
         process.kill()
         world.speed = fast
@@ -523,7 +529,7 @@ def test_demo_land_says_that_no_mission_is_running(world, monkeypatch):
     world.run(60.0, until=world.phase('IDLE'))
     world.run(1.0)
     code, said = demo_land(world)
-    assert (code, said) == (0, 'land now accepted (code 0): no mission is running, so there is nothing to land\n')
+    assert (code, said) == (0, 'land now accepted (code 0): no mission is running, so there is nothing to land')
 
 
 def test_demo_land_says_that_a_pilot_flies_or_that_nobody_answers(world, program):

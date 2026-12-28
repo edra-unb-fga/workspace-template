@@ -1,6 +1,6 @@
 # Fly the example with published images
 
-Use Linux x86-64, Docker Engine 28 or newer with the Compose plugin, Bash and Python 3.11+.
+Use Linux x86-64, Docker Engine 28 or newer with the Compose plugin, Bash, `flock` (part of util-linux, on nearly every Linux) and Python 3.11+.
 Windows and macOS are not supported. AMD and NVIDIA graphics are experimental: see [which computers work](https://github.com/edra-unb-fga/workspace-template/blob/main/docs/graphics.md#which-computers-work).
 You need no Git checkout, ROS installation or registry login. Start in an empty directory.
 Use the tag of a successful release in place of the example version below.
@@ -21,8 +21,8 @@ docker compose version
 docker pull "$repo/platform:$version" | tee pull.log
 ref="$repo/platform@$(awk '/^Digest:/ {print $2}' pull.log)"
 cid=$(docker create "$ref" unused)
+trap 'docker rm "$cid"' EXIT
 docker cp "$cid:/platform" ./platform
-docker rm "$cid"
 printf '%s\n' "$ref" > platform/.image-ref
 python3 -c 'import json, subprocess
 for image in json.load(open("platform/platform.json"))["images"].values():
@@ -37,13 +37,14 @@ Copy the example and pin that copy to the same platform. Do this only once: the 
 your workspace.
 
 ```bash
-(
-set -e
-if [ -e pad-workspace ]; then echo 'pad-workspace exists already. It is your workspace: keep it.' >&2; exit 1; fi
-cp -R platform/example_workspace pad-workspace
-cp platform/.image-ref pad-workspace/.edra-platform
-)
-cd pad-workspace
+if [ -e pad-workspace ]; then
+  echo 'pad-workspace exists already. It is your workspace: keep it.' >&2
+  false
+else
+  cp -R platform/example_workspace pad-workspace &&
+    cp platform/.image-ref pad-workspace/.edra-platform &&
+    cd pad-workspace
+fi
 ```
 
 ## Build, test and fly
