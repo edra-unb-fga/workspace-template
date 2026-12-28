@@ -2656,6 +2656,7 @@ def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_p
         )
         return result, [json.loads(line)[0] for line in (workspace / 'calls').read_text().splitlines()]
 
+    monkeypatch.setenv('PREFLIGHT', json.dumps(json.loads(VALID) | {'vehicle': {'cameras': {'down': {}, 'front': {}}}}))
     built, calls = edra('dev-build')
     assert built.returncode == 0, built.stderr
     assert len([args for args in calls if 'colcon' in args]) == 2
@@ -2669,6 +2670,15 @@ def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_p
     failed, calls = edra('test', PYTEST_RC='1')
     assert failed.returncode == 1, failed.stderr
     assert any('pytest' in call for call in calls)
+    for command, target in [
+        ('camera', 'camera_probe'),
+        ('mission', 'run_mission.py'),
+        ('land', 'land_now.py'),
+        ('down', 'down'),
+    ]:
+        result, calls = edra(command, LIVE='1' if command != 'down' else '')
+        assert result.returncode == 0, result.stderr
+        assert any(target in str(call) for call in calls)
 
 
 def _container_labels(args, env):
