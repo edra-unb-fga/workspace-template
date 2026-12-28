@@ -18,11 +18,17 @@ mounting pose on this stock sensor but have different intrinsics and resolutions
 
 `docker/env.sh` upgrades the bare compose default `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` to
 `UDPv4?sockets_size=4MB`; unset or custom values (for example `UDPv4?sockets_size=8MB` or
-`LARGE_DATA`) are left untouched. Linux's default 208 KiB `net.core.rmem_default`
-otherwise drops fragments of the 675 KiB (360p) to 3.5 MiB (stock 1280×960) `Image`
-samples whenever several subscribers receive them, and also drops the tiny `CameraInfo`
-packets sharing those sockets. Fast DDS clamps the request to `net.core.rmem_max`
-without a warning if the kernel limit is smaller.
+`LARGE_DATA`) are left untouched. Linux caps the request at the host's `net.core.rmem_max`.
+Linux 6.18 and newer default to 4 MiB. With a smaller limit, the host may drop fragments
+of images from 675 KiB (360p) to 3.5 MiB (1280×960), or even the small `CameraInfo`
+packets sharing those sockets. Startup warns and continues without changing the host.
+To raise the limit permanently, run this on the host:
+
+```bash
+echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system
+```
+
+Containers that already run keep the old limit until `tools/demo up --restart`.
 
 The bridge publishes `Image` streams with `SENSOR_DATA` QoS (`BEST_EFFORT`, `VOLATILE`,
 `KEEP_LAST(5)`). It publishes `CameraInfo` with the `ros_gz_bridge` default profile
