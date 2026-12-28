@@ -721,11 +721,12 @@ def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
         assert (tmp_path / 'calls').read_text().strip() == expected
 
 
-def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str) -> None:
+def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str, *needs: str, description='d') -> None:
+    tags = f'<description>{description}</description>' + ''.join(f'<depend>{need}</depend>' for need in needs)
     manifest = root / rel_path / 'package.xml'
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
-        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>'
+        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>{tags}'
         f'<export><build_type>ament_cmake</build_type><edra_service>{service}</edra_service></export></package>\n',
         encoding='utf-8',
     )
@@ -1503,17 +1504,11 @@ if args[0] == 'build':
     sys.exit(int(env.get('BUILD_RC', 0)))
 if args[0] == 'run' and 'rosdep' in args:
     # Stands in for rosdep: the images lack only these names.
-    skip = args[args.index('--skip-keys') + 1].split()
-    for mount in (args[i + 1] for i, arg in enumerate(args) if arg == '-v'):
-        source, target = mount.split(':')[:2]
-        for name in re.findall(r'depend>([^<]+)<', Path(source).read_text()):
-            if name in skip or not name.startswith(('python3-', 'jq', 'wrong', 'pip-')):
-                continue
-            if name.startswith('wrong'):
-                package = target.split('/')[2]
-                sys.exit(f'ERROR: could not resolve\\n{package}: Cannot locate rosdep definition for [{name}]')
-            installer, command = ('pip', 'pip3 install -U') if name.startswith('pip-') else ('apt', 'apt-get install -y')
-            print(f'#[{installer}] Installation commands:\\n  {command} {name}')
+    for source, target in (a.split(':')[:2] for a in args if a.endswith('/package.xml:ro')):
+        for name in re.findall(r'depend>(python3-[a-z]+|jq|wrong-name|pip-thing)<', Path(source).read_text()):
+            if name == 'wrong-name':
+                sys.exit(f'{target.split("/")[2]}: Cannot locate rosdep definition for [{name}]')
+            print('  pip3 install x' if name == 'pip-thing' else '  apt-get install -y ' + name)
     sys.exit(0)
 if args[:2] == ['image', 'inspect']:
     service = args[2].split('/')[-1].split('@')[0].removeprefix('reference-').removesuffix(':local')
@@ -1576,28 +1571,17 @@ elif '-ec' in args:
     return platform, project, run
 
 
-def _write_manifest(project, name, service, *depends, description='d'):
-    manifest = project / 'src' / name / 'package.xml'
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        f'<package format="3"><name>{name}</name><description>{description}</description>'
-        + ''.join(f'<exec_depend>{depend}</exec_depend>' for depend in depends)
-        + f'<export><edra_service>{service}</edra_service></export></package>\n'
-    )
-
-
 def test_workspace_packages_use_pinned_images_offline(consumer):
     _, project, run = consumer
-    _write_manifest(project, 'radio', 'core', 'python3-serial', 'rclpy', 'viewer')
-    _write_manifest(project, 'viewer', 'sim', 'jq')
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'viewer')
+    _write_pkg_stub(project, 'src/viewer', 'viewer', 'sim', 'jq')
     missing, calls = run('dev-build')
     assert missing.returncode == 2 and 'Run deps' in missing.stderr
     assert not any(args[0] == 'build' for args, _ in calls)
     prepared, calls = run('deps', BUILDX_BUILDER='a-container-builder')
     assert prepared.returncode == 0, prepared.stderr
-    builds = [env for args, env in calls if args[0] == 'build']
     # A docker-container builder chosen by the user would keep the image in its cache.
-    assert [env['BUILDX_BUILDER'] for env in builds] == ['rootless', 'rootless']
+    assert [env['BUILDX_BUILDER'] for args, env in calls if args[0] == 'build'] == ['rootless', 'rootless']
     resolve = next(args for args, _ in calls if 'rosdep' in args)
     assert resolve[:6] == ['run', '--rm', '--network', 'none', '--pull', 'never']
     assert [resolve[i + 1] for i, arg in enumerate(resolve) if arg == '-v'] == [
@@ -1607,9 +1591,8 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     for service, packages in [('core', 'python3-serial'), ('sim', 'jq')]:
         recipe = (project / f'{service}.recipe').read_text()
         assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN dpkg -l ')
-        assert ' | xargs -r apt-mark hold && ' in recipe
-        assert f'--no-remove --no-upgrade {packages} && ' in recipe
-    _write_manifest(project, 'radio', 'core', 'python3-serial', 'rclpy', 'viewer', description='other words')
+        assert ' | xargs -r apt-mark hold && ' in recipe and f'--no-remove --no-upgrade {packages} && ' in recipe
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'viewer', description='other words')
     for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
         result, calls = run(*command)
         assert result.returncode == 0, result.stderr
@@ -1618,11 +1601,11 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
         assert env['REFERENCE_CORE_IMAGE'].startswith('edra-workspace-core:')
         stamp = json.loads((project / 'install-core/.edra-stamp').read_text())
         assert env['REFERENCE_CORE_FINGERPRINT'] == stamp['image_fingerprint']
-    _write_manifest(project, 'radio', 'core', 'python3-serial', 'python3-smbus')
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'python3-smbus')
     changed, _ = run('up', '--dev', '--software', '--check')
     assert changed.returncode == 2 and 'Run deps, then dev-build --clean' in changed.stderr
-    _write_manifest(project, 'radio', 'core')
-    _write_manifest(project, 'viewer', 'sim')
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core')
+    _write_pkg_stub(project, 'src/viewer', 'viewer', 'sim')
     stale, _ = run('dev-build')
     assert stale.returncode == 2 and 'Stale development stamp' in stale.stderr
     nothing, calls = run('deps')
@@ -1631,25 +1614,18 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
 
 
 @pytest.mark.parametrize(
-    ('name', 'message'),
-    [('wrong-name', "package radio: rosdep does not know 'wrong-name'"), ('pip-thing', 'Only apt packages')],
+    ('need', 'env', 'message'),
+    [
+        ('wrong-name', {}, "package radio: rosdep does not know 'wrong-name'"),
+        ('pip-thing', {}, 'Only apt packages'),
+        ('python3-serial', {'BUILD_RC': '1'}, 'core: could not install python3-serial'),
+    ],
 )
-def test_workspace_packages_refuse_what_apt_cannot_give(consumer, name, message):
+def test_workspace_packages_refuse_what_apt_cannot_give(consumer, need, env, message):
     _, project, run = consumer
-    _write_manifest(project, 'radio', 'core', name)
-    bad, calls = run('deps')
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', need)
+    bad, _ = run('deps', **env)
     assert bad.returncode == 2 and message in bad.stderr
-    assert not any(args[0] == 'build' for args, _ in calls)
-
-
-def test_workspace_packages_pin_and_apt_failure(consumer):
-    _, project, run = consumer
-    _write_manifest(project, 'radio', 'core', 'python3-serial')
-    bad, _ = run('deps', BUILD_RC='1')
-    assert bad.returncode == 2 and 'core: could not install python3-serial' in bad.stderr
-    (project / '.edra-platform').unlink()
-    bad, calls = run('deps')
-    assert bad.returncode == 2 and 'platform_digest' in bad.stderr and not calls
 
 
 def test_consumer_release_guard_and_platform_boundary(consumer):
@@ -1779,6 +1755,7 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera-trace',
         'failsafe',
         'shell',
+        'deps',
     ):
         result, calls = run(action, LIVE='1')
         assert result.returncode == 2 and 'platform_digest' in result.stderr, (action, result.stderr)

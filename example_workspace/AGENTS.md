@@ -1,12 +1,10 @@
 # Visit a landing pad in simulation
 
-This copy is the team's ROS 2 workspace. Edit it here. Read this workspace's
-README for the mission. With published images the platform is in `../platform/`:
-keep it and the version pin in `.edra-platform` intact, and read its `README.md`
-for setup, system packages and upgrades. A copy made from a source checkout has
-no `../platform/`: define `pad_demo` as this workspace's README says. Either
-platform's `docs/` has the guides on missions, vehicles, cameras and the flight
-control boundary.
+This copy is the team's ROS 2 workspace. Edit it here and read its README. With
+published images, keep `../platform/` and the `.edra-platform` pin intact. A copy
+made from a source checkout has no `../platform/`: define `pad_demo` as this
+workspace's README says. Either platform's `docs/` covers missions, vehicles,
+cameras and the flight control boundary.
 
 Start with `scenarios/pad_visit.yaml` and `vehicles/x500_survey.yaml`.
 In `src/`, `pad_flight` owns the mission tree and conditions, `pad_watch`
@@ -18,7 +16,7 @@ From this directory in Bash, define the function again in each terminal.
 Run one command at a time. Stop on failure and clean up.
 
 ```bash
-pad_demo() { ../platform/launcher/edra "$@"; }  # source checkout: see README.md
+pad_demo() { ../platform/launcher/edra "$@"; }
 pad_demo dev-build
 pad_demo test
 pad_demo up pad_visit --check --software

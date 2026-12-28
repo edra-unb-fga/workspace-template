@@ -152,8 +152,7 @@ def resolve():
                 service, bundle['images'][service]['ref'], extras[service], build=preparing
             )
         try:
-            # A missing derived image gets its own message below.
-            quiet = subprocess.DEVNULL if service in extras else None
+            quiet = subprocess.DEVNULL if service in extras else None  # It has its own message below.
             image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True, stderr=quiet))
         except subprocess.CalledProcessError as exc:
             if service in extras:

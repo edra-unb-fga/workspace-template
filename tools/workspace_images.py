@@ -25,10 +25,8 @@ def read_packages(images, services):
 
 def _rosdep(base, chosen, own):
     # The container gets the package.xml files and nothing else of the workspace.
-    mounts = []
-    for package in chosen:
-        manifest = Path.cwd() / package.path / 'package.xml'
-        mounts += ['-v', f'{manifest}:/deps/{package.name}/package.xml:ro']
+    files = [f'{Path.cwd() / package.path}/package.xml:/deps/{package.name}/package.xml:ro' for package in chosen]
+    mounts = [argument for file in files for argument in ('-v', file)]
     # inside.sh sources the platform, so rosdep passes over its packages, those built from source included.
     command = ['docker', 'run', '--rm', '--network', 'none', '--pull', 'never', *mounts, '--entrypoint', 'bash', base]
     command += ['/opt/reference/tools/inside.sh', 'rosdep', 'install', '--simulate', '-y', '--from-paths', '/deps']
@@ -39,8 +37,7 @@ def _rosdep(base, chosen, own):
         reasons = [f'package {package}: rosdep does not know {name!r}' for package, name in unknown]
         raise ValueError('; '.join(reasons) + '. Fix package.xml.' if reasons else f'rosdep failed: {result.stderr}')
     names = set()
-    # rosdep indents each command it would run.
-    for line in (line.strip() for line in result.stdout.splitlines() if line.startswith('  ')):
+    for line in re.findall(r'^  (.*)', result.stdout, re.MULTILINE):  # rosdep indents each command it would run.
         match = re.fullmatch(r'apt-get install -y ([a-z0-9][a-z0-9+.-]+)', line)
         if not match:
             raise ValueError(f'Only apt packages are supported. rosdep asks for: {line}')

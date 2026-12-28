@@ -90,32 +90,23 @@ Keep `.edra-platform` with your project. A different platform digest stops start
 
 ## Add a package that needs a system library
 
-A ROS package names what it needs in its `package.xml`, by the
-[rosdep](https://docs.ros.org/en/lyrical/Tutorials/Intermediate/Rosdep.html) name. For example,
-to let `pad_watch` read a serial port, add this line to `src/pad_watch/package.xml`,
-beside its other dependencies:
-
-```xml
-<exec_depend>python3-serial</exec_depend>
-```
-
+A ROS package names what it needs in its `package.xml`, by
+[rosdep](https://docs.ros.org/en/lyrical/Tutorials/Intermediate/Rosdep.html) name. To let `pad_watch`
+read a serial port, add `<exec_depend>python3-serial</exec_depend>` to `src/pad_watch/package.xml`.
 Then, in your copy with `pad_demo` defined as above, run this and fly:
 
 ```bash
 pad_demo down && pad_demo deps && pad_demo dev-build --clean
 ```
 
-`deps` asks `rosdep` in the platform images which system packages are missing and installs
-them in a local image for each service that needs one (`<edra_service>` says which). It needs
-internet access and gives the build only those names, never your files. Run it again after you
-copy the project, change dependencies or upgrade the platform. If you forget, `up` stops and
-says so. A changed description or comment needs nothing.
+`deps` asks `rosdep` in the platform images which apt packages are missing and adds them to a
+local image for each service that needs one. It needs internet access and sends the build only
+those names, never your files. Run it again after copying the project, changing dependencies or
+upgrading the platform. If you forget, `up` says so.
 
-ROS packages go by their ROS name, for example `demo_nodes_cpp`. The list of names is the one
-in the platform image. Do not list `ament_python`: it is not a rosdep name, and `<build_type>`
-is enough. `deps` installs apt packages only: no pip packages or vendor drivers. It does not
-upgrade ROS or platform libraries, so a package that needs a newer one does not install. Apt
-versions of other packages can change as repositories update.
+Write ROS packages by their ROS name, such as `demo_nodes_cpp`, and leave out `ament_python`,
+which is not a rosdep name. There is no support for pip packages or vendor drivers. ROS and
+platform libraries are never upgraded, so a package that needs newer ones does not install.
 
 ## Upgrade to a new version
 
