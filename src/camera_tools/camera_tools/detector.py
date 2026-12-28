@@ -1,7 +1,6 @@
 """The part every camera detector shares: which image to look at, and when to stay silent."""
 
 import copy
-import signal
 import threading
 import time
 from collections import deque
@@ -26,6 +25,7 @@ from camera_tools.perception import (
     stamp_ns,
 )
 from camera_tools.qos import OBSERVATIONS, SENSOR
+from camera_tools.runtime import run as run
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from camera_tools.validation import calibration_error, image_error
 
@@ -296,17 +296,3 @@ class DetectorNode(Node):
         if self.worker.is_alive():  # It never started when setup() failed.
             self.worker.join(timeout=2)
         return super().destroy_node()
-
-
-def run(detector):
-    rclpy.init()
-    node = detector()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        # Ctrl-C in a terminal reaches this program twice: from the terminal and from the launch.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        rclpy.try_shutdown()

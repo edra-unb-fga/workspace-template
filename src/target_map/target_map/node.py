@@ -9,11 +9,9 @@ import math
 from collections import deque
 
 import numpy as np
-import rclpy
 from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import TransformStamped
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from target_interfaces.msg import Target, TargetList
@@ -24,6 +22,7 @@ from vision_msgs.msg import Detection3DArray
 from camera_tools.detections import in_frame
 from camera_tools.freshness import AgeLimit
 from camera_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
+from camera_tools.runtime import run
 from px4_flight_adapter.image_pose import ImagePose, NoPose
 
 from . import map_core, settings
@@ -225,13 +224,7 @@ class TargetMapNode(Node):
 
 
 def main():
-    rclpy.init()
-    try:
-        rclpy.spin(TargetMapNode())
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        rclpy.try_shutdown()
+    run(TargetMapNode)
 
 
 if __name__ == '__main__':

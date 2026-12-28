@@ -1,14 +1,11 @@
 """Say five times a second whether the front camera delivers images."""
 
-import contextlib
-
-import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 
 from camera_tools.qos import OBSERVATIONS, SENSOR
+from camera_tools.runtime import run
 
 
 class FrontCamera(Node):
@@ -28,6 +25,4 @@ class FrontCamera(Node):
 
 
 def main():
-    rclpy.init()
-    with contextlib.suppress(KeyboardInterrupt, ExternalShutdownException):
-        rclpy.spin(FrontCamera())
+    run(FrontCamera)
