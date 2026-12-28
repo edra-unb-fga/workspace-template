@@ -141,17 +141,30 @@ def _satisfiable_suites(markexpr):
         return None
 
 
+# Their value can look like a test path, but it does not select tests to run.
+_PATH_OPTIONS = {
+    *('-c', '-k', '--basetemp', '--confcutdir', '--config-file', '--deselect', '--ignore', '--ignore-glob'),
+    *('--junit-xml', '--junitxml', '--junit-prefix', '--junitprefix', '--log-file', '--rootdir'),
+    *('--cov', '--cov-config', '--doctest-glob', '--html'),
+}
+
+
 def _suite_args(suite, root, platform_only, *args):
     """Translate test paths, leaving pytest in charge of its own options."""
     default = 'tests/platform' if platform_only == '1' else 'tests'
     result = []
     named = included = False
+    previous = None
     for arg in args:
         if platform_only == '1' and arg.startswith(('@', '--pyargs')):
             sys.exit('--platform-only does not support @files or --pyargs')
+        value_of, previous = previous, arg if arg in _PATH_OPTIONS else None
+        if value_of:
+            result.append(arg)
+            continue
         path, sep, node = arg.partition('::')
         for prefix in (str(Path.cwd()), '/opt/reference', '/workspace', '/project', '.'):
-            path = path.removeprefix(prefix + '/')
+            path = 'tests' if path.rstrip('/') == prefix else path.removeprefix(prefix + '/')
         if path != 'tests' and not path.startswith('tests/'):
             result.append(arg)
             continue
