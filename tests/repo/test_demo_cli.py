@@ -25,7 +25,14 @@ VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission
 
 
 def _install_launcher(tools):
-    for name in ('demo', 'platform_meta.py', 'workspace_images.py', 'image_fingerprint.py', 'packages.py', 'edra_pytest.py'):
+    for name in (
+        'demo',
+        'platform_meta.py',
+        'workspace_images.py',
+        'image_fingerprint.py',
+        'packages.py',
+        'edra_pytest.py',
+    ):
         shutil.copy2(ROOT / 'tools' / name, tools)
 
 
