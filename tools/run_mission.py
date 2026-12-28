@@ -310,10 +310,12 @@ class FlightEvidence:
         elif advancing:
             # Re-delivery cannot refresh the start or the end of a flight interval. The state is published before the
             # odometry of the same position, so compare heights with heights. height() ends the interval after 0.2 s.
+            if silent:
+                self.since = None
             if self.state['z_stamp'] <= self.height_stamp:
                 return
             self.height_stamp = self.state['z_stamp']
-            if self.since is None or silent:
+            if self.since is None:
                 self.since = at
             self.longest_s = max(self.longest_s, at - self.since)
 

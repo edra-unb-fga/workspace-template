@@ -979,9 +979,10 @@ def test_height_must_advance_in_the_same_map_as_the_baseline(verify_execution, p
 
 @pytest.fixture
 def evidence(monkeypatch):
-    """Feed the real callbacks at 10 Hz. As in the adapter, each state arrives before the height of its position."""
+    """Feed the real callbacks at 10 Hz. As in the adapter, a state arrives before the height of its position,
+    except in the steps of height_first."""
 
-    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=False, until=30):
+    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=(), stalled=()):
         now = [10.0]
         monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
         state = {}
@@ -1001,10 +1002,12 @@ def evidence(monkeypatch):
         odometry(100)
         flight(100)
         state['evidence'] = run_mission.FlightEvidence(state, {'takeoff_m': 2.0})
-        for i in range(101, 100 + until):
-            now[0] = i / 10
+        i = 100
+        for tick in range(101, 130):
+            now[0] = tick / 10
+            i += tick not in stalled  # after a stall the stamps go on from where they stopped
             steps = [lambda i=i: flight(i, active=True, airborne=True), lambda i=i: odometry(i)]
-            for step in reversed(steps) if height_first else steps:
+            for step in reversed(steps) if tick in height_first else steps:
                 step()
         assert state['evidence'].error is None
         return state['evidence'].longest_s
@@ -1012,12 +1015,12 @@ def evidence(monkeypatch):
     return run
 
 
-@pytest.mark.parametrize('height_first', [False, True])
+@pytest.mark.parametrize('height_first', [(), range(200)], ids=['state first', 'height first'])
 def test_the_order_of_state_and_height_does_not_matter(evidence, height_first):
     assert evidence(lambda t: 2.0 if t > 10.5 else 0.0, height_first=height_first) > 1.0
 
 
-@pytest.mark.parametrize('height_first', [False, True])
+@pytest.mark.parametrize('height_first', [(), range(200)], ids=['state first', 'height first'])
 @pytest.mark.parametrize('step', [-3.0, 0.0, 3.0])
 def test_a_corrected_position_is_not_a_climb_and_does_not_spoil_a_flight(evidence, step, height_first):
     def change(base):
@@ -1031,9 +1034,14 @@ def test_a_corrected_position_is_not_a_climb_and_does_not_spoil_a_flight(evidenc
     assert evidence(change(lambda t: 2.0 if 10.5 < t < 11.5 else 0.0), **options) < 1.0
 
 
+def test_the_time_without_measurements_does_not_count(evidence):
+    """PX4 measures nothing for 1.6 s. The next state arrives before its height."""
+    assert evidence(lambda t: 2.0 if t > 10.2 else 0.0, stalled=range(106, 122), height_first=range(106)) < 1.0
+
+
 def test_an_unknown_step_proves_nothing(evidence):
-    """No height near the jump: nobody knows how much of the difference is real."""
-    assert evidence(lambda t: 5.0, epoch=lambda t: int(t > 10), jump=10.8) == 0.0
+    """No height for 0.8 s around the jump. Taken as a step, the descent in that time would look like a flight."""
+    assert evidence(lambda t: 2.0 if 10 < t < 10.4 else 0.0, epoch=lambda t: int(t > 10.3), jump=11.1) < 1.0
 
 
 def test_baseline_waits_for_the_height_of_the_state(verify_execution):
