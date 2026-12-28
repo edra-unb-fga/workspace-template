@@ -669,7 +669,7 @@ public:
                                               : std::max(elapsed, old) * 1e-9;
     sample.ahead = old * 1e-9 < -kAhead;
     if (limit) {
-      if (!box.received || box.bad || now < box.now || sample.ahead || !sample.recent(*limit)) {
+      if (!box.received || now < box.now || sample.ahead || !sample.recent(*limit)) {
         sample.message.reset();
       }
       box.now = now;

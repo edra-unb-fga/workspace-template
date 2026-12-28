@@ -1306,6 +1306,24 @@ TEST(SimTimeTest, DetectionOfUnknownAgeIsTooOld)
   EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
 }
 
+TEST(SimTimeTest, OneGoodMessageIsEnoughAfterABadOne)
+{
+  SimClock clock;
+  clock.set(100.0);
+  Detector detector;
+  Mission mission(kVisible, 5s, true);
+  clock.set(100.0);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1, 101);  // beyond the allowed clock lead
+  mission.expect(BT::NodeStatus::FAILURE, 200ms);
+  detector.report(1, 100);
+  EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+  // The clock goes back, and nobody looks before the next message.
+  clock.set(50.0);
+  detector.report(1, 50);
+  EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+}
+
 TEST(SimTimeTest, ExpiredDetectionStaysExpiredWhenTheClockGoesBack)
 {
   SimClock clock;

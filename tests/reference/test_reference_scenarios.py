@@ -212,7 +212,7 @@ class FakeNode:
     """Stands in for the parameter service client. Without numbers it never answers."""
 
     def __init__(self, has):
-        self.has, self.asked = has, 0
+        self.has, self.asked, self.pending = has, 0, []
 
     def wait_for_service(self, timeout_sec):
         return True
@@ -223,14 +223,18 @@ class FakeNode:
         from rclpy.task import Future
 
         self.asked += 1
-        pending = Future()
+        self.names = set(request.names)
+        self.pending.append(Future())
         if self.has is not None:
-            values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has.items()]
-            pending.set_result(Mock(values=values if self.has.keys() == set(request.names) else []))
-        return pending
+            self.reply(self.pending[-1])
+        return self.pending[-1]
+
+    def reply(self, pending):
+        values = [Parameter(key, value=value).get_parameter_value() for key, value in self.has.items()]
+        pending.set_result(Mock(values=values if self.has.keys() == self.names else []))
 
     def remove_pending_request(self, pending):
-        self.removed = getattr(self, 'removed', 0) + 1
+        self.pending.remove(pending)
 
 
 RIGHT = {'max_radius': 50.0, 'supervisor': 'nobody'}
@@ -255,15 +259,19 @@ def read_back(monkeypatch):
     return start
 
 
-def test_the_mission_program_starts_once_the_numbers_are_right(read_back):
+@pytest.mark.parametrize('slow', [False, True])
+def test_the_mission_program_starts_once_the_numbers_are_right(read_back, slow):
     node = FakeNode(None)
     check = read_back(node)
-    for _ in range(2):  # an answer got lost, so it is asked again
+    for _ in range(2):  # no answer yet, so it is asked again
         (later,) = check.ask(None)
         assert later != 'the mission program'
     node.has = RIGHT
-    check.ask(None)
-    assert node.asked == 3 and node.removed == 2 and check.ask(None) == ['the mission program']
+    if slow:
+        node.reply(node.pending[0])  # to the first request, later than the time between two of them
+    else:
+        check.ask(None)
+    assert node.asked == (2 if slow else 3) and check.ask(None) == ['the mission program']
     assert [call.args[0] for call in check.log.info.call_args_list] == [
         'flight_node runs with: max_radius 50, supervisor nobody',
         'the flight node has all 2 numbers of the vehicle mine',

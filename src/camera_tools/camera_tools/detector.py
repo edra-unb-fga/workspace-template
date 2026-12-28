@@ -26,7 +26,7 @@ from camera_tools.perception import (
 )
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from camera_tools.validation import calibration_error, image_error
-from node_tools.parameters import check_parameters, fixed
+from node_tools.parameters import fixed
 from node_tools.qos import OBSERVATIONS, SENSOR
 from node_tools.runtime import run as run
 
@@ -62,7 +62,6 @@ class DetectorNode(Node):
         self._stopped = False
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.setup()
-        check_parameters(self)
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
             state='waiting',

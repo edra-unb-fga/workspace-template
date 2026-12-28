@@ -2,6 +2,7 @@
 
 import importlib.util
 import math
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -12,6 +13,7 @@ from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from flight_interfaces.msg import FlightCode, VehicleState
 from nav_msgs.msg import Odometry
+from rclpy.qos import DurabilityPolicy, ReliabilityPolicy
 from rclpy.task import Future
 
 import edra_pytest
@@ -736,8 +738,8 @@ def verify_execution(monkeypatch):
         def subscribe(msg_type, topic, callback, qos):
             if topic == '/mission/state':
                 assert msg_type is run_mission.MissionState
-                assert qos.depth == 1 and qos.durability == run_mission.DurabilityPolicy.TRANSIENT_LOCAL
-                assert qos.reliability == run_mission.ReliabilityPolicy.RELIABLE
+                assert qos.depth == 1 and qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
+                assert qos.reliability == ReliabilityPolicy.RELIABLE
             elif topic == '/flight/odometry':
                 assert verify and msg_type is Odometry
             else:
@@ -1785,17 +1787,54 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
             run_mission.main()
 
 
-def test_land_repeats_only_an_unanswered_request(monkeypatch):
+@pytest.fixture
+def land(monkeypatch):
+    """tools/demo land with a stand-in for the flight adapter: ``answers`` says after which wait each request is heard."""
     import land_now
 
-    node, lost, reply = Mock(), Future(), Future()
-    reply.set_result(land_now.LandNow.Response(accepted=False, message='pilot in control'))
-    client = node.create_client.return_value
-    client.call_async.side_effect = [lost, reply]
-    monkeypatch.setattr(land_now.sys, 'argv', ['land_now'])
-    monkeypatch.setattr(rclpy, 'create_node', lambda _: node)
-    monkeypatch.setattr(rclpy, 'spin_until_future_complete', lambda *args, **kwargs: None)
-    assert land_now.main() == 1
-    client.remove_pending_request.assert_called_once_with(lost)
-    assert client.call_async.call_count == 2
-    node.get_logger().warning.assert_called_once()
+    def run(answers):
+        node = Mock()
+        client = node.create_client.return_value
+        sent, waits = [], []
+        reply = land_now.LandNow.Response(accepted=True, message='landing')
+
+        def spin(_node, _future, timeout_sec):
+            waits.append(timeout_sec)
+            for number, after in enumerate(answers):
+                if after == len(waits):
+                    sent[number].set_result(reply)
+
+        client.call_async.side_effect = lambda _: sent.append(Future()) or sent[-1]
+        monkeypatch.setattr(land_now.sys, 'argv', ['land_now'])
+        for name, stand_in in {'create_node': lambda _: node, 'init': Mock(), 'shutdown': Mock()}.items():
+            monkeypatch.setattr(rclpy, name, stand_in)
+        monkeypatch.setattr(rclpy, 'spin_until_future_complete', spin)
+        return land_now.main(), client, waits
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ('answers', 'asked'),
+    [([1], 1), ([None, 2], 2), ([2], 2), ([3], 3)],
+    ids=['at once', 'the first request got lost', 'slow', 'very slow'],
+)
+def test_land_hears_the_answer_to_any_of_its_requests(land, answers, asked):
+    code, client, _ = land(answers)
+    assert code == 0 and client.call_async.call_count == asked
+
+
+def test_land_gives_up_after_three_requests_and_five_seconds(land):
+    code, client, waits = land([])
+    assert code == 1 and client.call_async.call_count == client.remove_pending_request.call_count == 3
+    assert waits == pytest.approx([5 / 3, 5 / 2, 5.0], abs=0.1)  # nothing really waits here, so all is left each time
+
+
+@pytest.mark.parametrize('broken', ['import', 'call'])
+def test_land_still_asks_when_our_own_files_are_broken(land, monkeypatch, broken):
+    if broken == 'import':
+        monkeypatch.setitem(sys.modules, 'node_tools.service', None)
+    else:
+        monkeypatch.setattr('node_tools.service.RepeatableRequest.call', Mock(side_effect=NameError('oops')))
+    code, client, _ = land([1])
+    assert code == 0 and client.call_async.call_count == 1

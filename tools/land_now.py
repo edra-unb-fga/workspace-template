@@ -28,13 +28,13 @@ def main():
         # LandNow means land whoever is flying our mission now. It cannot restart a landing or take over from a pilot.
         try:
             from node_tools.service import RepeatableRequest
-        except (ImportError, OSError, SyntaxError):
-            # Still send the emergency request if the adapter's Python files are missing or damaged.
+
+            answer = RepeatableRequest(node, client, request).call(ANSWER_TIMEOUT_S, 0.0)
+        except Exception as exc:  # Whatever is wrong with our Python files, the request to land must go out.
+            print(f'Asking once, because asking again does not work: {exc!r}', file=sys.stderr)
             pending = client.call_async(request)
             rclpy.spin_until_future_complete(node, pending, timeout_sec=ANSWER_TIMEOUT_S)
             answer = pending.result() if pending.done() else None
-        else:
-            answer = RepeatableRequest(node, client, request).call(ANSWER_TIMEOUT_S, 0.0)
         if answer is None:
             print(f'No answer from the flight adapter within {ANSWER_TIMEOUT_S:g} s.', file=sys.stderr)
             return 1

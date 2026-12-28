@@ -5,7 +5,7 @@ from rclpy.node import Node
 from tf2_ros import StaticTransformBroadcaster
 
 from camera_tools.topics import OPTICAL_FRAME
-from node_tools.parameters import check_parameters, fixed
+from node_tools.parameters import fixed
 from node_tools.runtime import run
 
 
@@ -14,7 +14,6 @@ def camera_frames():
     position = fixed(node, 'translation', [0.0, 0.0, 0.0])
     quaternion = fixed(node, 'rotation_xyzw', [-0.5, 0.5, -0.5, 0.5])
     frame = fixed(node, 'optical_frame', OPTICAL_FRAME)
-    check_parameters(node)
     tf = TransformStamped()
     tf.header.stamp = node.get_clock().now().to_msg()
     tf.header.frame_id = 'base_link'

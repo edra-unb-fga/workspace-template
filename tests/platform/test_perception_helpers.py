@@ -1027,9 +1027,9 @@ def test_reported_uncertainty_is_compared_with_the_true_error():
 def test_second_ctrl_c_cannot_interrupt_observer_cleanup(monkeypatch):
     from unittest.mock import Mock
 
-    from camera_tools import runtime
+    from node_tools import runtime
 
-    ros, node = Mock(), Mock()
+    ros, node = Mock(), Mock(_parameter_overrides={})
     ros.spin.side_effect = KeyboardInterrupt
     monkeypatch.setattr(runtime, 'rclpy', ros)
     before = signal.getsignal(signal.SIGINT)
