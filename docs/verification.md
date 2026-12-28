@@ -293,6 +293,35 @@ The desktop jobs fly with software rendering. They cover the default flight and 
 
 Keep the image ID, the commit and the logs with each result. [Older results](verification-history.md) describe older code.
 
+### CI wall time on GitHub-hosted runners (2026-12-28 UTC)
+
+The baseline is a ready PR at `a21fd6b`. The next three runs were consecutive manual runs of the full workflow on standard public runners with warm build caches. The first two used `57c8aec` and the final one used `1d925b3`. The column labels refer to how each desktop job loads its two images. All three new runs execute the test jobs in parallel.
+
+Each pair is **runtime / time including scheduling** in minutes and seconds. A job's scheduling wait starts at workflow creation or when its last dependency finishes. The full run compares the longest chain of job runtimes with actual elapsed time from creation to completion. Total runner time sums job durations, excluding scheduling. A dash means the work used to run inside another job.
+
+| Job | [Before](https://github.com/edra-unb-fga/workspace-template/actions/runs/52186833983) | [Parallel 1](https://github.com/edra-unb-fga/workspace-template/actions/runs/52195193166) | [Parallel 2](https://github.com/edra-unb-fga/workspace-template/actions/runs/52197097432) | [Serial](https://github.com/edra-unb-fga/workspace-template/actions/runs/52198812844) |
+| --- | ---: | ---: | ---: | ---: |
+| `static-checks` | 3:26 / 3:29 | 0:15 / 0:18 | 0:15 / 0:19 | 0:12 / 0:16 |
+| `host-repo` | — | 3:23 / 3:26 | 3:16 / 3:20 | 3:05 / 3:09 |
+| `build-core` | 29:27 / 29:30 | 2:41 / 2:44 | 2:25 / 2:27 | 2:33 / 2:36 |
+| `arm64` | 23:54 / 23:59 | 2:48 / 2:53 | 1:53 / 1:57 | 2:14 / 2:19 |
+| `build-sim` | 3:25 / 3:27 | 3:57 / 4:00 | 3:34 / 3:36 | 3:32 / 3:35 |
+| `core-tests (amd64, missions)` | — | 9:59 / 10:02 | 9:07 / 9:09 | 11:02 / 11:05 |
+| `core-tests (amd64, other)` | — | 11:24 / 11:27 | 10:31 / 10:33 | 10:31 / 10:34 |
+| `core-tests (arm64, missions)` | — | 9:37 / 9:43 | 9:48 / 9:52 | 8:29 / 8:34 |
+| `core-tests (arm64, other)` | — | 9:22 / 9:27 | 10:02 / 10:06 | 9:59 / 10:04 |
+| `desktop-core` | 10:09 / 10:11 | 7:56 / 7:58 | 6:41 / 6:43 | 7:38 / 7:41 |
+| `desktop-missions` | 9:46 / 9:48 | 8:46 / 8:48 | 9:24 / 9:26 | 9:48 / 9:51 |
+| `desktop-aruco` | 7:43 / 7:45 | 10:13 / 10:16 | 9:03 / 9:05 | 9:49 / 9:52 |
+| `workspace` | — | 8:30 / 8:32 | 8:09 / 8:12 | 9:02 / 9:05 |
+| `ci-gate` | 0:05 / 0:08 | 0:05 / 0:08 | 0:06 / 0:09 | 0:05 / 0:08 |
+| **Full run** | **43:07 / 43:19** | **14:32 / 14:46** | **13:19 / 13:30** | **13:52 / 14:05** |
+| Total runner time | 87:55 | 88:56 | 84:14 | 87:59 |
+
+Each native architecture passed 58 missions cases and 2,461 other cases, matching the original 2,519. The simulator passed 280 tests and both repository environments passed 503. The new jobs overlapped on up to eight runners. These runs had little queueing and do not measure cold builds or a busy organization.
+
+We kept the serial image loader. Median load time was 115.5 s across eight parallel loads, 112 s across twelve earlier serial loads ([one](https://github.com/edra-unb-fga/workspace-template/actions/runs/52092112470), [two](https://github.com/edra-unb-fga/workspace-template/actions/runs/52087661553), [three](https://github.com/edra-unb-fga/workspace-template/actions/runs/52060843066) and the baseline) and 128 s across the final four serial loads. Across all sixteen serial loads the median was 121.5 s. The difference was small compared with the 69–138 s range across runners, and the jobs ran on different machines.
+
 ### ArUco corner refinement and per-camera recall gates (2026-12-23, Issue #84)
 
 Source overlay (`--platform-dev --software`) on local `reference-core:local`
