@@ -907,3 +907,30 @@ def test_takeover_exempts_only_the_two_mode_requests_it_sent():
     wrong_mode = dict(last, mode=[1, 6, 0])
     data['commands'] = [first, first, wrong_sender, wrong_mode, last, last]
     assert flight_trial.sent_after(trial, 5) == [first, wrong_sender, wrong_mode, last]
+
+
+def test_a_stream_message_from_just_before_is_not_a_sender_that_lives():
+    from flight_trial import sent_after
+
+    def rows(kind, at):
+        return SimpleNamespace(data={'commands': [{'kind': kind, 't': at, 'seen': at}], 'silent_index': 0})
+
+    for kind in ('heartbeat', 'goto'):
+        assert sent_after(rows(kind, 5.1), 5) == []
+        assert len(sent_after(rows(kind, 5.3), 5)) == 1
+    assert len(sent_after(rows('command', 4.9), 5)) == 1
+
+
+@pytest.mark.parametrize('case', ['leg', 'tour'])
+def test_arming_must_be_seen_before_the_first_move(case):
+    """Otherwise a recording without most of its statuses passes with one good moment just before Land."""
+    from flight_report import check_control
+
+    data = tour() if case == 'tour' else trial(case)
+    check_control(data, lambda *_: None, [])
+    for row in data['status']:
+        if row['t'] < data['land'] - 0.1:
+            row['armed'] = False
+    data['commands'] = [r for r in data['commands'] if r['kind'] != 'heartbeat' or r['t'] >= data['land'] - 0.1]
+    with pytest.raises(ValueError, match='lost control'):
+        check_control(data, lambda *_: None, [])

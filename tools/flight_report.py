@@ -157,8 +157,9 @@ def check_control(data, check, failures):
     for r in window(data['status'], start, end):
         if armed_at is None and r['armed']:
             armed_at = r['t']
-            if not r['offboard'] or r['failsafe'] or armed_at >= planned:
-                raise ValueError('lost control: expected armed Offboard before Land from the first arm')
+            # Nobody can leave the ground unarmed: a later arming means that the statuses before it are missing or wrong.
+            if not r['offboard'] or r['failsafe'] or armed_at >= data.get('goto', planned):
+                raise ValueError('lost control: expected armed Offboard before the first move from the first arm')
         observed = max(r['t'], r['seen'])
         expected = (r['landing'] or not r['armed']) and observed >= sent
         if armed_at is not None and (r['failsafe'] or not r['offboard'] or not r['armed']):

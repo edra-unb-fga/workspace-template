@@ -50,6 +50,7 @@ SERVICE_WAIT_TIMEOUT_S = 5.0
 MISSION_LATE_ACCEPT_WAIT_S = MISSION_GOAL_ACCEPT_TIMEOUT_S
 STATE_MAX_GAP_S = 1.0  # The adapter publishes at least 5 times a second.
 STATE_WAIT_S = 3.0
+JUMP_MAX_GAP_NS = 500_000_000  # between the heights before and after a jump
 SERVER_GONE_GRACE_S = 0.5
 SERVER_GONE_DETAIL_WAIT_S = 1.5
 SERVER_GONE_CANCEL_TIMEOUT_S = 0.5
@@ -233,6 +234,7 @@ class FlightEvidence:
         self.epoch = getattr(msg, 'estimate_epoch', None)
         self.baseline_z = self.height(msg, time.monotonic())
         self.height_stamp = state.get('z_stamp', 0)
+        self.last_z, self.last_z_stamp = self.baseline_z, self.height_stamp
         if not (
             on_the_ground(msg)
             and self.epoch is not None
@@ -264,6 +266,16 @@ class FlightEvidence:
             return self.state['z']
         return math.nan
 
+    def follow_jump(self, msg, at):
+        """PX4 may correct its position in flight. Move the baseline by that step, so it is neither a climb nor a
+        descent. What the drone really climbed between the two measurements counts as part of the step."""
+        old, self.epoch = self.epoch, getattr(msg, 'estimate_epoch', None)
+        z = self.height(msg, at)
+        if math.isfinite(z) and 0 < self.state['z_stamp'] - self.last_z_stamp <= JUMP_MAX_GAP_NS:
+            self.baseline_z += z - self.last_z
+        else:
+            self.epoch = old  # no height on both sides yet
+
     def observe(self, msg, at):
         # Do not interrupt an in-flight action on evidence failure. Let the
         # executor finish safely, then reject the verification.
@@ -272,8 +284,7 @@ class FlightEvidence:
             self.error = 'stale or non-monotonic /flight/state'
         # The stamp is when PX4 measured the position. A state that is published because something else changed can
         # repeat it. That neither proves flight nor ends it, but without a new one for this long there is no proof.
-        previous = self.stamp
-        self.at, advancing = at, stamp > previous
+        self.at, advancing = at, stamp > self.stamp
         silent = at - self.stamp_at > STATE_MAX_GAP_S
         if advancing:
             self.stamp, self.stamp_at = stamp, at
@@ -281,19 +292,25 @@ class FlightEvidence:
             if self.owner and msg.mission_id != self.owner:
                 self.error = 'inconsistent mission ID'
             self.owner = msg.mission_id
+        if getattr(msg, 'estimate_epoch', None) != self.epoch:
+            self.follow_jump(msg, at)
+        height = self.height(msg, at)
+        # A height newer than the state may already contain a jump that the state does not know.
+        if math.isfinite(height) and self.state['z_stamp'] <= stamp:
+            self.last_z, self.last_z_stamp = height, self.state['z_stamp']
         if not (
             msg.mission_id
             and msg.phase != VehicleState.PHASE_HANDED_OVER
             and not msg.mission_ending
             and msg.armed
             and msg.ground == VehicleState.GROUND_UNKNOWN
-            and self.height(msg, at) - self.baseline_z >= self.threshold_m
+            and height - self.baseline_z >= self.threshold_m
         ):
             self.since = None
         elif advancing:
-            # Re-delivery cannot refresh the start or the end of a flight interval.
-            if self.state['z_stamp'] <= max(self.height_stamp, previous):
-                self.since = None
+            # Re-delivery cannot refresh the start or the end of a flight interval. The state is published before the
+            # odometry of the same position, so compare heights with heights. height() ends the interval after 0.2 s.
+            if self.state['z_stamp'] <= self.height_stamp:
                 return
             self.height_stamp = self.state['z_stamp']
             if self.since is None or silent:
@@ -606,13 +623,16 @@ def main():
             # Server discovery may have consumed several publication periods.
             previous_stamp = state_stamp(state['msg'])
             deadline = time.monotonic() + STATE_WAIT_S
-            while rclpy.ok() and state_stamp(state['msg']) <= previous_stamp:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError('missing fresh grounded /flight/state after server discovery')
+            missing = RuntimeError('missing fresh grounded /flight/state after server discovery')
+            while 'evidence' not in state:
+                if not rclpy.ok() or time.monotonic() >= deadline:
+                    raise missing
                 rclpy.spin_once(node, timeout_sec=0.1)
-            if state_stamp(state['msg']) <= previous_stamp:
-                raise RuntimeError('missing fresh grounded /flight/state after server discovery')
-            state['evidence'] = FlightEvidence(state, params)
+                if state_stamp(state['msg']) > previous_stamp:
+                    try:
+                        state['evidence'] = FlightEvidence(state, params)
+                    except RuntimeError as error:
+                        missing = error  # The height of this state may still be on its way.
             if vision_only:
                 state['vision'] = VisionEvidence(state)
         result = execute_mission(node, client, goal, params, state, max_rtf=data.get('max_rtf', 1.0))

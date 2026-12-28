@@ -182,7 +182,8 @@ successful mission and, by default, evidence of flight for that execution.
    that is not on the ground, that the mission flies, and that is at
    least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
    wall second with advancing state and odometry stamps. Heights must be in `map`, within
-   0.2 simulated seconds of the state and in the same estimate epoch as the baseline.
+   0.2 simulated seconds of the state and in the state's estimate epoch. When PX4 corrects its
+   position in flight, the baseline moves by the same step, so a correction is not a climb.
    The last landing and a flight in
    the hands of a pilot do not count. A state that repeats a stamp neither proves
    flight nor ends it. Custom missions without `takeoff_m` use 0.5 m.

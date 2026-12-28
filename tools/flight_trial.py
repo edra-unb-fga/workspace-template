@@ -49,6 +49,7 @@ from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
 # At the limit the drone flies up to 0.1 m/s slower than that now and then. This keeps it above 3 m/s.
 CANCEL_LIMIT = CANCEL_SPEED + 0.2
+STREAM_DELAY_S = 0.2
 
 
 class Trial:
@@ -323,13 +324,18 @@ def sent_after(trial, start):
     """Exempt each mode request we actually sent once, including a request heard before the result."""
     own = list(trial.data.get('trial_commands', []))
     late = []
+    # The adapter's messages carry no time of sending. The stream may still deliver what was sent just before.
+    # A command is rare and must never come, so there the first one counts.
     for index, row in enumerate(trial.data['commands']):
         if 'seen' not in row:
             raise ValueError('missing command receipt time (seen)')
         if row['kind'] == 'command' and own and all(row.get(k) == v for k, v in own[0].items()):
             own.pop(0)
             continue
-        if max(row['t'], row['seen']) > start or index >= trial.data.get('silent_index', math.inf):
+        if row['kind'] != 'command':
+            if max(row['t'], row['seen']) > start + STREAM_DELAY_S:
+                late.append(row)
+        elif max(row['t'], row['seen']) > start or index >= trial.data.get('silent_index', math.inf):
             late.append(row)
     return late
 

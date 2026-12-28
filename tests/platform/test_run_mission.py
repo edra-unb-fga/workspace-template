@@ -959,12 +959,9 @@ def test_broken_telemetry_cannot_qualify_a_flight(verify_execution, bad_sample):
         verify_execution(samples, result_delay=2.0 if bad_sample == 'late-result' else 0.0)
 
 
-@pytest.mark.parametrize('problem', ['repeated', 'old', 'future', 'frame', 'reset', 'unstamped'])
+@pytest.mark.parametrize('problem', ['repeated', 'old', 'future', 'frame', 'unstamped'])
 def test_height_must_advance_in_the_same_map_as_the_baseline(verify_execution, problem):
     samples = _flight()
-    if problem == 'reset':
-        for _, (msg, _) in samples:
-            msg.estimate_epoch = 1
 
     def change(odom):
         if problem == 'repeated':
@@ -978,6 +975,75 @@ def test_height_must_advance_in_the_same_map_as_the_baseline(verify_execution, p
 
     with pytest.raises(RuntimeError, match=r'odometry|epoch'):
         verify_execution(samples, change_odometry=change)
+
+
+@pytest.fixture
+def evidence(monkeypatch):
+    """Feed the real callbacks at 10 Hz. As in the adapter, each state arrives before the height of its position."""
+
+    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=False, until=30):
+        now = [10.0]
+        monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+        state = {}
+
+        def odometry(i):
+            msg = Odometry()
+            msg.header.stamp, msg.header.frame_id = rclpy.time.Time(nanoseconds=i * 10**8).to_msg(), 'map'
+            msg.pose.pose.position.z = height(i / 10)
+            run_mission.record_height(state, msg)
+
+        def flight(i, **changes):
+            msg, _ = _sample(i / 10, estimate_epoch=epoch(i / 10), **changes)
+            if msg.estimate_epoch:
+                msg.last_jump = rclpy.time.Time(nanoseconds=round(jump * 10) * 10**8).to_msg()
+            run_mission.record_flight_state(state, msg)
+
+        odometry(100)
+        flight(100)
+        state['evidence'] = run_mission.FlightEvidence(state, {'takeoff_m': 2.0})
+        for i in range(101, 100 + until):
+            now[0] = i / 10
+            steps = [lambda i=i: flight(i, active=True, airborne=True), lambda i=i: odometry(i)]
+            for step in reversed(steps) if height_first else steps:
+                step()
+        assert state['evidence'].error is None
+        return state['evidence'].longest_s
+
+    return run
+
+
+@pytest.mark.parametrize('height_first', [False, True])
+def test_the_order_of_state_and_height_does_not_matter(evidence, height_first):
+    assert evidence(lambda t: 2.0 if t > 10.5 else 0.0, height_first=height_first) > 1.0
+
+
+@pytest.mark.parametrize('height_first', [False, True])
+@pytest.mark.parametrize('step', [-3.0, 0.0, 3.0])
+def test_a_corrected_position_is_not_a_climb_and_does_not_spoil_a_flight(evidence, step, height_first):
+    def change(base):
+        return lambda t: base(t) + (step if t >= 11 else 0.0)
+
+    options = {'epoch': lambda t: int(t >= 11), 'jump': 11, 'height_first': height_first}
+    assert evidence(change(lambda t: 2.0 if t > 10.5 else 0.0), **options) > 1.0
+    assert evidence(change(lambda t: 0.0), **options) == 0.0
+    # A real climb after the correction counts, and a real descent ends the flight.
+    assert evidence(change(lambda t: 2.0 if t > 11.5 else 0.0), **options) > 1.0
+    assert evidence(change(lambda t: 2.0 if 10.5 < t < 11.5 else 0.0), **options) < 1.0
+
+
+def test_an_unknown_step_proves_nothing(evidence):
+    """No height near the jump: nobody knows how much of the difference is real."""
+    assert evidence(lambda t: 5.0, epoch=lambda t: int(t > 10), jump=10.8) == 0.0
+
+
+def test_baseline_waits_for_the_height_of_the_state(verify_execution):
+    """The state comes first. The old height is 3 s older, or from before a jump."""
+    first, late = _sample(10.1, owner=''), _sample(13.1, owner='')
+    updates = [first, (late[0], None), late]
+    flight = [(at, _sample(at + 4, active=True, airborne=True, height=h)) for at, (_, h) in _flight()]
+    assert verify_execution(flight, flight_updates=updates, release=_sample(17)) == 0
+    with pytest.raises(RuntimeError, match='baseline'):
+        verify_execution(_flight(), flight_updates=[first, (late[0], None)])
 
 
 def test_a_state_between_two_positions_does_not_interrupt_a_flight(verify_execution):
