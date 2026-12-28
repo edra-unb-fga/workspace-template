@@ -292,3 +292,15 @@ def test_a_lost_position_is_published_at_once(flight):
     state.header.stamp = time_msg(time.time())
     flight.map.on_state(state)  # no timer runs in between
     assert published and not published[-1].targets[0].may_land
+
+
+def test_a_permanent_pose_error_does_not_block_the_queue(flight, monkeypatch):
+    from px4_flight_adapter.image_pose import NoPose
+
+    def refuse(*args):
+        raise NoPose('too early in the mission to have a pose')
+
+    monkeypatch.setattr(flight.map.poses, 'look_up', refuse)
+    flight.map.on_detections(detections(flight.map.now()))
+    flight.map.take_images()
+    assert not flight.map.pending

@@ -8,7 +8,6 @@ from collections import defaultdict, deque
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 
 from camera_tools.perception import stamp_ns
@@ -20,17 +19,10 @@ from camera_tools.topics import (
     OPTICAL_FRAME,
 )
 from camera_tools.validation import calibration_error, image_error
+from node_tools.qos import CAMERA_INFO_QOS, SENSOR
 
 ASSOCIATION_TOLERANCE_NS = 50_000_000
 CALIBRATION_READY_TIMEOUT_S = 5.0
-# BEST_AVAILABLE resolves when the subscription is created, so create it only after the publisher is discovered:
-# it negotiates RELIABLE with the bridge and still matches BEST_EFFORT hardware drivers.
-CAMERA_INFO_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_AVAILABLE,
-    durability=DurabilityPolicy.VOLATILE,
-    history=HistoryPolicy.KEEP_LAST,
-    depth=128,
-)
 
 
 def for_camera(topic_or_frame, name):
@@ -278,9 +270,9 @@ def observe(node, seconds, camera='camera'):
     spin_until(lambda: False, 0.5)
     if not rclpy.ok():
         return
-    subscriptions = [node.create_subscription(Image, image_topic, node.image, qos_profile_sensor_data)]
+    subscriptions = [node.create_subscription(Image, image_topic, node.image, SENSOR)]
     if node.depth_required:
-        subscriptions.append(node.create_subscription(Image, depth_topic, node.depth, qos_profile_sensor_data))
+        subscriptions.append(node.create_subscription(Image, depth_topic, node.depth, SENSOR))
     spin_until(lambda: False, seconds)
     for subscription in subscriptions:
         node.destroy_subscription(subscription)

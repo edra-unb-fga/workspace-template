@@ -1068,9 +1068,10 @@ public:
   {
     return eventually([&] { return publisher_->get_subscription_count() == count; });
   }
-  void report(size_t targets)
+  void report(size_t targets, int stamp = 0)
   {
     Detection3DArray message;
+    message.header.stamp.sec = stamp;
     message.detections.resize(targets);
     publisher_->publish(message);
   }
@@ -1263,6 +1264,25 @@ TEST(SimTimeTest, TimersKeepTheirTimeWhenTheClockGoesBack)
   ASSERT_EQ(mission.tick(), BT::NodeStatus::RUNNING);
   clock.set(1.6);
   EXPECT_EQ(mission.tick(), BT::NodeStatus::SUCCESS);
+}
+
+TEST(SimTimeTest, VisibleNeedsRecentArrivalAndMeasurement)
+{
+  SimClock clock;
+  Detector detector;
+  Mission mission(kVisible, 5s, true);
+  clock.set(100.0);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1, 99);  // new arrival, old image
+  mission.expect(BT::NodeStatus::FAILURE, 200ms);
+  detector.report(1, 100);
+  ASSERT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+  clock.set(100.4);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::SUCCESS);
+  clock.set(100.2);  // back, but still after arrival
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  detector.report(1, 101);  // beyond the allowed clock lead
+  mission.expect(BT::NodeStatus::FAILURE, 200ms);
 }
 
 TEST(SimTimeTest, DetectionOfUnknownAgeIsTooOld)

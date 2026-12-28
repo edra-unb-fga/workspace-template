@@ -416,7 +416,11 @@ that.
 Anything else is an error that names the node and ends the mission.
 
 **A condition** looks at the newest message only. It is true while `check()` accepts that
-message and the message arrived at most `max_age_s` ago (default 0.5 s). Choose an age of
+message and both its arrival and its measurement are at most `max_age_s` old (default 0.5 s).
+Arrival uses mission time. A nonzero `header.stamp` uses the ROS clock and may lead it by at
+most 0.25 s. With no such stamp only arrival counts. A message received before simulation time
+starts, or invalidated by either clock stepping back, stays unusable until a new one arrives.
+Choose an age of
 several message periods, so that a tree that ticks faster than the messages arrive does not
 flicker. Write `topic_name` in the tree itself, not as a parameter of the mission: the node
 subscribes when the tree is created, and the parameters from the mission's YAML file arrive only

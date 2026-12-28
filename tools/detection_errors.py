@@ -90,8 +90,9 @@ class Errors:
 def main():
     import rclpy
     from rclpy.executors import ExternalShutdownException
-    from rclpy.qos import qos_profile_sensor_data
     from vision_msgs.msg import Detection3DArray
+
+    from node_tools.qos import MAP_INPUT, SENSOR
 
     source, output, settings = sys.argv[1:4]
     plan = json.loads(settings)
@@ -101,7 +102,7 @@ def main():
             raise ValueError('detection_errors requires use_sim_time')
         log = node.get_logger()
         log.warning(f'Adding simulated detection errors from {source} to {output}: {settings}')
-        publisher = node.create_publisher(Detection3DArray, output, 50)
+        publisher = node.create_publisher(Detection3DArray, output, MAP_INPUT)
         errors = Errors(plan, log.warning)
 
         def relay(message):
@@ -112,7 +113,7 @@ def main():
                 log.info(f'stamp_ns={errors.last} image={errors.number} marker={index} {plan["kind"]} dx_m={dx}')
             publisher.publish(out)
 
-        node.create_subscription(Detection3DArray, source, relay, qos_profile_sensor_data)
+        node.create_subscription(Detection3DArray, source, relay, SENSOR)
         with suppress(KeyboardInterrupt, ExternalShutdownException):
             rclpy.spin(node)
 

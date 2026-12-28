@@ -17,10 +17,12 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.ros_adapters import get_ros_node
+from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
-from rclpy.parameter_client import AsyncParameterClient
 
 from launch import LaunchDescription
+from node_tools.qos import FLIGHT
+from node_tools.service import RepeatableRequest
 from px4_flight_adapter.vehicle import flight_parameters, mission_parameters
 
 # No mission of the flight node, or a pilot or PX4 flies.
@@ -118,8 +120,9 @@ class _Ending:
         self.asked = -math.inf
         self.limit = float(LaunchConfiguration('landing_timeout_s').perform(context))
         node = get_ros_node(context)
-        node.create_subscription(VehicleState, 'flight/state', self._hear, 10)
+        node.create_subscription(VehicleState, 'flight/state', self._hear, FLIGHT)
         self.land_now = node.create_client(LandNow, 'flight/land_now')
+        self.landing = RepeatableRequest(node, self.land_now, LandNow.Request())
 
     def _hear(self, state):
         self.state = state
@@ -135,12 +138,15 @@ class _Ending:
         now, state = time.monotonic(), self.state
         since = now if since is None else since
         over = state is not None and state.phase in OVER
+        if over or context.is_shutdown or (state and state.mission_ending):
+            self.landing.forget()
         if over or context.is_shutdown or now - since > (self.limit if state else FIRST_STATE_S):
             return self.at_once(context, name)
         # A request can get lost. Repeating it does no harm, and the flight node refuses it when a pilot flies.
         if not (state and state.mission_ending) and now - self.asked >= ASK_AGAIN_S:
             self.asked = now
-            self.land_now.call_async(LandNow.Request(reason=f'{name} has exited'))
+            self.landing.request.reason = f'{name} has exited'
+            self.landing.ask()
         return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.after_landing, args=[name, since])])]
 
 
@@ -150,20 +156,22 @@ class _ReadBack:
     def __init__(self, context, vehicle, given, then):
         node = get_ros_node(context)
         self.log, self.vehicle, self.given, self.then = node.get_logger(), vehicle, given, then
-        self.client = AsyncParameterClient(node, 'flight_node')
+        # Reading parameters has no side effect. Use the service directly so we can drop a lost request.
+        client = node.create_client(GetParameters, 'flight_node/get_parameters')
+        self.read = RepeatableRequest(node, client, GetParameters.Request(names=list(given)))
         self.problem = None  # until it has answered
         self.until = time.monotonic() + READ_BACK_S
 
     def ask(self, _context):
         if self.problem is None and time.monotonic() > self.until:
+            self.read.forget()
             self.problem = 'the flight node did not say which numbers it has'
         if self.problem:
             raise RuntimeError(self.problem)
         if self.problem == '':
             return self.then
-        if self.client.services_are_ready():
-            # An answer to a request right after the start can get lost, so a silent node is asked again.
-            self.client.get_parameters(list(self.given), self._hear)
+        if (pending := self.read.ask()) is not None:
+            pending.add_done_callback(self._hear)
         return [TimerAction(period=0.2, actions=[OpaqueFunction(function=self.ask)])]
 
     def _hear(self, future):

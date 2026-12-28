@@ -1,7 +1,6 @@
 """The part every camera detector shares: which image to look at, and when to stay silent."""
 
 import copy
-import signal
 import threading
 import time
 from collections import deque
@@ -13,7 +12,6 @@ from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
@@ -28,6 +26,9 @@ from camera_tools.perception import (
 )
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from camera_tools.validation import calibration_error, image_error
+from node_tools.parameters import check_parameters, fixed
+from node_tools.qos import OBSERVATIONS, SENSOR
+from node_tools.runtime import run as run
 
 
 @dataclass(frozen=True)
@@ -51,9 +52,9 @@ class DetectorNode(Node):
 
     def __init__(self, name, topic):
         super().__init__(name)
-        self.max_age = float(self.declare_parameter('max_age_s', 0.5).value)
-        self.optical_frame = self.declare_parameter('optical_frame', OPTICAL_FRAME).value
-        self.body_frame = self.declare_parameter('body_frame', 'base_link').value
+        self.max_age = float(fixed(self, 'max_age_s', 0.5))
+        self.optical_frame = fixed(self, 'optical_frame', OPTICAL_FRAME)
+        self.body_frame = fixed(self, 'body_frame', 'base_link')
         self.bridge = CvBridge()
         self.latest = LatestSlot()
         self.infos = deque(maxlen=64)
@@ -61,6 +62,7 @@ class DetectorNode(Node):
         self._stopped = False
         self.worker = threading.Thread(target=self.work, daemon=True)
         self.setup()
+        check_parameters(self)
         started = time.monotonic()
         self._snapshot = DiagnosticSnapshot(
             state='waiting',
@@ -74,11 +76,11 @@ class DetectorNode(Node):
         )
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
-        self.optical = self.create_publisher(Detection3DArray, f'{topic}/optical', 10)
-        self.body = self.create_publisher(Detection3DArray, f'{topic}/body', 10)
-        self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
-        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, qos_profile_sensor_data)
+        self.optical = self.create_publisher(Detection3DArray, f'{topic}/optical', OBSERVATIONS)
+        self.body = self.create_publisher(Detection3DArray, f'{topic}/body', OBSERVATIONS)
+        self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', OBSERVATIONS)
+        self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, SENSOR)
+        self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, SENSOR)
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self.health, clock=self.wall_clock)
         self.worker.start()
@@ -296,17 +298,3 @@ class DetectorNode(Node):
         if self.worker.is_alive():  # It never started when setup() failed.
             self.worker.join(timeout=2)
         return super().destroy_node()
-
-
-def run(detector):
-    rclpy.init()
-    node = detector()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        # Ctrl-C in a terminal reaches this program twice: from the terminal and from the launch.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        rclpy.try_shutdown()

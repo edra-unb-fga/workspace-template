@@ -1,21 +1,20 @@
 """Publish where one camera sits on the vehicle, as its optical frame."""
 
-import signal
-
-import rclpy
 from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
 from tf2_ros import StaticTransformBroadcaster
 
 from camera_tools.topics import OPTICAL_FRAME
+from node_tools.parameters import check_parameters, fixed
+from node_tools.runtime import run
 
 
-def main():
-    rclpy.init()
+def camera_frames():
     node = Node('camera_frames')
-    position = node.declare_parameter('translation', [0.0, 0.0, 0.0]).value
-    quaternion = node.declare_parameter('rotation_xyzw', [-0.5, 0.5, -0.5, 0.5]).value
-    frame = node.declare_parameter('optical_frame', OPTICAL_FRAME).value
+    position = fixed(node, 'translation', [0.0, 0.0, 0.0])
+    quaternion = fixed(node, 'rotation_xyzw', [-0.5, 0.5, -0.5, 0.5])
+    frame = fixed(node, 'optical_frame', OPTICAL_FRAME)
+    check_parameters(node)
     tf = TransformStamped()
     tf.header.stamp = node.get_clock().now().to_msg()
     tf.header.frame_id = 'base_link'
@@ -26,12 +25,8 @@ def main():
     )
     broadcaster = StaticTransformBroadcaster(node)
     broadcaster.sendTransform(tf)
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        # Ctrl-C in a terminal reaches this program twice: from the terminal and from the launch.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        node.destroy_node()
-        rclpy.try_shutdown()
+    return node
+
+
+def main():
+    run(camera_frames)

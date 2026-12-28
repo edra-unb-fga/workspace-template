@@ -19,10 +19,11 @@ from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_interfaces.msg import FlightCode, MissionState, VehicleState
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from unique_identifier_msgs.msg import UUID
 
+from node_tools.qos import FLIGHT, MISSION_STATE_QOS, SENSOR, VERIFY
+from node_tools.service import RepeatableRequest
 from px4_settings import (
     VISION_FORBIDDEN_ESTIMATOR,
     VISION_FORBIDDEN_LOCAL,
@@ -38,12 +39,6 @@ from scenario import (
     recovery_timeout_s,
 )
 
-MISSION_STATE_QOS = QoSProfile(
-    history=HistoryPolicy.KEEP_LAST,
-    depth=1,
-    reliability=ReliabilityPolicy.RELIABLE,
-    durability=DurabilityPolicy.TRANSIENT_LOCAL,
-)
 IDLE_MISSION_STATES = frozenset({'ready', 'succeeded', 'failed', 'cancelled', 'recovery_unconfirmed'})
 FLIGHT_READY_MAX_AGE_S = 3.0
 SERVICE_WAIT_TIMEOUT_S = 5.0
@@ -153,12 +148,10 @@ def wait(node, future, seconds, launcher_token=None):
 
 
 def action_request(node, service, name, request, timeout_s):
-    deadline = time.monotonic() + timeout_s
     client = node.create_client(service, name)
     try:
-        if not client.wait_for_service(timeout_sec=min(SERVICE_WAIT_TIMEOUT_S, timeout_s)):
-            return None
-        return wait(node, client.call_async(request), max(0.0, deadline - time.monotonic()))
+        # Both operations name one UUID. Reading its result or cancelling it again cannot start another goal.
+        return RepeatableRequest(node, client, request).call(timeout_s, SERVICE_WAIT_TIMEOUT_S)
     except (TimeoutError, RuntimeError):
         return None
     finally:
@@ -539,7 +532,7 @@ def main():
     node = rclpy.create_node('mission_cli')
     try:
         if args.cancel:
-            # This server admits at most one mission; explicit CLI cancellation targets it.
+            # Cancel-all has no UUID. Never repeat it: a different mission could have started.
             client = node.create_client(CancelGoal, '/mission/execute/_action/cancel_goal')
             if not client.wait_for_service(timeout_sec=SERVICE_WAIT_TIMEOUT_S):
                 raise RuntimeError('mission cancellation service unavailable')
@@ -553,11 +546,14 @@ def main():
         state = {'msg': None, 'seq': 0, 'launcher_token': token, 'mission_state': mission_state}
         # Discover all three endpoints in parallel within one readiness budget.
         node.create_subscription(
-            VehicleState, '/flight/state', lambda msg: record_flight_state(state, msg), 1 if args.verify_flight else 10
+            VehicleState,
+            '/flight/state',
+            lambda msg: record_flight_state(state, msg),
+            VERIFY if args.verify_flight else FLIGHT,
         )
         vision_only = data.get('vehicle', {}).get('localization') == 'vision'
         if args.verify_flight:
-            node.create_subscription(Odometry, '/flight/odometry', lambda msg: record_height(state, msg), 1)
+            node.create_subscription(Odometry, '/flight/odometry', lambda msg: record_height(state, msg), VERIFY)
             if vision_only:
                 from px4_flight_adapter import topics
 
@@ -565,19 +561,19 @@ def main():
                     topics.EstimatorStatusFlags,
                     topics.ESTIMATOR_STATUS_FLAGS_TOPIC,
                     lambda msg: state['vision'].observe_estimator(msg) if 'vision' in state else None,
-                    qos_profile_sensor_data,
+                    SENSOR,
                 )
                 node.create_subscription(
                     topics.VehicleLocalPosition,
                     topics.VEHICLE_LOCAL_POSITION_TOPIC,
                     lambda msg: state['vision'].observe_local_position(msg) if 'vision' in state else None,
-                    qos_profile_sensor_data,
+                    SENSOR,
                 )
                 node.create_subscription(
                     topics.FailsafeFlags,
                     topics.FAILSAFE_FLAGS_TOPIC,
                     lambda msg: state['vision'].observe_failsafe(msg) if 'vision' in state else None,
-                    qos_profile_sensor_data,
+                    SENSOR,
                 )
         node.create_subscription(
             MissionState, '/mission/state', lambda msg: mission_state.update(msg=msg), MISSION_STATE_QOS

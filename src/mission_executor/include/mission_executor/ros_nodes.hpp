@@ -5,7 +5,10 @@
 // A tick never waits. Answers arrive in callbacks on the threads that spin the ROS node, and
 // the next tick picks them up. All methods you override run in the tick, on the tree's thread.
 
+#include <algorithm>
+#include <chrono>
 #include <functional>
+#include <limits>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -22,6 +25,7 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 
 #include "mission_executor/mission_timer.hpp"
+#include "mission_executor/topics.hpp"
 
 namespace mission_executor
 {
@@ -566,7 +570,7 @@ public:
     options.callback_group = group_;
     // This quality of service accepts every publisher, reliable or not.
     subscription_ =
-      node->create_subscription<MessageT>(topic_, rclcpp::SensorDataQoS(), callback, options);
+      node->create_subscription<MessageT>(topic_, topics::kInputQoS, callback, options);
   }
 
   const std::string & topic() const { return topic_; }
@@ -587,27 +591,116 @@ private:
   typename rclcpp::Subscription<MessageT>::SharedPtr subscription_;
 };
 
+constexpr double kAhead = 0.25;  // s of clock skew allowed between sender and reader
+
+struct Moment
+{
+  std::chrono::steady_clock::time_point steady;
+  int64_t ros{0};
+};
+
+/// One subscription, including the history needed to judge a target after a loss of position.
+template <class MessageT>
+class Newest
+{
+  using Message = typename MessageT::ConstSharedPtr;
+
+  // Conditions can also listen to messages without a Header.
+  template <class T>
+  static auto stampOf(const T & msg, int) -> decltype(rclcpp::Time(msg.header.stamp).nanoseconds())
+  {
+    return static_cast<int64_t>(msg.header.stamp.sec) * 1000000000 + msg.header.stamp.nanosec;
+  }
+  static int64_t stampOf(const MessageT &, long) { return 0; }
+
+public:
+  struct Sample
+  {
+    Message message;
+    std::chrono::steady_clock::time_point came;
+    Moment lost;
+    double age{};
+    bool ahead{};
+    bool recent(double limit) const { return age <= limit; }
+  };
+
+  template <class TopicT>
+  Newest(
+    const rclcpp::Node::SharedPtr & node, const TopicT & topic,
+    bool (*unsure)(const MessageT &) = nullptr)
+  : clock_(node->get_clock()),
+    inbox_(std::make_shared<Inbox>()),
+    input_(node, topic, [box = inbox_, clock = clock_, unsure](Message message) {
+      std::lock_guard<std::mutex> lock(box->mutex);
+      const auto now = clock->now().nanoseconds();
+      const auto stamp = stampOf(*message, 0);
+      const bool bad = now < box->now || (stamp && stamp < box->stamp) ||
+                       (stamp - now) * 1e-9 > kAhead || (unsure && unsure(*message));
+      box->sample.came = std::chrono::steady_clock::now();
+      if (bad || box->bad) {  // Recovery also marks the start of a new watch.
+        box->sample.lost = {box->sample.came, now};
+      }
+      box->bad = bad;
+      box->now = now;
+      if (stamp) {
+        box->stamp = stamp;
+      }
+      box->sample.message = std::move(message);
+      box->received = missionTime(*clock);
+    })
+  {
+  }
+
+  const std::string & topic() const { return input_.topic(); }
+
+  // A condition forgets a failed age check for good. Target nodes need the sample even
+  // then, to explain a refusal, or to recall a place without granting landing permission.
+  Sample get(std::optional<double> limit = std::nullopt) const
+  {
+    std::lock_guard<std::mutex> lock(inbox_->mutex);
+    auto & box = *inbox_;
+    auto & sample = box.sample;
+    const auto now = clock_->now().nanoseconds();
+    const auto elapsed = missionTime(*clock_) - box.received;
+    const auto stamp = sample.message ? stampOf(*sample.message, 0) : 0;
+    // A missing stamp is allowed on a condition. A landing needs a time of measurement.
+    const auto old = !stamp && limit ? 0 : now - stamp;
+    sample.age = !box.received || elapsed < 0 ? std::numeric_limits<double>::infinity()
+                                              : std::max(elapsed, old) * 1e-9;
+    sample.ahead = old * 1e-9 < -kAhead;
+    if (limit) {
+      if (!box.received || box.bad || now < box.now || sample.ahead || !sample.recent(*limit)) {
+        sample.message.reset();
+      }
+      box.now = now;
+    }
+    return sample;
+  }
+
+private:
+  struct Inbox
+  {
+    std::mutex mutex;
+    Sample sample;
+    int64_t received{}, now{}, stamp{};
+    bool bad{};
+  };
+
+  rclcpp::Clock::SharedPtr clock_;
+  std::shared_ptr<Inbox> inbox_;
+  TopicInput<MessageT> input_;
+};
+
 }  // namespace detail
 
-/// True while the newest message on a topic says so. False before the first message, and when
-/// the newest one is older than the port `max_age_s` or its age is unknown, because the
-/// simulator's clock had not started when it arrived or went back since.
+/// Test the newest usable message. See docs/mission-framework.md for max_age_s.
 template <class MessageT>
 class ConditionNode : public BT::ConditionNode
 {
 public:
   ConditionNode(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
-  : BT::ConditionNode(name, config),
-    clock_(detail::lockNode(params)->get_clock()),
-    inbox_(std::make_shared<Inbox>()),
-    topic_(
-      detail::lockNode(params), *this,
-      [inbox = inbox_, clock = clock_](typename MessageT::ConstSharedPtr message) {
-        std::lock_guard<std::mutex> lock(inbox->mutex);
-        inbox->received = missionTime(*clock);
-        inbox->newest = inbox->received == 0 ? nullptr : std::move(message);
-      })
+  : BT::ConditionNode(name, config), topic_(detail::lockNode(params), *this)
   {
   }
 
@@ -631,30 +724,13 @@ protected:
   const std::string & topicName() const { return topic_.topic(); }
 
 private:
-  struct Inbox
-  {
-    std::mutex mutex;
-    typename MessageT::ConstSharedPtr newest;
-    int64_t received{0};
-  };
-
   BT::NodeStatus tick() final
   {
     const auto max_age = getInput<double>("max_age_s");
     if (!max_age) {
       throw BT::RuntimeError(name(), ": ", max_age.error());
     }
-    typename MessageT::ConstSharedPtr message;
-    {
-      std::lock_guard<std::mutex> lock(inbox_->mutex);
-      const auto age = missionTime(*clock_) - inbox_->received;
-      if (age < 0 || !(static_cast<double>(age) * 1e-9 <= *max_age)) {
-        // For good: it must not become fresh again when the clock goes back. Written so that
-        // not-a-number means too old.
-        inbox_->newest = nullptr;
-      }
-      message = inbox_->newest;
-    }
+    const auto message = topic_.get(*max_age).message;
     if (message && check(*message)) {
       return BT::NodeStatus::SUCCESS;
     }
@@ -662,9 +738,7 @@ private:
     return BT::NodeStatus::FAILURE;
   }
 
-  rclcpp::Clock::SharedPtr clock_;
-  std::shared_ptr<Inbox> inbox_;
-  detail::TopicInput<MessageT> topic_;
+  detail::Newest<MessageT> topic_;
 };
 
 }  // namespace mission_executor
