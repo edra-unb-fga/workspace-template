@@ -157,6 +157,11 @@ def fly(node, data, now, wait, ready):
     # The recorder needs a little more than the landing.
     until = now() + 1.0
     wait(lambda: now() > until, 5)
+    if data['case'] in ('takeover', 'killed'):
+        late = sent_after(trial, data['silent_from'])
+        if late:
+            raise RuntimeError(f'not silent: {late[:3]}')
+        print('silent for the rest of the flight')
 
 
 def fly_reported(trial):
@@ -296,42 +301,51 @@ def on_the_way(trial):
 
 def select(trial, mode):
     """As a ground station does it: another sender, and nothing to do with the node."""
-    trial.command.publish(
-        VehicleCommand(
-            timestamp=round(trial.now() * 1e6),
-            command=VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
-            param1=1.0,
-            param2=AUTO,
-            param3=mode,
-            target_system=1,
-            target_component=1,
-            source_system=255,
-            source_component=190,
-            from_external=True,
-        )
+    from record_flight import command_fields
+
+    msg = VehicleCommand(
+        timestamp=round(trial.now() * 1e6),
+        command=VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+        param1=1.0,
+        param2=AUTO,
+        param3=mode,
+        target_system=1,
+        target_component=1,
+        source_system=255,
+        source_component=190,
+        from_external=True,
     )
+    trial.data.setdefault('trial_commands', []).append({'t': msg.timestamp / 1e6, **command_fields(msg)})
+    trial.command.publish(msg)
 
 
 def sent_after(trial, start):
-    """What the node sent after this moment. What the test itself sent has no kind of its own, so count it off."""
-    return [row for row in trial.data['commands'] if row['seen'] > start and row['kind'] != 'command']
+    """Exempt each mode request we actually sent once, including a request heard before the result."""
+    own = list(trial.data.get('trial_commands', []))
+    late = []
+    for index, row in enumerate(trial.data['commands']):
+        if 'seen' not in row:
+            raise ValueError('missing command receipt time (seen)')
+        if row['kind'] == 'command' and own and all(row.get(k) == v for k, v in own[0].items()):
+            own.pop(0)
+            continue
+        if max(row['t'], row['seen']) > start or index >= trial.data.get('silent_index', math.inf):
+            late.append(row)
+    return late
 
 
 def takeover(trial):
     sent = on_the_way(trial)
     select(trial, LOITER)
     trial.complete(sent, FlightCode.PILOT_TOOK_OVER)
-    silent = trial.now() + 0.2
+    silent = trial.now()
+    trial.data.update(silent_from=silent, silent_index=len(trial.data['commands']))
     trial.wait(lambda: trial.now() > silent + 10.0, 15)
     if not trial.data['status'][-1]['armed'] or sent_after(trial, silent):
         raise RuntimeError(f'not silent, or not flying: {sent_after(trial, silent)[:3]}')
     if trial.state.phase != VehicleState.PHASE_HANDED_OVER:
         raise RuntimeError(f'phase {trial.state.phase}')
     select(trial, LAND)
-    trial.down()
-    if sent_after(trial, silent):
-        raise RuntimeError('not silent')
-    print('silent for the rest of the flight')
 
 
 def killed(trial):
@@ -342,12 +356,13 @@ def killed(trial):
     os.kill(int(launch), signal.SIGSTOP)
     os.kill(node, signal.SIGKILL)
     at, place = trial.now(), trial.truth()['p']
+    trial.data.update(silent_from=at, silent_index=len(trial.data['commands']))
     real = time.monotonic()
     trial.wait(lambda: trial.data['status'][-1]['landing'], 10)
     seen = trial.data['status'][-1]
     print(f'PX4 lands {seen["seen"] - at:.2f} s after the kill (real: {time.monotonic() - real:.2f} s)')
     trial.down()
-    late = sent_after(trial, at + 0.1)
+    late = sent_after(trial, at)
     print(f'landed {math.dist(place[:2], trial.truth()["p"][:2]):.2f} m from there, {len(late)} commands after it')
     if late:
         raise RuntimeError('somebody still sends')

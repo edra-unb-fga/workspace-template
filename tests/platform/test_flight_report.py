@@ -877,3 +877,33 @@ def test_passive_recorder_waits_for_ground_and_never_flies(monkeypatch, capsys):
     record_flight.observe(data, lambda: 17.0, wait)
     assert data['start'] == 17.0 and len(waits) == 2
     assert 'Ready' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('code', [21, 176, 400])
+@pytest.mark.parametrize('case', ['takeover', 'killed'])
+def test_silence_includes_vehicle_commands_from_the_start(case, code):
+    from flight_trial import sent_after
+
+    stray = {'kind': 'command', 'code': code, 't': 5.01, 'seen': 5.01}
+    trial = SimpleNamespace(data={'case': case, 'commands': [stray]})
+    assert sent_after(trial, 5) == [stray]
+
+
+def test_takeover_exempts_only_the_two_mode_requests_it_sent():
+    from unittest.mock import Mock
+
+    import flight_trial
+    from record_flight import command_fields
+
+    data = {'commands': [], 'silent_index': 1}
+    trial = SimpleNamespace(data=data, command=Mock(), now=iter([4, 10]).__next__)
+    for mode in (flight_trial.LOITER, flight_trial.LAND):
+        flight_trial.select(trial, mode)
+        msg = trial.command.publish.call_args.args[0]
+        data['commands'].append({'kind': 'command', 't': msg.timestamp / 1e6, 'seen': 5, **command_fields(msg)})
+    assert flight_trial.sent_after(trial, 5) == []
+    first, last = data['commands']
+    wrong_sender = dict(last, source_component=1)
+    wrong_mode = dict(last, mode=[1, 6, 0])
+    data['commands'] = [first, first, wrong_sender, wrong_mode, last, last]
+    assert flight_trial.sent_after(trial, 5) == [first, wrong_sender, wrong_mode, last]

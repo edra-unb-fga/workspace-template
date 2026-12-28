@@ -44,6 +44,13 @@ def observe(data, now, wait):
     wait(lambda: bool(select.select([sys.stdin], [], [], 0)[0]), 600)
 
 
+def command_fields(msg):
+    fields = {'code': msg.command, 'source_system': msg.source_system, 'source_component': msg.source_component}
+    if msg.command == msg.VEHICLE_CMD_DO_SET_MODE:
+        fields['mode'] = [msg.param1, msg.param2, msg.param3]
+    return fields
+
+
 def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
@@ -129,7 +136,7 @@ def record(node, data, body_height):
                     **stamp,
                     'seen': seen,
                     'kind': kind,
-                    **({'code': m.command} if kind == 'command' else {}),
+                    **(command_fields(m) if kind == 'command' else {}),
                 }
             )
 
