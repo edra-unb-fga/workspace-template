@@ -634,8 +634,14 @@ public:
       std::lock_guard<std::mutex> lock(box->mutex);
       const auto now = clock->now().nanoseconds();
       const auto stamp = stampOf(*message, 0);
-      const bool bad = now < box->now || (stamp && stamp < box->stamp) ||
-                       (stamp - now) * 1e-9 > kAhead || (unsure && unsure(*message));
+      const bool back = now<box->now, ahead = (stamp - now) * 1e-9> kAhead;
+      const bool bad =
+        back || (stamp && stamp < box->stamp) || ahead || (unsure && unsure(*message));
+      // A condition judges each message by itself: one bad message does not spoil the next.
+      box->refused = ahead || (!back && stamp && stamp < box->accepted);
+      if (stamp && !box->refused) {
+        box->accepted = stamp;
+      }
       box->sample.came = std::chrono::steady_clock::now();
       if (bad || box->bad) {  // Recovery also marks the start of a new watch.
         box->sample.lost = {box->sample.came, now};
@@ -669,7 +675,10 @@ public:
                                               : std::max(elapsed, old) * 1e-9;
     sample.ahead = old * 1e-9 < -kAhead;
     if (limit) {
-      if (!box.received || now < box.now || sample.ahead || !sample.recent(*limit)) {
+      if (now < box.now) {
+        box.accepted = 0;  // The clock went back, so smaller stamps are new again.
+      }
+      if (!box.received || box.refused || now < box.now || sample.ahead || !sample.recent(*limit)) {
         sample.message.reset();
       }
       box.now = now;
@@ -682,8 +691,8 @@ private:
   {
     std::mutex mutex;
     Sample sample;
-    int64_t received{}, now{}, stamp{};
-    bool bad{};
+    int64_t received{}, now{}, stamp{}, accepted{};
+    bool bad{}, refused{};
   };
 
   rclcpp::Clock::SharedPtr clock_;

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdlib>
 #include <functional>
@@ -1068,10 +1069,10 @@ public:
   {
     return eventually([&] { return publisher_->get_subscription_count() == count; });
   }
-  void report(size_t targets, int stamp = 0)
+  void report(size_t targets, double stamp = 0)
   {
     Detection3DArray message;
-    message.header.stamp.sec = stamp;
+    message.header.stamp = rclcpp::Time(std::llround(stamp * 1e9));
     message.detections.resize(targets);
     publisher_->publish(message);
   }
@@ -1303,6 +1304,29 @@ TEST(SimTimeTest, DetectionOfUnknownAgeIsTooOld)
   clock.set(1.0);
   EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
   detector.report(1);
+  EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
+}
+
+TEST(SimTimeTest, VisibleRefusesAFutureOrOvertakenMessageForGood)
+{
+  SimClock clock;
+  clock.set(100.0);
+  Detector detector;
+  Mission mission(kVisible, 5s, true);
+  clock.set(100.0);
+  ASSERT_TRUE(detector.waitForSubscribers(1));
+  detector.report(1, 100.4);  // too far ahead, and nobody looks before the clock catches up
+  std::this_thread::sleep_for(200ms);
+  clock.set(100.2);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  detector.report(0, 100.2);
+  mission.expect(BT::NodeStatus::FAILURE, 200ms);
+  detector.report(1, 100.0);  // young enough, but older than the empty one
+  mission.expect(BT::NodeStatus::FAILURE, 200ms);
+  // After a tick has seen the clock go back, smaller stamps count again.
+  clock.set(50.0);
+  EXPECT_EQ(mission.tick(), BT::NodeStatus::FAILURE);
+  detector.report(1, 50);
   EXPECT_TRUE(eventually([&] { return mission.tick() == BT::NodeStatus::SUCCESS; }));
 }
 
