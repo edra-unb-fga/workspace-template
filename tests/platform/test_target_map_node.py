@@ -2,6 +2,7 @@
 
 import json
 import math
+import signal
 import sys
 import time
 
@@ -20,6 +21,7 @@ import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/target_map'))
+from node_tools.runtime import run
 from px4_flight_adapter.flight_messages import level, time_msg, transform
 from target_map import map_core
 from target_map.node import TargetMapNode, image
@@ -142,13 +144,15 @@ def flight():
         rclpy.shutdown()
 
 
-def test_a_parameter_that_nobody_declares_is_refused():
-    rclpy.init(domain_id=177, args=['--ros-args', '-p', 'setting:=x', '-p', 'use_sim_time:=false'])
+def test_a_parameter_that_nobody_declares_is_refused(monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['target_map', '--ros-args', '-p', 'setting:=x', '-p', 'use_sim_time:=false'])
+    monkeypatch.setenv('ROS_DOMAIN_ID', '177')
+    before = signal.getsignal(signal.SIGINT)
     try:
         with pytest.raises(ValueError, match=r'unknown parameter: setting$'):
-            TargetMapNode()
+            run(TargetMapNode)
     finally:
-        rclpy.shutdown()
+        signal.signal(signal.SIGINT, before)
 
 
 def test_the_messages_say_what_the_map_means():

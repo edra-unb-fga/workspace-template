@@ -20,7 +20,6 @@ from tf2_ros import TransformException
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
-from node_tools.parameters import check_parameters
 from node_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
 from node_tools.runtime import run
 from px4_flight_adapter.image_pose import ImagePose, NoPose, NotYet
@@ -81,7 +80,6 @@ class TargetMapNode(Node):
         super().__init__('target_map')
         # One text with every setting, so that nothing can be left out or go to a name that nobody reads.
         given = self.declare_parameter('settings', '{}').value
-        check_parameters(self)
         self.get_logger().info(f'runs with: {given}')
         self.settings = settings.parse(json.loads(given))
         for line in settings.warnings(self.settings):

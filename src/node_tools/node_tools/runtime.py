@@ -3,7 +3,10 @@
 import signal
 
 import rclpy
+from rclpy._rclpy_pybind11 import RCLError
 from rclpy.executors import ExternalShutdownException
+
+from node_tools.parameters import check_parameters
 
 
 def run(factory):
@@ -11,9 +14,14 @@ def run(factory):
     node = None
     try:
         node = factory()
+        check_parameters(node)
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except RCLError:
+        # A stop that arrives while rclpy prepares to wait ends as this error. With ROS still up it is a real fault.
+        if rclpy.ok():
+            raise
     finally:
         # Ctrl-C can arrive twice, from the terminal and then from launch.
         signal.signal(signal.SIGINT, signal.SIG_IGN)

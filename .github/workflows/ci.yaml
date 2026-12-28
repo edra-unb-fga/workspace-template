@@ -194,13 +194,16 @@ jobs:
       - name: Test repository inside core
         run: |
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
-      - name: Build and check a separate workspace
+      - name: Build, check and fly a separate workspace
         run: |
           tools/demo dev-build --platform-dev
           cp -R example_workspace "$RUNNER_TEMP/pad-workspace"
           export EDRA_PROJECT_ROOT="$RUNNER_TEMP/pad-workspace"
           tools/demo dev-build
           tools/demo up pad_visit --check --software
+          tools/demo up pad_visit --software --shadows off
+          tools/demo camera
+          tools/demo mission
           tools/demo down
       - name: Logs and cleanup
         if: always()

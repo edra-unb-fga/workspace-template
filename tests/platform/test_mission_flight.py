@@ -325,6 +325,7 @@ def test_the_flight_node_lands_when_another_program_of_the_demo_dies(world, prog
 
 # The first two requests get lost, and each one is told to the test.
 LOSES_REQUESTS = """
+from rclpy.task import Future
 real_init = demo._Ending.__init__
 def init(self, context):
     real_init(self, context)
@@ -332,7 +333,7 @@ def init(self, context):
     def call_async(request):
         calls.append(request)
         print('request', len(calls), file=open({log!r}, 'a'))
-        return real_call(request) if len(calls) > 2 else None
+        return real_call(request) if len(calls) > 2 else Future()
     self.land_now.call_async = call_async
 demo._Ending.__init__ = init
 """
