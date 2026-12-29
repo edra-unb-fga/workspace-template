@@ -108,7 +108,7 @@ PY
 # Only the platform's Python helpers may interpret image and launch identities.
 _resolve_images() {
   local result
-  result=$(python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
+  result=$(EDRA_ACTION="$action" python3 -I - "$PLATFORM_DIR/tools" "$@" <<'PY'
 import json, os, re, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -132,13 +132,35 @@ def resolve():
         if digest != locked or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
             raise ValueError(f'platform_digest mismatch: expected {locked}, actual {digest}')
         identity['platform_digest'] = digest
+    services = sys.argv[2:]
+    extras = {}
+    preparing = os.environ['EDRA_ACTION'] == 'deps'
+    if manifest_path and services != ['tools']:
+        import workspace_images
+        extras = workspace_images.read_packages(bundle['images'], services or ('core', 'sim'))
+        if preparing:
+            services = list(extras)
+            if not services:
+                print('No extra system packages needed.', file=sys.stderr)
     actual_ids = {}
-    for service in sys.argv[2:]:
-        ref = os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
+    for service in services:
+        ref = None if service == 'tools' else os.getenv(f'REFERENCE_{service.upper()}_IMAGE')
         if not ref:
             ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
-        image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
+        if service in extras:
+            ref, recipe = workspace_images.derived_image(
+                service, bundle['images'][service]['ref'], extras[service], build=preparing
+            )
+        try:
+            quiet = subprocess.DEVNULL if service in extras else None  # It has its own message below.
+            image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True, stderr=quiet))
+        except subprocess.CalledProcessError as exc:
+            if service in extras:
+                raise ValueError(f'Missing {service} packages. Run deps, then dev-build --clean.') from exc
+            raise
         labels = image['Config'].get('Labels') or {}
+        if service in extras and labels.get(workspace_images.LABEL) != recipe:
+            raise ValueError(f'Unexpected {service} image. Run deps, then dev-build --clean.')
         actual_ids[service] = labels.get(pm.LABEL_RELEASE_ID)
         if not expected and actual_ids[service]:
             expected = actual_ids[service]
@@ -159,6 +181,7 @@ def resolve():
     print(json.dumps(identity))
     print(identity.get('core_fingerprint', ''))
     print(identity.get('sim_fingerprint', ''))
+    print(identity.get('tools_image', ''))
 
 try:
     resolve()
@@ -174,6 +197,7 @@ PY
   if ((consumer)); then
     export EDRA_EXPECT_RELEASE="${fields[2]}"
   fi
+  tools_image="${fields[6]:-}"
   image_release="${fields[2]}"
   image_identity="${fields[3]}"
   export REFERENCE_CORE_FINGERPRINT="${fields[4]:-}" REFERENCE_SIM_FINGERPRINT="${fields[5]:-}"
@@ -249,7 +273,7 @@ PY
 
 # Lock before reading launch metadata so down cannot act on a superseded project.
 case "$action" in
-  down|dev-build) _lock_runtime;;
+  down|dev-build|deps) _lock_runtime;;
 esac
 image_identity='{}'
 if ((consumer)); then
@@ -260,6 +284,7 @@ if ((consumer)); then
     help|-h|--help)
       cat <<'HELP'
 From your workspace, run edra with one of these commands:
+  deps                                  Install the system packages your package.xml files name
   dev-build [--clean]                   Build your packages
   test [-m core|-m sim] [pytest args]   Run tests in tests/
   up|gui <scenario> [--software] [--check] [--restart]
@@ -269,13 +294,12 @@ From your workspace, run edra with one of these commands:
   land                                  Land now
   logs [--no-follow]                    Show container logs
   shell [core|sim]                      Open a container shell
+  check [--fix]                         Check or fix the style of your files
   down                                  Stop the simulator
 HELP
       exit 0;;
     build|benchmark|measure) echo "$action is upstream-only" >&2; exit 2;;
-    check)
-      echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
-    logs|down|_compose-ps) ;;
+    check|logs|down|_compose-ps|deps) ;;
     dev-build|test) _dev_overlays;;
     *)
       if ((!landing)); then
@@ -912,7 +936,13 @@ PY
       echo 'Usage: tools/demo check [--fix]' >&2
       exit 2
     fi
-    tag="$(python3 - <<'PY'
+    if ((consumer)); then fix_args=(--workspace "${fix_args[@]}"); fi
+    if [[ -n "${EDRA_PLATFORM_JSON:-}" ]]; then
+      _resolve_images tools
+      tag="$tools_image"
+    else
+      cd "$PLATFORM_DIR"
+      tag="$(python3 - <<'PY'
 import hashlib
 from pathlib import Path
 
@@ -933,11 +963,12 @@ for name in sorted(inputs):
 print('reference-tools:' + digest.hexdigest()[:12])
 PY
 )"
-    if ! docker image inspect "$tag" >/dev/null 2>&1; then
-      docker build -f docker/tools/Dockerfile -t "$tag" .
+      if ! docker image inspect "$tag" >/dev/null 2>&1; then
+        docker build -f docker/tools/Dockerfile -t "$tag" .
+      fi
     fi
     docker run --rm --network none --read-only --tmpfs /tmp --user "$REFERENCE_UID:$REFERENCE_GID" \
-      -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PWD:/src:$mode" -w /src "$tag" "${fix_args[@]}"
+      -e HOME=/tmp -e RUFF_CACHE_DIR=/tmp/ruff -v "$PROJECT_ROOT:/src:$mode" -w /src "$tag" "${fix_args[@]}"
     ;;
   build)
     export REFERENCE_CORE_IMAGE="${REFERENCE_CORE_IMAGE:-reference-core:local}"
@@ -956,6 +987,13 @@ PY
     overlays=(compose.build.yaml)
     _compose_config
     "${compose[@]}" build "${build_flags[@]}" "${targets[@]}"
+    ;;
+  deps)
+    if [[ -z "${EDRA_PLATFORM_JSON:-}" || $# != 0 ]]; then
+      echo 'Usage: run deps without arguments in a workspace using published images.' >&2
+      exit 2
+    fi
+    _resolve_images
     ;;
   dev-build)
     if ((local_project && source_checkout)) && [[ ! -r "$PLATFORM_DIR/install-core/local_setup.bash" || ! -r "$PLATFORM_DIR/install-sim/local_setup.bash" ]]; then
@@ -1475,6 +1513,7 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
   help|-h|--help) cat <<'HELP'
 Usage (from repository root):
   tools/demo check [--fix]                   Run static checks, optionally applying fixes
+  ../platform/launcher/edra deps             Install the system packages your package.xml files name
   tools/demo build [--core|--sim]            Clean image build (default: core then sim)
   tools/demo dev-build [--core|--sim] [--clean] [--platform-dev] [args] Incremental source-mounted build in core and/or sim
   tools/demo {up|gui} [scenario] [--vehicle ...] [--world ...|--arena ...] [--mission ...] [--max-rtf 0.25..1]

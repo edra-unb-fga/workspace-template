@@ -64,9 +64,22 @@ pad_demo down
 ```
 
 The first `up` checks the mission, scenario and simulator assets without starting a flight.
-The separate `check` command is for platform contributors. Put your tests in `tests/`.
+Run `pad_demo check` to check the files in your workspace with the platform's tools.
+It works offline. Use `pad_demo check --fix` to apply automatic Python and C/C++
+fixes and review the edits. The checks skip the platform's detector pattern
+(EDRA003), documentation map (EDRA014) and Git blame history. See
+`docs/linting.md` in the platform for the rules. Put your tests in `tests/`.
 Unmarked tests run in core. A project with only core tests can show “no tests ran”
 in the simulator after the core results. Use `pad_demo test -m core` to run only core.
+
+Nothing runs `colcon test`, so `pad_demo test` does not run your packages' own tests: to run
+them by hand, start the simulator with `up`, open `pad_demo shell core` and type:
+
+```bash
+colcon --log-base log-core test --base-paths src --build-base build-core \
+  --install-base install-core --python-testing pytest --packages-select pad_watch
+colcon test-result --test-result-base build-core --verbose
+```
 
 Look for two camera results with `errors=[]` and a mission result of `status=4`
 with landing and disarming confirmed. In another shell use `pad_demo land` to land now.
@@ -74,6 +87,26 @@ Always run `pad_demo down` after the flight, including after errors, and before 
 The README in the copy explains the pad visit and how to edit it.
 
 Keep `.edra-platform` with your project. A different platform digest stops startup.
+
+## Add a package that needs a system library
+
+A ROS package names what it needs in its `package.xml`, by
+[rosdep](https://docs.ros.org/en/lyrical/Tutorials/Intermediate/Rosdep.html) name. To let `pad_watch`
+read a serial port, add `<exec_depend>python3-serial</exec_depend>` to `src/pad_watch/package.xml`.
+Then, in your copy with `pad_demo` defined as above, run this and fly:
+
+```bash
+pad_demo down && pad_demo deps && pad_demo dev-build --clean
+```
+
+`deps` asks `rosdep` in the platform images which apt packages are missing and adds them to a
+local image for each service that needs one. It needs internet access and sends the build only
+those names, never your files. Run it again after copying the project, changing dependencies or
+upgrading the platform. If you forget, `up` says so.
+
+Write ROS packages by their ROS name, such as `demo_nodes_cpp`, and leave out `ament_python`,
+which is not a rosdep name. There is no support for pip packages or vendor drivers. ROS and
+platform libraries are never upgraded, so a package that needs newer ones does not install.
 
 ## Upgrade to a new version
 
@@ -91,6 +124,7 @@ platform and rebuild:
 ```bash
 cp platform/.image-ref pad-workspace/.edra-platform &&
   cd pad-workspace &&
+  pad_demo deps &&
   pad_demo dev-build --clean
 ```
 

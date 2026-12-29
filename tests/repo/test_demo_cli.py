@@ -17,6 +17,7 @@ import pytest
 import edra_pytest
 import image_fingerprint
 import stage_platform_bundle
+import workspace_images
 import yamlio
 
 pytestmark = pytest.mark.repo
@@ -25,7 +26,14 @@ VALID = json.dumps(dict.fromkeys(('schema', 'name', 'vehicle', 'world', 'mission
 
 
 def _install_launcher(tools):
-    for name in ('demo', 'platform_meta.py', 'image_fingerprint.py', 'packages.py', 'edra_pytest.py'):
+    for name in (
+        'demo',
+        'platform_meta.py',
+        'workspace_images.py',
+        'image_fingerprint.py',
+        'packages.py',
+        'edra_pytest.py',
+    ):
         shutil.copy2(ROOT / 'tools' / name, tools)
 
 
@@ -714,11 +722,12 @@ def test_build_targets_core_sim_and_default(tmp_path, monkeypatch):
         assert (tmp_path / 'calls').read_text().strip() == expected
 
 
-def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str) -> None:
+def _write_pkg_stub(root: Path, rel_path: str, name: str, service: str, *needs: str, description='d') -> None:
+    tags = f'<description>{description}</description>' + ''.join(f'<depend>{need}</depend>' for need in needs)
     manifest = root / rel_path / 'package.xml'
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
-        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>'
+        f'<?xml version="1.0"?>\n<package format="3"><name>{name}</name>{tags}'
         f'<export><build_type>ament_cmake</build_type><edra_service>{service}</edra_service></export></package>\n',
         encoding='utf-8',
     )
@@ -1389,6 +1398,17 @@ def test_check_uses_isolated_tools_image_only_builds_on_miss(run_check, tmp_path
     assert run_check(*args) == [inspect, run]
 
 
+def test_local_workspace_check_builds_tools_from_platform_and_mounts_project(run_check, tmp_path, monkeypatch):
+    project = tmp_path / 'team workspace'
+    project.mkdir()
+    monkeypatch.setenv('EDRA_PROJECT_ROOT', str(project))
+    inspect, build, run = run_check(cached=False)
+    assert inspect.startswith('image inspect reference-tools:')
+    assert build.startswith('build -f docker/tools/Dockerfile')
+    assert f'-v {project}:/src:ro' in run
+    assert run.endswith(' --workspace')
+
+
 def test_check_hash_includes_paths_content_modes_but_ignores_bytecode(run_check, tmp_path):
     original = run_check()[0]
     folder = tmp_path / 'tools/edra_lint'
@@ -1468,20 +1488,45 @@ def consumer(tmp_path, monkeypatch):
     monkeypatch.setenv('BUNDLE_DIGEST', digest)
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 args = sys.argv[1:]
 env = os.environ
 with open('calls', 'a') as stream:
-    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('EDRA_', 'REFERENCE_'))}]), file=stream)
+    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('BUILDX_', 'EDRA_', 'REFERENCE_'))}]), file=stream)
+if args[:2] == ['context', 'show']:
+    print('rootless')
+    sys.exit(0)
+if args[0] == 'build':
+    tag = args[args.index('-t') + 1]
+    service = tag.split(':')[0].removeprefix('edra-workspace-')
+    Path(service + '.recipe').write_text(sys.stdin.read())
+    Path(tag).write_text(args[args.index('--label') + 1])
+    sys.exit(int(env.get('BUILD_RC', 0)))
+if args[0] == 'run' and 'rosdep' in args:
+    # Stands in for rosdep: the images lack only these names.
+    for source, target in (a.split(':')[:2] for a in args if a.endswith('/package.xml:ro')):
+        for name in re.findall(r'depend>(python3-[a-z]+|jq|wrong-name|pip-thing)<', Path(source).read_text()):
+            if name == 'wrong-name':
+                sys.exit(f'{target.split("/")[2]}: Cannot locate rosdep definition for [{name}]')
+            print('  pip3 install x' if name == 'pip-thing' else '  apt-get install -y ' + name)
+    sys.exit(0)
 if args[:2] == ['image', 'inspect']:
     service = args[2].split('/')[-1].split('@')[0].removeprefix('reference-').removesuffix(':local')
     image, = json.loads(env['STUB_IMAGE'])
+    if service.startswith('edra-workspace-'):
+        if not Path(args[2]).exists():
+            sys.exit(1)
+        service = service.split(':')[0].removeprefix('edra-workspace-')
+        image['RootFS']['Layers'].append('sha256:' + 'f' * 64)
     image['Id'] = 'id-' + service
     image['Config']['Labels'] = {
         'org.edra.platform.service': env.get('SERVICE', service),
         'org.edra.platform.release': env.get('SIM_RELEASE', env['RELEASE']) if service == 'sim' else env['RELEASE'],
     }
+    if args[2].startswith('edra-workspace-'):
+        key, value = Path(args[2]).read_text().split('=')
+        image['Config']['Labels'][key] = value
     print(json.dumps([image]))
 elif args[0] == 'ps' and '--format' in args:
     # The running containers that carry one label, and whether each is a one-off test or build.
@@ -1527,12 +1572,81 @@ elif '-ec' in args:
     return platform, project, run
 
 
+def test_workspace_packages_use_pinned_images_offline(consumer):
+    _, project, run = consumer
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'viewer')
+    _write_pkg_stub(project, 'src/viewer', 'viewer', 'sim', 'jq')
+    missing, calls = run('dev-build')
+    assert missing.returncode == 2 and 'Run deps' in missing.stderr
+    assert not any(args[0] == 'build' for args, _ in calls)
+    prepared, calls = run('deps', BUILDX_BUILDER='a-container-builder')
+    assert prepared.returncode == 0, prepared.stderr
+    # A docker-container builder chosen by the user would keep the image in its cache.
+    assert [env['BUILDX_BUILDER'] for args, env in calls if args[0] == 'build'] == ['rootless', 'rootless']
+    resolve = next(args for args, _ in calls if 'rosdep' in args)
+    assert resolve[:6] == ['run', '--rm', '--network', 'none', '--pull', 'never']
+    assert [resolve[i + 1] for i, arg in enumerate(resolve) if arg == '-v'] == [
+        f'{project}/src/{name}/package.xml:/deps/{name}/package.xml:ro' for name in ('client', 'radio')
+    ]
+    assert resolve[resolve.index('--skip-keys') + 1] == 'client radio viewer'
+    for service, packages in [('core', 'python3-serial'), ('sim', 'jq')]:
+        recipe = (project / f'{service}.recipe').read_text()
+        assert recipe.startswith(f'FROM ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}\nRUN dpkg -l ')
+        assert f'$2 ~ /{workspace_images.HELD}/' in recipe and ' | xargs -r apt-mark hold && ' in recipe
+        assert f'--no-remove --no-upgrade {packages} && ' in recipe
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'viewer', description='other words')
+    # An upgrade below the tested versions would go unnoticed.
+    for name in [
+        'ros-lyrical-rclpy',
+        'libgz-sim10',
+        'gz-jetty',
+        'libsdformat16',
+        'libopencv-core410:amd64',
+        'python3-numpy',
+    ]:
+        assert re.search(workspace_images.HELD, name), name
+    assert not re.search(workspace_images.HELD, 'libssl3')
+    for command in [('dev-build',), ('test',), ('up', '--dev', '--software', '--check')]:
+        result, calls = run(*command)
+        assert result.returncode == 0, result.stderr
+        assert not any(args[0] == 'build' for args, _ in calls)
+        env = next(e for a, e in calls if 'colcon' in a or 'pytest' in a or 'scenario.py' in str(a))
+        assert env['REFERENCE_CORE_IMAGE'].startswith('edra-workspace-core:')
+        stamp = json.loads((project / 'install-core/.edra-stamp').read_text())
+        assert env['REFERENCE_CORE_FINGERPRINT'] == stamp['image_fingerprint']
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', 'python3-serial', 'python3-smbus')
+    changed, _ = run('up', '--dev', '--software', '--check')
+    assert changed.returncode == 2 and 'Run deps, then dev-build --clean' in changed.stderr
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core')
+    _write_pkg_stub(project, 'src/viewer', 'viewer', 'sim')
+    stale, _ = run('dev-build')
+    assert stale.returncode == 2 and 'Stale development stamp' in stale.stderr
+    nothing, calls = run('deps')
+    assert nothing.returncode == 0 and 'No extra system packages' in nothing.stderr
+    assert not any(args[0] in ('build', 'image') for args, _ in calls)
+
+
+@pytest.mark.parametrize(
+    ('need', 'env', 'message'),
+    [
+        ('wrong-name', {}, "package radio: rosdep does not know 'wrong-name'"),
+        ('pip-thing', {}, 'Only apt packages'),
+        ('python3-serial', {'BUILD_RC': '1'}, 'core: could not install python3-serial'),
+    ],
+)
+def test_workspace_packages_refuse_what_apt_cannot_give(consumer, need, env, message):
+    _, project, run = consumer
+    _write_pkg_stub(project, 'src/radio', 'radio', 'core', need)
+    bad, _ = run('deps', **env)
+    assert bad.returncode == 2 and message in bad.stderr
+
+
 def test_consumer_release_guard_and_platform_boundary(consumer):
     platform, _, run = consumer
     old = 'v1+' + '1' * 40
     skew, calls = run('up', SIM_RELEASE=old)
     assert skew.returncode == 2 and old in skew.stderr and os.environ['RELEASE'] in skew.stderr
-    assert all(args[0] == 'image' for args, _ in calls)
+    assert all(args[0] == 'image' or 'rosdep' in args for args, _ in calls)
     wrong_service, _ = run('up', SERVICE='core')
     assert wrong_service.returncode == 2 and 'expected service sim' in wrong_service.stderr
     for args in (['up', '--platform-dev'], ['test', '--platform-dev'], ['dev-build', '--platform-dev'], ['build']):
@@ -1654,6 +1768,7 @@ def test_lock_and_running_images_guard_operations_but_allow_logs_and_down(consum
         'camera-trace',
         'failsafe',
         'shell',
+        'deps',
     ):
         result, calls = run(action, LIVE='1')
         assert result.returncode == 2 and 'platform_digest' in result.stderr, (action, result.stderr)
@@ -1680,7 +1795,7 @@ def test_consumer_suite_routing_and_platform_shadowing(consumer):
     for action in ('test', 'up', 'dev-build'):
         bad, calls = run(action)
         assert bad.returncode == 2 and 'mission_executor' in bad.stderr
-        assert not any('run' in args for args, _ in calls)
+        assert not any('run' in args and 'rosdep' not in args for args, _ in calls)
 
 
 @pytest.mark.parametrize('overlay', ['compose.build.yaml', 'compose.platform-dev.yaml', '../compose.dev.yaml'])
@@ -1707,11 +1822,20 @@ def test_platform_dev_selects_checkout_scripts_only_upstream(launch, tmp_path):
     assert overlays == ['compose.dev.yaml', 'compose.platform-dev.yaml', 'compose.software.yaml']
 
 
-def test_student_check_points_to_preflight(consumer):
-    _, _, run = consumer
-    result, calls = run('check')
-    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
-    assert not calls
+@pytest.mark.parametrize(('options', 'mode'), [((), 'ro'), (('--fix',), 'rw')])
+def test_workspace_check_runs_only_pinned_tools(consumer, options, mode):
+    _, project, run = consumer
+    result, calls = run('check', *options, REFERENCE_TOOLS_IMAGE='wrong')
+    assert result.returncode == 0, result.stderr
+    (inspect, _), (check, _) = calls
+    ref = 'ghcr.io/org/tools@' + os.environ['BUNDLE_DIGEST']
+    assert inspect == ['image', 'inspect', ref]
+    assert check[:5] == ['run', '--rm', '--network', 'none', '--read-only']
+    assert f'{project}:/src:{mode}' in check
+    assert check[check.index(ref) :] == [ref, '--workspace', *options]
+    (project / '.edra-platform').unlink()
+    bad, calls = run('check')
+    assert bad.returncode == 2 and 'platform_digest' in bad.stderr and not calls
 
 
 @pytest.mark.parametrize('actual', [None, 'sha256:' + 'a' * 64])
@@ -2448,8 +2572,6 @@ def test_local_workspace_names_missing_build_and_package_collisions(consumer, mo
     shutil.rmtree(platform / 'src/client')
     result, _ = run('up', '--check')
     assert result.returncode == 2 and 'dev-build' in result.stderr and 'project' in result.stderr
-    result, _ = run('check')
-    assert result.returncode == 2 and 'up <scenario> --check' in result.stderr
 
 
 @pytest.mark.parametrize('running', [False, True])
@@ -2536,6 +2658,7 @@ def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_p
         )
         return result, [json.loads(line)[0] for line in (workspace / 'calls').read_text().splitlines()]
 
+    monkeypatch.setenv('PREFLIGHT', json.dumps(json.loads(VALID) | {'vehicle': {'cameras': {'down': {}, 'front': {}}}}))
     built, calls = edra('dev-build')
     assert built.returncode == 0, built.stderr
     assert len([args for args in calls if 'colcon' in args]) == 2
@@ -2549,6 +2672,15 @@ def test_edra_runs_the_example_from_a_staged_bundle(consumer, monkeypatch, tmp_p
     failed, calls = edra('test', PYTEST_RC='1')
     assert failed.returncode == 1, failed.stderr
     assert any('pytest' in call for call in calls)
+    for command, target in [
+        ('camera', 'camera_probe'),
+        ('mission', 'run_mission.py'),
+        ('land', 'land_now.py'),
+        ('down', 'down'),
+    ]:
+        result, calls = edra(command, LIVE='1' if command != 'down' else '')
+        assert result.returncode == 0, result.stderr
+        assert any(target in str(call) for call in calls)
 
 
 def _container_labels(args, env):
