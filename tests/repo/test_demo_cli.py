@@ -2401,20 +2401,29 @@ case " $* " in
   *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout";;
   *" inspect "*reference.stack*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
   *" inspect "*) printf '%s|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
-  *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.0";;
+  *" exec -T sim "*) touch sampled; cat <<'STATS'
+sim_time { sec: 12 nsec: 500000000 }
+real_time { sec: 10 nsec: 250000000 }
+real_time_factor: 0.4
+sim_time { sec: 16 }
+real_time { sec: 12 }
+real_time_factor: 5.0
+STATS
+    ;;
   *" stats "*) echo "name=own cpu=10% mem=1GiB";;
 esac
 """)
     docker.chmod(0o755)
     monkeypatch.setenv('PATH', f'{tools}:{os.environ["PATH"]}')
     (tmp_path / '.runtime').mkdir()
-    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
+    (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker', 'max_rtf': 5.0}))
     env = os.environ | {'COMPOSE_PROJECT_NAME': 'own-proj'}
 
     # Own running containers in docker ps do not block measure.
     ok = subprocess.run([tools / 'demo', 'measure'], cwd=tmp_path, capture_output=True, text=True, env=env)
     assert ok.returncode == 0, ok.stderr
     assert 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt' in ok.stdout
+    assert 'Simulation speed: 2.00x reached, 5x requested' in ok.stdout
 
     # Another checkout starting during sampling fails measure.
     (tmp_path / 'sampled').unlink(missing_ok=True)

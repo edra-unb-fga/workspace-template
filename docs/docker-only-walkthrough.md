@@ -22,7 +22,7 @@ docker run --rm -v "$PWD/.runtime:/run/reference:ro" --entrypoint bash reference
 # Different supported world? Add --world aruco after x500_down.
 ```
 
-The generated `.runtime/scenario.json` is validated before the containers start. To change scenario or speed, stop both containers, repeat both commands with your selection, and start fresh containers. `--max-rtf` accepts 0.25–1.0; omit it to request 1.0.
+The generated `.runtime/scenario.json` is validated before the containers start. To change scenario or speed, stop both containers, repeat both commands with your selection, and start fresh containers. `--max-rtf` accepts 0.25 to 5.0 and defaults to 1.0. The simulator can run more slowly than requested.
 
 ## 2. Create the isolated `N2` network and open the GUI
 

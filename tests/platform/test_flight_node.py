@@ -34,6 +34,21 @@ def world():
         stand_in.close()
 
 
+def test_fast_flight_keeps_the_heartbeat_through_commands_and_a_jump(world):
+    world.speed = 5.0
+    world.start()
+    world.begin()
+    world.take_off()
+    world.px4.jump(sideways=(0.8, 0.0))
+    world.run(3.0)
+    world.goal(Land).ends('OK')
+    beats = [at for at, _ in world.sent(OffboardControlMode)]
+    gaps = [b - a for a, b in itertools.pairwise(beats)]
+    assert max(gaps) < 0.5
+    assert len(beats) > 15 * (beats[-1] - beats[0])
+    assert len(world.sent(TrajectorySetpoint)) == 3
+
+
 def test_all_four_goals_fly_and_answer(world):
     world.start()
     limits = world.begin(max_radius=20.0).limits

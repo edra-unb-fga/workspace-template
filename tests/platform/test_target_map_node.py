@@ -10,6 +10,7 @@ import pytest
 import rclpy
 from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import Transform
+from rclpy.clock import ClockType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from target_interfaces.msg import Target, TargetList
@@ -105,6 +106,18 @@ class Flight:
         for off in self.off:
             self.seen.publish(detections(t + off, (PAD, SEEN)))
         self.seen.publish(detections(t - self.late, *([(PAD, SEEN)] if self.sees else [])))
+
+
+@pytest.mark.parametrize('simulated', [True, False])
+def test_timer_clock(simulated):
+    rclpy.init(domain_id=177, args=['--ros-args', '-p', f'use_sim_time:={str(simulated).lower()}'])
+    node = TargetMapNode()
+    try:
+        expected = ClockType.ROS_TIME if simulated else ClockType.STEADY_TIME
+        assert {timer.clock.clock_type for timer in node.timers} == {expected}
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 @pytest.fixture

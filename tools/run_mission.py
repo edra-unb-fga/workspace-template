@@ -37,6 +37,7 @@ from scenario import (
     MISSION_READY_TIMEOUT_S,
     mission_result_timeout_s,
     recovery_timeout_s,
+    wall_budget,
 )
 
 IDLE_MISSION_STATES = frozenset({'ready', 'succeeded', 'failed', 'cancelled', 'recovery_unconfirmed'})
@@ -303,14 +304,14 @@ class FlightEvidence:
         elif advancing:
             # Re-delivery cannot refresh the start or the end of a flight interval. The state is published before the
             # odometry of the same position, so compare heights with heights. height() ends the interval after 0.2 s.
-            if silent:
+            if silent or self.state['z_stamp'] - self.height_stamp > STATE_MAX_GAP_S * 1e9:
                 self.since = None
             if self.state['z_stamp'] <= self.height_stamp:
                 return
             self.height_stamp = self.state['z_stamp']
             if self.since is None:
-                self.since = at
-            self.longest_s = max(self.longest_s, at - self.since)
+                self.since = self.height_stamp
+            self.longest_s = max(self.longest_s, (self.height_stamp - self.since) / 1e9)
 
     def confirm(self, node, state, result):
         run_id, _ = execution_result(result)
@@ -495,7 +496,7 @@ def execute_mission(node, client, goal, params, state, cancel_by_uuid_fn=cancel_
             wait(node, handle.cancel_goal_async(), SERVER_GONE_CANCEL_TIMEOUT_S)
         raise
     except (TimeoutError, KeyboardInterrupt, RuntimeError):
-        seconds = recovery_timeout_s(params)
+        seconds = wall_budget(recovery_timeout_s(params), max_rtf)
         with contextlib.suppress(OSError):  # Losing the output must not skip the cancellation.
             print(
                 f'Cancelling mission, waiting up to {seconds:g} s after cancellation for landing and disarming.',

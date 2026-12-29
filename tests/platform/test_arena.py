@@ -174,12 +174,12 @@ def test_pads_must_not_overlap(resolve, east, yaw, size, overlap):
             assert resolve(ARENA | {'objects': objects})
 
 
-def test_landing_time_counts_the_height_of_the_takeoff_point(resolve):
-    slow = {'max_rtf': 0.25}
-    resolve(options=slow)
+def test_landing_time_counts_the_height_of_the_takeoff_point(resolve, monkeypatch):
+    monkeypatch.setattr(scenario, 'DEFAULT_RECOVERY_TIMEOUT_S', 20)
+    resolve()
     tower = {'name': 'tower', 'position_enu_m': [-4, 1], 'height_m': 8, 'pad_size_m': 1}
     high = ARENA | {'takeoff': {'position_enu_m': [-4, 1], 'height_m': 8}, 'objects': [tower]}
-    assert 'too short to land from 10 m' in _error(resolve, high, options=slow)
+    assert 'too short to land from 10 m' in _error(resolve, high)
 
 
 @pytest.mark.parametrize(

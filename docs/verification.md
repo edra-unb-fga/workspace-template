@@ -180,12 +180,12 @@ successful mission and, by default, evidence of flight for that execution.
    readiness. Later runs can use the retained terminal state. Verification then
    requires an advancing flight timestamp and records the height of the landed and
    disarmed drone from `/flight/odometry` before dispatch.
-2. The client times samples with a monotonic clock. The adapter publishes at
+2. The client checks message arrival with a monotonic clock and measures flight duration with odometry stamps. The adapter publishes at
    least 5 states a second. A gap over one wall second, a clock rewind or a change
    of mission ID fails verification. Active samples must show an armed vehicle
    that is not on the ground, that the mission flies, and that is at
    least `min(0.5 * takeoff_m, 1.0)` metres above the baseline, for one continuous
-   wall second with advancing state and odometry stamps. Heights must be in `map`, within
+   flight second with advancing state and odometry stamps. Heights must be in `map`, within
    0.2 simulated seconds of the state and in the state's estimate epoch. When PX4 corrects its
    position in flight, the baseline moves by the same step, so a correction is not a climb.
    The last landing and a flight in

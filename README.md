@@ -40,7 +40,7 @@ Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are u
 | World | `--world aruco` |
 | Mission | `--mission route` or `--mission hover` |
 | Graphics | `--software`, or `--nvidia` (never tried on hardware); see [graphics](docs/graphics.md) |
-| Speed | `--max-rtf 0.5` for at most half speed (0.25 to 1.0) |
+| Speed | `--max-rtf 5` requests five times real speed (0.25 to 5, default 1). See the speed reached with `tools/demo measure` |
 
 Without a screen, this flies the same mission and checks flight, landing and camera:
 

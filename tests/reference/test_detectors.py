@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import rclpy
 from geometry_msgs.msg import Quaternion, TransformStamped
+from rclpy.clock import ClockType
 from sensor_msgs.msg import CameraInfo
 
 import edra_pytest
@@ -62,6 +63,18 @@ def facing(tilt_deg, direction, spin):
     axis = np.array([np.cos(direction), np.sin(direction), 0.0])
     turn = cv2.Rodrigues(axis * np.deg2rad(tilt_deg))[0]
     return turn @ np.diag([1.0, -1.0, -1.0]) @ cv2.Rodrigues(np.array([0.0, 0.0, spin]))[0]
+
+
+@pytest.mark.parametrize('simulated', [True, False])
+def test_timer_clock(simulated):
+    rclpy.init(domain_id=175, args=['--ros-args', '-p', f'use_sim_time:={str(simulated).lower()}'])
+    node = ArucoNode()
+    try:
+        expected = ClockType.ROS_TIME if simulated else ClockType.STEADY_TIME
+        assert {timer.clock.clock_type for timer in node.timers} == {expected}
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 @pytest.fixture(params=[ArucoNode, SpotNode])
