@@ -2,9 +2,17 @@
 
 ## What the controls mean
 
-`tools/demo gui x500_down --dri --max-rtf 0.5` requests an upper target of roughly 0.5 simulated seconds per wall second. The launcher validates 0.25–1.0 and asks Gazebo's `/world/<world>/set_physics` service to change its real-time factor; it leaves the project's 4 ms physics step unchanged. The PX4, Gazebo, and ROS clocks remain synchronized through the simulation clock. This is a simulation-rate target, not a frame-rate limit or a promise that the GUI will look smooth. If rendering or CPU is too slow, the achieved factor can be lower. PX4 describes the [lockstep clock behavior](https://docs.px4.io/v1.18/en/sim_gazebo_gz/index#change-simulation-speed), and Gazebo exposes the [real-time-factor display](https://gazebosim.org/docs/jetty/gui/) in its GUI.
+Run `tools/demo up x500 --max-rtf 5` to ask for five simulated seconds per real second.
+Use `tools/demo measure` to see the mean speed Gazebo reports over the sample and what you requested.
+The range is 0.25 to 5.0, with 1.0 the default. The physics step stays at 4 ms.
+The cap leaves time for the 30 ms gap on each side of a PX4 command, which always counts in real time.
+At 5×, those two gaps alone take 0.3 s of PX4's 1 s Offboard timeout.
 
-No CPU, RAM, or GPU quota is set in `compose.yaml` or `compose.gui.yaml`. Docker's default is [unconstrained host scheduling](https://docs.docker.com/engine/containers/resource_constraints/); a Docker CPU reading of 500% means approximately five logical CPU cores, not five times the entire machine. `--max-rtf` does not enforce a container CPU quota. The flight limits and `mission.parameters.mission_timeout_s` count simulated time, so a slow machine does not shorten them. `recovery_timeout_s` counts wall time, and so does the time that `tools/demo mission` waits for the result: `mission_timeout_s` divided by the speed cap, plus `recovery_timeout_s`, plus 25 s. The supported cap starts at 0.25 because substantially slower targets have not been validated against those deadlines.
+The PX4, Gazebo, and ROS clocks remain synchronized through the simulation clock. This is a simulation-rate target, not a frame-rate limit or a promise that the GUI will look smooth. If rendering or CPU is too slow, the achieved factor can be lower. PX4 describes the [lockstep clock behavior](https://docs.px4.io/v1.18/en/sim_gazebo_gz/index#change-simulation-speed), and Gazebo exposes the [real-time-factor display](https://gazebosim.org/docs/jetty/gui/) in its GUI.
+
+No CPU, RAM, or GPU quota is set in `compose.yaml` or `compose.gui.yaml`. Docker's default is [unconstrained host scheduling](https://docs.docker.com/engine/containers/resource_constraints/); a Docker CPU reading of 500% means approximately five logical CPU cores, not five times the entire machine. `--max-rtf` does not enforce a container CPU quota. Flight limits, `mission_timeout_s` and `recovery_timeout_s` count simulated seconds.
+The mission client waits in wall time. It allows the mission and recovery limits plus 25 s.
+Below 1× it divides both limits by the requested speed. Asking for more than 1× never shortens the wait.
 
 ## Repeatable benchmark protocol
 
@@ -22,7 +30,7 @@ tools/demo benchmark
 # Change one setting per run: --camera-resolution 720p or --camera-resolution 360p
 # Other ablations: --shadows off, --gui-size 960x540, --no-rviz, or --headless.
 # Combined lower-cost graphics: --profile fast.
-# Slow the simulated clock if needed: --max-rtf 0.5 (0.25..1 supported).
+# Slow the simulated clock if needed with --max-rtf 0.5.
 ```
 
 Results go to a fresh timestamped `artifacts/benchmark-*/` directory with trial JSON,

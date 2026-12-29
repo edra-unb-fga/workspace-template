@@ -28,8 +28,8 @@ dispatch, and while awaiting acceptance or completion. Before dispatch it exits
 without sending a goal. After dispatch it cancels the assigned goal UUID and
 queries that UUID's terminal result. This also applies to a request timeout.
 The cancellation RPC has a five-second budget. After cancellation the client
-allows the scenario's recovery timeout (65 wall seconds by default) for the
-terminal result and landing evidence. It requires a fresh state that names
+allows the scenario's recovery timeout (65 s by default) for the
+terminal result and landing evidence. In slow motion it extends that wait in proportion. It requires a fresh state that names
 that mission as the last one released. A mission that was cancelled before the BeginMission
 node started has nothing to end. Missing identity or release evidence
 produces an unresolved warning. A scenario whose recovery timeout is too short to land is refused

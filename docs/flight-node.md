@@ -60,7 +60,7 @@ What we send to PX4 has the timestamp 0. PX4 then puts in the moment of arrival.
 
 A delay that grows faster, as on a serial line that is full, counts as the age of the data. At 0.5 s the position is too old, and the flight ends in silence.
 
-The ticks always use the computer's steady clock. One that had to wait for more than 0.2 s sends no heartbeat: what stands in line behind it may be the end of the mission.
+The node ticks 20 times a second on the simulator's clock with `use_sim_time`, otherwise on the computer's steady clock. A separate steady timer in simulation keeps sending state and checking for a stopped clock without sending flight ticks. One that had to wait for more than 0.2 s sends no heartbeat: what stands in line behind it may be the end of the mission.
 
 ## When PX4 starts again
 

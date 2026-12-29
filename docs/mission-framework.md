@@ -125,10 +125,11 @@ If the simulator's clock goes back, timers keep the time they counted before and
 there, so nothing gets its full time again. A message whose age is unknown counts as too old:
 one that arrived before the clock started, or before the clock went back.
 
-The program's own waits for the adapter and `recovery_timeout_s` are in wall time, and
-`tools/demo mission` limits its wait for the result in wall time.
+The tree ticks 20 times per mission second. Recovery after the tree ends also uses mission time.
+The adapter sends state even during a pause. Its silence limit applies on both clocks.
+Server discovery and the [mission client's wait](performance.md#what-the-controls-mean) use wall time.
 
-`TreeExecutionServer` schedules ticks on a steady clock. The executor checks `mission_timeout_s`
+The executor checks `mission_timeout_s`
 between ticks. It cannot interrupt a blocked tick. Keep synchronous plugins brief and return
 `RUNNING` while asynchronous work is pending. Never sleep, spin or wait for a flight result in a
 tick or callback ([EDRA004](linting.md#edra004--non-blocking-callbacks)).

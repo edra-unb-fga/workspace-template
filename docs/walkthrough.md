@@ -31,7 +31,7 @@ tools/demo logs                     # Ctrl-C stops following, not the simulator
 | Mission | `--mission route` or `--mission hover` |
 | Graphics | `--software` to use no graphics card, `--dri` to insist on Intel/AMD, `--nvidia` after [its setup](graphics.md#check-an-nvidia-host) (never tried on hardware) |
 | Image quality | `--profile fast` for smaller images and no shadows; see [performance](performance.md) |
-| Speed | `--max-rtf 0.5` for at most half speed (0.25 to 1.0). An overloaded machine can still be slower |
+| Speed | `--max-rtf 5` requests five times real speed (0.25 to 5, default 1). See the speed reached with `tools/demo measure` |
 
 The same options work with `up`, which starts without windows. [What was checked](verification.md#walkthrough-on-two-containers-2026-12-24-issue-104) of this page on the current system, and what was not, is recorded separately. If a container has stopped right after startup, both commands say so: read `tools/demo logs`, fix the cause and retry with `--restart`. `tools/demo help` lists all commands.
 
