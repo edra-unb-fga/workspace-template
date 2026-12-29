@@ -9,7 +9,7 @@ It translates, keeps the time and passes on. Every flight decision is in flight_
   relies on that: the core decides on what it knows by then, and goals and signs of life carry their own time;
 - every order. A queue with a fixed length drops the oldest request without a word, and that may be the one that
   ends the mission. See ORDERS;
-- a ``Tick`` 20 times a second, on the computer's steady clock, so that it also comes when the simulation stands still.
+- a ``Tick`` 20 times a second, on the simulator's clock or the computer's steady clock.
   One that had to wait for long sends nothing: what came after it is not known yet;
 - silence when anything here fails. PX4 lands a drone about 1 s after the heartbeat stops, so an exception ends the
   process at once. A heartbeat from a node that no longer thinks would be worse.
@@ -54,6 +54,7 @@ from tf2_ros import TransformBroadcaster
 
 from node_tools.parameters import check_parameters, fixed
 from node_tools.qos import FLIGHT, FROM_PX4, ORDERS, TO_PX4
+from node_tools.runtime import timer_clock
 
 from . import flight_messages as translate, flight_types as ft, topics
 from .flight_core import FlightCore
@@ -109,7 +110,7 @@ class FlightNode(Node):
         self.goals = {}  # id of the core's goal: (that goal, its ROS handle, the future of its result)
         self.new_goals = 0  # since the last tick that came in time
         self.heard = Heard()
-        self.state, self.state_at = None, -math.inf
+        self.state, self.state_at, self.state_real = None, -math.inf, -math.inf
         self.epoch, self.last_jump = 0, 0.0  # in ROS time, worked out once
 
         self.to_px4 = {
@@ -159,7 +160,12 @@ class FlightNode(Node):
             )
             for name, action in ACTIONS.items()
         ]
-        self.create_timer(TICK, self._or_silence(self._on_timer), clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self.create_timer(TICK, self._or_silence(self._on_timer), clock=timer_clock(self))
+        if simulated:
+            # Keep checking for a stopped clock and sending state, without a flight tick.
+            self.create_timer(
+                TICK, self._or_silence(lambda: self.step()), clock=Clock(clock_type=ClockType.STEADY_TIME)
+            )
 
     def destroy_node(self):
         for server in self.actions:
@@ -236,9 +242,13 @@ class FlightNode(Node):
 
     def _publish_state(self):
         # vars: a dictionary compares equal to itself also when it holds NaN.
-        state, at = self.core.vehicle_state(), time.monotonic()
-        if self.state is None or vars(state) != vars(self.state) or at - self.state_at >= STATE_EVERY:
-            self.state, self.state_at = state, at
+        state, at, real = self.core.vehicle_state(), self.core.now, time.monotonic()
+        if (
+            self.state is None
+            or vars(state) != vars(self.state)
+            or max(at - self.state_at, real - self.state_real) >= STATE_EVERY
+        ):
+            self.state, self.state_at, self.state_real = state, at, real
             self.state_pub.publish(translate.vehicle_state(state, self._measured(), self.last_jump))
 
     # ---- from PX4 ----

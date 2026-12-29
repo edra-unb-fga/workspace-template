@@ -11,7 +11,6 @@ from collections import deque
 import numpy as np
 from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import TransformStamped
-from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.time import Time
 from target_interfaces.msg import Target, TargetList
@@ -21,7 +20,7 @@ from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
 from node_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
-from node_tools.runtime import run
+from node_tools.runtime import run, timer_clock
 from px4_flight_adapter.image_pose import ImagePose, NoPose, NotYet
 
 from . import map_core, settings
@@ -95,10 +94,9 @@ class TargetMapNode(Node):
         self.create_subscription(VehicleState, 'flight/state', self.on_state, FLIGHT_HISTORY)
         self.create_subscription(Detection3DArray, self.settings.detections, self.on_detections, MAP_INPUT)
         self.create_service(MarkTarget, 'targets/mark', self.on_mark)
-        # The computer's clock: the list must also go on while the simulator stands.
-        wall = Clock(clock_type=ClockType.STEADY_TIME)
-        self.create_timer(0.05, self.take_images, clock=wall)
-        self.create_timer(0.15, self.publish, clock=wall)
+        clock = timer_clock(self)
+        self.create_timer(0.05, self.take_images, clock=clock)
+        self.create_timer(0.15, self.publish, clock=clock)
 
     def now(self):
         return self.get_clock().now().nanoseconds / 1e9

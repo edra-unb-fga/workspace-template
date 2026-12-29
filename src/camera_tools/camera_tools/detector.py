@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 import rclpy
 from cv_bridge import CvBridge
 from diagnostic_msgs.msg import DiagnosticArray
-from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image
@@ -28,7 +27,7 @@ from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_F
 from camera_tools.validation import calibration_error, image_error
 from node_tools.parameters import fixed
 from node_tools.qos import OBSERVATIONS, SENSOR
-from node_tools.runtime import run as run
+from node_tools.runtime import run as run, timer_clock
 
 
 @dataclass(frozen=True)
@@ -80,8 +79,7 @@ class DetectorNode(Node):
         self.diagnostics = self.create_publisher(DiagnosticArray, '/diagnostics', OBSERVATIONS)
         self.create_subscription(Image, CAMERA_IMAGE_TOPIC, self.image, SENSOR)
         self.create_subscription(CameraInfo, CAMERA_INFO_TOPIC, self.info, SENSOR)
-        self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
-        self.create_timer(0.2, self.health, clock=self.wall_clock)
+        self.create_timer(0.2, self.health, clock=timer_clock(self))
         self.worker.start()
 
     def setup(self):
