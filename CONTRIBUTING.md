@@ -1,0 +1,19 @@
+# Contributing
+
+## Check a change
+
+1. Run `tools/demo check` and `git diff --check`.
+2. Run the tests your change touches with `tools/demo test`: [which tests there are](docs/verification.md).
+3. For changes that run, fly them in the simulator. [AGENTS.md](AGENTS.md#definition-of-done) says which flights a change needs.
+
+The [workflow](.github/WORKFLOW.md) has issues, branches and what CI runs. The pull request template asks what you checked and what you did not.
+
+## Who merges
+
+A maintainer merges changes to flight code and makes releases.
+
+## Three rules
+
+- Before we build something ourselves, we look for the standard ROS 2, PX4 or Docker way, try it, and write the result down. A row in the [decision ledger](docs/decisions/README.md) is enough.
+- A tool of our own above about 300 lines needs a maintainer's yes.
+- Each release gets one short clean-up round. What is left becomes an issue, not a second round.
