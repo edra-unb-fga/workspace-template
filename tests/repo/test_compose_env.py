@@ -51,7 +51,6 @@ def test_compose_n2_split_and_overlay_contract():
         assert svc['networks'] == ['sim_bus']
         labels = svc['labels']
         assert labels['reference.stack'] == 'edra-reference'
-        assert labels['reference.trial_id'] == '${REFERENCE_TRIAL_ID:-}'
         env = svc['environment']
         assert env['ROS_DOMAIN_ID'] == '${ROS_DOMAIN_ID:-0}'
         assert env['ROS_AUTOMATIC_DISCOVERY_RANGE'] == 'SUBNET'

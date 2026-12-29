@@ -908,15 +908,15 @@ exit 0
     #     -- preserves delimiter before -k; -m=repo works cleanly.
     (tmp_path / 'calls').unlink()
     res_rewrite = subprocess.run(
-        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/platform/test_benchmark.py'],
+        [tools / 'demo', 'test', '--dev', '/opt/reference/tests/platform/test_bridge.py'],
         capture_output=True,
         text=True,
         env=os.environ | {'CORE_RC': '5', 'SIM_RC': '0', 'REPO_RC': '5'},
     )
     assert res_rewrite.returncode == 0, res_rewrite.stderr
     rw_calls = (tmp_path / 'calls').read_text()
-    assert '/workspace/tests/platform/test_benchmark.py' in rw_calls
-    assert '/opt/reference/tests/platform/test_benchmark.py' not in rw_calls
+    assert '/workspace/tests/platform/test_bridge.py' in rw_calls
+    assert '/opt/reference/tests/platform/test_bridge.py' not in rw_calls
 
     (tmp_path / 'calls').unlink()
     res_dd = subprocess.run(
@@ -1897,20 +1897,10 @@ def test_consumer_unfiltered_dev_build_rejects_stale_and_unstamped_artifacts(con
     assert json.loads(stamp.read_text())['release_id'] == os.environ['RELEASE']
 
 
-def test_benchmark_ignores_stale_launch_json_and_compose_ps_requires_arg(tmp_path, monkeypatch):
+def test_compose_ps_requires_argument(tmp_path):
     tools = tmp_path / 'tools'
     tools.mkdir()
     _install_launcher(tools)
-    (tmp_path / '.runtime').mkdir()
-    (tmp_path / '.runtime/launch.json').write_text(json.dumps({'overlays': ['compose.platform-dev.yaml']}))
-    # Stub benchmark.py so tools/demo benchmark only exercises launch.json handling.
-    (tools / 'benchmark.py').write_text('import sys; print("BENCH_OK"); sys.exit(0)\n')
-    docker = tools / 'docker'  # says that no other simulator runs, whatever runs on this computer
-    docker.write_text('#!/bin/sh\nexit 0\n')
-    docker.chmod(0o755)
-    env = os.environ | {'PATH': f'{tools}:{os.environ["PATH"]}'}
-    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True, env=env)
-    assert bench.returncode == 0 and bench.stdout.strip() == 'BENCH_OK', bench.stderr
     bad_ps = subprocess.run([tools / 'demo', '_compose-ps'], capture_output=True, text=True)
     assert bad_ps.returncode == 2 and 'unbound variable' not in bad_ps.stderr
 
@@ -2252,12 +2242,11 @@ esac
     assert 'restart --no-deps core' in (tmp_path / 'calls').read_text()
 
 
-def test_benchmark_and_measure_refuse_foreign_split_stack(tmp_path, monkeypatch):
+def test_measure_refuses_foreign_split_stack(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
     _install_launcher(tools)
     shutil.copy2(ROOT / 'tools/measure.sh', tools)
-    (tools / 'benchmark.py').write_text('import sys; print("BENCH_RAN"); sys.exit(0)\n')
     docker = tools / 'docker'
     docker.write_text("""#!/usr/bin/env bash
 if [[ "$1 $2" == "image inspect" ]]; then echo "$STUB_IMAGE"; exit 0; fi
@@ -2281,28 +2270,6 @@ esac
     (tmp_path / '.runtime').mkdir()
     (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
     env = os.environ | {'PREFLIGHT': VALID}
-
-    bench = subprocess.run([tools / 'demo', 'benchmark'], capture_output=True, text=True, env=env)
-    assert bench.returncode == 2
-    assert 'BENCH_RAN' not in bench.stdout
-    assert '/other/checkout' in bench.stderr and 'numbers would be wrong' in bench.stderr
-
-    # benchmark --help works even while another checkout's container runs.
-    bench_help = subprocess.run([tools / 'demo', 'benchmark', '--help'], capture_output=True, text=True, env=env)
-    assert bench_help.returncode == 0 and 'BENCH_RAN' in bench_help.stdout
-
-    # Both ordinary and --restart benchmark startups refuse when another checkout runs.
-    for flags in (['up', '--software'], ['up', '--restart', '--software']):
-        (tmp_path / 'calls').unlink(missing_ok=True)
-        bench_up = subprocess.run(
-            [tools / 'demo', *flags],
-            capture_output=True,
-            text=True,
-            env=env | {'REFERENCE_TRIAL_ID': 'trial-1'},
-        )
-        assert bench_up.returncode == 2
-        assert '/other/checkout' in bench_up.stderr and 'numbers would be wrong' in bench_up.stderr
-        assert ' up ' not in (tmp_path / 'calls').read_text()
 
     for cmd in ([tools / 'demo', 'measure'], ['bash', tools / 'measure.sh']):
         (tmp_path / 'calls').unlink(missing_ok=True)
@@ -2412,51 +2379,6 @@ def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path)
     assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
 
 
-def test_up_and_restart_core_refuse_beside_running_benchmark(launch, tmp_path):
-    tools = tmp_path / 'tools'
-    for flags in (['--software'], ['--restart', '--software']):
-        (tmp_path / 'calls').unlink(missing_ok=True)
-        (tmp_path / '.runtime/scenario.json').write_text('unchanged')
-        res = subprocess.run(
-            [tools / 'demo', 'up', *flags],
-            capture_output=True,
-            text=True,
-            env=os.environ
-            | {
-                'PREFLIGHT': VALID,
-                'PREFLIGHT_RC': '0',
-                'STUB_PS': '' if '--restart' not in flags else 'running',
-                'STUB_PS_ALL': '' if '--restart' not in flags else 'running',
-                'STUB_DOCKER_PS_STACK': 'foreign-trial',
-                'STUB_INSPECT_SET': '1',
-                'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
-            },
-        )
-        assert res.returncode == 2, res.stderr
-        assert 'A benchmark is running from /other/bench-checkout' in res.stderr
-        assert 'COMPOSE_PROJECT_NAME=edra-ref-bench tools/demo down' in res.stderr
-        calls = (tmp_path / 'calls').read_text()
-        assert '--cancel' not in calls and ' down ' not in calls and ' up ' not in calls
-
-    (tmp_path / 'calls').unlink(missing_ok=True)
-    rc_res = subprocess.run(
-        [tools / 'demo', 'restart-core'],
-        capture_output=True,
-        text=True,
-        env=os.environ
-        | {
-            'STUB_PS_ALL': 'cid-core',
-            'STUB_PS': 'cid-core',
-            'STUB_DOCKER_PS_STACK': 'foreign-trial',
-            'STUB_INSPECT_SET': '1',
-            'STUB_DOCKER_INSPECT': 'edra-ref-bench|/other/bench-checkout|trial-abc',
-        },
-    )
-    assert rc_res.returncode == 2
-    assert 'A benchmark is running from /other/bench-checkout' in rc_res.stderr
-    assert 'restart --no-deps core' not in (tmp_path / 'calls').read_text()
-
-
 def test_measure_allows_own_containers_and_rechecks_after_sampling(tmp_path, monkeypatch):
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -2539,7 +2461,7 @@ esac
     (tmp_path / '.runtime/scenario.json').write_text(json.dumps({'world': 'marker'}))
     env = os.environ | {'COMPOSE_PROJECT_NAME': 'own-proj'}
 
-    for cmd in ([tools / 'demo', 'restart-core'], [tools / 'demo', 'measure'], [tools / 'demo', 'benchmark']):
+    for cmd in ([tools / 'demo', 'restart-core'], [tools / 'demo', 'measure']):
         res_ps = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'PS_FAIL': '1'})
         assert res_ps.returncode == 2 and 'Failed to list running reference' in res_ps.stderr, f'{cmd}: {res_ps.stderr}'
         res_old = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, env=env | {'LEGACY_PS_FAIL': '1'})
@@ -2600,15 +2522,6 @@ def test_local_project_exports_absolute_root(consumer, monkeypatch):
     result, calls = run('dev-build', EDRA_PROJECT_ROOT=project.name)
     assert result.returncode == 0, result.stderr
     assert calls[0][1]['EDRA_PROJECT_ROOT'] == str(project)
-
-
-def test_local_project_benchmark_uses_project_directory(consumer, monkeypatch):
-    import runpy
-
-    _, project, _ = consumer
-    monkeypatch.delenv('EDRA_PLATFORM_JSON')
-    module = runpy.run_path(str(ROOT / 'tools/benchmark.py'))
-    assert module['ROOT'] == project
 
 
 @pytest.mark.parametrize('local', [False, True])

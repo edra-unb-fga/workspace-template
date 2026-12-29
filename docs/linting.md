@@ -38,7 +38,7 @@ source patterns. XML checks cannot prove that plugins load or a tree executes.
 Run the [flight and camera checks](verification.md) as well.
 
 Generated build, install and log trees, virtual environments, runtime files,
-artifacts, vendored px4_msgs, benchmark evidence and test fixtures are excluded.
+artifacts, vendored px4_msgs and test fixtures are excluded.
 Use `yamlio.load_unique` for one document and `yamlio.load_unique_all` for a
 stream. Ruff enforces these entry points in Python, including tests.
 
@@ -50,7 +50,7 @@ Use a language comment with a known rule ID and a reason of at least 12 characte
 
 ### EDRA001 — px4-boundary
 
-Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only, and publish nothing but the failsafe test's MissionProgress.
+Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe probe may subscribe to its specific telemetry types only, and publishes nothing but its MissionProgress.
 
 ### EDRA002 — ground-truth-isolation
 
@@ -66,7 +66,7 @@ Keep sleeps and blocking spins out of Node methods and nested callbacks. Top-lev
 
 ### EDRA005 — topic-single-source
 
-Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario, benchmark and RViz field aligned with its camera constant.
+Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario and RViz field aligned with its camera constant.
 
 ### EDRA006 — bt-xml-contract
 

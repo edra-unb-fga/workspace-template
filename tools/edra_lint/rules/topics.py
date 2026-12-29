@@ -16,26 +16,20 @@ FIELDS = {
 }
 MIRRORS = {
     'tools/scenario.py': set(FIELDS),
-    'tools/benchmark_sim_sample.py': {'image_topic'},
 }
 
 
 def _python_mirrors(source):
     for node in source.nodes:
-        if source.name == 'tools/scenario.py' and isinstance(node, ast.Assign):
-            if source.symbol(node.targets[0]) == 'CAMERA_FIELDS' and isinstance(node.value, ast.Dict):
-                for key, value in zip(node.value.keys, node.value.values, strict=True):
-                    if literal(key) in FIELDS:
-                        yield literal(key), value
-        elif (
-            source.name == 'tools/benchmark_sim_sample.py'
-            and isinstance(node, ast.Compare)
-            and isinstance(node.left, ast.Call)
-            and node.left.args
-            and literal(node.left.args[0]) == 'ros_topic_name'
-            and isinstance(node.ops[0], ast.Eq)
+        if (
+            source.name == 'tools/scenario.py'
+            and isinstance(node, ast.Assign)
+            and source.symbol(node.targets[0]) == 'CAMERA_FIELDS'
+            and isinstance(node.value, ast.Dict)
         ):
-            yield 'image_topic', node.comparators[0]
+            for key, value in zip(node.value.keys, node.value.values, strict=True):
+                if literal(key) in FIELDS:
+                    yield literal(key), value
 
 
 def _camera_constants(files, report):
@@ -51,7 +45,7 @@ def _camera_constants(files, report):
 
 
 def topics(files, report):
-    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario, benchmark and RViz field aligned with its camera constant."""
+    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario and RViz field aligned with its camera constant."""
     constants = _camera_constants(files, report)
 
     def check(source, field, value, pos):

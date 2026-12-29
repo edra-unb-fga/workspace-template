@@ -49,12 +49,6 @@ def test_named_mission_scenarios(name, expected_tree):
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
 
 
-def test_benchmark_scenario_world_and_hover():
-    bench = scenario.load_scenario('benchmark')
-    assert bench['world'] == 'benchmark_yard'
-    assert bench['mission']['parameters']['hold_s'] == 200.0
-
-
 def test_downstream_mission_needs_only_its_own_package():
     data = scenario.load_scenario('downstream_example')
     assert data['mission']['tree'] == 'ExampleInspection'
@@ -104,10 +98,10 @@ def test_mission_switch_replaces_scenario_mission_parameters():
     assert switched['mission']['parameters']['takeoff_m'] == 2.0
     assert switched['mission']['parameters']['hold_s'] == 8.0
 
-    bench_switched = scenario.load_scenario('benchmark', mission='waypoint')
-    assert bench_switched['mission']['tree'] == 'Waypoint'
-    assert bench_switched['mission']['parameters']['hold_s'] == 2.0
-    assert bench_switched['mission']['parameters']['mission_timeout_s'] == 300.0
+    hover_switched = scenario.load_scenario('mission_hover', mission='waypoint')
+    assert hover_switched['mission']['tree'] == 'Waypoint'
+    assert hover_switched['mission']['parameters']['hold_s'] == 2.0
+    assert hover_switched['mission']['parameters']['mission_timeout_s'] == 300.0
 
 
 def test_downstream_example_forwards_custom_inspection_label_to_executor():

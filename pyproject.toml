@@ -17,7 +17,6 @@ extend-exclude = [
   ".edra",
   "artifacts",
   "src/px4_msgs",
-  "docs/benchmarks",
   "tests/**/fixtures/**",
 ]
 

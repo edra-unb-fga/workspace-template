@@ -26,7 +26,7 @@ If you try an experimental one, please report what happened in [#18](https://git
 | NVIDIA discrete GPU | Host NVIDIA driver, NVIDIA Container Toolkit configured for Docker, X11 session | `tools/demo gui x500_down --nvidia` | Same image; NVIDIA runtime libraries are supplied by the toolkit. This profile is unverified here. |
 | No usable GPU/render node | No hardware acceleration to pass through | Automatic software fallback; start with headless `tools/demo up` | None, but GUI and camera rendering can be slow or fail |
 
-On a hybrid Intel/AMD or AMD/AMD host where the desired Mesa GPU is **not** the display's default, use `REFERENCE_DRI_PRIME=1 tools/demo gui x500_down --dri`; [Mesa's `DRI_PRIME` documentation](https://docs.mesa3d.org/envvars.html#envvar-DRI_PRIME) also describes selecting by PCI address. This selection has not been benchmarked here. `--dri` maps all of `/dev/dri`; it does not itself select one of several GPUs.
+On a hybrid Intel/AMD or AMD/AMD host where the desired Mesa GPU is **not** the display's default, use `REFERENCE_DRI_PRIME=1 tools/demo gui x500_down --dri`; [Mesa's `DRI_PRIME` documentation](https://docs.mesa3d.org/envvars.html#envvar-DRI_PRIME) also describes selecting by PCI address. This selection has not been measured here. `--dri` maps all of `/dev/dri`; it does not itself select one of several GPUs.
 
 ## Check an Intel or AMD host
 

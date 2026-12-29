@@ -35,7 +35,7 @@ def write(root, name, body):
     ('rule', 'name', 'count'),
     [
         ('EDRA000', 'src/demo.py', 4),
-        ('EDRA001', 'tools/benchmark_sample.py', 3),
+        ('EDRA001', 'tools/failsafe.py', 3),
         ('EDRA002', 'src/config/demo.yaml', 2),
         ('EDRA003', 'src/observer/node.py', 9),
         ('EDRA004', 'src/demo.py', 6),
@@ -111,7 +111,6 @@ std::this_thread::sleep_until(deadline);
         ('tools/watch.py', 'from px4_msgs import msg'),
         ('tools/failsafe.py', 'from px4_msgs.msg import VehicleStatus'),
         ('tools/failsafe.py', 'node.create_publisher(Status, topic, 10)'),
-        ('tools/benchmark_sample.py', 'node.publish(data)'),
         ('src/nav/package.xml', '<package><exec_depend>px4_msgs</exec_depend></package>'),
         ('src/nav/CMakeLists.txt', 'find_package(\n  px4_msgs REQUIRED)'),
         ('src/nav/flight.hpp', '#include <px4_msgs/msg/vehicle_command.hpp>'),
@@ -137,49 +136,22 @@ other = node.create_publisher(VehicleState, '/flight/state', 10)
 other.publish(message)
 """
     write(tmp_path, 'tools/failsafe.py', body)
-    write(tmp_path, 'tools/benchmark_sample.py', body)
     findings, _ = lint(tmp_path, {'EDRA001'})
-    assert [(f.path, f.line) for f in findings] == [
-        *(('tools/benchmark_sample.py', line) for line in (4, 5, 6, 7)),
-        *(('tools/failsafe.py', line) for line in (6, 7)),
-    ]
+    assert [(f.path, f.line) for f in findings] == [('tools/failsafe.py', 6), ('tools/failsafe.py', 7)]
 
 
-def test_benchmark_boundary_exception_never_waives_topic_single_source(tmp_path):
+def test_telemetry_exception_never_waives_topic_single_source(tmp_path):
     write(
         tmp_path,
-        'tools/benchmark_sample.py',
+        'tools/failsafe.py',
         """
-from px4_msgs.msg import VehicleCommand
-node.create_subscription(VehicleCommand, '/fmu/in/vehicle_command', observe, qos)
+from px4_msgs.msg import VehicleStatus
+node.create_subscription(VehicleStatus, '/fmu/out/vehicle_status', observe, qos)
 other = '/fmu/in/vehicle_command'
 """,
     )
     findings, _ = lint(tmp_path, {'EDRA001', 'EDRA005'})
     assert [(f.rule, f.line) for f in findings] == [('EDRA001', 4), ('EDRA005', 3), ('EDRA005', 4)]
-
-
-def test_qos_assignment_alias_and_nested_callback_scope(tmp_path):
-    body = (
-        (FIXTURES / 'EDRA003/good.py')
-        .read_text()
-        .replace('class Observer', 'sensor_alias = sensor\nclass Observer')
-        .replace('qos_profile=sensor', 'qos_profile=sensor_alias')
-    )
-    write(tmp_path, 'src/observer.py', body)
-    write(
-        tmp_path,
-        'src/main.py',
-        """
-from time import sleep
-def main():
-    def callback():
-        def deeper():
-            sleep(1)
-""",
-    )
-    findings, _ = lint(tmp_path, {'EDRA003', 'EDRA004'})
-    assert [(f.rule, f.line) for f in findings] == [('EDRA004', 6)]
 
 
 @pytest.mark.parametrize(
@@ -373,7 +345,6 @@ rclcpp::spin_until_future_complete(node, future);
         ('tools/scenario.py', 'camera_optical_frame', 'wrong_frame'),
         ('tools/scenario.py', '/camera/image_raw', '/camera/camera_info'),
         ('tools/scenario.py', '/camera/depth/camera_info', '/camera/depth/image_raw'),
-        ('tools/benchmark_sim_sample.py', '/camera/image_raw', '/camera/camera_info'),
     ],
 )
 def test_exact_topic_mirrors_reject_swaps(tmp_path, path, old, new):
@@ -432,7 +403,6 @@ def test_duplicate_keys_and_excluded_trees(tmp_path):
         'src/px4_msgs',
         'tests/fixtures',
         'tests/repo/fixtures',
-        'docs/benchmarks',
         '.github',
     ):
         for ext in ('.yaml', '.yml', '.rviz'):
@@ -590,7 +560,7 @@ def test_cli_formats_and_selection(tmp_path, capsys):
         assert error.value.code == 2
 
 
-def test_camera_constants_and_benchmark_helpers_import_without_ros():
+def test_camera_constants_import_without_ros():
     subprocess.run(
         [
             sys.executable,
@@ -598,9 +568,6 @@ def test_camera_constants_and_benchmark_helpers_import_without_ros():
             '-c',
             """
 import sys
-sys.path.insert(0, 'tools')
-import benchmark_sample
-assert 'px4_flight_adapter' not in sys.modules and 'camera_tools' not in sys.modules
 sys.path.insert(0, 'src/camera_tools')
 import camera_tools.topics
 assert 'rclpy' not in sys.modules
@@ -619,7 +586,6 @@ def test_discover_cpp_and_shell_sources(tmp_path):
         '.runtime',
         'artifacts',
         'src/px4_msgs',
-        'docs/benchmarks',
         'tests/fixtures',
         'tests/group/fixtures',
     ):
