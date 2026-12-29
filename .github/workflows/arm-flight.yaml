@@ -1,0 +1,98 @@
+name: ARM flight
+# Real flights on an ARM machine. Not a check for pull requests: it runs after a merge, by hand and before a release.
+# The sim image built here is only for testing and is never published.
+on:
+  push:
+    branches: [main]
+    # Skip what tools/ci_changes.py calls docs-only; a repository test keeps the two rules equal.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.vscode/**'
+      - '!LICENSE'
+      - '!.git-blame-ignore-revs'
+      - 'docs/dependencies.md'
+      - 'src/**'
+      - '.github/workflows/**'
+      - '.github/actions/**'
+  workflow_dispatch:
+    inputs:
+      camera:
+        description: Also fly with a camera (x500_down)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      camera:
+        description: Also fly with a camera (x500_down)
+        type: boolean
+        default: false
+concurrency:
+  group: arm-flight-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  fly:
+    runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare-runner
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Both builds only read caches, or none: the 10 GB shared cache is for the pull request jobs.
+      - name: Build core image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: core
+          tags: reference-core:local
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=core-arm64
+      - name: Build sim image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: sim
+          tags: reference-sim:local
+          load: true
+          provenance: false
+      - name: Fly
+        env:
+          CAMERA: ${{ inputs.camera }}
+        run: |
+          mkdir -p .runtime artifacts
+          scenarios=(x500 flight_report)
+          if [[ "$CAMERA" == true ]]; then scenarios+=(x500_down); fi
+          failed=()
+          for scenario in "${scenarios[@]}"; do
+            echo "=== Flight: $scenario ==="
+            if ! { tools/demo up "$scenario" --max-rtf 5 && tools/demo verify && tools/demo measure; }; then
+              failed+=("$scenario")
+            fi
+            tools/demo logs --no-follow --no-color > "artifacts/$scenario.log" || true
+            tools/demo down || failed+=("$scenario cleanup")
+          done
+          echo "=== Loss of the flight adapter (x500) ==="
+          if ! { tools/demo up x500 --max-rtf 5 && tools/demo failsafe; }; then
+            failed+=(failsafe)
+          fi
+          tools/demo logs --no-follow --no-color > artifacts/failsafe.log || true
+          tools/demo down || failed+=("failsafe cleanup")
+          if (( ${#failed[@]} )); then
+            echo "::error::ARM flight failed: ${failed[*]}"
+            exit 1
+          fi
+      - name: Clean up owned containers
+        if: always()
+        run: tools/demo down
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: arm-flight-logs
+          path: artifacts/

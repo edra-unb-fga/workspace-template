@@ -23,6 +23,12 @@ jobs:
           git fetch --no-tags origin main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
 
+  arm-flight:
+    needs: [static-checks, verify-release-ref]
+    uses: ./.github/workflows/arm-flight.yaml
+    with:
+      camera: true
+
   test-amd64:
     needs: [static-checks, verify-release-ref]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
@@ -357,7 +363,7 @@ jobs:
       sim_amd64: ${{ steps.verify.outputs.sim_amd64 }}
       tools_index: ${{ steps.verify.outputs.tools_index }}
       platform_ref: ${{ steps.verify.outputs.platform_ref }}
-    needs: [test-amd64, test-arm64]
+    needs: [test-amd64, test-arm64, arm-flight]
     runs-on: ${{ vars.CI_DESKTOP_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
