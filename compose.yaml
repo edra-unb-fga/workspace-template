@@ -18,6 +18,8 @@ services:
       REFERENCE_OVERLAYS: ${REFERENCE_OVERLAYS:-}
       REFERENCE_PLATFORM_ROOT: ${REFERENCE_PLATFORM_ROOT:-/opt/reference}
       REFERENCE_HEADLESS: '1'
+      # Gazebo groups its programs by user name. A user number without a name in the image would split them up.
+      GZ_PARTITION: edra
       ROS_DOMAIN_ID: '${ROS_DOMAIN_ID:-0}'
       ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
       FASTDDS_BUILTIN_TRANSPORTS: UDPv4
