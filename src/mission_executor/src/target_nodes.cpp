@@ -1,5 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -8,8 +11,10 @@
 #include <vector>
 
 #include <behaviortree_ros2/plugins.hpp>
+#include <flight_interfaces/action/go_to.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <target_interfaces/msg/target_list.hpp>
 #include <target_interfaces/srv/mark_target.hpp>
 #include <tf2/buffer_core.hpp>
@@ -94,13 +99,13 @@ public:
     return ports;
   }
 
-  BT::NodeStatus onStart() final
+  BT::NodeStatus onStart() override
   {
     timer_.restart();
     return onRunning();
   }
 
-  BT::NodeStatus onRunning() final
+  BT::NodeStatus onRunning() override
   {
     if (!mission_) {
       throw BT::RuntimeError(name(), ": only a mission has targets");
@@ -115,7 +120,7 @@ public:
     return decide(*sample.message);
   }
 
-  void onHalted() final {}
+  void onHalted() override {}
 
 protected:
   virtual BT::NodeStatus decide(const TargetList & list) = 0;
@@ -141,6 +146,37 @@ private:
   Newest<TargetList> list_;
 };
 
+class MissionPose
+{
+public:
+  explicit MissionPose(const rclcpp::Node::SharedPtr & node)
+  : tf_(node, "/tf", [buffer = buffer_](tf2_msgs::msg::TFMessage::ConstSharedPtr msg) {
+      for (const auto & t : msg->transforms) {
+        buffer->setTransform(t, "flight");
+      }
+    })
+  {
+  }
+
+  std::optional<geometry_msgs::msg::Vector3> recent(const rclcpp::Time & now, double limit) const
+  {
+    try {
+      const auto pose = buffer_->lookupTransform("mission", "base_link", tf2::TimePointZero);
+      const double age = (now - rclcpp::Time(pose.header.stamp)).seconds();
+      if (age >= -kAhead && age <= limit) {
+        return pose.transform.translation;
+      }
+    } catch (const tf2::TransformException &) {
+      // No complete transform yet.
+    }
+    return std::nullopt;
+  }
+
+private:
+  std::shared_ptr<tf2::BufferCore> buffer_ = std::make_shared<tf2::BufferCore>();
+  mission_executor::detail::TopicInput<tf2_msgs::msg::TFMessage> tf_;
+};
+
 // Give the existing GoTo one endpoint at a time. A timed Hold takes over the braking
 // after cancellation, so the next part of the mission cannot interrupt it.
 class SearchArea : public BT::ControlNode
@@ -155,13 +191,7 @@ public:
     timer_(clock_),
     begun_(clock_),
     list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this)),
-    tf_(
-      mission_executor::detail::lockNode(params), "/tf",
-      [buffer = buffer_](tf2_msgs::msg::TFMessage::ConstSharedPtr msg) {
-        for (const auto & t : msg->transforms) {
-          buffer->setTransform(t, "flight");
-        }
-      })
+    pose_(mission_executor::detail::lockNode(params))
   {
   }
 
@@ -263,31 +293,26 @@ public:
 private:
   bool startCorner()
   {
-    try {
-      const auto pose = buffer_->lookupTransform("mission", "base_link", tf2::TimePointZero);
-      const double age = (clock_->now() - rclcpp::Time(pose.header.stamp)).seconds();
-      if (age > kMaxAge || age < -kAhead) {
-        return false;
-      }
-      const auto & p = pose.transform.translation;
-      start_ = settings_.min_x;
-      end_ = settings_.max_x;
-      first_ = settings_.min_y;
-      last_ = settings_.max_y;
-      if (std::abs(p.x - end_) < std::abs(p.x - start_)) {
-        std::swap(start_, end_);
-      }
-      if (std::abs(p.y - last_) < std::abs(p.y - first_)) {
-        std::swap(first_, last_);
-      }
-      if (!settings_.along_x) {
-        std::swap(start_, first_);
-        std::swap(end_, last_);
-      }
-      return true;
-    } catch (const tf2::TransformException &) {
+    const auto here = pose_.recent(clock_->now(), kMaxAge);
+    if (!here) {
       return false;
     }
+    const auto & p = *here;
+    start_ = settings_.min_x;
+    end_ = settings_.max_x;
+    first_ = settings_.min_y;
+    last_ = settings_.max_y;
+    if (std::abs(p.x - end_) < std::abs(p.x - start_)) {
+      std::swap(start_, end_);
+    }
+    if (std::abs(p.y - last_) < std::abs(p.y - first_)) {
+      std::swap(first_, last_);
+    }
+    if (!settings_.along_x) {
+      std::swap(start_, first_);
+      std::swap(end_, last_);
+    }
+    return true;
   }
 
   bool finished() const { return settings_.spacing * (leg_ / 2) > std::abs(last_ - first_) + 1e-6; }
@@ -317,8 +342,7 @@ private:
   mission_executor::MissionTimer timer_;  // since the last list that could be used
   mission_executor::MissionTimer begun_;  // how long the drone's place may still be missing
   Newest<TargetList> list_;
-  std::shared_ptr<tf2::BufferCore> buffer_ = std::make_shared<tf2::BufferCore>();
-  mission_executor::detail::TopicInput<tf2_msgs::msg::TFMessage> tf_;
+  MissionPose pose_;
   mission_executor::SearchSettings settings_{};
   size_t leg_{0};
   int count_{0};
@@ -380,40 +404,23 @@ public:
   }
 };
 
-class TargetPlace : public ListNode
+class TargetReader : public ListNode
 {
 public:
-  TargetPlace(
+  TargetReader(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
   : ListNode(name, config, params),
     drone_(mission_executor::detail::lockNode(params), mission_executor::topics::kState, unsure)
   {
   }
 
-  static BT::PortsList providedPorts()
-  {
-    return withTopic(
-      {BT::InputPort<int>("target", "The identity of the target"),
-       BT::InputPort<bool>(
-         "remembered", false, "true: the last known place, which is no permission to land"),
-       BT::OutputPort<uint64_t>("watch", "The watch at the start of descent"),
-       BT::InputPort<uint64_t>("continue_watch", "Require the same watch through descent"),
-       BT::OutputPort<geometry_msgs::msg::Point>("place", "In the frame mission"),
-       BT::OutputPort<double>("x", "The same place, for GoTo"), BT::OutputPort<double>("y", ""),
-       BT::OutputPort<double>("z", ""),
-       BT::OutputPort<double>("age", "s since the target was last seen")});
-  }
+protected:
+  virtual BT::NodeStatus check(const TargetList &, const Target &) = 0;
 
-private:
-  bool needsFresh() override { return !remembered(); }
-
-  bool remembered()
+  double since(const builtin_interfaces::msg::Time & stamp) const
   {
-    const auto value = getInput<bool>("remembered");
-    if (!value) {
-      throw BT::RuntimeError(name(), ": ", value.error());
-    }
-    return *value;
+    return static_cast<double>(clock_->now().nanoseconds() - rclcpp::Time(stamp).nanoseconds()) *
+           1e-9;
   }
 
   BT::NodeStatus decide(const TargetList & list) override
@@ -435,46 +442,12 @@ private:
         "the list has no target " + std::to_string(*wanted) + " (it has " +
         std::to_string(list.targets.size()) + ")");
     }
-    const auto & target = *found;
-    const auto since = [&](const builtin_interfaces::msg::Time & stamp) {
-      return static_cast<double>(clock_->now().nanoseconds() - rclcpp::Time(stamp).nanoseconds()) *
-             1e-9;
-    };
-    if (remembered() && config().input_ports.count("continue_watch")) {
-      return fail("a remembered place cannot continue a descent");
-    }
-    if (!remembered()) {
-      // An isolated bad sighting can pause a watch. Never accept the paused list itself.
-      if (
-        list.usable && target.code == Target::CODE_NOT_WATCHED && target.landing_watch &&
-        timer_.seconds() < kWait) {
-        if (config().input_ports.count("continue_watch")) {
-          const auto watch = getInput<uint64_t>("continue_watch");
-          if (watch && *watch == target.landing_watch) {
-            return BT::NodeStatus::RUNNING;
-          }
-        } else if (config().output_ports.count("watch")) {
-          return BT::NodeStatus::RUNNING;
-        }
-      }
-      const auto refusal = against(list, target, since);
-      if (!refusal.empty()) {
-        return fail("no landing on target " + std::to_string(*wanted) + " now: " + refusal);
-      }
-      setOutput("watch", target.landing_watch);
-    }
-    setOutput("place", target.place);
-    setOutput("x", target.place.x);
-    setOutput("y", target.place.y);
-    setOutput("z", target.place.z);
-    setOutput("age", since(target.last_seen));
-    return BT::NodeStatus::SUCCESS;
+    return check(list, *found);
   }
 
   /// Why a landing may not begin now. The list may be a moment old, so the age of the sighting and
   /// the newest news of the drone count.
-  template <class Since>
-  std::string against(const TargetList & list, const Target & target, const Since & since)
+  std::string against(const TargetList & list, const Target & target, bool paused = false)
   {
     if (!list.usable) {
       return "the target map is not usable: " + list.reason;
@@ -486,7 +459,7 @@ private:
         return "the landing watch ended during descent: " + target.reason;
       }
     }
-    if (!target.may_land && !(continuing && target.code == Target::CODE_OUT_OF_RANGE)) {
+    if (!paused && !target.may_land && !(continuing && target.code == Target::CODE_OUT_OF_RANGE)) {
       return target.reason.empty() ? "the map does not allow it" : target.reason;
     }
     if (since(target.last_seen) < -kAhead) {
@@ -532,6 +505,230 @@ private:
   }
 
   Newest<VehicleState> drone_;
+};
+
+class TargetPlace : public TargetReader
+{
+public:
+  using TargetReader::TargetReader;
+  static BT::PortsList providedPorts()
+  {
+    return withTopic(
+      {BT::InputPort<int>("target", "The identity of the target"),
+       BT::InputPort<bool>(
+         "remembered", false, "true: the last known place, which is no permission to land"),
+       BT::OutputPort<uint64_t>("watch", "The watch at the start of descent"),
+       BT::InputPort<uint64_t>("continue_watch", "Require the same watch through descent"),
+       BT::OutputPort<geometry_msgs::msg::Point>("place", "In the frame mission"),
+       BT::OutputPort<double>("x", "The same place, for GoTo"), BT::OutputPort<double>("y", ""),
+       BT::OutputPort<double>("z", ""),
+       BT::OutputPort<double>("age", "s since the target was last seen")});
+  }
+
+private:
+  bool needsFresh() override { return !remembered(); }
+
+  bool remembered()
+  {
+    const auto value = getInput<bool>("remembered");
+    if (!value) {
+      throw BT::RuntimeError(name(), ": ", value.error());
+    }
+    return *value;
+  }
+
+  BT::NodeStatus check(const TargetList & list, const Target & target) override
+  {
+    if (remembered() && config().input_ports.count("continue_watch")) {
+      return fail("a remembered place cannot continue a descent");
+    }
+    if (!remembered()) {
+      // An isolated bad sighting can pause a watch. Never accept the paused list itself.
+      if (
+        list.usable && target.code == Target::CODE_NOT_WATCHED && target.landing_watch &&
+        timer_.seconds() < kWait) {
+        if (config().input_ports.count("continue_watch")) {
+          const auto watch = getInput<uint64_t>("continue_watch");
+          if (watch && *watch == target.landing_watch) {
+            return BT::NodeStatus::RUNNING;
+          }
+        } else if (config().output_ports.count("watch")) {
+          return BT::NodeStatus::RUNNING;
+        }
+      }
+      const auto refusal = against(list, target);
+      if (!refusal.empty()) {
+        return fail("no landing on target " + std::to_string(target.id) + " now: " + refusal);
+      }
+      setOutput("watch", target.landing_watch);
+    }
+    setOutput("place", target.place);
+    setOutput("x", target.place.x);
+    setOutput("y", target.place.y);
+    setOutput("z", target.place.z);
+    setOutput("age", since(target.last_seen));
+    return BT::NodeStatus::SUCCESS;
+  }
+};
+
+// Each new goal replaces its predecessor. A cancellation between the two would brake the drone.
+class DescendToTarget : public TargetReader
+{
+  using GoTo = flight_interfaces::action::GoTo;
+  using Link = mission_executor::detail::ActionLink<GoTo>;
+  using Code = mission_executor::FlightCode;
+  using Status = BT::NodeStatus;
+  using Odometry = nav_msgs::msg::Odometry;
+
+public:
+  DescendToTarget(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : TargetReader(name, config, params),
+    go_(
+      mission_executor::detail::sharedLink<Link>(
+        mission_executor::detail::lockNode(params), "flight/go_to")),
+    pose_(mission_executor::detail::lockNode(params)),
+    odometry_(mission_executor::detail::lockNode(params), "flight/odometry")
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return withTopic(
+      {BT::InputPort<int>("target"), BT::InputPort<uint64_t>("continue_watch"),
+       BT::InputPort<double>("land_height_m", "Height above the pad where Land takes over")});
+  }
+
+private:
+  // Callbacks may outlive a retry or the tree. They only write to their own attempt.
+  struct Replies
+  {
+    std::atomic<bool> pending{false};
+    std::atomic<int> error{0};
+  };
+
+  Status onStart() override
+  {
+    const auto height = getInput<double>("land_height_m");
+    const auto watch = getInput<uint64_t>("continue_watch");
+    if (!height || !(*height >= 0.6 && *height <= 2.0) || !watch || !*watch) {
+      return fail("need a landing watch and a height between 0.6 and 2 m");
+    }
+    height_ = *height;
+    replies_ = std::make_shared<Replies>();
+    sent_ = slow_since_ = paused_ = -1;
+    seen_ = 0;
+    sequence_ = 0;
+    return ListNode::onStart();
+  }
+
+  void onHalted() override
+  {
+    if (sequence_) {
+      mission_->cancelled_through = std::max(mission_->cancelled_through, sequence_);
+    }
+  }
+
+  Status onRunning() override
+  {
+    const auto status = ListNode::onRunning();
+    if (status == Status::FAILURE) {
+      onHalted();
+    }
+    return status;
+  }
+
+  Status check(const TargetList & list, const Target & target) override
+  {
+    const double now = timer_.seconds();
+    if (now >= 18) {
+      return fail("descent took longer than 18 s");
+    }
+    if (!go_->ready()) {
+      return fail("GoTo server unavailable");
+    }
+    if (const int error = replies_->error) {
+      return fail("GoTo failed (code " + std::to_string(error) + ")");
+    }
+    const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
+    if (const auto why = against(list, target, pause); !why.empty()) {
+      return fail(why);
+    }
+    if (pause || since(target.last_seen) > 0.5) {
+      if (paused_ < 0) {
+        paused_ = now;
+      }
+      return now - paused_ < 1.4 ? Status::RUNNING : fail("no fresh permitted sighting");
+    }
+    paused_ = -1;
+    const auto here = pose_.recent(clock_->now(), 0.25);
+    if (!here || !(here->z > target.place.z)) {
+      return fail("no recent position above the target");
+    }
+    if (replies_->pending) {
+      return now - sent_ < 1 ? Status::RUNNING : fail("GoTo did not answer");
+    }
+    const double stop = target.place.z + height_;
+    if (here->z <= stop + 0.08) {
+      const auto sample = odometry_.get(0.25);
+      if (sample.message && rclcpp::Time(sample.message->header.stamp).nanoseconds() > 0) {
+        const auto & v = sample.message->twist.twist.linear;
+        if (std::hypot(v.x, v.y) <= 0.25) {
+          return Status::SUCCESS;
+        }
+      }
+      if (slow_since_ < 0) {
+        slow_since_ = now;
+      }
+      return now - slow_since_ < 1.2 ? Status::RUNNING : fail("no recent slow sideways speed");
+    }
+    const auto stamp = rclcpp::Time(target.last_seen).nanoseconds();
+    if (stamp > seen_ && now - sent_ >= 0.12) {
+      GoTo::Goal goal;
+      goal.mission_id = mission_->id;
+      goal.sequence = sequence_ = ++mission_->last_sequence;
+      goal.target.header.frame_id = "mission";
+      goal.target.header.stamp = clock_->now();
+      goal.target.point = target.place;
+      goal.target.point.z = std::max(stop, here->z - 0.35);
+      goal.max_horizontal_speed = 1.5;
+      goal.max_vertical_speed = 0.45;
+      goal.tolerance = 0.10;
+      send(goal);
+      sent_ = now;
+      seen_ = stamp;
+    }
+    return Status::RUNNING;
+  }
+
+  void send(const GoTo::Goal & goal)
+  {
+    rclcpp_action::Client<GoTo>::SendGoalOptions options;
+    replies_->pending = true;
+    options.goal_response_callback = [reply = replies_](auto handle) {
+      if (!handle) {
+        reply->error = mission_executor::kNoCode;
+      }
+      reply->pending = false;
+    };
+    options.result_callback = [reply = replies_](const auto & result) {
+      const auto code = result.result ? result.result->code : mission_executor::kNoCode;
+      if (
+        code != Code::REPLACED &&
+        (code != Code::OK || result.code != rclcpp_action::ResultCode::SUCCEEDED)) {
+        reply->error = code == Code::OK ? mission_executor::kNoCode : code;
+      }
+    };
+    go_->client->async_send_goal(goal, options);
+  }
+
+  std::shared_ptr<Link> go_;
+  MissionPose pose_;
+  Newest<Odometry> odometry_;
+  std::shared_ptr<Replies> replies_;
+  double height_{}, sent_{-1}, slow_since_{-1}, paused_{-1};
+  int64_t seen_{};
+  uint32_t sequence_{};
 };
 
 class MarkTarget : public mission_executor::ServiceNode<target_interfaces::srv::MarkTarget>
@@ -612,5 +809,6 @@ BT_REGISTER_ROS_NODES(factory, params)
   factory.registerNodeType<TargetMapUsable>("TargetMapUsable", params);
   factory.registerNodeType<NextTarget>("NextTarget", params);
   factory.registerNodeType<TargetPlace>("TargetPlace", params);
+  factory.registerNodeType<DescendToTarget>("DescendToTarget", params);
   factory.registerNodeType<MarkTarget>("MarkTarget", params);
 }

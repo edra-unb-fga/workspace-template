@@ -14,29 +14,24 @@ ROOT = edra_pytest.repo_root()
 @pytest.mark.parametrize(
     'package,mission', [('src/reference_missions', 'rough'), ('example_workspace/src/pad_flight', 'visit')]
 )
-def test_last_look_height(package, mission):
+def test_descent(package, mission):
     base = ROOT / package
     config = yamlio.load_unique((base / 'config' / f'{mission}.yaml').read_text())
-    height = config['parameters']['last_look_m']
-    assert type(height) is float and height == 1.0  # The scenario refuses another type than this one.
-
+    assert config['parameters']['land_height_m'] == 0.65
     trees = ET.parse(base / 'trees' / f'{mission}.xml')
     sequence = trees.find(f"./BehaviorTree[@ID='{config['tree']}']/Sequence")
-    guard = sequence[0]
-    assert guard.tag == 'ScriptCondition' and 'last_look_m' in guard.get('name')
-    assert guard.get('code') == 'last_look_m >= 0.3 && last_look_m <= 2.0'
-    approach = sequence.find('.//SubTree')
-    assert approach.get('_autoremap') == 'true'  # Without it the approach does not know the setting.
-    steps = list(trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/Sequence"))
-    scripts = [i for i, step in enumerate(steps) if step.tag == 'Script'][-2:]
-    assert [steps[i].get('code') for i in scripts] == [
-        'above := z + (last_look_m > 1.2 ? last_look_m : 1.2)',
-        'above := z + last_look_m',
-    ]
-    for i in scripts:
-        assert steps[i + 1].tag == 'GoTo' and steps[i + 1].get('z') == '{above}'
-    # What is asked at the last look, before the landing.
-    assert [step.get('name') for step in steps[scripts[-1] :] if step.tag == 'ScriptCondition'] == [
-        'fresh sighting at the last look',
-        'pad still below',
-    ]
+    assert sequence[0].get('code') == 'land_height_m >= 0.6 && land_height_m <= 2.0'
+    approach = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/SubTree')
+    assert approach.get('_autoremap') == 'true'
+    steps = trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/Sequence")
+    start, fallback = steps[-2:]
+    assert start.tag == 'TargetPlace' and start.get('watch') == '{landing_watch}'
+    descent, recovery = fallback
+    assert descent.tag == 'DescendToTarget'
+    assert descent.get('target') == start.get('target') == '{pad}'
+    assert descent.get('continue_watch') == start.get('watch')
+    assert descent.get('land_height_m') == '{land_height_m}'
+    assert recovery.tag == 'ForceFailure'
+    brake, climb = recovery.find('Sequence')
+    assert brake.tag == 'Hold' and float(brake.get('duration')) > 0
+    assert climb.tag == 'GoTo' and climb.get('frame') == 'body_level' and float(climb.get('z')) > 1

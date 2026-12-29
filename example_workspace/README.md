@@ -50,12 +50,10 @@ without `--no-follow` it goes on until Ctrl+C.
   ArUco detector and target map. [VisitPad](src/pad_flight/trees/visit.xml) searches
   at 3 m, stops on a confirmed pad, lands there, takes off again and flies home.
   Without a pad it lands at home and reports the missed visit as a failure.
-- The `SurveyApproach` subtree takes its last look `last_look_m` above the pad (default 1.0 m).
-  The tree checks before takeoff that the height is between 0.3 and 2.0 m inclusive.
-  On flat ground use at least 0.6 m, because a lower look is refused in the air.
-  It pauses at 1.2 m or the last look height, whichever is higher.
-  [ApproachSlow](src/pad_flight/src/conditions.cpp) checks fresh odometry for
-  a speed of at most 0.15 m/s before committing to the landing.
+- `SurveyApproach` follows the pad down on the same landing watch. The straight lens uses
+  `land_height_m: 0.65`. The fisheye loses sight of the pad below about 0.8 m, so its
+  scenario uses 0.9 m. The tree accepts heights from 0.6 to 2.0 m. A refusal on the
+  way down makes the drone brake, climb and try once more before returning home.
 - The mission's numbers, such as the search area and height, are in
   [visit.yaml](src/pad_flight/config/visit.yaml). A scenario can replace some of them:
   `mission: {name: visit, package: pad_flight, parameters: {takeoff_m: 2.5}}`.

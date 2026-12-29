@@ -48,6 +48,7 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
+| `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m` |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
 
@@ -57,9 +58,17 @@ The list is also the topic `targets` (`target_interfaces/TargetList`), at least 
 
 ## The last metres
 
-The rough mission and the example pad mission ask for `watch="{w}"` when the map allows descent from 2 m. They ask for `continue_watch="{w}"` after the pause and at the last look, before issuing `Land`. The map numbers each watch (`landing_watch` on the target list). With the optional agreement rule, a single recent outlier pauses permission while all other checks still pass. The mission waits up to 1 s for a fresh yes on that watch. It cannot descend on a pause. A reported position jump, even a small one, an unusable map, conflicting sightings, insufficient agreement or an expired permission ends that number. Even if the pad looks good again before the next question, the old number fails.
+The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The map numbers each watch (`landing_watch` on the target list). `DescendToTarget` checks the same watch on every tick. A reported jump, an unusable map, conflicting sightings, too little agreement or expiry ends that number. Even if the pad looks good again before the next tick, the old number fails. Only the minimum range is waived. A new descent cannot begin below `near_m`.
 
-Only the minimum range is waived on the way down. Getting closer than 1 m cannot start a new descent. The map still checks the watch, position, height, uncertainty and maximum range. The trees keep their own age and shift checks. They finish the current move before checking, try the approach once more on refusal, then fly home and land if the second attempt fails. They cannot recall a `Land` already issued.
+```xml
+<TargetPlace target="{pad}" watch="{w}"/>
+<DescendToTarget target="{pad}" continue_watch="{w}" land_height_m="0.65"/>
+<Land/>
+```
+
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+
+Within 8 cm of `land_height_m` the node needs a fresh permitted sighting and sideways speed at most 0.25 m/s on recent odometry. It waits up to 1.2 s for that speed. Put `Land` immediately after success. It replaces the last goal and cannot be recalled. On failure the pad missions brake, climb straight up and try once more before going home.
 
 ## Search an area
 

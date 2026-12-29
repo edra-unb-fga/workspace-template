@@ -5,6 +5,7 @@ arena: hidden_pad
 mission:
   name: visit
   package: pad_flight
+  parameters: {land_height_m: 0.9}
 # The platform's marker detector, and a program of our own beside it.
 perception:
   kind: custom
