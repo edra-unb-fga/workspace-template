@@ -14,6 +14,7 @@ tools/demo up x500_down --vehicle x500_depth_down
 | `x500_depth` | PX4's `x500_depth` | forward RGB and depth |
 | `x500_depth_down` | [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf), PX4's x500 with its depth camera turned down | downward RGB and depth |
 | `x500_vision` | PX4's `x500_vision` (GPS off, Gazebo vision odometry fused in PX4) | none |
+| `x500_vision_down` | [`x500_vision_down`](../src/reference_sim/gz/models/x500_vision_down/model.sdf), PX4's `x500_vision` with its `mono_cam` turned down (no GPS, as `x500_vision`) | downward RGB |
 
 Without a position, `x500_vision` drifts during EKF2 dead-reckoning (~4 s before PX4 drops the position) and PX4's unbraked Descend mode (measured up to 14.8 m from 1.94 m/s, and further at higher speeds); see [losing the position](localization.md#losing-the-position).
 
