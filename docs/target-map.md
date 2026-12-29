@@ -68,7 +68,7 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 
 Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
-Within 8 cm of `land_height_m` the node needs a fresh permitted sighting and sideways speed at most 0.25 m/s on recent odometry. It waits up to 1.2 s for that speed. Put `Land` immediately after success. It replaces the last goal and cannot be recalled. On failure the pad missions brake, climb straight up and try once more before going home.
+Within 8 cm of `land_height_m` the node needs a fresh permitted sighting and sideways speed at most 0.15 m/s on recent odometry. Wind can still push the drone sideways after handoff. It waits up to 1.2 s for that speed. Put `Land` immediately after success. It replaces the last goal and cannot be recalled. On failure the pad missions brake, climb straight up and try once more before going home.
 
 ## Search an area
 

@@ -547,7 +547,7 @@ TEST_F(DescentTest, ReplacesWithoutCancellingAndChecksTheFinalSpeedAndSighting)
   go.finish(0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::REPLACED));
   world.change([](auto & s) {
     s.z = 1.2;
-    s.speed = 0.3;
+    s.speed = 0.2;
   });
   settle();
   EXPECT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();

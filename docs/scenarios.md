@@ -59,7 +59,9 @@ watches for 7 s. [DescendToTarget](target-map.md#the-last-metres) checks the sam
 on the way down and corrects towards the latest place. It hands over to `Land` near
 `land_height_m` above the pad, with a fresh sighting and low sideways speed.
 
-Set this height where the lens can still see the marker. The straight lens uses 0.65 m.
+Set this height where the lens can still see the marker. The centered straight lens uses 0.65 m.
+Moving the same lens 25 cm forward can cut off the marker as high as 0.83 m.
+For that mount use `mission.parameters.land_height_m: 0.85` and check the view in flight.
 The example fisheye sits 25 cm ahead and loses the marker below about 0.8 m, so
 `pad_visit_fisheye` uses 0.9 m. The tree checks for 0.6 to 2.0 m before takeoff.
 A lower goal on a flat pad can violate the vehicle's minimum flight height.

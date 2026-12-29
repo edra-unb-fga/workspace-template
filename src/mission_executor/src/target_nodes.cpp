@@ -673,7 +673,8 @@ private:
       const auto sample = odometry_.get(0.25);
       if (sample.message && rclcpp::Time(sample.message->header.stamp).nanoseconds() > 0) {
         const auto & v = sample.message->twist.twist.linear;
-        if (std::hypot(v.x, v.y) <= 0.25) {
+        // Leave room for a gust during the last, uncorrected part of Land.
+        if (std::hypot(v.x, v.y) <= 0.15) {
           return Status::SUCCESS;
         }
       }
