@@ -261,13 +261,14 @@ def test_two_confirmed_targets_stay_two():
     assert m.judge(2, t)[0] == core.MAY_BE_VISITED  # so one pad with two entries is landed on once
 
 
-def test_what_is_joined_to_a_visited_one_leaves_it_where_it_is_and_visited():
-    m = begin(apart_m=4)  # 1.5 m is then too far for a sighting of the visited one, and too near for another target
-    watch(m, 1.1, (0, 0), seconds=2)
+@pytest.mark.parametrize('apart, gate, x', [(4, 1.0, 1.5), (2, 0.2, 0.8)])
+def test_a_neighbour_outside_the_visited_gate_stays_separate_but_doubtful(apart, gate, x):
+    m, t = ready(apart_m=apart, visited_gate_m=gate)
     m.mark('one', 1, core.MARK_VISITED)
-    watch(m, 3.2, (1.5, 0), seconds=3)
-    assert [(e.id, e.mark) for e in m.targets] == [(1, core.MARK_VISITED)]
+    t = watch(m, t + 0.1, (x, 0), at=(x, 0, 2))
+    assert [(e.id, e.mark) for e in m.confirmed()] == [(1, core.MARK_VISITED), (2, core.NO_MARK)]
     assert m.find(1).place[:2] == (0, 0)
+    assert m.judge(2, t)[0] == core.MAY_BE_VISITED
 
 
 def test_of_two_things_in_one_image_the_nearer_one_is_the_target():
@@ -659,9 +660,9 @@ def test_a_target_not_yet_listed_can_still_be_after_a_clock_step():
     assert m.confirmed()
 
 
-def seen_then(rights, wrong, falses, start=1.1):
+def seen_then(rights, wrong, falses, start=1.1, **numbers):
     """5 images a second of a target at 0, then `falses` of them at `wrong`. Returns the judgements on those."""
-    m, out = begin(), []
+    m, out = begin(**numbers), []
     for i in range(rights + falses):
         t = start + i / 5
         state(m, t)
@@ -695,6 +696,44 @@ def test_one_false_sighting_costs_a_watch_and_no_more(wrong):
 def test_how_far_off_a_sighting_must_be_to_be_noticed(wrong, noticed):
     # What the two 95 % bounds and the drift over one watch explain is no contradiction.
     assert (seen_then(40, wrong, 1)[2] == [core.NOT_WATCHED]) == noticed
+
+
+@pytest.mark.parametrize('wrong', [(0.6, 0.0), (0.0, 0.6)])
+def test_one_false_sighting_pauses_permission_until_two_good_looks(wrong):
+    m, t, judged = seen_then(40, wrong, 1, watch_rule='agreement')
+    assert judged == [core.NOT_WATCHED]
+    for i in range(1, 3):
+        state(m, t + i / 5)
+        see(m, t + i / 5, (0, 0), at=(0, 0, 2))
+        assert (m.judge(1, t + i / 5)[0] == core.OK) == (i == 2)
+
+
+def test_every_sighting_in_the_last_point_two_seconds_must_agree():
+    m, t = ready(watch_rule='agreement')
+    see(m, t + 0.05, (0, 0), (0.4, 0))  # two possible places in one image
+    for i in range(1, 6):
+        now = t + 0.05 + i / 20
+        see(m, now, (0, 0))
+        assert (m.judge(1, now)[0] == core.OK) == (i == 5)
+
+
+def test_both_ends_of_four_seconds_must_agree():
+    m = begin(watch_rule='agreement')
+    for i in range(46):
+        t = 2 + i / 5
+        state(m, t)
+        see(m, t, (0.25 if i in (22, 27, 32) else 0, 0))
+        if i == 44:  # three bad sightings lose six intervals of 0.2 s each
+            assert m.judge(1, t)[0] == core.NOT_WATCHED
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+    assert m.judge(1, watch(m, t + 0.2, (0, 0), seconds=0.4))[0] == core.OK
+
+
+@pytest.mark.parametrize('offset, sigma, fits', [(0.2, 0.03, False), (0.2, 0.1, True), (0.35, 0.2, False)])
+def test_each_sighting_has_its_own_bounded_allowance(offset, sigma, fits):
+    m, t = ready(watch_rule='agreement')
+    see(m, t + 0.1, (offset, 0), sigma=sigma)
+    assert (m.judge(1, t + 0.1)[0] == core.OK) == fits
 
 
 def test_readings_that_disagree_never_allow_a_landing():
@@ -922,3 +961,115 @@ def test_every_number_that_makes_a_landing_easier_is_a_warning():
         'visited_gate_m': 3,
     }
     assert len(settings.warnings(settings.parse({'targets': {'default': easier}}))) == len(easier)
+
+
+@pytest.mark.parametrize('height', [-2.0, 0.0])
+def test_only_a_pad_strictly_below_the_drone_counts_toward_the_watch(height):
+    m = begin()
+    t = watch(m, 1.1, (0, 0), at=(0, 0, height))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+    m.drone_at((0, 0, 2))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+    t = watch(m, t + 0.1, (0, 0))
+    assert m.judge(1, t)[0] == core.OK
+    m.drone_at((0, 0, height))
+    assert m.judge(1, t)[0] == core.NOT_WATCHED
+
+
+def test_one_bad_image_pauses_descent_without_ending_the_watch():
+    m, t = ready(watch_rule='agreement')
+    e = m.find(1)
+    first = m.permission(e, t)[2]
+    assert first
+    see(m, t + 0.1, (0.4, 0))
+    code, _, watch_number = m.permission(e, t + 0.1)
+    assert code == core.NOT_WATCHED and watch_number == first
+    t = watch(m, t + 0.2, (0, 0), seconds=0.3)
+    assert m.permission(e, t) == (core.OK, '', first)
+
+
+def test_a_pause_cannot_hide_real_doubt_about_the_place():
+    m, t = ready(watch_rule='agreement')
+    e = m.find(1)
+    assert m.permission(e, t)[2]
+    see(m, t + 0.1, (0.4, 0))
+    e.view_z = 0.2
+    assert m.permission(e, t + 0.1)[2] == 0
+
+
+def test_descent_needs_an_unbroken_watch_even_after_permission_returns():
+    m, t = ready(watch_rule='agreement')
+    e = m.find(1)
+    _, _, first = m.permission(e, t)
+    assert first
+    see(m, t + 0.1, (0, 0), (0.4, 0))
+    assert m.permission(e, t + 0.1)[2] == 0
+    t = watch(m, t + 0.2, (0, 0), seconds=0.3)
+    _, _, second = m.permission(e, t)
+    assert second and second != first
+    state(m, t + 0.1, epoch=1)
+    assert m.permission(e, t + 0.1)[2] == 0
+    t = watch(m, t + 0.3, (0.05, 0), epoch=1)
+    assert m.permission(e, t)[2] not in (0, second)
+
+
+def test_close_range_only_allows_continuing_and_still_checks_uncertainty():
+    m, t = ready()
+    e = m.find(1)
+    m.drone_at((0, 0, 0.6))
+    assert m.permission(e, t)[2] == 0
+    m.drone_at((0, 0, 2))
+    _, _, first = m.permission(e, t)
+    assert first
+    m.drone_at((0, 0, 0.6))
+    code, _, current = m.permission(e, t)
+    assert code == core.OUT_OF_RANGE and current == first
+    e.view_z = 0.2
+    assert m.permission(e, t)[2] == 0
+
+
+def test_an_expired_watch_cannot_resume_on_a_fresh_image():
+    m, t = ready()
+    e = m.find(1)
+    first = m.permission(e, t)[2]
+    state(m, t + 1.1)
+    see(m, t + 1.1, (0, 0))
+    assert m.permission(e, t + 1.1)[2] != first
+
+
+def test_a_second_object_outside_the_watch_does_not_hide_the_pad_below():
+    m = begin(apart_m=4.0, watch_rule='agreement')
+    t = watch(m, 1.1, (0, 0), (0.9, 0))
+    assert m.judge(1, t)[0] == core.OK
+    see(m, t + 0.1, (0, 0), (0.4, 0))
+    assert m.judge(1, t + 0.1)[0] == core.NOT_WATCHED
+
+
+def test_smooth_sideways_drift_only_counts_within_twice_the_landing_limit():
+    def follow(speed):
+        m = begin(watch_rule='agreement')
+        for i in range(61):
+            t = 1.1 + i / 10
+            state(m, t)
+            x = speed * i / 10
+            see(m, t, (x, 0), at=(x, 0, 2))
+        return m.judge(1, t)[0]
+
+    assert follow(0.06) == core.OK
+    assert follow(0.12) == core.NOT_WATCHED
+
+
+def test_watch_rule_defaults_to_strict_and_only_agreement_forgives_one_error():
+    assert settings.parse({}).default.watch_rule == 'strict'
+    with pytest.raises(ValueError, match='watch_rule'):
+        settings.parse({'targets': {'default': {'watch_rule': 'ignore'}}})
+    block = settings.complete({'targets': {'default': {'watch_rule': 'agreement'}}})
+    assert settings.parse(block).default.watch_rule == 'agreement'
+    assert any('watch_rule' in line for line in settings.warnings(settings.parse(block)))
+    m, t = ready()
+    e = m.find(1)
+    assert m.permission(e, t)[2]
+    see(m, t + 0.1, (0.6, 0))
+    assert m.permission(e, t + 0.1)[2] == 0
+    t = watch(m, t + 0.2, (0, 0), seconds=0.5)
+    assert m.judge(1, t)[0] == core.NOT_WATCHED

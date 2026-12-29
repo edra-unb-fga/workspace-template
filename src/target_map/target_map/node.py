@@ -205,9 +205,9 @@ class TargetMapNode(Node):
         out.place.x, out.place.y, out.place.z = map(float, e.place)
         out.sideways_m, out.height_m = self.map.errors(e, now)
         out.last_seen = stamp(e.t)
-        out.code, out.reason = self.map.judge(e.id, now)
+        out.code, out.reason, out.landing_watch = self.map.permission(e, now)
         out.may_land = out.code == map_core.OK
-        out.may_land_until = stamp(self.map.yes_until(e))
+        out.may_land_until = stamp(e.valid_until)
         return out
 
 

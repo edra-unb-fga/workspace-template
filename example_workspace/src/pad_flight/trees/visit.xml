@@ -74,17 +74,17 @@
       <Script code="above := z + 2"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
       <Hold duration="{watch_s}"/>
-      <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
+      <TargetPlace target="{pad}" watch="{landing_watch}" x="{x}" y="{y}" z="{z}"/>
       <Script code="above := z + (last_look_m &gt; 1.2 ? last_look_m : 1.2)"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
       <Hold duration="1"/>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}" age="{age}"/>
+      <TargetPlace target="{pad}" continue_watch="{landing_watch}" x="{x}" y="{y}" z="{z}" age="{age}"/>
       <ScriptCondition name="fresh sighting after the pause" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
       <Script code="above := z + last_look_m"/>
       <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
       <Hold duration="1"/>
       <ApproachSlow topic_name="flight/odometry"/>
-      <TargetPlace target="{pad}" remembered="true" x="{new_x}" y="{new_y}" age="{age}"/>
+      <TargetPlace target="{pad}" continue_watch="{landing_watch}" x="{new_x}" y="{new_y}" age="{age}"/>
       <ScriptCondition name="fresh sighting at the last look" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
       <ScriptCondition name="pad still below" code="(new_x - x) * (new_x - x) + (new_y - y) * (new_y - y) &lt;= max_shift_m * max_shift_m"/>
     </Sequence>
