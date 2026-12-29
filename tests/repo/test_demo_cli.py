@@ -2352,7 +2352,7 @@ def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path)
     own_dir = os.path.realpath(tmp_path)
     result = launch(
         docker_ps_stack='foreign-sim',
-        docker_inspect=f'other-proj|{own_dir}|',
+        docker_inspect=f'other-proj|{own_dir}',
     )
     assert result.returncode == 2
     assert 'This checkout already runs containers as Compose project other-proj' in result.stderr
@@ -2371,7 +2371,7 @@ def test_same_checkout_under_different_project_name_is_refused(launch, tmp_path)
             'STUB_PS': 'cid-core',
             'STUB_DOCKER_PS_STACK': 'foreign-sim',
             'STUB_INSPECT_SET': '1',
-            'STUB_DOCKER_INSPECT': f'other-proj|{own_dir}|',
+            'STUB_DOCKER_INSPECT': f'other-proj|{own_dir}',
         },
     )
     assert rc_res.returncode == 2
@@ -2398,9 +2398,9 @@ case " $* " in
       echo "own-sim own-core"
     fi
     ;;
-  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout|";;
+  *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout";;
   *" inspect "*reference.stack*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
-  *" inspect "*) printf '%s|%s|\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
+  *" inspect "*) printf '%s|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
   *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.0";;
   *" stats "*) echo "name=own cpu=10% mem=1GiB";;
 esac

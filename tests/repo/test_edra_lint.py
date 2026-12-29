@@ -154,6 +154,29 @@ other = '/fmu/in/vehicle_command'
     assert [(f.rule, f.line) for f in findings] == [('EDRA001', 4), ('EDRA005', 3), ('EDRA005', 4)]
 
 
+def test_qos_assignment_alias_and_nested_callback_scope(tmp_path):
+    body = (
+        (FIXTURES / 'EDRA003/good.py')
+        .read_text()
+        .replace('class Observer', 'sensor_alias = sensor\nclass Observer')
+        .replace('qos_profile=sensor', 'qos_profile=sensor_alias')
+    )
+    write(tmp_path, 'src/observer.py', body)
+    write(
+        tmp_path,
+        'src/main.py',
+        """
+from time import sleep
+def main():
+    def callback():
+        def deeper():
+            sleep(1)
+""",
+    )
+    findings, _ = lint(tmp_path, {'EDRA003', 'EDRA004'})
+    assert [(f.rule, f.line) for f in findings] == [('EDRA004', 6)]
+
+
 @pytest.mark.parametrize(
     ('ext', 'content'),
     [
