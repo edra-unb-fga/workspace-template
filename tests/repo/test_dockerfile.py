@@ -320,7 +320,7 @@ def test_bounded_build_parallelism_and_agent_isolation_in_dockerfile():
     sim_agent_instrs = stage_map['sim-agent']
     jetty_idx = _find_index(
         sim_px4_instrs,
-        lambda s: s.startswith('RUN ') and 'gz-jetty' in s and 'apt-get install' in s,
+        lambda s: s.startswith('RUN ') and 'gz-jetty-sim-cli' in s and 'apt-get install' in s,
         'cached OSRF Gazebo Jetty apt install instruction',
     )
     px4_idx = _find_index(
@@ -516,7 +516,7 @@ def test_check_core_isolation_accepts_clean_and_rejects_leaks(tmp_path):
     dpkg = stub_bin / 'dpkg-query'
     dpkg.write_text("""#!/usr/bin/env bash
 pkg="${@: -1}"
-if [[ "${STUB_DPKG_MODE:-clean}" == "installed" && "$pkg" == "gz-jetty" ]]; then
+if [[ "${STUB_DPKG_MODE:-clean}" == "installed" && "$pkg" == "gz-jetty-sim" ]]; then
   echo "installed"
   exit 0
 elif [[ "${STUB_DPKG_MODE:-clean}" == "error" ]]; then
@@ -593,7 +593,7 @@ exit 1
     fake_gz.unlink()
 
     for mode, expected in (
-        ('installed', 'forbidden simulator package present in core: gz-jetty'),
+        ('installed', 'forbidden simulator package present in core: gz-jetty-sim'),
         ('error', 'failed to query package status'),
         ('unexpected-rc1', 'failed to query package status'),
     ):

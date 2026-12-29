@@ -36,7 +36,7 @@ for cmd in gz rviz2 MicroXRCEAgent; do
   fi
 done
 
-for pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty; do
+for pkg in ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins gz-jetty-sim; do
   if status="$(LC_ALL=C dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>&1)"; then
     if [[ "$status" != not-installed ]]; then
       echo "forbidden simulator package present in core: $pkg (status: $status)" >&2

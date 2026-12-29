@@ -268,7 +268,7 @@ build they would use is older than the checkout ([which code runs](building.md#w
 
 Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment and bridges, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. An empty suite is fine as long as another suite runs tests. If nothing matches anywhere the command returns 5. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
-`tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The same suite runs on native ARM64 in CI, including `test_mission_executor`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
+`tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The same suite runs on native ARM64 in CI, including `test_mission_executor`. Simulated flights on ARM run [after each merge](#flights-on-arm). The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 
 For routine simulated starts the stand-in fixtures explicitly request 0.5 s of silence. The killed-node restart test keeps the five-second default and checks elapsed time on both the simulated and monotonic clocks. One demo launch uses the shipped vehicle's startup settings. These overrides apply only to tests.
 
@@ -295,6 +295,12 @@ Every CI run checks the repository without ROS. Ready code PRs, pushes to `main`
 Each native core image runs on two separate runners, one pytest process per group. `-m core --core-group missions` selects `test_mission_flight.py` and `test_flight_core_random.py`. `-m core --core-group other` gets everything else, including new files. Both reject missing listed files. The missions job also checks the full, unfiltered core inventory against the checkout on each architecture. Put new core tests under `tests/platform` or `tests/reference`. Only `test_collection.py` from `tests/repo` runs as part of the core and sim suites.
 
 The desktop jobs fly with software rendering. They cover the default flight and camera, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent`, `target_map`, the [flight report](#flight-behaviour-report) and loss of the Offboard heartbeat. The separate four-vehicle matrix and release checks still run their own flights.
+
+## Flights on ARM
+
+[ARM flight](../.github/workflows/arm-flight.yaml) builds `core` and `sim` on GitHub's ARM machine and flies `x500`, `flight_report` and the loss of the flight adapter at `--max-rtf 5`. It runs after each push to `main` that is not only documentation, and by hand (**Actions → ARM flight → Run workflow**, with or without camera). A release runs it with a camera (`x500_down`) and publishes nothing if it fails. It is no check for pull requests: a failure shows as a red mark on the commit on `main`, names the failed flights on the run page, and keeps the logs as `arm-flight-logs-<attempt>`.
+
+The camera is drawn by the processor, so the flight with it runs well below the speed asked for. The ARM `sim` image is never published. These flights show that the software works on ARM. They say nothing about a Raspberry Pi's speed, its camera or the wiring to a flight controller.
 
 ## Recorded results
 

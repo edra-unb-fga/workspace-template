@@ -4,6 +4,7 @@ import subprocess
 
 import pytest
 
+import ci_changes
 import edra_pytest
 import yamlio
 
@@ -132,6 +133,9 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
 def test_release_ancestry_and_matrix_gates():
     assert _needs(_workflow('matrix')['jobs']['matrix']) == {'static-checks'}
     jobs = _workflow('release')['jobs']
+    assert jobs['arm-flight']['uses'] == './.github/workflows/arm-flight.yaml'
+    assert jobs['arm-flight']['with'] == {'camera': True}
+    assert 'arm-flight' in _needs(jobs['publish'])
     for name in ('test-amd64', 'test-arm64'):
         assert _needs(jobs[name]) == {'static-checks', 'verify-release-ref'}
     assert jobs['test-arm64']['steps'][0]['name'] == 'Require a native ARM64 runner'
@@ -141,6 +145,62 @@ def test_release_ancestry_and_matrix_gates():
     assert runs.index('git fetch --no-tags origin main:refs/remotes/origin/main') < runs.index(
         'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main'
     )
+
+
+def _path_filter_matches(filters, path):
+    # GitHub's rule for `paths`: the last matching pattern decides; `*` stays within one directory.
+    matched = False
+    for pattern in filters:
+        glob = re.escape(pattern.removeprefix('!'))
+        glob = glob.replace(r'\*\*/', '(?:.*/)?').replace(r'\*\*', '.*').replace(r'\*', '[^/]*')
+        if re.fullmatch(glob, path):
+            matched = not pattern.startswith('!')
+    return matched
+
+
+def test_arm_flight_skips_what_ci_calls_docs_only():
+    filters = _workflow('arm-flight')[True]['push']['paths']
+    paths = (
+        'README.md',
+        'LICENSE',
+        'nested/LICENSE',
+        '.git-blame-ignore-revs',
+        '.vscode/settings.json',
+        'docs/dependencies.md',
+        'docs/new/page.md',
+        'docs/images/x.png',
+        'docker/Dockerfile',
+        'docker/notes.md',
+        'tools/demo',
+        'compose.yaml',
+        'scenarios/x500.yaml',
+        'src/package/README.md',
+        'src/package/node.py',
+        '.github/WORKFLOW.md',
+        '.github/pull_request_template.md',
+        '.github/ISSUE_TEMPLATE/bug.yml',
+        '.github/workflows/ci.yaml',
+        '.github/workflows/notes.md',
+        '.github/actions/notes.md',
+    )
+    for path in paths:
+        assert _path_filter_matches(filters, path) != ci_changes.docs_only(path), path
+
+
+def test_arm_flight_triggers_and_keeps_the_shared_cache_free():
+    workflow = _workflow('arm-flight')
+    events = workflow[True]
+    assert events['push']['branches'] == ['main']
+    for event in ('workflow_call', 'workflow_dispatch'):
+        assert events[event]['inputs']['camera'] == events['workflow_call']['inputs']['camera']
+    assert 'pull_request' not in events
+    (job,) = workflow['jobs'].values()
+    builds = _build_steps(job)
+    assert [step['with']['target'] for step in builds] == ['core', 'sim']
+    assert not any('cache-to' in step['with'] for step in builds)
+    assert job['steps'][0]['name'] == 'Require a native ARM64 runner'
+    # A release can only be finished by repeating this job if its logs get a new name.
+    assert 'github.run_attempt' in job['steps'][-1]['with']['name']
 
 
 def test_image_metadata_failures_stop_the_step(tmp_path):
@@ -184,7 +244,7 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
 
 def test_workflows_use_guarded_cleanup_even_on_failure():
     assert _workflow('matrix')['concurrency']['group']
-    for workflow in ('ci', 'matrix', 'release'):
+    for workflow in ('ci', 'matrix', 'release', 'arm-flight'):
         for name, job in _workflow(workflow)['jobs'].items():
             runs = _runs(job)
             assert not re.search(r'\bdocker(?:-|\s+)compose\b[^\n]*\bdown\b', runs), name

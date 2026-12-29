@@ -50,7 +50,7 @@ SIM_ABI_APT_PACKAGES = (
     'ros-lyrical-rclcpp',
     'ros-lyrical-ros-gz-bridge',
     'ros-lyrical-rviz2',
-    'gz-jetty',
+    'gz-jetty-sim',
     'python3-opencv',
     'python3-numpy',
 )
