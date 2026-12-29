@@ -205,13 +205,15 @@ def check_localization(data, start, end):
 def check_streams(data, start, end, estimate_start, check=None):
     for name, gap in GAPS.items():
         rows = data[name]
-        # PX4 can resend an unchanged status, or publish two positions in one step of the simulator.
-        # So equal times are no fault. Receipt time never refreshes a stamp: one that stands still is a gap.
+        # PX4 can resend an unchanged status, and publish two positions in one step of the simulator, never more.
+        # Receipt time never refreshes a stamp: one that stands still is a gap.
         stamps = [r['t'] for r in rows if start < r['t'] <= end]
         if rows and rows[0]['t'] <= start:
             stamps.insert(0, start)
         if not stamps or stamps[0] > start or any(b < a for a, b in itertools.pairwise(stamps)):
             raise ValueError(f'missing or interrupted {name}')
+        if name != 'status' and any(a == c for a, c in zip(stamps, stamps[2:], strict=False)):
+            raise ValueError(f'repeated {name}')
         longest = max(b - a for a, b in itertools.pairwise([*stamps, end]))
         if check:
             check(name + ' gap_s', round(longest, 9), gap)

@@ -285,10 +285,13 @@ def test_missing_heartbeats():
 
 
 @pytest.mark.parametrize('stream', ['truth', 'estimate'])
-def test_two_messages_with_the_same_time_are_no_fault(stream):
+def test_two_messages_may_have_the_same_time_but_not_three(stream):
     data = trial()
     data[stream].insert(70, dict(data[stream][70]))
     assert judge(data)[1] == []
+    data[stream].insert(70, dict(data[stream][70]))
+    with pytest.raises(ValueError, match=f'repeated {stream}'):
+        judge(data)
 
 
 @pytest.mark.parametrize('stream', ['truth', 'estimate'])
@@ -301,7 +304,7 @@ def test_a_time_that_goes_back_or_stands_still_is_a_fault(stream, fault):
     else:
         for row in rows[70:77]:
             row['t'] = rows[70]['t']
-    with pytest.raises(ValueError, match=f'missing or interrupted {stream}'):
+    with pytest.raises(ValueError, match=f'(missing or interrupted|repeated) {stream}'):
         judge(data)
 
 
