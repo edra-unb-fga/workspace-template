@@ -165,7 +165,17 @@ public:
 
   using MissionExecutor::stateUpdateCount;
 
+  /// The last tick did not let the tree go on.
+  std::atomic<bool> stopped_after_tick{false};
+
 protected:
+  std::optional<BT::NodeStatus> onLoopAfterTick(BT::NodeStatus status) override
+  {
+    const auto answer = MissionExecutor::onLoopAfterTick(status);
+    stopped_after_tick = answer.has_value();
+    return answer;
+  }
+
   bool onGoalReceived(const std::string & name, const std::string & payload) override
   {
     std::function<void()> cb;
@@ -1664,6 +1674,56 @@ TEST(MissionExecutorLifecycleTest, AdapterSilenceAndLandingUseSimulatorSeconds)
   clock.set(107.3);
   ASSERT_TRUE(h.finish(handle, 1s));
   EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+}
+
+TEST(MissionExecutorLifecycleTest, MissionEndsWhileTheSimulatorStandsStill)
+{
+  for (const bool silent : {false, true}) {
+    SCOPED_TRACE(silent ? "the adapter died" : "the adapter gave up control");
+    ExecutorHarness h(
+      sequence({kBegin, kSleep}),
+      {{"use_sim_time", true}, {"adapter_silence_s", 0.8}, {"recovery_timeout_s", 1.0}});
+    SimClock clock;
+    clock.set(100.0);
+    h.adapter->flyWhenBegun();
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+    clock.set(100.1);  // from here on it stands
+    ASSERT_TRUE(h.waitForStateUpdates(1, 1s));
+    EXPECT_FALSE(h.waitForState("recovering", 300ms));
+    if (silent) {
+      h.adapter->fallSilent();
+    } else {
+      h.adapter->endWith(Code::PX4_DATA_LOST, "the flight clock has stopped");
+      h.adapter->change([](VehicleState & s) {
+        s.phase = s.PHASE_HANDED_OVER;
+        s.mission_ending = true;
+        s.detail = "the flight clock has stopped";
+      });
+    }
+    EXPECT_TRUE(h.waitForState("recovering", 2s));
+    // Nobody can confirm a landing now. It must say so, and not wait for ever.
+    const auto result = h.finish(handle, 4s);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->code, ResultCode::ABORTED);
+    EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+  }
+}
+
+TEST(MissionExecutorLifecycleTest, NoTickAfterAStopWhileTheSimulatorStandsStill)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"use_sim_time", true}});
+  SimClock clock;
+  clock.set(100.0);
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+  h.server->shutdown();
+  EXPECT_TRUE(h.server->stopped_after_tick);
+  const auto result = h.finish(handle);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->code, ResultCode::ABORTED);
+  EXPECT_TRUE(has(h.lastDetail(), "the mission program was stopped")) << h.lastDetail();
 }
 
 TEST(MissionExecutorLifecycleTest, MissionTimeoutFollowsTheSimulatorClock)

@@ -478,12 +478,9 @@ protected:
     if (tick_timer_ && !stopped_) {
       // Wait between ticks on the tree's own thread. Wake the server past its wall-clock sleep.
       if (status == BT::NodeStatus::RUNNING) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        while (!tick_due_ && !stopping() && !cancel_requested_) {
-          cv_.wait_for(lock, std::chrono::milliseconds(50));
-          mission_time_.seconds();  // notice a clock reset even between ticks
-        }
-        tick_due_ = false;  // never replay missed ticks
+        waitForTick();
+        // Not once more after a stop: the server may not know of it yet.
+        stopped_ = !stop_reason_.empty() || (shutting_down_.load() && rclcpp::ok());
       }
       tree().rootNode()->emitWakeUpSignal();
     }
@@ -611,6 +608,24 @@ private:
     progress_->publish(progress);
   }
 
+  /// Waits for the simulator's next tick. The mission can also end while its clock stands still.
+  void waitForTick()
+  {
+    while (stop_reason_.empty()) {
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (cv_.wait_for(lock, std::chrono::milliseconds(50), [this] {
+              return tick_due_ || stopping() || cancel_requested_;
+            })) {
+          tick_due_ = false;  // never replay missed ticks
+          return;
+        }
+      }
+      mission_time_.seconds();  // notice a clock reset even between ticks
+      stop_reason_ = whyMissionIsOver();
+    }
+  }
+
   /// Why the mission cannot go on although the tree still runs, or an empty string.
   std::string whyMissionIsOver()
   {
@@ -664,6 +679,17 @@ private:
     }
     ending_ = Ending::kUnconfirmed;
     mission_executor::MissionTimer recovery(node()->get_clock());
+    // The limit counts flight time. If the simulator's clock stands still for as long, that is the end too.
+    double counted = 0.0;
+    auto moved_at = std::chrono::steady_clock::now();
+    const auto time_is_up = [&] {
+      const auto now = std::chrono::steady_clock::now();
+      if (recovery.seconds() > counted) {
+        counted = recovery.seconds();
+        moved_at = now;
+      }
+      return counted >= recovery_s_ || now - moved_at >= std::chrono::duration<double>(recovery_s_);
+    };
     auto request = std::make_shared<EndMission::Request>();
     request->mission_id = id_;
     request->completed = completed;
@@ -672,7 +698,7 @@ private:
     // Asking again is safe, so go on until there is an answer.
     EndMission::Response::SharedPtr reply;
     while (!(reply = askToEnd(request))) {
-      if (isTooLate() || recovery.seconds() >= recovery_s_) {
+      if (isTooLate() || time_is_up()) {
         return false;
       }
     }
@@ -687,7 +713,7 @@ private:
              state_.ground != VehicleState::GROUND_UNKNOWN;
     };
     while (!down()) {
-      if (stopping() || recovery.seconds() >= recovery_s_) {
+      if (stopping() || time_is_up()) {
         return false;
       }
       cv_.wait_for(lock, 50ms);
