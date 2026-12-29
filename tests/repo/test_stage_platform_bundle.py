@@ -76,7 +76,7 @@ def _make_synthetic_repo(repo: Path) -> Path:
     (repo / 'LICENSE').write_text('license')
     for folder in ('scenarios', 'src', 'tests', 'vehicles'):
         (repo / 'example_workspace' / folder).mkdir(parents=True)
-    for name in ('.gitignore', 'AGENTS.md', 'README.md', 'LICENSE'):
+    for name in ('.gitignore', 'README.md', 'LICENSE'):
         (repo / 'example_workspace' / name).write_text(name)
     (repo / 'docs/guide.md').write_text('# Guide\n', encoding='utf-8')
     (repo / 'docs/benchmarks/notes.md').write_text('# Excluded\n', encoding='utf-8')
@@ -110,7 +110,6 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     example = platform_dir / 'example_workspace'
     for rel in (
         'LICENSE',
-        'AGENTS.md',
         'scenarios/pad_visit.yaml',
         'src/pad_sim/gz/models/x500_survey/model.sdf',
         'tests/test_front_camera.py',
