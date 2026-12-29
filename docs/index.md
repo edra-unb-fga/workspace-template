@@ -6,9 +6,10 @@ This is the documentation of the development version (`main`). The source is [on
 
 ## One flight
 
-You need Linux x86-64 with Docker, the Compose plugin, Python and an X11 desktop; the [walkthrough](walkthrough.md) has the versions and explains each step.
+You need Linux x86-64 with Docker, the Compose plugin, Python, `xauth` and an X11 desktop; the [walkthrough](walkthrough.md) has the versions and explains each step.
 
 ```bash
+git clone https://github.com/edra-unb-fga/workspace-template.git && cd workspace-template
 tools/demo build             # the first build takes long
 tools/demo gui x500_down     # opens Gazebo and RViz
 tools/demo mission           # take off, fly to a point, hold, land

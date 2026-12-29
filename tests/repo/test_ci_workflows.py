@@ -136,7 +136,9 @@ def test_documentation_website_builds_always_and_publishes_only_main():
     build, deploy = jobs['docs-site'], jobs['docs-deploy']
     assert not {'needs', 'if'} & build.keys()
     assert build['permissions'] == {'contents': 'read'}
-    assert 'python3 tools/docs_site.py' in _runs(build)
+    (site,) = [step for step in build['steps'] if step.get('run') == 'python3 tools/docs_site.py']
+    assert not {'if', 'continue-on-error'} & site.keys()
+    assert 'continue-on-error' not in build
     main_only = "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
     (upload,) = _action_steps(build, 'actions/upload-pages-artifact')
     assert upload['if'] == deploy['if'] == main_only

@@ -17,6 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CODE_OR_LINK = re.compile(r'(^ *(```|~~~).*?^ *\2|`[^`\n]*`)|(\]\()([^()\s]+)(?=\))', re.M | re.S)
 
 
+def has_heading(page, anchor):
+    headings = re.findall(r'^#+ +(.+?) *$', page.read_text(encoding='utf-8'), re.M)
+    return anchor in {re.sub(r'[^\w\- ]', '', heading.lower()).replace(' ', '-') for heading in headings}
+
+
 def rewrite(text, page, root, repository, ref):
     """Return `text` of `page` with each link to a file outside docs/ turned into its address on GitHub at `ref`."""
 
@@ -27,6 +32,9 @@ def rewrite(text, page, root, repository, ref):
         target = Path(os.path.normpath(page.parent / unquote(link.path)))
         # A missing file stays as it is, so that the strict build reports it.
         if link.scheme or link.netloc or not link.path or target.is_relative_to(root / 'docs') or not target.exists():
+            return match[0]
+        # So does a missing heading: the build cannot look into pages on GitHub.
+        if link.fragment and target.suffix == '.md' and not has_heading(target, link.fragment):
             return match[0]
         kind = 'tree' if target.is_dir() else 'blob'
         fragment = f'#{link.fragment}' if link.fragment else ''
