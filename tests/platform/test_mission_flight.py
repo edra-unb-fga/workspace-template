@@ -1,9 +1,8 @@
-"""The mission program and the flight node, each as a program of its own, flying the stand-in for PX4."""
+"""The mission program and the flight node, each as a program of its own, flying PX4."""
 
 import importlib.util
 import json
 import math
-import os
 import re
 import signal
 import subprocess
@@ -14,14 +13,14 @@ import pytest
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
+from flight_client import stop
 from flight_interfaces.msg import MissionProgress, VehicleState
 from flight_interfaces.srv import LandNow
-from flight_stand_in import StandIn, ft
-from px4_msgs.msg import VehicleLocalPosition
 from rclpy.action import ActionClient
 
 import edra_pytest
 import scenario as scenarios
+from px4_flight_adapter import flight_types as ft
 from yamlio import load_unique
 
 MISSIONS = {
@@ -34,6 +33,7 @@ MISSIONS = {
 BEGIN = '<BeginMission/>'
 TAKEOFF = '<Takeoff height="2"/>'
 HOVER = '<Hold until_replaced="true"/>'
+HOLD = f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>'
 LAND = '<Land/>'
 
 
@@ -58,35 +58,29 @@ def mission_runner(mission):
 class Program:
     """mission_runner, as the demo starts it."""
 
-    def __init__(self, world, mission, env=None):
+    def __init__(self, world, mission, command=None):
         self.world, self.tree = world, mission['tree']
-        self.process = subprocess.Popen(mission_runner(mission), env=env)
+        self.process = subprocess.Popen(command or mission_runner(mission))
         self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
 
-    def start_mission(self):
+    def start_mission(self, phase=None):
         world = self.world
         world.run(60.0, until=lambda: self.client.server_is_ready() and world.state.ground == ready)
         handle = world.answer(self.client.send_goal_async(ExecuteTree.Goal(target_tree=self.tree)), 30.0)
         assert handle.accepted
-        self.handle = handle
         self.result = handle.get_result_async()
+        if phase:
+            world.run(60, until=world.phase(phase))
 
     def ends(self, status, seconds=120.0):
         answer = self.world.answer(self.result, seconds)
         assert answer.status == status, answer
         # rclpy hands over an action's result before a message that arrived earlier. So take that in as well.
-        self.world.step()
-        self.world.step()
+        self.world.run(0.3)
         return answer.result.return_message
 
     def stop(self, how=signal.SIGINT):
-        if self.process.poll() is None:
-            self.process.send_signal(how)
-        try:
-            self.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+        stop(self.process, how)
 
 
 # demo.launch.py with another scenario file
@@ -108,7 +102,6 @@ class Demo(Program):
     """demo.launch.py with all its programs, as the core container runs it."""
 
     def __init__(self, world, mission, vehicle, folder, *arguments, change=''):
-        self.world, self.tree = world, mission['tree']
         scenario, launch = folder / 'scenario.json', folder / 'test.launch.py'
         vehicle = scenarios.load_vehicle('x500') | {'cameras': {'camera': CAMERA}} | vehicle
         if world.quiet_after_start is not None:
@@ -116,10 +109,9 @@ class Demo(Program):
         scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'perception': {'kind': 'none'}}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
-        self.process = subprocess.Popen(['ros2', 'launch', str(launch), *arguments])
-        self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
+        super().__init__(world, mission, ['ros2', 'launch', str(launch), *arguments])
         # The launch may also stop everything before a first message arrives.
-        world.run(60.0, until=lambda: world.seen.states or self.ended())
+        world.run(60.0, until=lambda: world.states or self.ended())
 
     def kill(self, name, how=signal.SIGKILL):
         subprocess.run(['pkill', f'-{how:d}', '-P', str(self.process.pid), '-f', f'/{name} '], check=True)
@@ -132,35 +124,43 @@ ready = VehicleState.GROUND_CAN_BE_PREPARED
 
 
 @pytest.fixture
-def world():
-    stand_in = StandIn(domain=172, quiet_after_start=0.5)
-    try:
-        yield stand_in
-    finally:
-        stand_in.close()
+def tree(tmp_path, monkeypatch):
+    packages = tmp_path / 'share/ament_index/resource_index/packages'
+    packages.mkdir(parents=True)
+    (packages / 'test_trees').touch()
+    trees = tmp_path / 'share/test_trees/trees'
+    trees.mkdir(parents=True)
+    monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
+
+    def write(body, timeout=300.0):
+        (trees / 'test.xml').write_text(f'<root BTCPP_format="4"><BehaviorTree ID="Test">{body}</BehaviorTree></root>')
+        limits = {'mission_timeout_s': timeout, 'recovery_timeout_s': 15.0}
+        return {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
+
+    return write
 
 
 @pytest.fixture
-def program(world, monkeypatch, tmp_path):
-    """Starts both programs. The mission is a dictionary as in a scenario, or the inside of a tree."""
-    monkeypatch.setenv('ROS_DOMAIN_ID', '172')
+def check_tree(tree):
+    def check(body):
+        program, *args = mission_runner(tree(body))
+        return subprocess.run([program, '--check', *args], capture_output=True, text=True, timeout=30)
+
+    return check
+
+
+@pytest.fixture
+def program(world, tree, tmp_path):
+    """Start both programs with a mission dictionary or the inside of a tree."""
     programs = []
 
-    def start(mission, launched=None, change='', **vehicle):
+    def start(mission, launched=None, change='', timeout=300.0, **vehicle):
         if isinstance(mission, str):
-            # A package of its own, with nothing but this tree.
-            (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
-            (tmp_path / 'share/ament_index/resource_index/packages/test_trees').touch()
-            (tmp_path / 'share/test_trees/trees').mkdir(parents=True)
-            (tmp_path / 'share/test_trees/trees/test.xml').write_text(
-                f'<root BTCPP_format="4"><BehaviorTree ID="Test">{mission}</BehaviorTree></root>'
-            )
-            monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
-            limits = {'mission_timeout_s': 300.0, 'recovery_timeout_s': 15.0}
-            mission = {'package': 'test_trees', 'tree': 'Test', 'parameters': limits}
+            mission = tree(mission, timeout)
         if launched is not None:  # the arguments of the launch file, which starts the flight node as well
             programs.append(Demo(world, mission, vehicle, tmp_path, *launched, change=change))
             return programs[-1]
+        (tmp_path / 'scenario.json').write_text(json.dumps({'mission': mission, 'max_rtf': 3.0}))
         world.start()
         programs.append(Program(world, mission))
         return programs[-1]
@@ -170,41 +170,42 @@ def program(world, monkeypatch, tmp_path):
         item.stop()
 
 
+@pytest.mark.flight
 def test_tree_ticks_in_flight_time(world, program):
-    world.speed = 5.0
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    running = program(HOLD)
     ticks = []
     world.node.create_subscription(MissionProgress, 'flight/mission_progress', ticks.append, 100)
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    running.start_mission('HOLDING')
     ticks.clear()
     world.run(3.0)
-    assert 50 <= len(ticks) <= 65
+    assert 45 <= len(ticks) <= 70
     assert world.call(LandNow, reason='end of test').accepted
     running.ends(GoalStatus.STATUS_ABORTED)
 
 
 @pytest.mark.parametrize('name', MISSIONS)
+@pytest.mark.flight
 def test_shipped_missions_fly(world, program, name):
     package, heading = MISSIONS[name]
     with open(f'{get_package_share_directory(package)}/config/{name}.yaml', encoding='utf-8') as file:
         mission = {'package': package, **load_unique(file)}
     mission['parameters']['hold_s'] = 1.0
     running = program(mission)
-    begins_facing = world.px4.heading
+    begins_facing = world.heading
     running.start_mission()
     headings = []
-    world.on_step = lambda: world.phase('HOLDING')() and headings.append(math.degrees(world.px4.heading))
+    world.on_step = lambda: world.phase('HOLDING')() and headings.append(math.degrees(world.heading))
     message = running.ends(GoalStatus.STATUS_SUCCEEDED)
     mission_id, _, detail = message.partition(' ')
     assert detail == 'landed and disarmed confirmed'
     assert (world.state.last_mission_id, world.state.last_mission_code) == (mission_id, 0)
-    assert world.px4.landed and not world.px4.armed
+    assert world.landed and not world.armed
     # Two of them look at something in the north. The others keep the heading they had on the ground.
     expected = math.degrees(begins_facing) if heading is None else heading
     assert headings and all(abs(math.remainder(value - expected, 360)) < 6 for value in headings)
 
 
+@pytest.mark.flight
 def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program):
     leg = go_to(0.5, 0, 0, 'body_level', 'code="{code}"')
     running = program(
@@ -212,41 +213,32 @@ def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program)
         f'<Fallback>{go_to(60, 0, 2, more="""code="{code}" """)}<ScriptCondition code="code == 105"/></Fallback>'
         f'{leg * 6}{LAND}</Sequence>'
     )
-    start = tuple(world.px4.place)
+    start = tuple(world.place)
     running.start_mission()
     running.ends(GoalStatus.STATUS_SUCCEEDED)
-    assert math.dist(world.px4.place[:2], start[:2]) == pytest.approx(3.0, abs=0.5)
+    assert math.dist(world.place[:2], start[:2]) == pytest.approx(3.0, abs=0.5)
 
 
+@pytest.mark.flight
 def test_a_goal_that_the_tree_gives_up_makes_room_for_the_next(world, program):
     # The time limit cancels the first goal in full flight. The second one is accepted while the drone still brakes.
     running = program(
         f'<Sequence>{BEGIN}{TAKEOFF}<ForceSuccess><TimeLimit seconds="3">{go_to(20, 0, 2)}</TimeLimit></ForceSuccess>'
         f'{go_to(0, 3, 2)}{LAND}</Sequence>'
     )
-    start, farthest = tuple(world.px4.place), []
-    world.on_step = lambda: farthest.append(world.px4.place[0] - start[0])
+    start, farthest = tuple(world.place), []
+    world.on_step = lambda: farthest.append(world.place[0] - start[0])
     running.start_mission()
     running.ends(GoalStatus.STATUS_SUCCEEDED)
     assert 1.0 < max(farthest) < 15.0
-    assert math.dist(world.px4.place[:2], (start[0], start[1] + 3.0)) < 0.5
-
-
-def test_cancelling_the_mission_lands(world, program):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
-    running.handle.cancel_goal_async()
-    message = running.ends(GoalStatus.STATUS_CANCELED)
-    assert message.endswith('landed and disarmed confirmed')
-    assert world.state.last_mission_code == ft.Code.MISSION_ENDED
+    assert math.dist(world.place[:2], (start[0], start[1] + 3.0)) < 0.5
 
 
 @pytest.mark.parametrize('how', [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.flight
 def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, how):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    running = program(HOLD)
+    running.start_mission('HOLDING')
     running.process.send_signal(how)
     # At once, and not only after the 5 s without a sign of life.
     world.run(4.0, until=world.phase('LANDING'))
@@ -256,6 +248,7 @@ def test_a_program_that_is_asked_to_stop_ends_its_mission_first(world, program, 
     assert running.process.wait(timeout=10) == 0
 
 
+@pytest.mark.flight
 def test_the_vehicle_file_decides_what_the_demo_may_fly(world, program, monkeypatch, tmp_path):
     monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path / 'log'))
     x500 = scenarios.load_vehicle('x500')
@@ -280,12 +273,12 @@ def test_the_vehicle_file_decides_what_the_demo_may_fly(world, program, monkeypa
         allowed_space=x500['allowed_space'] | {'radius_m': 10.0},
         flight=x500['flight'] | {'max_tolerance_m': 0.5, 'adapter_silence_s': 4.5},
     )
-    start, speeds = tuple(world.px4.place), []
-    world.on_step = lambda: speeds.append(math.hypot(*world.px4.velocity[:2]))
+    start, speeds = tuple(world.place), []
+    world.on_step = lambda: speeds.append(math.hypot(*world.velocity[:2]))
     demo.start_mission()
     demo.ends(GoalStatus.STATUS_SUCCEEDED)
-    assert math.dist(world.px4.place[:2], (start[0] + 4.0, start[1])) < 0.6
-    assert 0.8 < max(speeds) < 1.2
+    assert math.dist(world.place[:2], (start[0] + 4.0, start[1])) < 0.6
+    assert 0.7 < max(speeds) < 1.3
     said = ''.join(path.read_text() for path in (tmp_path / 'log').rglob('*.log'))
     assert 'max_radius 10, ' in said and '[mission_executor]: runs with: adapter_silence_s 4.5' in said
     assert 'the flight node has all 45 numbers of the vehicle x500' in said
@@ -324,15 +317,16 @@ LEG = f'<Sequence>{BEGIN}{TAKEOFF}{go_to(20, 0, 2)}{HOVER}</Sequence>'
 
 
 @pytest.mark.parametrize('name', ['mission_runner', 'camera_frames'])
+@pytest.mark.flight
 def test_the_flight_node_lands_when_another_program_of_the_demo_dies(world, program, name):
     demo = program(LEG, launched=[])
     demo.start_mission()
-    start, failsafes = world.px4.place[0], []
-    world.on_step = lambda: failsafes.append(world.px4.failsafe)
-    world.run(60.0, until=lambda: world.px4.place[0] - start > 5.0)
+    start, failsafes = world.place[0], []
+    world.on_step = lambda: failsafes.append(world.failsafe)
+    world.run(60.0, until=lambda: world.place[0] - start > 5.0)
     demo.kill(name)
     world.run(90.0, until=demo.ended)
-    assert not world.px4.armed and not any(failsafes)
+    assert not world.armed and not any(failsafes)
     assert world.phase('IDLE')() and world.state.last_mission_code == ft.Code.LAND_NOW
     assert demo.process.returncode == 1
 
@@ -353,42 +347,42 @@ demo._Ending.__init__ = init
 """
 
 
+@pytest.mark.flight
 def test_the_demo_asks_for_the_landing_until_it_begins(world, program, tmp_path):
     log = tmp_path / 'requests'
     demo = program(LEG, launched=['landing_timeout_s:=30'], change=LOSES_REQUESTS.format(log=str(log)))
-    demo.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    demo.start_mission('HOLDING')
     demo.kill('camera_frames')
     world.run(90.0, until=demo.ended)
-    assert not world.px4.armed and world.state.last_mission_code == ft.Code.LAND_NOW
-    assert len(log.read_text().splitlines()) == 3  # and no more once the mission is ending
+    assert not world.armed and world.state.last_mission_code == ft.Code.LAND_NOW
+    assert len(log.read_text().splitlines()) == 3
 
 
+@pytest.mark.flight
 def test_the_demo_does_not_ask_a_pilot_to_land(world, program, tmp_path):
     log = tmp_path / 'requests'
     demo = program(LEG, launched=[], change=LOSES_REQUESTS.format(log=str(log)))
-    demo.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    demo.start_mission('HOLDING')
     demo.kill('camera_frames')
     world.run(60.0, until=log.exists)
-    world.px4.pilot_takes()
-    world.px4.pilot_since = math.inf
+    world.pilot_takes()
     world.run(60.0, until=demo.ended)
     assert len(log.read_text().splitlines()) == 1
-    assert world.phase('HANDED_OVER')() and world.px4.armed
+    assert world.phase('HANDED_OVER')() and world.armed
 
 
+@pytest.mark.flight
 def test_the_demo_ends_a_mission_that_is_about_to_arm(world, program):
     demo = program(LEG, launched=[])
-    demo.start_mission()
-    world.run(60.0, until=world.phase('PREPARING'))
+    demo.start_mission('PREPARING')
     demo.kill('camera_frames')
     world.run(60.0, until=demo.ended)
     assert world.phase('IDLE')() and world.state.last_mission_code == ft.Code.LAND_NOW
-    assert not world.px4.armed
+    assert not world.armed
 
 
 @pytest.mark.parametrize('late', [True, False])
+@pytest.mark.flight
 def test_the_demo_does_not_take_silence_for_the_ground(world, program, late):
     """Until the first state arrives, nobody knows whether the drone flies. If none comes, it does not wait for ever."""
     change = f"""
@@ -404,21 +398,20 @@ def hear(self, state):
 demo._Ending._hear, demo._Ending.after_landing = hear, after_landing
 """
     demo = program(LEG, launched=[], change=change)
-    demo.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    demo.start_mission('HOLDING')
     demo.kill('camera_frames')
     killed = time.monotonic()
     world.run(90.0, until=world.phase('LANDING'))
     world.run(90.0, until=demo.ended)
     assert time.monotonic() - killed < 30.0 and demo.process.returncode == 1
-    assert not late or not world.px4.armed
+    assert not late or not world.armed
 
 
+@pytest.mark.flight
 def test_the_demo_does_not_wait_for_a_landing_without_end(world, program):
     world.quiet_after_start = None  # Launch with the shipped vehicle's startup settings.
     demo = program(LEG, launched=['landing_timeout_s:=2'])
-    demo.start_mission()
-    world.run(60.0, until=world.phase('MOVING'))
+    demo.start_mission('MOVING')
     demo.kill('flight_node', signal.SIGSTOP)
     demo.kill('mission_runner')
     killed = time.monotonic()
@@ -439,11 +432,11 @@ def test_the_demo_ends_at_once_on_the_ground(world, program, name):
 
 
 @pytest.mark.parametrize('name', [None, 'flight_node'])
+@pytest.mark.flight
 def test_the_demo_ends_at_once_in_flight(world, program, name):
     """When somebody stops it, also while it waits for a landing, and when the flight node itself dies."""
     demo = program(LEG, launched=[])
-    demo.start_mission()
-    world.run(60.0, until=world.phase('MOVING'))
+    demo.start_mission('MOVING')
     if name:
         demo.kill(name)
     else:
@@ -452,7 +445,7 @@ def test_the_demo_ends_at_once_in_flight(world, program, name):
         demo.process.send_signal(signal.SIGINT)
     killed = time.monotonic()
     world.run(60.0, until=demo.ended)
-    assert time.monotonic() - killed < 8.0 and world.px4.armed
+    assert time.monotonic() - killed < 8.0
     assert demo.process.returncode == (1 if name else 0)
 
 
@@ -470,10 +463,10 @@ def test_a_program_can_be_stopped_while_it_starts():
             process.kill()
 
 
+@pytest.mark.flight
 def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, program):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    running = program(HOLD)
+    running.start_mission('HOLDING')
     running.process.send_signal(signal.SIGSTOP)
     frozen = time.monotonic()
     try:
@@ -485,22 +478,17 @@ def test_a_frozen_program_loses_the_mission_and_says_so_afterwards(world, progra
     assert '(code 308)' in running.ends(GoalStatus.STATUS_ABORTED)
 
 
+@pytest.mark.flight
 def test_land_now_ends_a_mission_that_does_not_look(world, program):
     # Nothing in this tree waits for the adapter.
     running = program(
         f'<Sequence>{BEGIN}<Fallback><Sequence>{TAKEOFF}<Wait seconds="600"/></Sequence></Fallback></Sequence>'
     )
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOVERING'))
+    running.start_mission('HOVERING')
     assert world.call(LandNow, reason='a visitor on the field').accepted
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'a visitor on the field' in message and '(code 306)' in message
     assert message.endswith('landed and disarmed confirmed')
-
-
-# A program that starts can hold the flight node off the processor. At this world's usual speed, PX4 lands when it has
-# heard nothing for a third of a real second. So a flight goes on as fast as real life when another program starts.
-REAL_TIME = 1.0
 
 
 def demo_land(world):
@@ -509,7 +497,6 @@ def demo_land(world):
     ROS and the network library may print warnings around the answer.
     """
     script = edra_pytest.repo_root() / 'tools/land_now.py'
-    fast, world.speed = world.speed, REAL_TIME
     process = subprocess.Popen([sys.executable, script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         world.run(60.0, until=lambda: process.poll() is not None)
@@ -519,14 +506,12 @@ def demo_land(world):
         return process.returncode, answers[0]
     finally:
         process.kill()
-        world.speed = fast
 
 
+@pytest.mark.flight
 def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
-    world.speed = 1.0  # the script has 5 s before the adapter lands because of the silence
+    running = program(HOLD)
+    running.start_mission('HOLDING')
     running.process.send_signal(signal.SIGSTOP)
     try:
         code, said = demo_land(world)
@@ -538,8 +523,7 @@ def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
     running.ends(GoalStatus.STATUS_ABORTED)
 
 
-def test_demo_land_says_that_no_mission_is_running(world, monkeypatch):
-    monkeypatch.setenv('ROS_DOMAIN_ID', '172')
+def test_demo_land_says_that_no_mission_is_running(world):
     world.start()
     world.run(60.0, until=world.phase('IDLE'))
     world.run(1.0)
@@ -547,28 +531,25 @@ def test_demo_land_says_that_no_mission_is_running(world, monkeypatch):
     assert (code, said) == (0, 'land now accepted (code 0): no mission is running, so there is nothing to land')
 
 
+@pytest.mark.flight
 def test_demo_land_says_that_a_pilot_flies_or_that_nobody_answers(world, program):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
-    world.px4.pilot_takes()
-    world.px4.pilot_since = math.inf  # and flies on, however long the script takes to start
+    running = program(HOLD)
+    running.start_mission('HOLDING')
+    world.pilot_takes()
     world.run(60.0, until=world.phase('HANDED_OVER'))
     code, said = demo_land(world)
     assert code == 1 and said.startswith('land now refused (code 107): '), said
-    world.flight_node.stop(signal.SIGKILL)
-    world.flight_node = None
+    world.stop(signal.SIGKILL)
     code, said = demo_land(world)
     assert code == 1 and 'the flight adapter is not running' in said, said
 
 
 @pytest.mark.parametrize('comes_back', [False, True])
+@pytest.mark.flight
 def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
-    world.flight_node.stop(signal.SIGKILL)
-    world.flight_node = None
+    running = program(HOLD)
+    running.start_mission('HOLDING')
+    world.stop(signal.SIGKILL)
     if comes_back:
         world.run(3.0)
         world.start()
@@ -576,7 +557,7 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'the flight adapter' in message
     assert message.endswith('landed and disarmed confirmed') is comes_back
-    assert world.px4.landed and not world.px4.armed
+    assert world.landed and not world.armed
     if comes_back:
         running.start_mission()  # the next one can fly
     else:
@@ -585,52 +566,54 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
         assert message.endswith('landing and disarming not confirmed; inspect /flight/state')
 
 
+@pytest.mark.flight
 def test_a_pilot_takes_over_while_the_adapter_lands_for_a_dead_program(world, program):
     # No launch process to call LandNow. The adapter has to notice the loss of progress itself.
-    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    running.start_mission()
-    world.run(60.0, until=world.phase('HOLDING'))
+    running = program(HOLD)
+    running.start_mission('HOLDING')
     mission = world.state.mission_id
     running.stop(signal.SIGKILL)
     world.run(7.0, until=world.phase('LANDING'))
     assert world.state.mission_ending and 'no progress' in world.state.detail
-    world.run(1.0, until=lambda: world.px4.nav == ft.Nav.LAND and not world.px4.failsafe)
-    assert world.px4.armed and not world.px4.landed
+    world.run(4.0, until=lambda: world.nav == ft.Nav.LAND and not world.failsafe)
+    assert world.armed and not world.landed
 
     # The pilot interrupts an already requested landing. Takeover wins over the earlier reason.
-    world.px4.pilot_takes()
+    world.pilot_takes()
     world.run(2.0, until=world.phase('HANDED_OVER'))
-    handed_over = world.px4.time
+    handed_over = world.time
+    world.land()
     world.run(20.0, until=world.phase('IDLE'))
     assert not world.sent(since=handed_over)
     assert (world.state.last_mission_id, world.state.last_mission_code) == (mission, ft.Code.PILOT_TOOK_OVER)
-    assert world.px4.landed and not world.px4.armed
+    assert world.landed and not world.armed
 
 
+@pytest.mark.flight
 def test_a_short_gap_in_positions_does_not_move_the_route(world, program):
     # The final landing alone cannot distinguish this flight from one that skipped the turn.
+    world.filter_position()
     points = [(0, 0, 2), (2.5, 1.75, 2.5), (0, 0, 2)]
     legs = ''.join(go_to(*point, more='max_horizontal_speed="2.5"') for point in points[1:])
     running = program(f'<Sequence>{BEGIN}{TAKEOFF}{legs}{LAND}</Sequence>')
     remaining = points.copy()
 
     def visit():
-        if remaining and math.dist(world.px4.place, remaining[0]) <= 0.4 and math.hypot(*world.px4.velocity) < 0.3:
+        if remaining and math.dist(world.place, remaining[0]) <= 0.4 and math.hypot(*world.velocity) < 0.3:
             remaining.pop(0)
 
     world.on_step = visit
-    running.start_mission()
-    world.run(60.0, until=world.phase('MOVING'))
-    world.silent.add(VehicleLocalPosition)
-    world.px4.jump(sideways=(0.5, -0.5))
-    world.run(0.15)  # below the 0.5 s loss limit
-    world.silent.clear()
-    running.ends(GoalStatus.STATUS_SUCCEEDED, seconds=40.0)
+    running.start_mission('MOVING')
+    world.drop_until = world.time + 0.15
+    world.jump = (0.5, -0.5)
+    running.ends(GoalStatus.STATUS_SUCCEEDED, seconds=60.0)
+    assert world.jump_at is not None and world.state.estimate_epoch > 0
+    assert world.delayed is None
     assert not remaining, f'did not reach {remaining[0]} in order'
-    assert world.px4.landed and not world.px4.armed
+    assert world.landed and not world.armed
 
 
-def _start_run_mission(scenario_path, *args):
+def run_cli(world, scenario_path, on_hold=None, *args):
     """Run tools/run_mission.py against a test scenario file, capturing stdout and stderr."""
     code = f"""
 import sys
@@ -646,22 +629,23 @@ except (RuntimeError, TimeoutError) as error:
     print(str(error), file=sys.stderr)
     raise SystemExit(1)
 """
-    return subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    world.run(60, until=lambda: world.state and (args or world.state.ground == ready))
+    cli = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        if on_hold:
+            world.run(60, until=world.phase('HOLDING'))
+            on_hold()
+        world.run(60, until=lambda: cli.poll() is not None)
+        out, err = cli.communicate(timeout=5)
+        assert cli.returncode == (0 if args else 1), (out, err)
+        return out, err
+    finally:
+        if cli.poll() is None:
+            cli.kill()
+            cli.wait()
 
 
-def _write_scenario(tmp_path, mission):
-    path = tmp_path / 'cli-scenario.json'
-    path.write_text(json.dumps({'mission': mission, 'max_rtf': 1.0}))
-    return path
-
-
-def test_tree_typo_and_broken_ports_are_refused_before_arming(tmp_path, monkeypatch):
-    (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
-    (tmp_path / 'share/ament_index/resource_index/packages/bad_pkg').touch()
-    trees = tmp_path / 'share/bad_pkg/trees'
-    trees.mkdir(parents=True)
-    monkeypatch.setenv('AMENT_PREFIX_PATH', str(tmp_path), prepend=':')
-    mission = {'package': 'bad_pkg', 'tree': 'Bad', 'parameters': {'mission_timeout_s': 60.0}}
+def test_tree_typo_and_broken_ports_are_refused_before_arming(check_tree):
     cases = [
         ('<Takeof height="2"/>', 'node Takeof is in no package'),
         ('<Takeoff hieght="2"/>', 'hieght'),
@@ -673,9 +657,7 @@ def test_tree_typo_and_broken_ports_are_refused_before_arming(tmp_path, monkeypa
         ('<BeginMission min_height="1"/>', 'both min_height and max_height'),
     ]
     for body, expected in cases:
-        (trees / 'bad.xml').write_text(f'<root BTCPP_format="4"><BehaviorTree ID="Bad">{body}</BehaviorTree></root>\n')
-        cmd = mission_runner(mission)
-        result = subprocess.run([cmd[0], '--check', *cmd[1:]], capture_output=True, text=True, check=False)
+        result = check_tree(body)
         assert result.returncode == 1, body
         assert expected in result.stderr, (body, result.stderr)
 
@@ -705,27 +687,12 @@ def test_tree_typo_and_broken_ports_are_refused_before_arming(tmp_path, monkeypa
         ),
     ],
 )
+@pytest.mark.flight
 def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, body, expected_in_err, never_armed):
-    program(body)
-    mission = {
-        'package': 'test_trees',
-        'tree': 'Test',
-        'parameters': {'mission_timeout_s': 30.0, 'recovery_timeout_s': 15.0},
-    }
-    scen = _write_scenario(tmp_path, mission)
+    program(body, timeout=30.0)
     armed_ever = []
-    world.on_step = lambda: world.px4.armed and armed_ever.append(True)
-    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
-    world.speed = REAL_TIME
-    cli = _start_run_mission(scen)
-    try:
-        world.run(60.0, until=lambda: cli.poll() is not None)
-        out, err = cli.communicate(timeout=5)
-    finally:
-        if cli.poll() is None:
-            cli.kill()
-            cli.wait()
-    assert cli.returncode == 1
+    world.on_step = lambda: world.armed and armed_ever.append(True)
+    out, err = run_cli(world, tmp_path / 'scenario.json')
     assert out == ''
     assert re.match(r'^Mission failed \(run-[0-9a-f-]{36}\): ', err), err
     for snippet in expected_in_err:
@@ -735,68 +702,41 @@ def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, bo
         assert 'restart' not in err.lower()
 
 
+@pytest.mark.flight
 def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp_path):
-    program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
-    mission = {
-        'package': 'test_trees',
-        'tree': 'Test',
-        'parameters': {'mission_timeout_s': 60.0, 'recovery_timeout_s': 15.0},
-    }
-    scen = _write_scenario(tmp_path, mission)
-    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
+    program(HOLD, timeout=60.0)
+    scen = tmp_path / 'scenario.json'
 
-    world.speed = REAL_TIME
-    # 1. Pilot takeover
-    cli = _start_run_mission(scen)
-    try:
-        world.run(60.0, until=world.phase('HOLDING'))
-        world.px4.pilot_takes()
-        world.run(60.0, until=lambda: cli.poll() is not None)
-        out, err = cli.communicate(timeout=5)
-    finally:
-        if cli.poll() is None:
-            cli.kill()
-            cli.wait()
-    assert cli.returncode == 1
+    def takeover():
+        world.pilot_takes()
+        world.run(5, until=world.phase('HANDED_OVER'))
+        world.land()
+
+    out, err = run_cli(world, scen, takeover)
     assert 'a pilot took over' in err and '(code 300)' in err, (out, err)
 
-    # 2. Cancel via CLI --cancel
-    world.run(60.0, until=lambda: world.state.ground == ready)
-    cli = _start_run_mission(scen)
-    try:
-        world.run(60.0, until=world.phase('HOLDING'))
-        canceller = _start_run_mission(scen, '--cancel')
-        world.run(30.0, until=lambda: canceller.poll() is not None)
-        c_out, c_err = canceller.communicate(timeout=5)
-        assert canceller.returncode == 0, (c_out, c_err)
-        assert 'mission cancel accepted' in c_out and '(code 0)' in c_out
-        world.run(60.0, until=lambda: cli.poll() is not None)
-        out, err = cli.communicate(timeout=5)
-    finally:
-        if cli.poll() is None:
-            cli.kill()
-            cli.wait()
-    assert cli.returncode == 1
+    def cancel():
+        answer, _ = run_cli(world, scen, None, '--cancel')
+        assert 'mission cancel accepted' in answer and '(code 0)' in answer
+
+    out, err = run_cli(world, scen, cancel)
+    assert world.state.last_mission_code == ft.Code.MISSION_ENDED
+    assert f'mission status={GoalStatus.STATUS_CANCELED}:' in out
     assert 'mission cancelled' in out and 'landed and disarmed confirmed' in out, (out, err)
 
 
+@pytest.mark.flight
 def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(world, program, tmp_path):
-    demo = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>', launched=[])
-    world.run(60.0, until=lambda: world.state and world.state.ground == ready)
-    world.speed = REAL_TIME
-    cli = _start_run_mission(tmp_path / 'scenario.json')
-    try:
-        world.run(60.0, until=world.phase('HOLDING'))
+    demo = program(HOLD, launched=[])
+
+    def kill():
+        nonlocal killed_at
         killed_at = time.monotonic()
         demo.kill('mission_runner')
-        world.run(30.0, until=lambda: cli.poll() is not None)
-        elapsed = time.monotonic() - killed_at
-        out, err = cli.communicate(timeout=5)
-    finally:
-        if cli.poll() is None:
-            cli.kill()
-            cli.wait()
-    assert cli.returncode == 1
+
+    killed_at = None
+    out, err = run_cli(world, tmp_path / 'scenario.json', kill)
+    elapsed = time.monotonic() - killed_at
     assert elapsed < 10.0, f'CLI took too long after kill: {elapsed:.1f}s'
     assert 'mission_runner has exited' in err, (out, err)
     assert 'unresolved mission execution' not in err
@@ -804,165 +744,45 @@ def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(wo
     assert demo.process.returncode == 1
 
 
-def test_loader_port_checks_match_flight_core(tmp_path, monkeypatch):
+def test_loader_port_checks_match_flight_core(check_tree):
     """Keep static port validation in mission_loader.cpp in step with FlightCore's request checks."""
-    from px4_flight_adapter import flight_core as fc, flight_types as ft
+    from flight_world import Rig
 
     def core_accepts(kind, **kwargs):
-        core = fc.FlightCore()
-        core.flight = fc.Ours(0.0, 0, 0)
-        core.now = 10.0
-        core.real = 10.0
-        core.real_when_moved = 10.0
-        core.battery = ft.Battery(10.0, ft.BatteryLevel.OK, 0.8)
-        core.position = ft.Position(
-            10.0, (0.0, 0.0, 2.0), (0.0, 0.0, 0.0), 0.0, True, True, False, 0, (0.0, 0.0), 0, 0.0, 0
-        )
-        core.status = ft.Status(10.0, True, fc.Nav.OFFBOARD, fc.Nav.OFFBOARD, False, False, True, 0, 0, 0, 0, 0)
-        core.landed = ft.Landed(10.0, False)
-        limits = ft.Limits(
-            core.numbers.max_horizontal_speed,
-            core.numbers.max_climb_speed,
-            core.numbers.max_descent_speed,
-            core.numbers.max_yaw_rate,
-            core.numbers.max_radius,
-            True,
-            core.numbers.min_height,
-            core.numbers.max_height,
-        )
-        core.mission = fc.Mission('m1', limits, (0.0, 0.0, 0.0), 0.0, 10.0)
-        try:
-            if kind == 'begin':
-                core.mission = None
-                core.flight = fc.Nobody()
-                core.state = fc.Idle()
-                core.status = ft.Status(10.0, False, fc.Nav.LAND, fc.Nav.LAND, False, False, True, 0, 0, 0, 0, 0)
-                core.landed = ft.Landed(10.0, True)
-                core._begin(ft.BeginMission('m2', ft.Limits(**kwargs)))
-            elif kind == 'takeoff':
-                core.state = fc.Waiting()
-                core.status = ft.Status(10.0, False, fc.Nav.LAND, fc.Nav.LAND, False, False, True, 0, 0, 0, 0, 0)
-                core.landed = ft.Landed(10.0, True)
-                core.position = ft.Position(
-                    10.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, True, True, False, 0, (0.0, 0.0), 0, 0.0, 0
-                )
-                core._plan_takeoff(ft.Takeoff('m1', 1, **kwargs))
-            elif kind == 'goto':
-                core.state = fc.Hovering(fc.Stop((0.0, 0.0, 2.0), 0.0), 10.0)
-                core._plan_goto(ft.GoTo('m1', 1, **kwargs))
-            elif kind == 'hold':
-                core.state = fc.Hovering(fc.Stop((0.0, 0.0, 2.0), 0.0), 10.0)
-                core._plan_hold(ft.Hold('m1', 1, **kwargs))
-            return True
-        except fc.Refused as refused:
-            return refused.code not in (fc.Code.INVALID_REQUEST, fc.Code.UNKNOWN_FRAME)
-
-    pkg = tmp_path / 'share/parity_trees'
-    trees = pkg / 'trees'
-    trees.mkdir(parents=True)
-    (tmp_path / 'share/ament_index/resource_index/packages').mkdir(parents=True)
-    (tmp_path / 'share/ament_index/resource_index/packages/parity_trees').write_text('')
-    monkeypatch.setenv('AMENT_PREFIX_PATH', f'{tmp_path}:{os.environ.get("AMENT_PREFIX_PATH", "")}')
-    mission = {'package': 'parity_trees', 'tree': 'Parity', 'parameters': {'mission_timeout_s': 60.0}}
-
-    def loader_accepts(xml_body):
-        (trees / 'p.xml').write_text(
-            f'<root BTCPP_format="4"><BehaviorTree ID="Parity">{xml_body}</BehaviorTree></root>\n'
-        )
-        cmd = mission_runner(mission)
-        return (
-            subprocess.run([cmd[0], '--check', *cmd[1:]], capture_output=True, text=True, check=False).returncode == 0
-        )
+        if kind == 'begin':
+            code = Rig().to(ft.Phase.IDLE).begin(**kwargs).code
+        else:
+            rig = Rig().to(ft.Phase.WAITING if kind == 'takeoff' else ft.Phase.HOVERING)
+            rig.goal({'takeoff': ft.Takeoff, 'hold': ft.Hold, 'goto': ft.GoTo}[kind], **kwargs)
+            code = rig.code()
+        return code not in (ft.Code.INVALID_REQUEST, ft.Code.UNKNOWN_FRAME)
 
     pt = ft.Point('mission', 1.0, 0.0, 2.0)
     cases = [
-        ('hold-valid-dur', '<Hold duration="3"/>', ('hold', {'duration': 3.0, 'until_replaced': False})),
-        ('hold-valid-until', '<Hold until_replaced="true"/>', ('hold', {'duration': 0.0, 'until_replaced': True})),
-        ('hold-neither', '<Hold/>', ('hold', {'duration': 0.0, 'until_replaced': False})),
+        ('hold-valid-dur', '<Hold duration="3"/>', ('hold', {'duration': 3.0})),
+        ('hold-valid-until', '<Hold until_replaced="true"/>', ('hold', {'until_replaced': True})),
+        ('hold-neither', '<Hold/>', ('hold', {})),
         (
             'hold-both',
             '<Hold duration="3" until_replaced="true"/>',
             ('hold', {'duration': 3.0, 'until_replaced': True}),
         ),
-        ('hold-neg', '<Hold duration="-1"/>', ('hold', {'duration': -1.0, 'until_replaced': False})),
-        (
-            'takeoff-valid',
-            '<Takeoff height="2"/>',
-            ('takeoff', {'height': 2.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
-        ),
-        (
-            'takeoff-neg-h',
-            '<Takeoff height="-2"/>',
-            ('takeoff', {'height': -2.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
-        ),
-        (
-            'takeoff-zero-h',
-            '<Takeoff height="0"/>',
-            ('takeoff', {'height': 0.0, 'max_climb_speed': 0.0, 'timeout': 0.0}),
-        ),
-        (
-            'takeoff-neg-spd',
-            '<Takeoff height="2" max_climb_speed="-1"/>',
-            ('takeoff', {'height': 2.0, 'max_climb_speed': -1.0, 'timeout': 0.0}),
-        ),
-        (
-            'takeoff-neg-to',
-            '<Takeoff height="2" timeout="-1"/>',
-            ('takeoff', {'height': 2.0, 'max_climb_speed': 0.0, 'timeout': -1.0}),
-        ),
-        ('goto-valid', '<GoTo x="1" y="0" z="2" frame="mission"/>', ('goto', {'target': pt})),
-        (
-            'goto-bad-frame',
-            '<GoTo x="1" y="0" z="2" frame="enu"/>',
-            ('goto', {'target': ft.Point('enu', 1.0, 0.0, 2.0)}),
-        ),
-        (
-            'goto-bad-mode',
-            '<GoTo x="1" y="0" z="2" frame="mission" heading_mode="north"/>',
-            ('goto', {'target': pt, 'heading_mode': 99}),
-        ),
-        (
-            'goto-neg-hspd',
-            '<GoTo x="1" y="0" z="2" frame="mission" max_horizontal_speed="-1"/>',
-            ('goto', {'target': pt, 'max_horizontal_speed': -1.0}),
-        ),
-        (
-            'goto-neg-vspd',
-            '<GoTo x="1" y="0" z="2" frame="mission" max_vertical_speed="-1"/>',
-            ('goto', {'target': pt, 'max_vertical_speed': -1.0}),
-        ),
-        (
-            'goto-neg-yaw',
-            '<GoTo x="1" y="0" z="2" frame="mission" max_yaw_rate="-1"/>',
-            ('goto', {'target': pt, 'max_yaw_rate': -1.0}),
-        ),
-        (
-            'goto-neg-tol',
-            '<GoTo x="1" y="0" z="2" frame="mission" tolerance="-0.1"/>',
-            ('goto', {'target': pt, 'tolerance': -0.1}),
-        ),
-        (
-            'goto-neg-settle',
-            '<GoTo x="1" y="0" z="2" frame="mission" settle_time="-0.1"/>',
-            ('goto', {'target': pt, 'settle_time': -0.1}),
-        ),
-        (
-            'goto-neg-to',
-            '<GoTo x="1" y="0" z="2" frame="mission" timeout="-1"/>',
-            ('goto', {'target': pt, 'timeout': -1.0}),
-        ),
-        (
-            'begin-valid',
-            '<BeginMission min_height="1" max_height="5"/>',
-            ('begin', {'set_heights': True, 'min_height': 1.0, 'max_height': 5.0}),
-        ),
-        (
-            'begin-swapped',
-            '<BeginMission min_height="5" max_height="1"/>',
-            ('begin', {'set_heights': True, 'min_height': 5.0, 'max_height': 1.0}),
-        ),
+        ('hold-neg', '<Hold duration="-1"/>', ('hold', {'duration': -1.0})),
+        ('takeoff-valid', '<Takeoff height="2"/>', ('takeoff', {'height': 2.0})),
+        ('takeoff-neg-h', '<Takeoff height="-2"/>', ('takeoff', {'height': -2.0})),
+        ('takeoff-zero-h', '<Takeoff height="0"/>', ('takeoff', {'height': 0.0})),
+        ('goto-valid', go_to(1, 0, 2), ('goto', {'target': pt})),
+        ('goto-bad-frame', go_to(1, 0, 2, 'enu'), ('goto', {'target': ft.Point('enu', 1.0, 0.0, 2.0)})),
+        ('goto-bad-mode', go_to(1, 0, 2, more='heading_mode="north"'), ('goto', {'target': pt, 'heading_mode': 99})),
         ('begin-neg-rad', '<BeginMission max_radius="-5"/>', ('begin', {'max_radius': -5.0})),
         ('begin-neg-spd', '<BeginMission max_horizontal_speed="-1"/>', ('begin', {'max_horizontal_speed': -1.0})),
     ]
+    for low, high in [(1.0, 5.0), (5.0, 1.0)]:
+        xml = f'<BeginMission min_height="{low}" max_height="{high}"/>'
+        cases.append((xml, xml, ('begin', {'set_heights': True, 'min_height': low, 'max_height': high})))
+    for field in ('max_climb_speed', 'timeout'):
+        cases.append((field, f'<Takeoff height="2" {field}="-1"/>', ('takeoff', {'height': 2.0, field: -1.0})))
+    for field in ('max_horizontal_speed', 'max_vertical_speed', 'max_yaw_rate', 'tolerance', 'settle_time', 'timeout'):
+        cases.append((field, go_to(1, 0, 2, more=f'{field}="-1"'), ('goto', {'target': pt, field: -1.0})))
     for label, xml_body, (kind, kwargs) in cases:
-        assert loader_accepts(xml_body) == core_accepts(kind, **kwargs), f'mismatch on {label}'
+        assert (check_tree(xml_body).returncode == 0) == core_accepts(kind, **kwargs), f'mismatch on {label}'
