@@ -14,11 +14,10 @@ PLATFORM_LOCK_FILENAME = '.edra-platform'
 PLATFORM_BUNDLE_ROOT = '/platform'
 
 LABEL_RELEASE_ID = 'org.edra.platform.release'
-LABEL_CONTRACT_ID = 'org.edra.platform.contract'
 LABEL_SERVICE = 'org.edra.platform.service'
 LABEL_VERSION = 'org.opencontainers.image.version'
 LABEL_REVISION = 'org.opencontainers.image.revision'
-REQUIRED_IMAGE_LABELS = (LABEL_RELEASE_ID, LABEL_CONTRACT_ID, LABEL_SERVICE, LABEL_VERSION, LABEL_REVISION)
+REQUIRED_IMAGE_LABELS = (LABEL_RELEASE_ID, LABEL_SERVICE, LABEL_VERSION, LABEL_REVISION)
 
 ENV_SERVICE = 'EDRA_SERVICE'
 ENV_PLATFORM_ROOT = 'REFERENCE_PLATFORM_ROOT'
@@ -26,7 +25,6 @@ ENV_PROJECT_ROOT = 'REFERENCE_PROJECT_ROOT'
 ENV_OVERLAYS = 'REFERENCE_OVERLAYS'
 ENV_SKIP_DEV_OVERLAY = 'EDRA_SKIP_DEV_OVERLAY'
 ENV_EXPECT_RELEASE = 'EDRA_EXPECT_RELEASE'
-ENV_EXPECT_CONTRACT = 'EDRA_EXPECT_CONTRACT'
 ENV_EXPECT_SERVICE = 'EDRA_EXPECT_SERVICE'
 ENV_SCENARIO_PATH = 'REFERENCE_SCENARIO_PATH'
 ENV_PLATFORM_JSON = 'EDRA_PLATFORM_JSON'
@@ -37,12 +35,7 @@ ENV_OFFLINE = 'EDRA_OFFLINE'
 PLATFORM_META_SCHEMA = 1
 PLATFORM_JSON_SCHEMA = 1
 DEV_STAMP_SCHEMA = 1
-CONTRACT_FORMAT_VERSION = 1
-SCENARIO_SCHEMA_VERSIONS = (1, 2)
-LAUNCHER_API_VERSION = 1
-BOOTSTRAP_API_VERSION = 1
-PACKAGE_TAG_API_VERSION = 1
-RUNTIME_ENV_API_VERSION = 1
+SCENARIO_SCHEMA_VERSIONS = (2,)
 
 SERVICES = ('core', 'sim', 'tools', 'platform')
 RUNTIME_SERVICES = ('core', 'sim')
@@ -134,21 +127,31 @@ def format_release_id(version: str, commit: str) -> str:
     return f'{version}+{commit}'
 
 
-def check_release_pairing(
-    expected_release_id: str, expected_contract_id: str, actual_release_id: str, actual_contract_id: str
-) -> list[str]:
-    """Report both identity checks independently, even when a contract spans releases."""
-    errors = []
-    for field, expected, actual in (
-        ('release_id', expected_release_id, actual_release_id),
-        ('contract_id', expected_contract_id, actual_contract_id),
-    ):
-        if not isinstance(expected, str) or not expected.strip():
-            errors.append(f'Missing expected {field}')
-        elif not isinstance(actual, str) or not actual.strip():
-            errors.append(f'Missing actual {field}')
-        elif expected != actual:
-            errors.append(f'{field} mismatch: expected {expected!r}, got {actual!r}')
+def normalize_abi_version(package: str, version: str) -> str:
+    """Strip architecture-specific ROS bloom buildbot timestamps for parity checks."""
+    pkg = _string(package, 'package')
+    ver = _string(version, f'abi_packages.{pkg}')
+    if pkg.startswith('ros-'):
+        return re.sub(r'\.\d{8}\.\d{6}$', '', ver)
+    return ver
+
+
+def check_cross_arch_abi_parity(amd64_packages: dict[str, str], arm64_packages: dict[str, str]) -> list[str]:
+    """Compare amd64 and arm64 ABI package maps, ignoring ROS bloom build timestamps."""
+    amd64 = _mapping(amd64_packages, 'amd64 abi_packages')
+    arm64 = _mapping(arm64_packages, 'arm64 abi_packages')
+    errors: list[str] = []
+    for pkg in sorted(set(amd64) | set(arm64)):
+        if pkg not in amd64:
+            errors.append(f'missing in amd64: {pkg} (arm64={arm64[pkg]!r})')
+            continue
+        if pkg not in arm64:
+            errors.append(f'missing in arm64: {pkg} (amd64={amd64[pkg]!r})')
+            continue
+        left = normalize_abi_version(pkg, amd64[pkg])
+        right = normalize_abi_version(pkg, arm64[pkg])
+        if left != right:
+            errors.append(f'{pkg}: amd64 {amd64[pkg]!r} ({left!r}) != arm64 {arm64[pkg]!r} ({right!r})')
     return errors
 
 
@@ -171,7 +174,6 @@ def validate_platform_meta(data: dict) -> dict:
     """Check a single image's platform-meta.json and return it unchanged."""
     _validate_schema(data, 'platform-meta.json', PLATFORM_META_SCHEMA)
     _validate_release(data, data.get('commit'))
-    _string(data.get('contract_id'), 'contract_id', _DIGEST)
     service = _string(data.get('service'), 'service')
     if service not in _IMAGE_PLATFORMS:
         raise ValueError(f'Invalid image service: {service!r}')
@@ -193,7 +195,6 @@ def validate_dev_stamp(data: dict) -> dict:
     release_id = _string(data.get('release_id'), 'release_id')
     version, _, commit = release_id.partition('+')
     format_release_id(version, commit)
-    _string(data.get('contract_id'), 'contract_id', _DIGEST)
     if data.get('overlay_id') is not None:
         _string(data['overlay_id'], 'overlay_id')
     overlays = data.get('overlays')
@@ -219,19 +220,11 @@ def _validate_images(images: dict) -> None:
 
 
 def _validate_contract(contract: dict) -> None:
-    _string(contract.get('id'), 'contract.id', _DIGEST)
     _string(contract.get('ros_distro'), 'contract.ros_distro')
     _string(contract.get('python'), 'contract.python')
     schemas = contract.get('scenario_schema')
     if schemas != list(SCENARIO_SCHEMA_VERSIONS) or any(type(v) is not int for v in schemas):
         raise ValueError(f'contract.scenario_schema must be {list(SCENARIO_SCHEMA_VERSIONS)}')
-    for field, version in (
-        ('launcher_api', LAUNCHER_API_VERSION),
-        ('bootstrap_api', BOOTSTRAP_API_VERSION),
-        ('package_tag_api', PACKAGE_TAG_API_VERSION),
-        ('runtime_env_api', RUNTIME_ENV_API_VERSION),
-    ):
-        _version(contract.get(field), f'contract.{field}', version)
 
 
 def validate_platform_json(data: dict) -> dict:

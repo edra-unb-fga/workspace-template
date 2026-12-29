@@ -542,12 +542,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
             assert 'cache-to' not in bstep['with']
             assert 'platforms' in bstep['with']
             build_args = bstep['with'].get('build-args', '')
-            for arg_name in ('EDRA_VERSION=', 'EDRA_REVISION=', 'EDRA_CONTRACT_ID='):
+            for arg_name in ('EDRA_VERSION=', 'EDRA_REVISION='):
                 assert arg_name in build_args, (rel_job, arg_name)
     amd64_runs = _runs(release['jobs']['test-amd64'])
     arm64_runs = _runs(release['jobs']['test-arm64'])
     for rel_job_name, runs in (('test-amd64', amd64_runs), ('test-arm64', arm64_runs)):
-        assert 'python3 tools/contract_id.py' in runs
         assert 'TESTED_CORE_FP=' in runs
         assert 'TESTED_TOOLS_FP=' in runs
         assert 'tools/image_fingerprint.py local reference-core:local' in runs
@@ -581,20 +580,18 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         'core_amd64_abi_packages',
         'sim_amd64_abi_packages',
         'px4_binary_sha256',
-        'contract_id',
     } <= set(release['jobs']['test-amd64']['outputs'])
     assert {
         'core_arm64_digest',
         'tools_arm64_digest',
         'core_arm64_abi_packages',
-        'contract_id',
     } <= set(release['jobs']['test-arm64']['outputs'])
 
     pub_job = release['jobs']['publish']
     pub_runs = _runs(pub_job)
     assert '--prefer-index=false' in pub_runs
     assert 'docker pull' not in pub_runs
-    assert 'fetch_registry_manifest' in pub_runs
+    assert 'fetch_registry_manifest' not in pub_runs
     assert 'parse_index_platforms' in pub_runs
     assert 'missing_markers' not in pub_runs
     assert 'check_cross_arch_abi_parity' in pub_runs
@@ -608,9 +605,9 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'artifacts/platform.json' in pub_runs
     assert 'artifacts/image-digests.txt' in pub_runs
     assert '$GITHUB_STEP_SUMMARY' in pub_runs
-    idx_tag_core_sim_tools = _find_step_index(pub_job['steps'], 'Idempotently publish core, sim, and tools tags')
+    idx_tag_core_sim_tools = _find_step_index(pub_job['steps'], 'Stage core, sim and tools')
     idx_push_platform = _find_step_index(pub_job['steps'], 'Build and push multi-arch platform image')
-    idx_tag_platform = _find_step_index(pub_job['steps'], 'Idempotently publish platform tag')
+    idx_tag_platform = _find_step_index(pub_job['steps'], 'Stage platform and verify')
     assert idx_tag_core_sim_tools < idx_push_platform < idx_tag_platform
     (plat_build,) = _build_steps(pub_job)
     assert plat_build['with']['file'] == 'docker/platform/Dockerfile'
