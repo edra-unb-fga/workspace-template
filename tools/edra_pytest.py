@@ -203,6 +203,8 @@ if __name__ == '__main__':
 
 def _in_other_suite(path, config):
     markexpr = (config.getoption('markexpr', default='') or '').strip()
+    if markexpr == 'flight':
+        markexpr = 'core'  # Both run in the core image.
     if not markexpr or not path.match('test_*.py'):
         return False
     suites = _satisfiable_suites(markexpr)
@@ -221,7 +223,7 @@ def pytest_ignore_collect(collection_path, config):
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     for item in items:
-        if item.get_closest_marker('sim') is None and item.get_closest_marker('repo') is None:
+        if not any(item.get_closest_marker(name) for name in ('sim', 'repo', 'flight')):
             item.add_marker(pytest.mark.core)
         try:
             rel_parts = Path(item.path).resolve().relative_to(repo_root(item.path) / 'tests').parts

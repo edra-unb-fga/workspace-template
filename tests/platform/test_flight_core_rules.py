@@ -2,14 +2,9 @@
 
 import itertools
 import math
-import sys
 from dataclasses import fields, replace
 
 import pytest
-
-import edra_pytest
-
-sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
 from flight_world import (
     COMMAND,
     DT,

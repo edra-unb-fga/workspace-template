@@ -1,13 +1,8 @@
 """Random flights with random trouble. FLIGHTS=5000 in the environment flies more; see also flight_random.py."""
 
 import os
-import sys
 
 import pytest
-
-import edra_pytest
-
-sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
 from flight_random import BadConnection, Flight, Judge, Restart, fly
 from flight_world import DT, RADIO, Rig, ft
 
