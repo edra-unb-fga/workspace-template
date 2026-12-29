@@ -39,14 +39,9 @@ def _valid_manifest() -> dict:
             'tools': image('tools', 'linux/amd64', 'linux/arm64'),
         },
         'contract': {
-            'id': 'sha256:' + 'c' * 64,
             'ros_distro': 'lyrical',
             'python': '3.14',
-            'scenario_schema': [1, 2],
-            'launcher_api': 1,
-            'bootstrap_api': 1,
-            'package_tag_api': 1,
-            'runtime_env_api': 1,
+            'scenario_schema': [2],
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {
@@ -68,7 +63,7 @@ def _make_synthetic_repo(repo: Path) -> Path:
     for name in stager.LAUNCHER_TOOL_FILES:
         file_path = tools / name
         file_path.write_text(f'# {name}\n', encoding='utf-8')
-        if name in {'demo', 'measure.sh'}:
+        if name == 'demo':
             file_path.chmod(0o755)
     shim = tools / 'edra'
     shim.write_text('#!/usr/bin/env bash\n', encoding='utf-8')
@@ -104,11 +99,11 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     launcher = platform_dir / 'launcher'
     launcher_tools = launcher / 'tools'
     assert {p.name for p in launcher_tools.iterdir()} == set(stager.LAUNCHER_TOOL_FILES)
-    assert 'benchmark_sample.py' in {p.name for p in launcher_tools.iterdir()}
+    assert not list(platform_dir.rglob('*benchmark*'))
+    assert not (launcher_tools / 'measure.sh').exists()
     expected_top = set(platform_meta.select_shipped_compose_files(ROOT)) | {'tools', 'edra'}
     assert {p.name for p in launcher.iterdir()} == expected_top
     assert (launcher_tools / 'demo').stat().st_mode & stat.S_IXUSR
-    assert (launcher_tools / 'measure.sh').stat().st_mode & stat.S_IXUSR
 
     assert (launcher / 'edra').stat().st_mode & stat.S_IXUSR
     assert (platform_dir / 'LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
@@ -141,14 +136,10 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         assert int(entry.stat().st_mtime) == 1700000000
 
     # Smoke-test extracted bundle directly (no checkout path on PYTHONPATH) after mtime/content audit.
-    help_out = subprocess.check_output(['bash', str(launcher_tools / 'demo'), 'help'], text=True, cwd=tmp_path)
-    assert 'tools/demo' in help_out
-    subprocess.run(
-        [sys.executable, '-I', '-c', f'import sys; sys.path.insert(0, {str(launcher_tools)!r}); import benchmark'],
-        check=True,
-        cwd=tmp_path,
-        env=os.environ | {'PYTHONDONTWRITEBYTECODE': '1'},
-    )
+    for option in ('help', '-h', '--help'):
+        help_out = subprocess.check_output([launcher / 'edra', option], text=True, cwd=tmp_path)
+        assert 'dev-build' in help_out and 'land' in help_out and 'up' in help_out
+        assert not any(word in help_out for word in ('tools/demo', 'benchmark', 'measure', '-m repo', '--platform-dev'))
 
 
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
@@ -219,8 +210,8 @@ def test_stage_platform_bundle_fails_closed(tmp_path):
     (repo / 'example_workspace/src/link').unlink()
 
     # Missing required tool.
-    (repo / 'tools/benchmark.py').unlink()
-    with pytest.raises(ValueError, match=r'benchmark\.py'):
+    (repo / 'tools/edra_pytest.py').unlink()
+    with pytest.raises(ValueError, match=r'edra_pytest\.py'):
         stager.stage_platform_bundle(repo, manifest_path, tmp_path / 'out-missing')
 
     # Symlinked tools/ parent directory must be rejected even if leaf files are regular.

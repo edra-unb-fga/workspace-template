@@ -57,13 +57,11 @@ ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
 ARG EDRA_VERSION=dev
 ARG EDRA_REVISION=0000000000000000000000000000000000000000
-ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
 LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
-      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
       org.edra.platform.service="core" \
       org.opencontainers.image.version="${EDRA_VERSION}" \
       org.opencontainers.image.revision="${EDRA_REVISION}"
-RUN python3 -c 'import json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.CORE_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "core", "abi_packages": pkgs}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
+RUN python3 -c 'import json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.CORE_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "service": "core", "abi_packages": pkgs}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-core.sh"]
 
@@ -153,12 +151,10 @@ ENV EDRA_SERVICE=sim
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
 ARG EDRA_VERSION=dev
 ARG EDRA_REVISION=0000000000000000000000000000000000000000
-ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000
 LABEL org.edra.platform.release="${EDRA_VERSION}+${EDRA_REVISION}" \
-      org.edra.platform.contract="${EDRA_CONTRACT_ID}" \
       org.edra.platform.service="sim" \
       org.opencontainers.image.version="${EDRA_VERSION}" \
       org.opencontainers.image.revision="${EDRA_REVISION}"
-RUN python3 -c 'import hashlib, json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.SIM_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "contract_id": os.environ["EDRA_CONTRACT_ID"], "service": "sim", "abi_packages": pkgs, "px4_binary_sha256": hashlib.sha256(Path("/opt/px4/build/px4_sitl_default/bin/px4").read_bytes()).hexdigest()}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
+RUN python3 -c 'import hashlib, json, os, subprocess, sys; from pathlib import Path; sys.path.insert(0, "/opt/reference/tools"); import platform_meta as m; pkgs = {p: subprocess.check_output(["dpkg-query", "-W", "-f=${Version}", p], text=True).strip() for p in m.SIM_ABI_APT_PACKAGES}; data = {"schema": m.PLATFORM_META_SCHEMA, "version": os.environ["EDRA_VERSION"], "commit": os.environ["EDRA_REVISION"], "release_id": m.format_release_id(os.environ["EDRA_VERSION"], os.environ["EDRA_REVISION"]), "service": "sim", "abi_packages": pkgs, "px4_binary_sha256": hashlib.sha256(Path("/opt/px4/build/px4_sitl_default/bin/px4").read_bytes()).hexdigest()}; m.validate_platform_meta(data); Path(m.PLATFORM_META_PATH).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n", encoding="utf-8")'
 WORKDIR /opt/reference
 ENTRYPOINT ["/opt/reference/docker/entrypoint-sim.sh"]

@@ -1,5 +1,9 @@
 # Verification and evidence
 
+PX4 writes its own ULog files (`*.ulg`) under `artifacts/px4-logs-*/` while flying.
+Each simulator start reserves a fresh directory and keeps the previous nine runs.
+If the mount is unwritable, PX4 uses temporary storage and the logs disappear on shutdown.
+
 ## Flight behaviour report
 
 Use a fresh, isolated simulator for each trial. The `flight_report`
@@ -262,7 +266,7 @@ build they would use is older than the checkout ([which code runs](building.md#w
 
 ## Selecting tests
 
-Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
+Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment, bridges and benchmarks, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. An empty suite is fine as long as another suite runs tests. If nothing matches anywhere the command returns 5. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
 `tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The same suite runs on native ARM64 in CI, including `test_mission_executor`. The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 

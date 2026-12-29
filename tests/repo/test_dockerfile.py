@@ -445,7 +445,6 @@ def test_dockerfiles_define_labels_and_platform_meta_late():
     default_args = {
         'ARG EDRA_VERSION=dev',
         'ARG EDRA_REVISION=0000000000000000000000000000000000000000',
-        'ARG EDRA_CONTRACT_ID=sha256:0000000000000000000000000000000000000000000000000000000000000000',
     }
     main_stages = dict(_stages(ROOT / 'docker' / 'Dockerfile'))
     for service, abi_attr in (('core', 'CORE_ABI_APT_PACKAGES'), ('sim', 'SIM_ABI_APT_PACKAGES')):

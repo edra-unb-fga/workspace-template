@@ -281,7 +281,7 @@ def test_registry_config_and_labels_and_cli_require_label(monkeypatch):
 
     fp.verify_oci_labels(labels, {'org.edra.platform.service': 'core'})
     with pytest.raises(ValueError, match='missing label'):
-        fp.verify_oci_labels(labels, {'org.edra.platform.contract': 'sha256:' + '0' * 64})
+        fp.verify_oci_labels(labels, {'org.opencontainers.image.title': 'EDRA'})
     with pytest.raises(ValueError, match='mismatch'):
         fp.verify_oci_labels(labels, {'org.edra.platform.service': 'sim'})
 

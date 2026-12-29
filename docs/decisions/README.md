@@ -26,6 +26,26 @@ What was decided, what is still open, and what waits, each with the reason. "Loo
 | Published images will be public | Nobody needs a token to start | – | [#11](https://github.com/edra-unb-fga/workspace-template/issues/11) |
 | The release waits for the first mission | The mission is there to find what is wrong with the foundation | [#32](https://github.com/edra-unb-fga/workspace-template/issues/32) passes | [#1](https://github.com/edra-unb-fga/workspace-template/issues/1) |
 
+## Our own parts
+
+Where we use our own code although a standard one exists. Most of these reasons were written down only in December 2026, after a comparison with the standard option. "Tried" means built or run, "read" means documentation and source only.
+
+| Our own part | The standard option | Why ours | Look again when |
+| --- | --- | --- | --- |
+| The [flight adapter](../flight-behaviour.md) takes control through PX4's Offboard mode | A mode of our own through [PX4's ROS 2 library](https://docs.px4.io/main/en/ros2/px4_ros2_control_interface) (built, not flown) | Offboard and its messages are PX4's own too. The library has no braking on cancel, position jumps or reasons for a failure, so that layer stays ours either way. With PX4 1.18 and GPS the drone returns home when such a mode dies, and we want it to land where it is | PX4 2.0 is released. Its development version lets a mode [choose what happens when it dies](https://github.com/PX4/PX4-Autopilot/pull/30096). See [#26](https://github.com/edra-unb-fga/workspace-template/issues/26) |
+| `tools/demo` and the launcher | Docker Compose alone, `just`, a dev container (read) | Compose cannot refuse another checkout's containers, turn Ctrl-C into a cancel, or land when files are damaged | It has outgrown Bash. A Python program with the same commands is planned after v0.2.0 |
+| The scenario files | Launch arguments, parameter files, `xacro` (read) | One file is checked as a whole before a slow start: mission against vehicle limits, pads, cameras, PX4 settings | A standard tool checks across files |
+| The simulated PX4 in the tests | `launch_testing`, PX4's built-in simulation (read) | It drops, delays and reorders messages on demand and runs thousands of flights without a simulator. Real PX4 is covered by the simulator tests | – |
+| The flight judges | – | No tool knows our rules for a good flight | – |
+| The flight recorder | `rosbag2` (read) | It was written together with the judges, not chosen against `rosbag2` | After v0.2.0: record one flight both ways and compare |
+| The rules in `tools/demo check` | `ament_lint`, pre-commit, Ruff alone (read) | The rules span Python, C++, launch files and trees, such as "only the adapter commands PX4". The checks need nothing installed but Docker | – |
+| Matching a picture with its camera data in the detectors | `message_filters` (tried) | It paired a picture with calibration of another size and says nothing about pictures it left out | – |
+| Taking the newest picture (`LatestSlot`) | A subscription that keeps one message (tried) | The standard way works as well, but cannot count the dropped pictures we report | The count is no longer needed |
+| The position at the time of a picture (`image_pose`) | `tf2` alone (tried) | `tf2` draws a line across gaps in the data and answers too often | – |
+| The ArUco detector and the target map | `aruco_opencv`, `apriltag_ros` (read) | `aruco_opencv` reports no uncertainty, which the map needs. `apriltag_ros` reads other markers than ours | – |
+| Plain nodes, no lifecycle nodes | `rclpy.lifecycle`, Nav2's manager (read) | "Active" does not say whether the drone may take off. That comes from flight data, and a dead program is noticed anyway | – |
+| The platform's launcher and guides come as an image | A download on the release page | One reference pins the images, the launcher and the guides together | The first users find it confusing |
+
 ## Open
 
 | Question | State | Decided in |
@@ -49,7 +69,7 @@ Open issues that were put off on purpose, and what would bring them back.
 | [#18](https://github.com/edra-unb-fga/workspace-template/issues/18) AMD and NVIDIA graphics | No such machine to test on | Somebody has one |
 | [#20](https://github.com/edra-unb-fga/workspace-template/issues/20) Optical flow in simulation | Put off until the foundation stands | A drone gets a flow sensor |
 | [#25](https://github.com/edra-unb-fga/workspace-template/issues/25) Raspberry Pi with camera and flight controller | Simulation comes first. The first target is a Pi 5 | The hardware is on the table |
-| [#26](https://github.com/edra-unb-fga/workspace-template/issues/26) Another way to control PX4, such as PX4's ROS 2 interface library | The adapter stays until an alternative passes the same checks | The new adapter is hard to maintain, or lacks something the library has |
+| [#26](https://github.com/edra-unb-fga/workspace-template/issues/26) Another way to control PX4, such as PX4's ROS 2 interface library | [Compared in December 2026](#our-own-parts). A trial on PX4's development version is running | PX4 2.0 is released |
 | [#31](https://github.com/edra-unb-fga/workspace-template/issues/31) Trained detector for landing pads | ArUco markers are enough for the first missions | A mission needs pads without markers |
 | [#33](https://github.com/edra-unb-fga/workspace-template/issues/33) Landing on pictures on the ground | Needs the detector of [#31](https://github.com/edra-unb-fga/workspace-template/issues/31) and measured errors | [#31](https://github.com/edra-unb-fga/workspace-template/issues/31) works |
 | [#34](https://github.com/edra-unb-fga/workspace-template/issues/34) Faster inference | Nothing to compare before [#31](https://github.com/edra-unb-fga/workspace-template/issues/31) | The detector is too slow on the target computer |

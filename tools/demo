@@ -117,10 +117,10 @@ import image_fingerprint, platform_meta as pm
 def resolve():
     identity = {'platform_digest': None}
     manifest_path = os.getenv(pm.ENV_PLATFORM_JSON)
-    expected = (os.getenv(pm.ENV_EXPECT_RELEASE), os.getenv(pm.ENV_EXPECT_CONTRACT))
+    expected = os.getenv(pm.ENV_EXPECT_RELEASE)
     if manifest_path:
         bundle = pm.validate_platform_json(json.loads(Path(manifest_path).read_text()))
-        expected = (bundle['release_id'], bundle['contract']['id'])
+        expected = bundle['release_id']
         lock = Path(pm.PLATFORM_LOCK_FILENAME)
         # The bundle cannot contain its own digest. Extraction records the exact
         # reference used for docker create, independently of the project lock.
@@ -139,21 +139,20 @@ def resolve():
             ref = bundle['images'][service]['ref'] if manifest_path else f'reference-{service}:local'
         image, = json.loads(subprocess.check_output(['docker', 'image', 'inspect', ref], text=True))
         labels = image['Config'].get('Labels') or {}
-        actual_ids[service] = (labels.get(pm.LABEL_RELEASE_ID), labels.get(pm.LABEL_CONTRACT_ID))
-        if not any(expected) and any(actual_ids[service]):
+        actual_ids[service] = labels.get(pm.LABEL_RELEASE_ID)
+        if not expected and actual_ids[service]:
             expected = actual_ids[service]
         if (manifest_path or labels.get(pm.LABEL_SERVICE)) and labels.get(pm.LABEL_SERVICE) != service:
             raise ValueError(f'expected service {service}, actual {labels.get(pm.LABEL_SERVICE)}')
         identity[f'{service}_image'] = ref
         identity[f'{service}_image_id'] = image['Id']
         identity[f'{service}_fingerprint'] = image_fingerprint.fingerprint_from_docker_inspect(image)
-    if any(expected):
+    if expected:
         for service, actual in actual_ids.items():
-            errors = pm.check_release_pairing(*expected, *actual)
-            if errors:
-                raise ValueError(f'{service}: expected release_id/contract_id {expected}, actual {actual}: {", ".join(errors)}')
-    identity['release_id'], identity['contract_id'] = expected
-    for value in (identity.get('core_image'), identity.get('sim_image'), *expected):
+            if expected != actual or not expected.strip():
+                raise ValueError(f'{service}: expected release_id {expected!r}, actual {actual!r}')
+    identity['release_id'] = expected
+    for value in (identity.get('core_image'), identity.get('sim_image'), expected):
         if value and any(c in value for c in '\n\r\0'):
             raise ValueError('Invalid image identity')
         print(value or '')
@@ -173,11 +172,11 @@ PY
   if [[ -n "${fields[0]}" ]]; then export REFERENCE_CORE_IMAGE="${fields[0]}"; fi
   if [[ -n "${fields[1]}" ]]; then export REFERENCE_SIM_IMAGE="${fields[1]}"; fi
   if ((consumer)); then
-    export EDRA_EXPECT_RELEASE="${fields[2]}" EDRA_EXPECT_CONTRACT="${fields[3]}"
+    export EDRA_EXPECT_RELEASE="${fields[2]}"
   fi
   image_release="${fields[2]}"
-  image_identity="${fields[4]}"
-  export REFERENCE_CORE_FINGERPRINT="${fields[5]:-}" REFERENCE_SIM_FINGERPRINT="${fields[6]:-}"
+  image_identity="${fields[3]}"
+  export REFERENCE_CORE_FINGERPRINT="${fields[4]:-}" REFERENCE_SIM_FINGERPRINT="${fields[5]:-}"
 }
 
 _dev_overlays() {
@@ -224,7 +223,7 @@ PY
 _check_live_identity() {
   local service=$1 cid=$2 actual
   if [[ ! -r .runtime/launch.json ]]; then
-    if ((consumer)) || [[ -n "${EDRA_EXPECT_RELEASE:-}${EDRA_EXPECT_CONTRACT:-}" ]]; then
+    if ((consumer)) || [[ -n "${EDRA_EXPECT_RELEASE:-}" ]]; then
       echo "Missing launch.json for $service, run down before upgrading" >&2
       exit 2
     fi
@@ -237,9 +236,8 @@ from pathlib import Path
 service, actual, identity = sys.argv[1:]
 launch = json.loads(Path('.runtime/launch.json').read_text())
 current = json.loads(identity)
-for key, env in [('release_id', 'EDRA_EXPECT_RELEASE'), ('contract_id', 'EDRA_EXPECT_CONTRACT')]:
-    if os.getenv(env):
-        current[key] = os.environ[env]
+if os.getenv('EDRA_EXPECT_RELEASE'):
+    current['release_id'] = os.environ['EDRA_EXPECT_RELEASE']
 for key, expected in current.items():
     if launch.get(key) != expected:
         sys.exit(f'Stale launch {key}: expected {expected}, actual {launch.get(key)}. Run down before upgrading.')
@@ -259,10 +257,25 @@ if ((consumer)); then
     if [[ "$arg" == --platform-dev ]]; then echo '--platform-dev is upstream-only' >&2; exit 2; fi
   done
   case "$action" in
-    build) echo 'build is upstream-only' >&2; exit 2;;
+    help|-h|--help)
+      cat <<'HELP'
+From your workspace, run edra with one of these commands:
+  dev-build [--clean]                   Build your packages
+  test [-m core|-m sim] [pytest args]   Run tests in tests/
+  up|gui <scenario> [--software] [--check] [--restart]
+                                        Start the simulator, or validate with --check
+  camera                                Check camera images
+  mission [--cancel]                    Fly or cancel a mission
+  land                                  Land now
+  logs [--no-follow]                    Show container logs
+  shell [core|sim]                      Open a container shell
+  down                                  Stop the simulator
+HELP
+      exit 0;;
+    build|benchmark|measure) echo "$action is upstream-only" >&2; exit 2;;
     check)
       echo 'Style checks are for the platform checkout. Check this project with up <scenario> --check.' >&2; exit 2;;
-    logs|down|help|_compose-ps) ;;
+    logs|down|_compose-ps) ;;
     dev-build|test) _dev_overlays;;
     *)
       if ((!landing)); then
@@ -1162,7 +1175,7 @@ try:
     if identity.get('release_id'):
         candidate = pm.validate_dev_stamp({
             'schema': pm.DEV_STAMP_SCHEMA, 'service': service,
-            'release_id': identity['release_id'], 'contract_id': identity['contract_id'],
+            'release_id': identity['release_id'],
             'image_fingerprint': identity[f'{service}_fingerprint'],
             'overlay_id': overlay_id.strip() or None,
             'overlays': os.environ[f'REFERENCE_{service.upper()}_OVERLAYS'].split(':'),
@@ -1257,51 +1270,40 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
     exit "$failed"
     ;;
   test)
-    run_all=0; has_m=0; mark_expr=''; pytest_args=(); prev_m=0; dev_flag=0; platform_only=0; seen_dd=0
-    for arg in "$@"; do
-      if ((seen_dd)); then
-        pytest_args+=("$arg")
-        continue
-      fi
-      if ((prev_m)); then
-        if ((has_m)); then
-          echo 'Specify -m only once' >&2
-          exit 2
-        fi
-        has_m=1
-        mark_expr="$arg"
-        pytest_args+=("$arg")
-        prev_m=0
-        continue
-      fi
-      case "$arg" in
-        --) seen_dd=1; pytest_args+=("--");;
+    run_all=0; mark_expr=''; dev_flag=0; platform_only=0
+    pytest_args=()
+    while (($#)); do
+      case "$1" in
+        --) pytest_args+=("$@"); break;;
         --all) run_all=1;;
         --dev) if ((consumer)); then dev_flag=1; else dev_flag=2; fi;;
         --platform-dev) dev_flag=2;;
         --platform-only) platform_only=1;;
-        -m) prev_m=1; pytest_args+=("$arg");;
-        -m=*)
-          if ((has_m)); then
-            echo 'Specify -m only once' >&2
-            exit 2
-          fi
-          has_m=1; mark_expr="${arg#-m=}"; pytest_args+=(-m "$mark_expr");;
         -m*)
-          if ((has_m)); then
-            echo 'Specify -m only once' >&2
-            exit 2
-          fi
-          has_m=1; mark_expr="${arg#-m}"; pytest_args+=("$arg");;
-        *) pytest_args+=("$arg");;
+          if [[ -n "$mark_expr" ]]; then echo 'Specify -m only once' >&2; exit 2; fi
+          if [[ "$1" == -m ]]; then shift; mark_expr=${1:-}; else mark_expr=${1#-m}; mark_expr=${mark_expr#=}; fi
+          [[ -n "$mark_expr" ]] || { echo '-m requires a marker expression' >&2; exit 2; }
+          pytest_args+=(-m "$mark_expr");;
+        *) pytest_args+=("$1");;
       esac
+      shift
     done
-    if ((prev_m)); then
-      echo 'tools/demo test: -m requires a marker expression' >&2
+    if ((run_all)) && [[ -n "$mark_expr" ]]; then
+      echo 'Cannot combine --all with -m' >&2
       exit 2
     fi
+    # Explicit files bypass pytest_ignore_collect. Ask the same plugin before
+    # starting containers: the other image may lack the file, its imports or both.
+    routing=(python3 -I "$PLATFORM_DIR/tools/edra_pytest.py")
+    suites=(core sim)
+    if ((!consumer)); then suites+=(repo); fi
+    if [[ -n "$mark_expr" ]]; then
+      target=$("${routing[@]}" marker "$mark_expr") || exit 2
+      if ((consumer)) && [[ "$target" == repo ]]; then echo 'The repo suite is upstream-only' >&2; exit 2; fi
+      suites=("$target")
+    fi
     if ((consumer)); then
-      if [[ "$mark_expr" == core ]]; then _resolve_images core; else _resolve_images core sim; fi
+      if [[ "${suites[*]}" == core ]]; then _resolve_images core; else _resolve_images core sim; fi
     fi
     # Probe with the base file before importing any previous images or mounts.
     if [[ -r .runtime/launch.json ]] || ((consumer)); then
@@ -1344,386 +1346,34 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
       DEMO_FORCE_RUN=1
     fi
     _compose_config
-    if ((run_all && has_m)); then
-      echo 'Cannot combine --all with -m; omit --all to filter one suite or drop -m to filter across all suites.' >&2
-      exit 2
-    fi
-    _pytest_prepare() {
-      local suite="$1" suite_root="$2" explicit_m="$3" platform_only_flag="$4"
-      shift 4
-      python3 - "$suite" "$suite_root" "$explicit_m" "$platform_only_flag" "$@" <<'PY'
-import ast, os, posixpath, sys
-from pathlib import Path
-
-suite, suite_root, explicit_m, platform_only = (
-    sys.argv[1],
-    sys.argv[2],
-    sys.argv[3] == '1',
-    sys.argv[4] == '1',
-)
-args = sys.argv[5:]
-suite_markers = {'core', 'sim', 'repo'}
-
-def _marker_names(expr):
-    names = set()
-    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
-        for elt in expr.elts:
-            names.update(_marker_names(elt))
-        return names
-    node = expr.func if isinstance(expr, ast.Call) else expr
-    if isinstance(node, ast.Attribute):
-        names.add(node.attr)
-    elif isinstance(node, ast.Name):
-        names.add(node.id)
-    return names
-
-def _file_suites(path):
-    tree = ast.parse(path.read_text(encoding='utf-8'))
-    module_marks = set()
-    item_marks = set()
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign):
-            if any(isinstance(t, ast.Name) and t.id == 'pytestmark' for t in stmt.targets):
-                module_marks.update(_marker_names(stmt.value))
-        elif isinstance(stmt, ast.AnnAssign):
-            if isinstance(stmt.target, ast.Name) and stmt.target.id == 'pytestmark' and stmt.value is not None:
-                module_marks.update(_marker_names(stmt.value))
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            for dec in node.decorator_list:
-                item_marks.update(_marker_names(dec))
-    module_suites = module_marks & suite_markers
-    if module_suites:
-        return module_suites
-    suites = item_marks & suite_markers
-    suites.add('core')
-    return suites
-
-short_value_opts = {'-o', '-c', '-p', '-W', '-r', '-n', '-k', '-m'}
-long_value_opts = {
-    '--capture', '--import-mode', '--junit-xml', '--junitxml',
-    '--junit-prefix', '--junitprefix', '--tb', '--show-capture',
-    '--maxfail', '--durations', '--durations-min', '--verbosity',
-    '--color', '--code-highlight', '--pastebin', '--override-ini',
-    '--rootdir', '--basetemp', '--confcutdir', '--log-level',
-    '--log-format', '--log-date-format', '--log-cli-level',
-    '--log-cli-format', '--log-cli-date-format', '--log-file',
-    '--log-file-mode', '--log-file-level', '--log-file-format',
-    '--log-file-date-format', '--log-auto-indent', '--assert',
-    '--lfnf', '--last-failed-no-failures', '--pdbcls', '--doctest-glob',
-    '--doctest-report', '--doctest-encoding', '--pythonwarnings',
-    '--numprocesses', '--dist', '--timeout', '--timeout-method',
-    '--cov', '--cov-report', '--cov-config', '--cov-fail-under',
-    '--html', '--reruns', '--reruns-delay',
-    '--log-disable', '--config-file', '--typeguard-packages',
-    '--typeguard-typecheck-fail-callback', '--typeguard-forward-ref-policy',
-    '--typeguard-collection-check-strategy',
-    '--deselect', '--ignore', '--ignore-glob',
-}
-filter_exact_opts = {'--lf', '--last-failed'}
-filter_value_opts = {'-k', '--deselect', '--ignore', '--ignore-glob'}
-
-cwd_real = os.path.realpath('.')
-has_filter = False
-has_positional = False
-regular_entries = []
-dd_entries = []
-non_positional_args = []
-after_double_dash = False
-
-def _is_selector(tok):
-    if '::' in tok or tok.endswith('.py'):
-        return True
-    if tok in ('tests', 'tests/') or tok.startswith(('tests/', './tests', '/workspace/', '/opt/reference/', '/', './', '../')):
-        return True
-    return Path(tok).exists()
-
-def _rewrite_selector(tok):
-    if '::' in tok:
-        path_part, rest = tok.split('::', 1)
-        suffix = '::' + rest
-    else:
-        path_part, suffix = tok, ''
-    checkout_rel = None
-    if path_part == '/opt/reference' or path_part.startswith('/opt/reference/'):
-        p = posixpath.normpath(path_part)
-        if p == '/opt/reference':
-            checkout_rel = '.'
-        elif p.startswith('/opt/reference/'):
-            checkout_rel = p[len('/opt/reference/'):]
-    elif path_part == '/workspace' or path_part.startswith('/workspace/'):
-        p = posixpath.normpath(path_part)
-        if p == '/workspace':
-            checkout_rel = '.'
-        elif p.startswith('/workspace/'):
-            checkout_rel = p[len('/workspace/'):]
-    elif suite_root == '/project' and posixpath.normpath(path_part).startswith('/project/'):
-        checkout_rel = posixpath.relpath(path_part, suite_root)
-    elif os.path.isabs(path_part):
-        real_p = os.path.realpath(path_part)
-        if real_p == cwd_real:
-            checkout_rel = '.'
-        elif real_p.startswith(cwd_real + os.sep):
-            checkout_rel = Path(os.path.relpath(real_p, cwd_real)).as_posix()
-    else:
-        norm = posixpath.normpath(path_part)
-        if norm != '..' and not norm.startswith('../') and (
-            norm == 'tests' or norm.startswith('tests/') or Path(path_part).exists()
-        ):
-            checkout_rel = norm
-    host_file = None
-    if checkout_rel is not None:
-        rewritten = suite_root if checkout_rel == '.' else f'{suite_root}/{checkout_rel}'
-        candidate = Path(cwd_real) / checkout_rel
-        if candidate.is_file():
-            host_file = candidate
-        if platform_only:
-            is_narrowing = (suffix != '') or (checkout_rel != 'tests/platform')
-        else:
-            is_narrowing = (suffix != '') or (checkout_rel not in ('tests', '.'))
-    else:
-        rewritten = path_part
-        is_narrowing = True
-    return rewritten + suffix, host_file, is_narrowing, checkout_rel
-
-if platform_only and any(tok.startswith('@') for tok in args):
-    sys.stdout.buffer.write(
-        b'error\0tools/demo test: --platform-only does not allow @file argument expansion\0'
-    )
-    raise SystemExit(0)
-
-i = 0
-while i < len(args):
-    tok = args[i]
-    if after_double_dash:
-        has_positional = True
-        rw, host_file, is_narrowing, checkout_rel = _rewrite_selector(tok)
-        if platform_only and not (checkout_rel == 'tests/platform' or (checkout_rel or '').startswith('tests/platform/')):
-            sys.stdout.buffer.write(
-                b'error\0tools/demo test: --platform-only cannot be combined with selectors outside tests/platform\0'
-            )
-            raise SystemExit(0)
-        if is_narrowing:
-            has_filter = True
-        dd_entries.append((rw, host_file))
-        i += 1
-        continue
-    if tok == '--':
-        after_double_dash = True
-        i += 1
-        continue
-    if tok in filter_exact_opts:
-        has_filter = True
-        non_positional_args.append(tok)
-        i += 1
-        continue
-    if tok.startswith('-k') and len(tok) > 2:
-        has_filter = True
-        non_positional_args.append(tok)
-        i += 1
-        continue
-    if tok in short_value_opts:
-        if tok in filter_value_opts:
-            has_filter = True
-        non_positional_args.append(tok)
-        if i + 1 < len(args):
-            non_positional_args.append(args[i + 1])
-            i += 2
-        else:
-            i += 1
-        continue
-    if any(tok.startswith(opt) and len(tok) > 2 for opt in short_value_opts):
-        non_positional_args.append(tok)
-        i += 1
-        continue
-    if tok in long_value_opts:
-        if tok in filter_value_opts:
-            has_filter = True
-        non_positional_args.append(tok)
-        if i + 1 < len(args):
-            non_positional_args.append(args[i + 1])
-            i += 2
-        else:
-            i += 1
-        continue
-    matched_eq = next((opt for opt in long_value_opts if tok.startswith(opt + '=')), None)
-    if matched_eq is not None:
-        if matched_eq in filter_value_opts:
-            has_filter = True
-        non_positional_args.append(tok)
-        i += 1
-        continue
-    if platform_only and (tok == '--pyargs' or tok.startswith('--pyargs=')):
-        sys.stdout.buffer.write(
-            b'error\0tools/demo test: --platform-only does not allow --pyargs\0'
-        )
-        raise SystemExit(0)
-    if tok.startswith('-'):
-        non_positional_args.append(tok)
-        i += 1
-        continue
-    if _is_selector(tok):
-        has_positional = True
-        rw, host_file, is_narrowing, checkout_rel = _rewrite_selector(tok)
-        if platform_only and not (checkout_rel == 'tests/platform' or (checkout_rel or '').startswith('tests/platform/')):
-            sys.stdout.buffer.write(
-                b'error\0tools/demo test: --platform-only cannot be combined with selectors outside tests/platform\0'
-            )
-            raise SystemExit(0)
-        if is_narrowing:
-            has_filter = True
-        regular_entries.append((rw, host_file))
-        i += 1
-        continue
-    if platform_only:
-        sys.stdout.buffer.write(
-            b'error\0tools/demo test: --platform-only cannot be combined with selectors outside tests/platform\0'
-        )
-        raise SystemExit(0)
-    non_positional_args.append(tok)
-    i += 1
-
-if not has_positional:
-    default_dir = f'{suite_root}/tests/platform' if platform_only else f'{suite_root}/tests'
-    final_args = [default_dir, *non_positional_args]
-    emit = 'run'
-else:
-    all_entries = [*regular_entries, *dd_entries]
-    ast_narrow = (not explicit_m) and all(hf is not None and hf.suffix == '.py' for _, hf in all_entries)
-    selected_reg = [rw for rw, hf in regular_entries if not ast_narrow or suite in _file_suites(hf)]
-    selected_dd = [rw for rw, hf in dd_entries if not ast_narrow or suite in _file_suites(hf)]
-    if ast_narrow and not selected_reg and not selected_dd:
-        emit = 'skip'
-        final_args = []
-    else:
-        emit = 'run'
-        final_args = [*non_positional_args, *selected_reg]
-        if selected_dd:
-            final_args.extend(['--', *selected_dd])
-
-out = [emit, '1' if has_filter else '0', *final_args]
-sys.stdout.buffer.write(b'\0'.join(item.encode('utf-8') for item in out) + b'\0')
-PY
-    }
-    if ((!has_m)); then
-      matched=0
-      any_filter=0
-      suites=("core:$test_root" "sim:$test_root")
-      if ((!consumer)); then suites+=("repo:/workspace"); fi
-      for suite_pair in "${suites[@]}"; do
-        suite="${suite_pair%%:*}"
-        suite_root="${suite_pair#*:}"
-        mapfile -d '' -t _prep < <(_pytest_prepare "$suite" "$suite_root" 0 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
-        emit_mode="${_prep[0]:-}"
-        if [[ "$emit_mode" == error ]]; then
-          echo "${_prep[1]}" >&2
-          exit 2
-        fi
-        suite_has_filter="${_prep[1]}"
-        suite_pytest_args=("${_prep[@]:2}")
-        if [[ "$suite_has_filter" == 1 ]]; then any_filter=1; fi
-        if [[ "$emit_mode" == skip ]]; then
-          continue
-        fi
-        rc=0
-        if [[ "$suite" == sim ]]; then _resolve_dev_image sim; else _resolve_dev_image core; fi
-        if [[ "$suite" == repo ]]; then
-          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
-            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m repo "${suite_pytest_args[@]}" || rc=$?
-        else
-          _run_in_service "$suite" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache -m "$suite" "${suite_pytest_args[@]}" || rc=$?
-        fi
-        if ((rc == 0)); then
-          matched=$((matched + 1))
-        elif ((rc == 5 && (any_filter || consumer))); then
-          continue
-        else
-          exit "$rc"
-        fi
-      done
-      if ((matched == 0)); then
-        exit 5
-      fi
-    else
-      target="$(python3 - "$mark_expr" <<'PY'
-import ast, itertools, sys
-
-expr = sys.argv[1].strip()
-if not expr:
-    print('ambiguous')
-    raise SystemExit(0)
-try:
-    tree = ast.parse(expr, mode='eval')
-except SyntaxError:
-    print('ambiguous')
-    raise SystemExit(0)
-
-def _eval(node, env):
-    if isinstance(node, ast.Expression):
-        return _eval(node.body, env)
-    if isinstance(node, ast.BoolOp):
-        if isinstance(node.op, ast.And):
-            return all(_eval(v, env) for v in node.values)
-        if isinstance(node.op, ast.Or):
-            return any(_eval(v, env) for v in node.values)
-        raise ValueError('unsupported boolean operator')
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        return not _eval(node.operand, env)
-    if isinstance(node, ast.Name):
-        return env[node.id]
-    raise ValueError('unsupported marker syntax')
-
-suites = ('core', 'sim', 'repo')
-owners = (None, 'platform', 'reference')
-known = set(suites) | {'platform', 'reference'}
-unknown = sorted({node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} - known)
-if len(unknown) > 8:
-    print('ambiguous')
-    raise SystemExit(0)
-try:
-    matched = [
-        s
-        for s in suites
-        if any(
-            _eval(
-                tree,
-                {k: (k == s) for k in suites}
-                | {o: (o == owner) for o in ('platform', 'reference')}
-                | dict(zip(unknown, vals, strict=True)),
-            )
-            for owner in owners
-            for vals in itertools.product((False, True), repeat=len(unknown))
-        )
-    ]
-except ValueError:
-    print('ambiguous')
-else:
-    print(matched[0] if len(matched) == 1 else 'ambiguous')
-PY
-)"
-      case "$target" in
-        sim)
-          mapfile -d '' -t _prep < <(_pytest_prepare sim "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
-          if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
-          _resolve_dev_image sim
-          _run_in_service sim python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
-        repo)
-          if ((consumer)); then echo "The repo suite is upstream-only" >&2; exit 2; fi
-          mapfile -d '' -t _prep < <(_pytest_prepare repo /workspace 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
-          if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
-          _resolve_dev_image core
-          "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" \
-            python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
-        core)
-          mapfile -d '' -t _prep < <(_pytest_prepare core "$test_root" 1 "$platform_only" ${pytest_args[@]+"${pytest_args[@]}"})
-          if [[ "${_prep[0]:-}" == error ]]; then echo "${_prep[1]}" >&2; exit 2; fi
-          _resolve_dev_image core
-          _run_in_service core python3 -m pytest -q -o cache_dir=/tmp/pytest-cache "${_prep[@]:2}";;
-        *)
-          echo "Unsupported marker expression '$mark_expr'; scope -m to core, sim, or repo (or omit -m)." >&2
-          exit 2;;
+    matched=0
+    for suite in "${suites[@]}"; do
+      suite_root=$test_root
+      if [[ "$suite" == repo ]]; then suite_root=/workspace; fi
+      mapfile -d '' -t prepared < <("${routing[@]}" "$suite" "$suite_root" "$platform_only" "${pytest_args[@]}")
+      case "${prepared[0]:-}" in
+        skip) continue;;
+        run) ;;
+        *) exit 2;;
       esac
-    fi
+      args=(python3 -m pytest -q -o cache_dir=/tmp/pytest-cache)
+      if [[ -z "$mark_expr" ]]; then args+=(-m "$suite"); fi
+      args+=("${prepared[@]:1}")
+      rc=0
+      if [[ "$suite" == repo ]]; then
+        _resolve_dev_image core
+        "${compose[@]}" run --rm -T --no-deps -v "$PWD:/workspace:ro" --entrypoint bash core "$root/tools/inside.sh" "${args[@]}" || rc=$?
+      else
+        _resolve_dev_image "$suite"
+        _run_in_service "$suite" "${args[@]}" || rc=$?
+      fi
+      case "$rc" in
+        0) matched=1;;
+        5) ;;
+        *) exit "$rc";;
+      esac
+    done
+    ((matched)) || exit 5
     ;;
   verify)
     _verify_project_ownership verify
