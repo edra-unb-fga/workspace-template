@@ -167,14 +167,14 @@ def program(world, tree, tmp_path):
     """Start both programs with a mission dictionary or the inside of a tree."""
     programs = []
 
-    def start(mission, launched=None, change='', timeout=300.0, **vehicle):
+    def start(mission, launched=None, change='', timeout=300.0, node=(), **vehicle):
         if isinstance(mission, str):
             mission = tree(mission, timeout)
         if launched is not None:  # the arguments of the launch file, which starts the flight node as well
             programs.append(Demo(world, mission, vehicle, tmp_path, *launched, change=change))
             return programs[-1]
         (tmp_path / 'scenario.json').write_text(json.dumps({'mission': mission, 'max_rtf': 3.0}))
-        world.start()
+        world.start(*node)
         programs.append(Program(world, mission))
         return programs[-1]
 
@@ -448,7 +448,8 @@ def test_the_demo_ends_at_once_on_the_ground(world, program, name):
 @pytest.mark.flight
 def test_the_demo_ends_at_once_in_flight(world, program, name):
     """When somebody stops it, also while it waits for a landing, and when the flight node itself dies."""
-    demo = program(LEG, launched=[])
+    # So high that the landing takes longer than the end of the programs may.
+    demo = program(f'<Sequence>{BEGIN}<Takeoff height="12"/>{go_to(20, 0, 12)}{HOVER}</Sequence>', launched=[])
     demo.start_mission('MOVING')
     if name:
         demo.kill(name)
@@ -458,7 +459,7 @@ def test_the_demo_ends_at_once_in_flight(world, program, name):
         demo.process.send_signal(signal.SIGINT)
     killed = time.monotonic()
     world.run(60.0, until=demo.ended)
-    assert time.monotonic() - killed < 8.0
+    assert time.monotonic() - killed < 8.0 and world.armed
     assert demo.process.returncode == (1 if name else 0)
 
 
@@ -523,7 +524,8 @@ def demo_land(world):
 
 @pytest.mark.flight
 def test_demo_land_works_while_the_mission_program_is_frozen(world, program):
-    running = program(HOLD)
+    # Time for a new program to start before the node lands by itself: other tests look at that.
+    running = program(HOLD, node=['mission_dead_after:=20.0'])
     running.start_mission('HOLDING')
     running.process.send_signal(signal.SIGSTOP)
     try:
@@ -733,7 +735,7 @@ def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp
         assert 'mission cancel accepted' in answer and '(code 0)' in answer
 
     out, err = run_cli(world, scen, cancel)
-    assert world.state.last_mission_code == ft.Code.MISSION_ENDED
+    world.run(5, until=lambda: world.state.last_mission_code == ft.Code.MISSION_ENDED)
     assert f'mission status={GoalStatus.STATUS_CANCELED}:' in out
     assert 'mission cancelled' in out and 'landed and disarmed confirmed' in out, (out, err)
 

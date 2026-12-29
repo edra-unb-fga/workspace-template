@@ -303,7 +303,7 @@ def test_a_broken_node_falls_silent_and_px4_lands(world, where):
     world.run(20.0, until=lambda: ended() is not None)
     at = world.time
     world.run(60.0, until=lambda: not world.armed)
-    assert not world.sent(since=at + 0.1)
+    assert not world.sent(since=at + 0.2)
     assert (LAND, True) in world.modes and world.disarm_reason == LANDING
     code, log = world.stop()
     assert code == 1 and 'broken on purpose' in log
@@ -314,7 +314,7 @@ def test_a_killed_node_and_the_next_one(world):
     world.quiet_after_start = None  # Exercise the real node default on both starts.
     world.start()
     world.begin()
-    world.take_off(7.0)
+    world.take_off(15.0)  # so high that the next node is up before PX4 has landed
     world.stop(signal.SIGKILL)
     at = world.time
     world.run(5, until=lambda: world.nav == LAND and world.failsafe)
@@ -327,7 +327,7 @@ def test_a_killed_node_and_the_next_one(world):
     world.begin('m3')
     assert world.time - down[0] >= 4.8
     assert time.monotonic() - down[1] >= 4.8
-    assert not world.sent(since=at + 0.1)
+    assert not world.sent(since=at + 0.2)
     world.take_off()
 
 

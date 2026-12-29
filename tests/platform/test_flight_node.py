@@ -4,6 +4,7 @@ import itertools
 import math
 import subprocess
 import sys
+import time
 
 import pytest
 from flight_interfaces.action import GoTo, Hold, Land, Takeoff
@@ -185,7 +186,8 @@ def test_two_clients_and_one_that_dies(world):
     other = subprocess.Popen([sys.executable, '-c', CLIENT], stdout=subprocess.PIPE, text=True)
     try:
         mine.ends('REPLACED')  # by the other client's goal
-        world.run(1.0)
+        heard = time.monotonic()
+        world.run(20.0, until=lambda: time.monotonic() - heard > 2.0)  # real time, to hear that it was accepted
     finally:
         other.kill()
         said, _ = other.communicate()

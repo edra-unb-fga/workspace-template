@@ -18,6 +18,7 @@ from px4_msgs.msg import (
     VehicleCommand,
 )
 from rclpy.action import ActionClient
+from rclpy.experimental import EventsExecutor
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
@@ -76,7 +77,8 @@ class FlightClient:
         self.context = rclpy.Context()
         rclpy.init(context=self.context, domain_id=domain)
         self.node = rclpy.create_node('flight_client', context=self.context)
-        self.executor = rclpy.executors.SingleThreadedExecutor(context=self.context)
+        # Messages of all topics in the order they arrived, as in flight_node.
+        self.executor = EventsExecutor(context=self.context)
         self.executor.add_node(self.node)
         self.mission_id, self.sequence, self.ticks, self.alive = '', 0, 0, True
         node = self.node
