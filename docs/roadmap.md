@@ -11,7 +11,7 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 - [Own workspaces](../example_workspace/README.md) with their own packages, missions, vehicles, worlds and detectors, on images built locally.
 - Simulation at up to five times real speed, if the computer can.
 - Checks that the drone flew, landed and delivered camera images, also on hosted runners.
-- `core` builds and passes its tests on ARM64, and the simulator [flies on ARM](verification.md#flights-on-arm) after each merge. No Raspberry Pi, camera or flight controller has been connected.
+- `core` builds and passes its tests on ARM64, and the simulator [flies on ARM](verification.md#flights-on-arm) after each merge that changes more than documentation. No Raspberry Pi, camera or flight controller has been connected.
 
 ## v0.2.0: published images
 
