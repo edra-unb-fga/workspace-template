@@ -184,10 +184,10 @@ requires all configured same-dictionary `expected_distractor_ids` to appear in
 `target_id` to stay absent from `observed_visible_marker_ids` when
 `max_false_positive_frames == 0` (catching pose-rejected false decodes), and requires
 `false_positive_frames == 0` (`target_detection_frames <= max_false_positive_frames`),
-without requiring pose accuracy or `eligible_frames`. Downstream [Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)
-evaluators inherit this same visible-target recall and absent-target negative-control contract.
+without requiring pose accuracy or `eligible_frames`. The trained pad detector of
+[Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31) has its own list of what it must show.
 
-## Depth camera contract and upcoming synthetic reference-pad detection
+## Depth camera contract
 
 The stock depth vehicle also publishes `/camera/depth/camera_info`. Its pinned Gazebo
 source is the global `/camera_info` topic (startup reads it from the model), while RGB
@@ -205,9 +205,10 @@ The ArUco observer also accepts `mono8` at one byte per pixel. It checks layout
 before replacing the pending image and again before decoding. The RGB probe
 requires a color encoding.
 
-[Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31) tracks
-2-class synthetic reference-pad detection (`ref_pad_target` and `ref_pad_base`)
-and a shared LiteRT/NCNN manifest.
+A trained detector for landing pads without ArUco markers is not built yet. It is
+planned for v0.3.0 ([Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)): two example pads
+(`ref_pad_target` and `ref_pad_base`) and a small published model in this repository,
+while a private workspace adds its own pads, pictures and model.
 
 Gazebo camera rendering may need a usable EGL/OpenGL implementation even when the simulator has no visible GUI. The headless profile enables Gazebo headless rendering. A missing ROS topic may mean the sensor never rendered, the bridge selected the wrong Gazebo topic, or DDS QoS did not match. Use `gz topic -l`, `ros2 topic list -t`, and `tools/demo camera` in that order.
 
@@ -270,4 +271,4 @@ focus includes the body and ground target. Image/pose transport tests alone had
 not exposed this display configuration bug.
 
 
-See [roadmap](roadmap.md) and [verification](verification.md) for active perception gates and upcoming synthetic reference-pad detection work.
+See [verification](verification.md) for the camera checks and the [roadmap](roadmap.md) for the planned trained pad detector.
