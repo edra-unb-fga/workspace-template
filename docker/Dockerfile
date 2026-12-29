@@ -1,6 +1,7 @@
 # Multi-stage split Dockerfile:
 #   --target core : multi-arch (amd64, arm64) ROS 2 application runtime (no PX4/Gazebo/RViz/Agent)
-#   --target sim  : amd64 Gazebo Jetty + PX4 v1.18.0 SITL + Micro-XRCE-DDS Agent + bridges + RViz2
+#   --target sim  : Gazebo Jetty + PX4 v1.18.0 SITL + Micro-XRCE-DDS Agent + bridges + RViz2
+#                   (published for amd64; CI also builds it on arm64 to fly it)
 # Note: core stages precede sim stages so --target core works on both BuildKit and classic builders.
 
 FROM ros:lyrical-ros-base-resolute@sha256:fcc6bb91c41241d25100fd7129cc3d290de08d43befef14f6fa091c7ff4bfed5 AS core-base
@@ -74,10 +75,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 
 FROM sim-base AS sim-px4
 # PX4's ubuntu.sh still defaults to Gazebo Harmonic, so skip its sim tools and install OSRF Gazebo Jetty explicitly.
+# OSRF has no gz-jetty on arm64, so name the parts of it that are used; both architectures have these.
 RUN curl -fsSL https://packages.osrfoundation.org/gazebo.gpg -o /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg && \
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/gazebo-stable.list && \
     apt-get update && apt-get install -y --no-install-recommends \
-      bc dmidecode gz-jetty libunwind-dev cppzmq-dev \
+      bc dmidecode gz-jetty-sim gz-jetty-sim-cli gz-jetty-sim-python gz-jetty-transport-cli libunwind-dev cppzmq-dev \
       gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav \
       libeigen3-dev libgstreamer-plugins-base1.0-dev libimage-exiftool-perl libopencv-dev libxml2-utils pkg-config protobuf-compiler && \
     rm -rf /var/lib/apt/lists/*

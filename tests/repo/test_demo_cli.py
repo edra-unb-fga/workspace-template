@@ -1599,7 +1599,7 @@ def test_workspace_packages_use_pinned_images_offline(consumer):
     for name in [
         'ros-lyrical-rclpy',
         'libgz-sim10',
-        'gz-jetty',
+        'gz-jetty-sim',
         'libsdformat16',
         'libopencv-core410:amd64',
         'python3-numpy',
