@@ -1,0 +1,71 @@
+# The documentation website. Build or serve it with `python3 tools/docs_site.py`, which gives Zensical
+# a copy of docs/ (build/site-docs) where links that leave docs/ point to GitHub.
+
+[project]
+site_name = "EDRA PX4–ROS 2 starter"
+site_url = "https://edra-unb-fga.github.io/workspace-template/"
+docs_dir = "build/site-docs"
+site_dir = "build/site"
+copyright = "This site shows the development version (main)."
+nav = [
+  { "Home" = "index.md" },
+  { "Start" = [
+    { "First flight" = "walkthrough.md" },
+    { "Published images" = "published.md" },
+    { "Which computers work" = "graphics.md" },
+    { "Examples" = "gui-audit.md" },
+  ] },
+  { "Build your project" = [
+    "scenarios.md",
+    "mission-framework.md",
+    "vehicles.md",
+    "detections.md",
+    "target-map.md",
+    "behavior-tree-observability.md",
+    "troubleshooting.md",
+  ] },
+  { "Work on the platform" = [
+    "building.md",
+    "verification.md",
+    "linting.md",
+    "publishing.md",
+  ] },
+  { "Reference" = [
+    "flight-behaviour.md",
+    "px4-settings.md",
+    "camera.md",
+    "performance.md",
+    "dependencies.md",
+  ] },
+  { "How it works" = [
+    "architecture.md",
+    "deployment.md",
+    "control-boundary.md",
+    "flight-node.md",
+    "localization.md",
+    "decisions/README.md",
+  ] },
+  { "Records" = [
+    "roadmap.md",
+    "flight-behaviour-measurements.md",
+    "verification-history.md",
+    "released-baseline.md",
+  ] },
+]
+
+[project.theme]
+language = "en"
+# No fonts from Google: the reader's system fonts are used.
+font = false
+features = ["content.code.copy", "navigation.footer", "navigation.top", "search.highlight"]
+
+[project.markdown_extensions.tables]
+[project.markdown_extensions.pymdownx.highlight]
+[project.markdown_extensions.pymdownx.inlinehilite]
+# Mermaid diagrams.
+[project.markdown_extensions.pymdownx.superfences]
+custom_fences = [{ name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" }]
+# Heading anchors as GitHub makes them, so the same links work in both places.
+[project.markdown_extensions.toc]
+permalink = true
+slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }

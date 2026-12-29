@@ -8,6 +8,10 @@
 
 The [workflow](.github/WORKFLOW.md) has issues, branches and what CI runs. The pull request template asks what you checked and what you did not.
 
+## See the documentation website
+
+`tools/docs_site.py serve` builds and serves it on your computer (Python 3.12 with pip; the first run downloads the site tool). Start it again after editing a page.
+
 ## Who merges
 
 A maintainer merges changes to flight code and makes releases.
