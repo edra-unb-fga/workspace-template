@@ -572,7 +572,7 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
     if comes_back:
         world.run(3.0)
         world.start()
-    # Without the node, the program waits for recovery_timeout_s, on the computer's clock.
+    # Without the node, the program waits for recovery_timeout_s in flight time.
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'the flight adapter' in message
     assert message.endswith('landed and disarmed confirmed') is comes_back

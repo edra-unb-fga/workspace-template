@@ -27,12 +27,20 @@ if ! (_check_foreign_edra_instances refuse 'measure because another checkout ran
 fi
 python3 - <<'PYTHON'
 import json
-from statistics import mean
+import re
+from pathlib import Path
 
-with open('.runtime/scenario.json') as scenario:
-    requested = json.load(scenario).get('max_rtf', 1.0)
-with open('artifacts/gazebo-stats.txt') as samples:
-    rates = [float(line.split()[1]) for line in samples if line.strip().startswith('real_time_factor:')]
-print(f'Simulation speed: {mean(rates or [0]):.2f}x reached, {requested:g}x requested')
+def seconds(block):
+    fields = dict(re.findall(r'(\w+): (\d+)', block))
+    return int(fields.get('sec', 0)) + int(fields.get('nsec', 0)) / 1e9
+
+# Instantaneous rates can swing widely between camera frames. Compare the clocks over the whole sample.
+stats = Path('artifacts/gazebo-stats.txt').read_text()
+pairs = re.findall(r'sim_time \{([^}]*)\}\s*real_time \{([^}]*)\}', stats)
+if len(pairs) < 2 or seconds(pairs[-1][1]) <= seconds(pairs[0][1]):
+    raise SystemExit('Need two Gazebo clock samples to measure speed')
+sim, real = (seconds(end) - seconds(start) for start, end in zip(pairs[0], pairs[-1], strict=True))
+requested = json.loads(Path('.runtime/scenario.json').read_text()).get('max_rtf', 1.0)
+print(f'Simulation speed: {sim / real:.2f}x reached, {requested:g}x requested')
 PYTHON
 printf 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt\n'

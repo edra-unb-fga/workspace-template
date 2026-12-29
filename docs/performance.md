@@ -3,7 +3,7 @@
 ## What the controls mean
 
 Run `tools/demo up x500 --max-rtf 5` to ask for five simulated seconds per real second.
-Use `tools/demo measure` to see the mean speed Gazebo reports over the sample and what you requested.
+Use `tools/demo measure` to see the speed reached and what you requested. It divides the time that passed in Gazebo by the real time over the same sample.
 The range is 0.25 to 5.0, with 1.0 the default. The physics step stays at 4 ms.
 The cap leaves time for the 30 ms gap on each side of a PX4 command, which always counts in real time.
 At 5×, those two gaps alone take 0.3 s of PX4's 1 s Offboard timeout.
