@@ -125,7 +125,8 @@ If the simulator's clock goes back, timers keep the time they counted before and
 there, so nothing gets its full time again. A message whose age is unknown counts as too old:
 one that arrived before the clock started, or before the clock went back.
 
-The tree ticks 20 times per mission second. Recovery after the tree ends also uses mission time.
+The tree ticks 20 times per mission second. With `use_sim_time`, the mission program says `ready` and
+takes a mission only once it has heard the simulator's clock. Recovery after the tree ends also uses mission time.
 The adapter sends state even during a pause. Its silence limit applies on both clocks.
 Server discovery and the [mission client's wait](performance.md#what-the-controls-mean) use wall time.
 

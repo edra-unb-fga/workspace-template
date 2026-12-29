@@ -1643,6 +1643,20 @@ TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
   EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
 }
 
+TEST(MissionExecutorLifecycleTest, NoMissionBeforeTheSimulatorClockIsHeard)
+{
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"use_sim_time", true}, {"ready_wait_s", 1.0}});
+  ASSERT_TRUE(h.waitForStateUpdates(2, 1s));
+  EXPECT_FALSE(h.waitForState("ready", 100ms));
+  EXPECT_EQ(h.sendGoal(), nullptr);
+  EXPECT_TRUE(h.adapter->begun().empty());
+  SimClock clock;
+  clock.set(100.0);
+  EXPECT_TRUE(h.waitForState("ready", 2s));
+  ASSERT_NE(h.sendGoal(), nullptr);
+  EXPECT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+}
+
 TEST(MissionExecutorLifecycleTest, OnlySimulatorTicksGiveProgress)
 {
   ExecutorHarness h(kSleep, {{"use_sim_time", true}});
