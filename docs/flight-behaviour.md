@@ -315,11 +315,11 @@ Reaching a limit is always recorded as a mission error and fails automated tests
 - **A named supervisor that is connected**, with that link's loss, critical battery and Offboard loss all set to Land: keep hovering and raise an alarm. It ends when somebody takes over, asks for "land now", or the mission sends a new goal. If the link is lost or the battery gets low, the drone lands.
 - **A named supervisor that is not connected**, or settings that are not confirmed: land.
 
-**January builds only `nobody`.** A vehicle that names another supervisor is refused at startup with a clear message, so nobody relies on something that is not there.
+**Only `nobody` is built.** A vehicle that names another supervisor is refused at startup with a clear message, so nobody relies on something that is not there.
 
 ## 7. Numbers
 
-Starting values. "Measure" means issue #87 or #89 must confirm or replace it.
+Starting values. "Measure" means that measurement must still confirm or replace it.
 
 | Quantity | Value | Basis |
 |---|---|---|

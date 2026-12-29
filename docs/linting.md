@@ -86,7 +86,7 @@ Declare exactly one valid <edra_service> (core, sim, or core-vision) inside <exp
 
 ### EDRA014 — orientation
 
-Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory.
+Keep relative file links in AGENTS.md, README.md and Markdown files in docs/ and its subfolders valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory.
 
 ### EDRA015 — private-plugin-classes
 

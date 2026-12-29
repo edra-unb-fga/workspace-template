@@ -33,6 +33,7 @@ flight time. From 2 m that is at least 12 s at any speed.
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
 | `round_trip` | `x500_down` | [Two-flight check](verification.md#pad-landing-and-return-home) with a fixed waypoint in `pads` |
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
+| `target_map_errors` | `x500_down` | as `target_map`, with [deliberate detection errors](detections.md#deliberate-errors-in-simulation) |
 | `rough_mission` | `x500_down` | downward RGB, one flat pad in `hidden_pad`, two flights |
 
 ### Find a pad and fly home
