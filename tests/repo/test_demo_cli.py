@@ -2479,7 +2479,7 @@ case " $* " in
   *" inspect "*" foreign-sim"*) echo "edra-ref-other|/other/checkout|";;
   *" inspect "*reference.stack*) printf 'edra-reference|%s|core|%s\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
   *" inspect "*) printf '%s|%s|\n' "${COMPOSE_PROJECT_NAME}" "$(pwd -P)";;
-  *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.0";;
+  *" exec -T sim "*) touch sampled; echo "real_time_factor: 1.5"; echo "real_time_factor: 2.5";;
   *" stats "*) echo "name=own cpu=10% mem=1GiB";;
 esac
 """)
@@ -2493,6 +2493,7 @@ esac
     ok = subprocess.run([tools / 'demo', 'measure'], cwd=tmp_path, capture_output=True, text=True, env=env)
     assert ok.returncode == 0, ok.stderr
     assert 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt' in ok.stdout
+    assert 'Simulation speed: 2.00x reached, 1x requested' in ok.stdout
 
     # Another checkout starting during sampling fails measure.
     (tmp_path / 'sampled').unlink(missing_ok=True)

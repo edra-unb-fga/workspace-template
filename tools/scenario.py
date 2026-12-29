@@ -112,9 +112,15 @@ def recovery_timeout_s(params):
     return float(params.get('recovery_timeout_s', DEFAULT_RECOVERY_TIMEOUT_S))
 
 
+def wall_budget(seconds, max_rtf):
+    """Allow extra time for slow motion. A faster speed is only a request."""
+    return seconds / min(max_rtf, 1.0)
+
+
 def mission_result_timeout_s(params, max_rtf):
-    # The mission's own limit counts simulated seconds. The rest is wall time, as here.
-    return float(params['mission_timeout_s']) / max_rtf + recovery_timeout_s(params) + MISSION_RESULT_BUFFER_S
+    return (
+        wall_budget(float(params['mission_timeout_s']) + recovery_timeout_s(params), max_rtf) + MISSION_RESULT_BUFFER_S
+    )
 
 
 def verify_mission_timeout_s(params, max_rtf):
@@ -123,7 +129,7 @@ def verify_mission_timeout_s(params, max_rtf):
         + MISSION_DISCOVERY_TIMEOUT_S
         + mission_result_timeout_s(params, max_rtf)
         + MISSION_CANCEL_TIMEOUT_S
-        + recovery_timeout_s(params)
+        + wall_budget(recovery_timeout_s(params), max_rtf)
         + VERIFY_SUBPROCESS_BUFFER_S
     )
 
@@ -1149,21 +1155,20 @@ def _resolve(
     if marker is not None:
         check_distractors(data, marker, perception)
     cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.0)
-    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 1:
-        raise ScenarioError('max_rtf must be between 0.25 and 1.0')
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 5:
+        raise ScenarioError('max_rtf must be between 0.25 and 5.0')
     data['max_rtf'] = cap
     height = mission_height_m(params) + takeoff_height
     recovery = recovery_timeout_s(params)
-    # The mission program counts wall seconds; a capped simulator needs more of them to brake and land.
     landing = px4_landing_s(height, data['vehicle']['limits']['descent_speed_m_s'])
-    minimum = (RECOVERY_BRAKING_S + landing) / cap
+    minimum = RECOVERY_BRAKING_S + landing
     if recovery < minimum:
         where = (
             'mission.parameters' if 'recovery_timeout_s' in overrides else f'{package}/config/{name}.yaml: parameters'
         )
         value = f'{recovery:g} s' if 'recovery_timeout_s' in params else f'the default {recovery:g} s'
         raise ScenarioError(
-            f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m at max_rtf {cap:g}; '
+            f'{where}.recovery_timeout_s: {value} is too short to land from {height:g} m; '
             f'use at least {math.ceil(minimum)} s (in simulated time, PX4 brakes for up to {RECOVERY_BRAKING_S:g} s '
             f'and then takes {landing:.1f} s to descend, touch down and disarm)'
         )

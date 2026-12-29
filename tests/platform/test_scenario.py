@@ -90,9 +90,10 @@ def test_path_traversal_rejected():
 
 def test_optional_real_time_factor_cap(tmp_path):
     assert _variant(tmp_path, max_rtf=0.5)['max_rtf'] == 0.5
+    assert _variant(tmp_path, max_rtf=5.0)['max_rtf'] == 5.0
     data = _base_scenario(kind='mono')
     _write_scenario(tmp_path, data)
-    for cap in (0, 0.1, 1.1, float('nan'), float('inf')):
+    for cap in (0, 0.1, 5.01, float('nan'), float('inf')):
         with pytest.raises(ValueError, match='max_rtf'):
             scenario.load_scenario(data['name'], max_rtf=cap, root=tmp_path)
 
@@ -307,9 +308,10 @@ def test_mission_and_verify_timeout_budgets_scale_with_recovery_timeout():
         + scenario.recovery_timeout_s(custom_params)
     )
 
-    # A capped simulator needs more wall time for the mission itself, but not for the rest.
+    # A wish for faster flight buys no time. Slow motion stretches both flight and recovery.
     for budget in (scenario.mission_result_timeout_s, scenario.verify_mission_timeout_s):
-        assert budget(custom_params, 0.25) - budget(custom_params, 1.0) == 120.0 / 0.25 - 120.0
+        assert budget(custom_params, 5.0) == budget(custom_params, 1.0)
+        assert budget(custom_params, 0.25) - budget(custom_params, 1.0) >= 3 * (120.0 + 180.0)
 
 
 def test_package_resources_resolve_without_sim_packages(tmp_path):
@@ -778,7 +780,8 @@ def test_a_limit_that_every_goal_now_has_itself_is_refused(tmp_path, monkeypatch
     'parameters,max_rtf,minimum',
     [
         ({}, 1.0, 12),  # 5 + (1 start + 2 m / 0.7 + 1 touchdown + 2 disarm) = 11.86
-        ({}, 0.25, 48),  # all of it takes four times as long
+        ({}, 0.25, 12),
+        ({}, 5.0, 12),
         ({'takeoff_m': 12.0}, 1.0, 25),  # 5 + (1 + 10 / 0.7 + 2 / 1.5 + 1 + 2) = 24.62
         ({'waypoint_enu_m': [0.0, 0.0, 5.0]}, 1.0, 17),
         ({'route_waypoint_enu_m': [0.0, 0.0, 4.0]}, 1.0, 15),
@@ -848,10 +851,11 @@ def test_loading_a_launch_file_keeps_stdout_for_the_resolved_scenario(tmp_path, 
 def test_default_recovery_timeout_is_checked_like_a_written_one(tmp_path, monkeypatch):
     definition = {'tree': 'Hover', 'packages': [], 'parameters': {'takeoff_m': 20.0, 'mission_timeout_s': 60.0}}
     monkeypatch.setattr(scenario, 'mission_resource', lambda _package, _name: copy.deepcopy(definition))
-    assert _variant(tmp_path, mission={'name': 'hover'})
+    assert _variant(tmp_path, mission={'name': 'hover'}, max_rtf=0.25)
+    monkeypatch.setattr(scenario, 'DEFAULT_RECOVERY_TIMEOUT_S', 20)
     with pytest.raises(scenario.ScenarioError) as failure:
-        _variant(tmp_path, mission={'name': 'hover'}, max_rtf=0.25)
-    message = 'reference_missions/config/hover.yaml: parameters.recovery_timeout_s: the default 65 s is too short'
+        _variant(tmp_path, mission={'name': 'hover'}, max_rtf=5.0)
+    message = 'reference_missions/config/hover.yaml: parameters.recovery_timeout_s: the default 20 s is too short'
     assert message in str(failure.value)
 
 

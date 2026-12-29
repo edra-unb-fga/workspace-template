@@ -25,4 +25,14 @@ if ! (_check_foreign_edra_instances refuse 'measure because another checkout ran
   rm -f artifacts/docker-stats.txt artifacts/gazebo-stats.txt
   exit 2
 fi
+python3 - <<'PYTHON'
+import json
+from statistics import mean
+
+with open('.runtime/scenario.json') as scenario:
+    requested = json.load(scenario).get('max_rtf', 1.0)
+with open('artifacts/gazebo-stats.txt') as samples:
+    rates = [float(line.split()[1]) for line in samples if line.strip().startswith('real_time_factor:')]
+print(f'Simulation speed: {mean(rates or [0]):.2f}x reached, {requested:g}x requested')
+PYTHON
 printf 'Wrote artifacts/docker-stats.txt and artifacts/gazebo-stats.txt\n'

@@ -984,7 +984,7 @@ def evidence(monkeypatch):
     """Feed the real callbacks at 10 Hz. As in the adapter, a state arrives before the height of its position,
     except in the steps of height_first."""
 
-    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=(), stalled=()):
+    def run(height, *, epoch=lambda t: 0, jump=0.0, height_first=(), stalled=(), speed=1.0):
         now = [10.0]
         monkeypatch.setattr(run_mission, 'time', SimpleNamespace(monotonic=lambda: now[0]))
         state = {}
@@ -1006,7 +1006,7 @@ def evidence(monkeypatch):
         state['evidence'] = run_mission.FlightEvidence(state, {'takeoff_m': 2.0})
         i = 100
         for tick in range(101, 130):
-            now[0] = tick / 10
+            now[0] = 10 + (tick / 10 - 10) / speed
             i += tick not in stalled  # after a stall the stamps go on from where they stopped
             steps = [lambda i=i: flight(i, active=True, airborne=True), lambda i=i: odometry(i)]
             for step in reversed(steps) if tick in height_first else steps:
@@ -1034,6 +1034,11 @@ def test_a_corrected_position_is_not_a_climb_and_does_not_spoil_a_flight(evidenc
     # A real climb after the correction counts, and a real descent ends the flight.
     assert evidence(change(lambda t: 2.0 if t > 11.5 else 0.0), **options) > 1.0
     assert evidence(change(lambda t: 2.0 if 10.5 < t < 11.5 else 0.0), **options) < 1.0
+
+
+@pytest.mark.parametrize('speed', [0.25, 5.0])
+def test_flight_duration_uses_measurement_times(evidence, speed):
+    assert evidence(lambda t: 2.0 if t > 10.5 else 0.0, speed=speed) == pytest.approx(2.2)
 
 
 def test_the_time_without_measurements_does_not_count(evidence):
@@ -1118,7 +1123,7 @@ def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch
     monkeypatch.setattr(verify.subprocess, 'run', run)
     verify.verify_core(data, verify.time.monotonic() + 2)
     assert ('--verify-flight' in run.call_args.args[0]) is not ground_only
-    assert run.call_args.kwargs['timeout'] == verify.verify_mission_timeout_s({'mission_timeout_s': 120}, 1.0)
+    assert run.call_args.kwargs['timeout'] == verify.verify_mission_timeout_s(data['mission']['parameters'], 0.5)
 
 
 @pytest.mark.parametrize('slow_exit', [False, True])
