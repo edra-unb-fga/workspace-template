@@ -7,7 +7,6 @@ import pytest
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/target_map'))
-sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
 from target_flights import ROWS, fly
 
 

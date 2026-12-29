@@ -4,28 +4,19 @@ import signal
 import time
 
 import pytest
+from flight_client import NodeProcess
 from flight_interfaces.action import Takeoff
 from flight_interfaces.msg import MissionProgress
-from flight_stand_in import NodeProcess, StandIn
 from px4_msgs.msg import VehicleCommand
 
 NODES = 8
-
-
-@pytest.fixture
-def world():
-    stand_in = StandIn(domain=177)
-    try:
-        yield stand_in
-    finally:
-        stand_in.close()
 
 
 @pytest.mark.parametrize('how', [signal.SIGINT, signal.SIGTERM], ids=['Ctrl-C', 'terminate'])
 @pytest.mark.parametrize('group', range(2))
 def test_a_stop_under_traffic_ends_without_an_error(world, how, group):
     """Many nodes hear the same PX4, and each is stopped at another moment of its work. Twice, as ros2 launch does."""
-    nodes = [NodeProcess(world.domain, 'use_sim_time:=true') for _ in range(NODES)]
+    nodes = [NodeProcess('use_sim_time:=true') for _ in range(NODES)]
     try:
         world.run(60.0, until=lambda: world.node.count_publishers('flight/state') == NODES)
         world.run(3.0)
@@ -50,7 +41,7 @@ def test_a_stop_under_traffic_ends_without_an_error(world, how, group):
     [('max_radios:=5.0', 'unknown parameters: max_radios'), ('tolerance:=1.5', 'must not be above max_tolerance')],
 )
 def test_a_wrong_number_ends_the_node_at_once(world, parameter, message):
-    node = NodeProcess(world.domain, parameter)
+    node = NodeProcess(parameter)
     world.run(20.0, until=lambda: node.process.poll() is not None)
     code, log = node.stop(signal.SIGKILL)
     assert code == 1 and message in log
@@ -75,8 +66,7 @@ def test_a_stop_reaches_the_step_that_is_running(world):
     world.begin()
     world.goal(Takeoff, height=3.0)
     world.run(30.0, until=lambda: world.flight_node.process.poll() is not None)
-    code, log = world.flight_node.stop()
-    world.flight_node = None
+    code, log = world.stop()
     assert code == 0 and 'stopped while arming' in log
     commands = {msg.command for _, msg in world.sent(VehicleCommand)}
     assert commands == {VehicleCommand.VEHICLE_CMD_DO_SET_MODE}
@@ -102,8 +92,7 @@ def test_the_timer_tells_a_late_tick_from_one_in_time(world):
     world.start(before=BUSY)
     world.progress.publish(MissionProgress(mission_id='nobody', completed_ticks=900))
     world.run(6.0)
-    code, log = world.flight_node.stop()
-    world.flight_node = None
+    code, log = world.stop()
     steps = [line.split()[1:] for line in log.splitlines() if line.startswith('step')]
     ticks = [step for step in steps if step in ([], ['Tick'])]
     assert code == 0 and ticks[0] == [] and ticks.count([]) < 3 and ticks.count(['Tick']) > 10

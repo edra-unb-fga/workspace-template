@@ -2,13 +2,8 @@
 
 import math
 import re
-import sys
 
 import pytest
-
-import edra_pytest
-
-sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
 from flight_world import COMMAND, LAND, LANDING, POSITION_MODE, STICK, UNUSED, Rig, ft
 
 Phase, Code = ft.Phase, ft.Code

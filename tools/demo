@@ -653,6 +653,22 @@ _run_in_service() {
   "${compose[@]}" run --rm -T --no-deps --entrypoint bash "$service" "$root/tools/inside.sh" "$@"
 }
 
+flight_tests=()
+if [[ "$action" == test && "${1:-}" == --flight ]]; then
+  ((!consumer)) || { echo 'Flight tests are upstream-only' >&2; exit 2; }
+  shift
+  flight_tests=(-m flight)
+  dev_args=()
+  for arg in "$@"; do
+    case "$arg" in
+      --platform-dev|--dev) dev_args+=("$arg");;
+      *) flight_tests+=("$arg");;
+    esac
+  done
+  action=up
+  set -- x500 --max-rtf 3 --software "${dev_args[@]}"
+fi
+
 case "$action" in
   up|gui)
     root=/opt/reference
@@ -765,7 +781,7 @@ case "$action" in
     stale=0
     _require_current core "$REFERENCE_CORE_IMAGE" "${overlay[@]}" || stale=1
     _require_current sim "$REFERENCE_SIM_IMAGE" "${overlay[@]}" || stale=1
-    if ((stale && dev)); then exit 2; fi
+    if ((stale && (dev || ${#flight_tests[@]}))); then exit 2; fi
     if ((stale)); then echo 'Warning: starting the image as built, without these edits.' >&2; fi
     # A second launch must not replace the candidate between preflight and startup.
     _lock_runtime
@@ -904,6 +920,15 @@ PY
     if rmem_max=$(cat "${REFERENCE_RMEM_MAX_FILE:-/proc/sys/net/core/rmem_max}" 2>/dev/null) &&
        [[ "$rmem_max" =~ ^[0-9]+$ ]] && ((10#$rmem_max < 4194304)); then
       echo "Warning: net.core.rmem_max=$rmem_max. Camera images may be lost. To raise it permanently, run this, then start again with --restart: echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system" >&2
+    fi
+    if ((${#flight_tests[@]})); then
+      # The tests launch the flight node themselves. Never start the usual commander alongside it.
+      trap '"${compose[@]}" down && rm -f .runtime/launch.json' EXIT
+      "${compose[@]}" up --wait --no-build sim
+      "${compose[@]}" run --rm -T --no-deps -e EDRA_FLIGHT_TEST=1 --entrypoint bash core \
+        "$root/tools/inside.sh" python3 -m pytest -q -o cache_dir=/tmp/pytest-cache \
+        "$root/tests/platform" "${flight_tests[@]}"
+      exit
     fi
     sim_start_before=$(_last_start sim)
     if ! "${compose[@]}" up -d --no-build sim core; then
@@ -1506,6 +1531,7 @@ Usage (from repository root):
   tools/demo land                            End the mission and land now, also when the mission program hangs
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json
   tools/demo test [--all|-m core|-m sim|-m repo] [--platform-only] [--dev|--platform-dev] [pytest args]
+  tools/demo test --flight [--platform-dev] [pytest args]   Fly the x500 on PX4 SITL, then clean up
   tools/demo flight-report [leg|cancel|climb|descend]
   tools/demo record-round-trip                Observe an arena mission until Enter, without starting it
   tools/demo {camera|aruco|evaluate-aruco|verify|failsafe|measure|logs|down}
