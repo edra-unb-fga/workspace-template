@@ -79,14 +79,14 @@ jobs:
           failed=()
           for scenario in "${scenarios[@]}"; do
             echo "=== Flight: $scenario ==="
-            if ! { tools/demo up "$scenario" --max-rtf 5 && tools/demo verify && tools/demo measure; }; then
+            if ! { tools/demo up "$scenario" && tools/demo verify && tools/demo measure; }; then
               failed+=("$scenario")
             fi
             tools/demo logs --no-follow --no-color > "artifacts/$scenario.log" || true
             tools/demo down || failed+=("$scenario cleanup")
           done
           echo "=== Loss of the flight adapter (x500) ==="
-          if ! { tools/demo up x500 --max-rtf 5 && tools/demo failsafe; }; then
+          if ! { tools/demo up x500 && tools/demo failsafe; }; then
             failed+=(failsafe)
           fi
           tools/demo logs --no-follow --no-color > artifacts/failsafe.log || true
