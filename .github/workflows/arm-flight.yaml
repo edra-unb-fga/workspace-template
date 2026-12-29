@@ -39,6 +39,13 @@ jobs:
     runs-on: ${{ vars.CI_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     steps:
+      - name: Require a native ARM64 runner
+        run: |
+          arch="$(uname -m)"
+          if [[ "$arch" != aarch64 && "$arch" != arm64 ]]; then
+            echo "Expected a native ARM64 runner, got $arch" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/prepare-runner
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -94,5 +101,5 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: arm-flight-logs
+          name: arm-flight-logs-${{ github.run_attempt }}  # a repeated job may not reuse the name
           path: artifacts/

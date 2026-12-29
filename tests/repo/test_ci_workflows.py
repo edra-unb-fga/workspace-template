@@ -198,6 +198,9 @@ def test_arm_flight_triggers_and_keeps_the_shared_cache_free():
     builds = _build_steps(job)
     assert [step['with']['target'] for step in builds] == ['core', 'sim']
     assert not any('cache-to' in step['with'] for step in builds)
+    assert job['steps'][0]['name'] == 'Require a native ARM64 runner'
+    # A release can only be finished by repeating this job if its logs get a new name.
+    assert 'github.run_attempt' in job['steps'][-1]['with']['name']
 
 
 def test_image_metadata_failures_stop_the_step(tmp_path):
