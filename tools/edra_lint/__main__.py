@@ -49,7 +49,7 @@ source patterns. XML checks cannot prove that plugins load or a tree executes.
 Run the [flight and camera checks](verification.md) as well.
 
 Generated build, install and log trees, virtual environments, runtime files,
-artifacts, vendored px4_msgs, benchmark evidence and test fixtures are excluded.
+artifacts, vendored px4_msgs and test fixtures are excluded.
 Use `yamlio.load_unique` for one document and `yamlio.load_unique_all` for a
 stream. Ruff enforces these entry points in Python, including tests.
 

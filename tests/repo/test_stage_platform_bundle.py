@@ -71,7 +71,7 @@ def _make_synthetic_repo(repo: Path) -> Path:
     for compose in ('compose.yaml', 'compose.build.yaml', 'compose.platform-dev.yaml', 'compose.models.yaml'):
         (repo / compose).write_text('services: {}\n', encoding='utf-8')
     (repo / 'README.md').write_text('# Repo\n', encoding='utf-8')
-    (repo / 'docs/benchmarks').mkdir(parents=True)
+    (repo / 'docs').mkdir()
     (repo / 'docs/published.md').write_text('# Published images\n')
     (repo / 'LICENSE').write_text('license')
     for folder in ('scenarios', 'src', 'tests', 'vehicles'):
@@ -79,7 +79,6 @@ def _make_synthetic_repo(repo: Path) -> Path:
     for name in ('.gitignore', 'README.md', 'LICENSE'):
         (repo / 'example_workspace' / name).write_text(name)
     (repo / 'docs/guide.md').write_text('# Guide\n', encoding='utf-8')
-    (repo / 'docs/benchmarks/notes.md').write_text('# Excluded\n', encoding='utf-8')
     (repo / 'docs/image.png').write_bytes(b'png')
     for excluded_dir in ('.git', '.runtime', 'artifacts', 'models'):
         (repo / excluded_dir).mkdir()
@@ -99,7 +98,6 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     launcher = platform_dir / 'launcher'
     launcher_tools = launcher / 'tools'
     assert {p.name for p in launcher_tools.iterdir()} == set(stager.LAUNCHER_TOOL_FILES)
-    assert not list(platform_dir.rglob('*benchmark*'))
     assert not (launcher_tools / 'measure.sh').exists()
     expected_top = set(platform_meta.select_shipped_compose_files(ROOT)) | {'tools', 'edra'}
     assert {p.name for p in launcher.iterdir()} == expected_top
@@ -121,13 +119,8 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         assert 'tools/demo build' not in text
         assert 'docker pull' in text and 'docker cp' in text and 'up pad_visit --check' in text
     staged_docs = {p.relative_to(docs).as_posix() for p in docs.rglob('*') if p.is_file()}
-    expected_docs = {'README.md'} | {
-        p.relative_to(ROOT / 'docs').as_posix()
-        for p in (ROOT / 'docs').rglob('*.md')
-        if p.relative_to(ROOT / 'docs').parts[:1] != ('benchmarks',)
-    }
+    expected_docs = {'README.md'} | {p.relative_to(ROOT / 'docs').as_posix() for p in (ROOT / 'docs').rglob('*.md')}
     assert staged_docs == expected_docs
-    assert not any('benchmarks' in p.parts for p in docs.rglob('*'))
 
     for entry in out_dir.rglob('*'):
         assert not entry.is_symlink()
@@ -139,7 +132,7 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     for option in ('help', '-h', '--help'):
         help_out = subprocess.check_output([launcher / 'edra', option], text=True, cwd=tmp_path)
         assert 'dev-build' in help_out and 'land' in help_out and 'up' in help_out
-        assert not any(word in help_out for word in ('tools/demo', 'benchmark', 'measure', '-m repo', '--platform-dev'))
+        assert not any(word in help_out for word in ('tools/demo', 'measure', '-m repo', '--platform-dev'))
 
 
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):

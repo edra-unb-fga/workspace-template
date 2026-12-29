@@ -298,7 +298,7 @@ From your workspace, run edra with one of these commands:
   down                                  Stop the simulator
 HELP
       exit 0;;
-    build|benchmark|measure) echo "$action is upstream-only" >&2; exit 2;;
+    build|measure) echo "$action is upstream-only" >&2; exit 2;;
     check|logs|down|_compose-ps|deps) ;;
     dev-build|test) _dev_overlays;;
     *)
@@ -310,7 +310,7 @@ HELP
   esac
 fi
 saved_project=''
-if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui && "$action" != benchmark ]]; then
+if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
   saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
   if [[ "$action" != test ]]; then _restore_launch_config; fi
 fi
@@ -318,13 +318,6 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkou
 
 _check_foreign_edra_instances() {
   local mode="${1:-warn}" reason="${2:-}" checkout_real
-  if [[ "$mode" == warn && -n "${REFERENCE_TRIAL_ID:-}" ]]; then
-    mode=benchmark
-  fi
-  if [[ "$mode" == benchmark ]]; then
-    mode=refuse
-    reason='benchmark because its timing and resource numbers would be wrong'
-  fi
   checkout_real="$(_checkout_realpath)"
   local stack_cids legacy_cids
   if ! stack_cids="$(docker ps -q --filter "label=reference.stack=edra-reference")"; then
@@ -336,7 +329,7 @@ _check_foreign_edra_instances() {
     exit 2
   fi
   local -a cids=() foreign_checkouts=()
-  local cid is_legacy meta proj wdir trial_id wdir_real running_check label existing seen
+  local cid is_legacy meta proj wdir wdir_real running_check label existing seen
   for cid in $stack_cids $legacy_cids; do
     [[ -n "$cid" ]] && cids+=("$cid")
   done
@@ -347,7 +340,7 @@ _check_foreign_edra_instances() {
   for cid in "${uniq_cids[@]}"; do
     is_legacy=0
     case " ${legacy_cids//$'\n'/ } " in *" $cid "*) is_legacy=1;; esac
-    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "reference.trial_id"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
+    if ! meta="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$cid" 2>/dev/null)" || [[ -z "$meta" ]]; then
       if ! running_check="$(docker ps -q --filter "id=$cid" 2>/dev/null)"; then
         echo 'Failed to verify running reference container ownership.' >&2
         exit 2
@@ -362,7 +355,7 @@ _check_foreign_edra_instances() {
       fi
       continue
     fi
-    IFS='|' read -r proj wdir trial_id <<< "$meta"
+    IFS='|' read -r proj wdir <<< "$meta"
     wdir_real=''
     if [[ -n "$wdir" ]]; then
       wdir_real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$wdir")"
@@ -377,10 +370,6 @@ _check_foreign_edra_instances() {
     label="${wdir_real:-${proj:-$cid}}"
     if ((is_legacy)); then
       echo "An older one-container reference simulator is running (${label}) and cannot run beside another simulator. Stop it from its checkout first." >&2
-      exit 2
-    fi
-    if [[ -n "$trial_id" && "$mode" == warn ]]; then
-      echo "A benchmark is running from ${label}; wait for it to finish before starting another simulator. If it was killed, remove what it left, in that folder: COMPOSE_PROJECT_NAME=${proj} tools/demo down" >&2
       exit 2
     fi
     seen=0
@@ -1438,14 +1427,6 @@ for name, camera in json.load(open(".runtime/scenario.json"))["vehicle"]["camera
   measure)
     # shellcheck source=tools/measure.sh
     source "$PLATFORM_DIR/tools/measure.sh";;
-  benchmark)
-    for arg in "$@"; do
-      if [[ "$arg" == -h || "$arg" == --help ]]; then
-        exec python3 "$PLATFORM_DIR/tools/benchmark.py" "$@"
-      fi
-    done
-    _check_foreign_edra_instances benchmark
-    python3 "$PLATFORM_DIR/tools/benchmark.py" "$@";;
   shell)
     svc="${1:-core}"
     case "$svc" in
@@ -1521,7 +1502,6 @@ Usage (from repository root):
                   [--profile normal|fast] [--camera-resolution stock|720p|360p]
                   [--shadows on|off] [--gui-size 1280x720|960x540] [--no-rviz]
   tools/demo restart-core                    Restart core without restarting sim
-  tools/demo benchmark [--headless] [--repeats 3] [--warmup 30] [--seconds 120] [startup options]
   tools/demo mission [--cancel]              Explicit mission execution or cancellation
   tools/demo land                            End the mission and land now, also when the mission program hangs
   tools/demo camera-trace [--raw] --output /artifacts/<file>.json

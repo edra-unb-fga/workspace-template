@@ -59,11 +59,8 @@ def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
         raise ValueError(f'Missing docs directory: {source_docs}')
     for current, dirs, files in os.walk(source_docs, followlinks=False):
         current_path = Path(current)
-        rel_dir = current_path.relative_to(source_docs)
         pruned: list[str] = []
         for dirname in sorted(dirs):
-            if dirname == 'benchmarks' and rel_dir == Path('.'):
-                continue
             child = current_path / dirname
             if child.is_symlink():
                 raise ValueError(f'Refusing to traverse symlinked docs subdirectory: {child}')
@@ -108,8 +105,6 @@ def _audit_staged_output(output_dir: Path) -> None:
             bad_parts = bad_parts - {'models'}
         if bad_parts:
             raise ValueError(f'Forbidden upstream-only path in staged bundle: {rel.as_posix()}')
-        if rel.parts[:3] == ('platform', 'docs', 'benchmarks'):
-            raise ValueError(f'docs/benchmarks must not be staged: {rel.as_posix()}')
     manifest = json.loads((platform_dir / 'platform.json').read_text(encoding='utf-8'))
     platform_meta.validate_platform_json(manifest)
     entry_path = platform_dir / manifest['launcher']['dir'] / manifest['launcher']['entry']

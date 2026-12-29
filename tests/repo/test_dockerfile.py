@@ -425,7 +425,6 @@ def test_dockerfile_tests_copy_isolation_and_sim_ast_parity():
     ]
     expected_sim_files = _ast_sim_test_files()
     assert expected_sim_files == {
-        'tests/platform/test_benchmark.py',
         'tests/platform/test_bridge.py',
         'tests/platform/test_gz_env.py',
         'tests/platform/test_px4_settings.py',

@@ -3,7 +3,6 @@ services:
     image: ${REFERENCE_SIM_IMAGE:-reference-sim:local}
     labels:
       reference.stack: edra-reference
-      reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
     ipc: private
     networks:
@@ -33,7 +32,6 @@ services:
     image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
     labels:
       reference.stack: edra-reference
-      reference.trial_id: ${REFERENCE_TRIAL_ID:-}
     init: true
     ipc: private
     networks:

@@ -25,6 +25,5 @@ MAP_INPUT = 50
 CAMERA_INFO_QOS = QoSProfile(depth=128, reliability=ReliabilityPolicy.BEST_AVAILABLE)
 CAMERA_IMAGE_EVAL_QOS = QoSProfile(depth=32, reliability=ReliabilityPolicy.BEST_EFFORT)
 
-# Recording and measurements
+# Recording
 RECORD = 100
-BENCHMARK = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
