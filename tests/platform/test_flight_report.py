@@ -284,6 +284,30 @@ def test_missing_heartbeats():
     assert 'heartbeat_gap_s' in judge(data)[1]
 
 
+@pytest.mark.parametrize('stream', ['truth', 'estimate'])
+def test_two_messages_may_have_the_same_time_but_not_three(stream):
+    data = trial()
+    data[stream].insert(70, dict(data[stream][70]))
+    assert judge(data)[1] == []
+    data[stream].insert(70, dict(data[stream][70]))
+    with pytest.raises(ValueError, match=f'repeated {stream}'):
+        judge(data)
+
+
+@pytest.mark.parametrize('stream', ['truth', 'estimate'])
+@pytest.mark.parametrize('fault', ['goes back', 'stands still'])
+def test_a_time_that_goes_back_or_stands_still_is_a_fault(stream, fault):
+    data = trial()
+    rows = data[stream]
+    if fault == 'goes back':
+        rows[70], rows[71] = rows[71], rows[70]
+    else:
+        for row in rows[70:77]:
+            row['t'] = rows[70]['t']
+    with pytest.raises(ValueError, match=f'(missing or interrupted|repeated) {stream}'):
+        judge(data)
+
+
 def test_truth_gap():
     data = trial()
     del data['truth'][80]

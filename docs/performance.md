@@ -17,6 +17,8 @@ Below 1× it divides both limits by the requested speed. Asking for more than 1�
 What to expect at 5×, measured on 29 December 2026: about 5× without a camera. With one camera about 2× on a desktop with an Intel or AMD graphics chip, and 0.4× on a GitHub machine, which has none.
 Try your own scenario with `tools/demo measure` and ask for a little less than it reaches.
 
+Fast flights are good for trying a mission, not for judging how exactly it flies. PX4's idea of its own height wanders more at 5×: within ten seconds of flight by up to 0.44 m on GitHub's ARM machine, against at most 0.13 m in 44 flights at normal speed. The drone follows that idea, so `flight_report` can fail its limits at 5× although nothing is wrong. We do not know yet why the speed matters.
+
 ## Choose settings
 
 Get hardware rendering working first: without it the GUI ran at about 0.14 of real speed (2026-09-29), and a speed cap does not repair that. If the computer then cannot keep the speed you want, try a smaller picture, shadows off or `--profile fast` (both), and after that a lower `--max-rtf`. A smaller picture shows less detail and changes the calibration, so check that your markers are still found.

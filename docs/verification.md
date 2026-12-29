@@ -306,9 +306,9 @@ The amd64 desktop jobs split the flight tests between them and use the images bu
 
 ## Flights on ARM
 
-[ARM flight](../.github/workflows/arm-flight.yaml) builds `core` and `sim` on GitHub's ARM machine and flies `x500`, `flight_report` and the loss of the flight adapter at `--max-rtf 5`. It runs after each push to `main` that is not only documentation, and by hand (**Actions → ARM flight → Run workflow**, with or without camera). A release runs it with a camera (`x500_down`) and publishes nothing if it fails. It is no check for pull requests: a failure shows as a red mark on the commit on `main`, names the failed flights on the run page, and keeps the logs as `arm-flight-logs-<attempt>`.
+[ARM flight](../.github/workflows/arm-flight.yaml) builds `core` and `sim` on GitHub's ARM machine and flies `x500`, `flight_report` and the loss of the flight adapter at normal speed, because PX4 knows its height less well at 5× ([simulation speed](performance.md)). It runs after each push to `main` that is not only documentation, and by hand (**Actions → ARM flight → Run workflow**, with or without camera). A release runs it with a camera (`x500_down`) and publishes nothing if it fails. It is no check for pull requests: a failure shows as a red mark on the commit on `main`, names the failed flights on the run page, and keeps the logs as `arm-flight-logs-<attempt>`.
 
-The camera is drawn by the processor, so the flight with it runs well below the speed asked for. The ARM `sim` image is never published. These flights show that the software works on ARM. They say nothing about a Raspberry Pi's speed, its camera or the wiring to a flight controller.
+The camera is drawn by the processor, so the flight with it runs well below normal speed. The ARM `sim` image is never published. These flights show that the software works on ARM. They say nothing about a Raspberry Pi's speed, its camera or the wiring to a flight controller.
 
 ## Recorded results
 
