@@ -1,5 +1,7 @@
 # EDRA PX4–ROS 2 reference starter
 
+[![ARM flight](https://github.com/edra-unb-fga/workspace-template/actions/workflows/arm-flight.yaml/badge.svg?branch=main)](https://github.com/edra-unb-fga/workspace-template/actions/workflows/arm-flight.yaml?query=branch%3Amain)
+
 A forkable starter for drone missions with PX4 and ROS 2, on a simulated drone. Everything runs in two Docker containers, so the host needs no ROS, PX4 or Gazebo:
 
 - **`sim`** has the simulated world: PX4 v1.18.0, Gazebo Jetty, the PX4–ROS link and RViz. It runs on x86-64.

@@ -24,6 +24,8 @@ In GitHub Actions CI, each build writes one `mode=min` cache and uploads one ima
 | `arm64` | `core-arm64` | `arm64-core` | Native ARM64 core groups |
 | `build-sim` | `sim-amd64` | `image-sim` | Desktop flights and workspace |
 
+[ARM flight](verification.md#flights-on-arm) builds `core` and `sim` for ARM64 in its own job. It reads the `core-arm64` cache and writes none, so the ARM `sim` image takes no room in the shared 10 GB cache.
+
 Each consumer loads this run's image and checks its canonical fingerprint against the producer's output before use. A concurrent cache update cannot change the image under test. No registry credentials are needed for fork PRs. Archives expire after one day. After that, choose **Re-run all jobs** to recreate them.
 
 [matrix.yaml](../.github/workflows/matrix.yaml) and [release.yaml](../.github/workflows/release.yaml) read the caches and test each image in the job that built it. Release builds again to push and `verify-registry` checks that the published image matches the tested one. The [runner settings](../.github/WORKFLOW.md#branching-and-ci-tiers) default to GitHub-hosted Ubuntu 24.04. Compatible alternatives must provide Docker and `zstd`.
