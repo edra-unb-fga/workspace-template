@@ -163,9 +163,7 @@ class FlightNode(Node):
         self.create_timer(TICK, self._or_silence(self._on_timer), clock=timer_clock(self))
         if simulated:
             # Keep checking for a stopped clock and sending state, without a flight tick.
-            self.create_timer(
-                TICK, self._or_silence(lambda: self.step()), clock=Clock(clock_type=ClockType.STEADY_TIME)
-            )
+            self.create_timer(TICK, self._or_silence(self._watch_clock), clock=Clock(clock_type=ClockType.STEADY_TIME))
 
     def destroy_node(self):
         for server in self.actions:
@@ -228,6 +226,10 @@ class FlightNode(Node):
     def _measured(self):
         """When PX4 measured the newest position, in ROS time, or 0."""
         return self.core.position.ros_stamp if self.core.position else 0.0
+
+    def _watch_clock(self):
+        if time.monotonic() - self.state_real >= STATE_EVERY:
+            self.step()
 
     def _on_timer(self, info):
         if (info.actual_call_time - info.expected_call_time).nanoseconds > LATE * 1e9:
