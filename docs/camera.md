@@ -271,4 +271,4 @@ focus includes the body and ground target. Image/pose transport tests alone had
 not exposed this display configuration bug.
 
 
-See [roadmap](roadmap.md) and [verification](verification.md) for active perception gates and the planned trained pad detector.
+See [verification](verification.md) for the camera checks and the [roadmap](roadmap.md) for the planned trained pad detector.

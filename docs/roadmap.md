@@ -30,7 +30,7 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 | [#165](https://github.com/edra-unb-fga/workspace-template/issues/165) | Small gaps for people with their own workspace |
 | [#178](https://github.com/edra-unb-fga/workspace-template/issues/178) | The message does not say that a pilot who stays in Hold took over |
 
-A private mission with several pads is flown on the v0.2.0 images. What it lacks comes back as small changes here.
+What workspaces with their own missions lack comes back as small changes here.
 
 ## v0.3.0: architecture review and a trained detector
 
