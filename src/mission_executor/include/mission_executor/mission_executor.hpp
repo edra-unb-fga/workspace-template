@@ -143,9 +143,17 @@ public:
   static constexpr std::chrono::milliseconds kReadUp{500};  ///< to read what already waits
 
   explicit MissionExecutor(const rclcpp::Node::SharedPtr & node)
-  : TreeExecutionServer(node), mission_time_(node->get_clock())
+  : TreeExecutionServer(node), clock_(node->get_clock()), mission_time_(clock_)
   {
     using namespace std::chrono_literals;
+    if (node->get_clock()->ros_time_is_active()) {
+      const auto period = 1000000000ns / node->get_parameter("tick_frequency").as_int();
+      tick_timer_ = node->create_timer(period, [this] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        tick_due_ = true;
+        cv_.notify_all();
+      });
+    }
     mission_ = node->declare_parameter<std::string>("mission", "Waypoint");
     // The mission's own package, then the others it uses.
     packages_ = node->declare_parameter<std::vector<std::string>>(
@@ -183,6 +191,7 @@ public:
         state_ = *msg;
         seen_in_state_ = seen_in_state_ || (busy_ && state_.mission_id == id_);
         state_at_ = std::chrono::steady_clock::now();
+        state_time_ = mission_executor::missionTime(*clock_);
         state_updates_.fetch_add(1, std::memory_order_release);
         maybePublishReadyLocked(state_at_);
         cv_.notify_all();
@@ -442,6 +451,11 @@ protected:
       root.haltNode();
       return BT::NodeStatus::FAILURE;
     });
+    if (tick_timer_) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      tick_due_ = false;
+      tick_timer_->reset();
+    }
     logger_ =
       std::make_unique<TransitionLogger>(tree, node(), transitions_, id_, treeName(), flight_);
     publish("running", "tree created");
@@ -461,6 +475,18 @@ protected:
     // The adapter has the last word on whether a finished tree is a completed mission.
     stopped_ = !stop_reason_.empty() ||
                (status == BT::NodeStatus::SUCCESS && !endMission(true, "the tree finished"));
+    if (tick_timer_ && !stopped_) {
+      // Wait between ticks on the tree's own thread. Wake the server past its wall-clock sleep.
+      if (status == BT::NodeStatus::RUNNING) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!tick_due_ && !stopping() && !cancel_requested_) {
+          cv_.wait_for(lock, std::chrono::milliseconds(50));
+          mission_time_.seconds();  // notice a clock reset even between ticks
+        }
+        tick_due_ = false;  // never replay missed ticks
+      }
+      tree().rootNode()->emitWakeUpSignal();
+    }
     return stopped_ ? std::optional(BT::NodeStatus::FAILURE) : std::nullopt;
   }
 
@@ -637,8 +663,7 @@ private:
       return completed;
     }
     ending_ = Ending::kUnconfirmed;
-    const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::duration<double>(recovery_s_);
+    mission_executor::MissionTimer recovery(node()->get_clock());
     auto request = std::make_shared<EndMission::Request>();
     request->mission_id = id_;
     request->completed = completed;
@@ -647,7 +672,7 @@ private:
     // Asking again is safe, so go on until there is an answer.
     EndMission::Response::SharedPtr reply;
     while (!(reply = askToEnd(request))) {
-      if (isTooLate() || std::chrono::steady_clock::now() >= deadline) {
+      if (isTooLate() || recovery.seconds() >= recovery_s_) {
         return false;
       }
     }
@@ -662,9 +687,10 @@ private:
              state_.ground != VehicleState::GROUND_UNKNOWN;
     };
     while (!down()) {
-      if (stopping() || cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      if (stopping() || recovery.seconds() >= recovery_s_) {
         return false;
       }
+      cv_.wait_for(lock, 50ms);
     }
     ending_ = Ending::kDown;
     if (state_.last_mission_id != id_) {
@@ -722,7 +748,9 @@ private:
 
   bool isFreshLocked(std::chrono::steady_clock::time_point now) const
   {
-    return state_at_ != std::chrono::steady_clock::time_point{} &&
+    const auto age = mission_executor::missionTime(*clock_) - state_time_;
+    return age >= 0 && age * 1e-9 <= adapter_silence_s_ &&
+           state_at_ != std::chrono::steady_clock::time_point{} &&
            now - state_at_ <= std::chrono::duration<double>(adapter_silence_s_);
   }
 
@@ -769,11 +797,15 @@ private:
   std::unique_ptr<mission_executor::MissionLoader> loader_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_parameters_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
-  double adapter_silence_s_{3.0};  ///< wall time without a state after which the adapter is gone
+  double adapter_silence_s_{3.0};
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;
+  rclcpp::Clock::SharedPtr clock_;
   mission_executor::MissionTimer mission_time_;
+  int64_t state_time_{0};
+  rclcpp::TimerBase::SharedPtr tick_timer_;
+  bool tick_due_{false};
   std::chrono::steady_clock::time_point state_at_;
   std::mutex mutex_;
   std::condition_variable cv_;

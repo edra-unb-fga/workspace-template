@@ -14,7 +14,7 @@ import pytest
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
-from flight_interfaces.msg import VehicleState
+from flight_interfaces.msg import MissionProgress, VehicleState
 from flight_interfaces.srv import LandNow
 from flight_stand_in import StandIn, ft
 from px4_msgs.msg import VehicleLocalPosition
@@ -168,6 +168,20 @@ def program(world, monkeypatch, tmp_path):
     yield start
     for item in programs:
         item.stop()
+
+
+def test_tree_ticks_in_flight_time(world, program):
+    world.speed = 5.0
+    running = program(f'<Sequence>{BEGIN}{TAKEOFF}{HOVER}</Sequence>')
+    ticks = []
+    world.node.create_subscription(MissionProgress, 'flight/mission_progress', ticks.append, 100)
+    running.start_mission()
+    world.run(60.0, until=world.phase('HOLDING'))
+    ticks.clear()
+    world.run(3.0)
+    assert 50 <= len(ticks) <= 65
+    assert world.call(LandNow, reason='end of test').accepted
+    running.ends(GoalStatus.STATUS_ABORTED)
 
 
 @pytest.mark.parametrize('name', MISSIONS)

@@ -1633,6 +1633,39 @@ TEST(MissionExecutorLifecycleTest, SecondMissionFliesAfterCancelDuringTakeoff)
   EXPECT_EQ(result->code, ResultCode::SUCCEEDED);
 }
 
+TEST(MissionExecutorLifecycleTest, OnlySimulatorTicksGiveProgress)
+{
+  ExecutorHarness h(kSleep, {{"use_sim_time", true}});
+  SimClock clock;
+  clock.set(100.0);
+  ASSERT_NE(h.sendGoal(), nullptr);
+  ASSERT_TRUE(eventually([&] { return !h.adapter->progress().empty(); }));
+  clock.set(100.04);
+  EXPECT_EQ(h.adapter->progress().size(), 1u);
+  clock.set(100.06);
+  EXPECT_EQ(h.adapter->progress().size(), 2u);
+}
+
+TEST(MissionExecutorLifecycleTest, AdapterSilenceAndLandingUseSimulatorSeconds)
+{
+  ExecutorHarness h(
+    sequence({kBegin, kSleep}),
+    {{"use_sim_time", true}, {"adapter_silence_s", 3.0}, {"recovery_timeout_s", 4.0}});
+  SimClock clock;
+  clock.set(100.0);
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+  clock.set(100.1);
+  ASSERT_TRUE(h.waitForStateUpdates(1, 1s));
+  h.adapter->fallSilent();
+  clock.set(103.2);
+  ASSERT_TRUE(h.waitForState("recovering", 1s));
+  clock.set(107.3);
+  ASSERT_TRUE(h.finish(handle, 1s));
+  EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+}
+
 TEST(MissionExecutorLifecycleTest, MissionTimeoutFollowsTheSimulatorClock)
 {
   ExecutorHarness h(kSleep, {{"mission_timeout_s", 0.5}, {"use_sim_time", true}});
