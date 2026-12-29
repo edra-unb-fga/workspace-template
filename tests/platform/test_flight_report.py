@@ -284,6 +284,28 @@ def test_missing_heartbeats():
     assert 'heartbeat_gap_s' in judge(data)[1]
 
 
+@pytest.mark.parametrize(
+    ('stamps', 'fails'),
+    [
+        ([7.0, 7.0], False),  # two positions in one step of the simulator
+        ([7.1, 7.0], True),  # time goes back
+        ([7.0] * 7, True),  # a time that stands still for 0.6 s
+    ],
+)
+@pytest.mark.parametrize('stream', ['truth', 'estimate'])
+def test_equal_times_are_no_fault_but_a_standing_clock_is(stream, stamps, fails):
+    data = trial()
+    rows = data[stream]
+    i = next(k for k, row in enumerate(rows) if row['t'] >= 7)
+    for row, t in zip(rows[i:], stamps, strict=False):
+        row['t'] = t
+    if fails:
+        with pytest.raises(ValueError, match=f'missing or interrupted {stream}'):
+            judge(data)
+    else:
+        assert judge(data)[1] == []
+
+
 def test_truth_gap():
     data = trial()
     del data['truth'][80]
