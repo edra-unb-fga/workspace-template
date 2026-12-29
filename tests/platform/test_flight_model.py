@@ -78,7 +78,7 @@ def test_model_agrees_with_px4(world, ending):
             model.alive = world.alive = False
         hold.ends(model.finish())
     model.run(30, until=lambda: model.phase == ft.Phase.IDLE)
-    world.run(30, until=world.phase('IDLE'))
+    world.run(30, until=lambda: world.phase('IDLE')() and world.landed and not world.armed)
     compare('landing', 3.5)
 
     phases = changes(ft.Phase(msg.phase) for msg in world.states)
@@ -87,4 +87,4 @@ def test_model_agrees_with_px4(world, ending):
     assert changes(world.modes) == changes(model.modes) == [(OFFBOARD, False), (LAND, ending == 'no position')]
     commands = [msg for _, msg in world.sent(VehicleCommand) if msg.command == msg.VEHICLE_CMD_NAV_LAND]
     assert len(commands) == len(model.sent(ft.AskToLand)) == int(ending != 'no position')
-    assert world.landed and not world.armed and model.px4.landed and not model.px4.armed
+    assert model.px4.landed and not model.px4.armed

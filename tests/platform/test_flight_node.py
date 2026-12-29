@@ -123,9 +123,9 @@ def test_cancel_is_answered_at_once_and_the_drone_brakes(world):
     assert up.cancel().goals_canceling
     assert up.ends('CANCELLED').status == 5  # STATUS_CANCELED
     leg = world.go_to(15.0, 0.0, 3.0, max_horizontal_speed=3.0)
-    world.run(10.0, until=lambda: world.velocity[0] > 2.5)
+    # Cancel in the middle of the leg, after accelerating out of the climb.
+    world.run(10, until=lambda: world.place[0] >= 6 and world.velocity[0] > 2.5)
     before, x = world.time, world.place[0]
-    assert world.velocity[0] > 2.5
     assert leg.cancel().goals_canceling
     assert leg.ends('CANCELLED').status == 5
     assert world.time - before < 1.0 and world.velocity[0] > 0.5  # it is still braking

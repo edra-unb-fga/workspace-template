@@ -14,13 +14,15 @@ from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_client import stop
-from flight_interfaces.msg import MissionProgress, VehicleState
+from flight_interfaces.msg import MissionProgress, MissionState, VehicleState
 from flight_interfaces.srv import LandNow
 from rclpy.action import ActionClient
 
 import edra_pytest
 import scenario as scenarios
+from node_tools.qos import MISSION_STATE_QOS
 from px4_flight_adapter import flight_types as ft
+from run_mission import IDLE_MISSION_STATES
 from yamlio import load_unique
 
 MISSIONS = {
@@ -62,10 +64,19 @@ class Program:
         self.world, self.tree = world, mission['tree']
         self.process = subprocess.Popen(command or mission_runner(mission))
         self.client = ActionClient(world.node, ExecuteTree, '/mission/execute')
+        self.reports = []
+        world.node.create_subscription(MissionState, '/mission/state', self.reports.append, MISSION_STATE_QOS)
 
     def start_mission(self, phase=None):
         world = self.world
-        world.run(60.0, until=lambda: self.client.server_is_ready() and world.state.ground == ready)
+
+        def ready_to_ask():
+            return (
+                self.reports and self.reports[-1].state in IDLE_MISSION_STATES
+                and self.client.server_is_ready() and world.state.ground == ready
+            )
+
+        world.run(60, until=ready_to_ask)
         handle = world.answer(self.client.send_goal_async(ExecuteTree.Goal(target_tree=self.tree)), 30.0)
         assert handle.accepted
         self.result = handle.get_result_async()
