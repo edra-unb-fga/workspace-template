@@ -72,8 +72,10 @@ class Program:
 
         def ready_to_ask():
             return (
-                self.reports and self.reports[-1].state in IDLE_MISSION_STATES
-                and self.client.server_is_ready() and world.state.ground == ready
+                self.reports
+                and self.reports[-1].state in IDLE_MISSION_STATES
+                and self.client.server_is_ready()
+                and world.state.ground == ready
             )
 
         world.run(60, until=ready_to_ask)
