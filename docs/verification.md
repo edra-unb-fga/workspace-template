@@ -266,27 +266,35 @@ build they would use is older than the checkout ([which code runs](building.md#w
 
 ## Selecting tests
 
-Run `tools/demo test` for the full split suite (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment and bridges, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. An empty suite is fine as long as another suite runs tests. If nothing matches anywhere the command returns 5. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
+Run `tools/demo test` for the three suites that need no flight (`-m core` in `core`, `-m sim` in `sim`, `-m repo` in `core` against the read-only checkout). Use `tools/demo test -m core` for application, ROS and checkout contract tests, `tools/demo test -m sim` for simulator assets, Gazebo environment and bridges, or `tools/demo test -m repo` for Dockerfile/Compose/CI/CLI checks. An empty suite is fine as long as another suite runs tests. If nothing matches anywhere the command returns 5. New tests default to `core`. Mark simulator tests with `pytest.mark.sim` and keep simulator-only imports and asset access inside test functions so `core` collection stays portable.
 
 `tools/demo test -m core` runs cleanly inside `reference-core:local` without `/opt/px4`, `reference_sim`, or `reference_bringup`. The same suite runs on native ARM64 in CI, including `test_mission_executor`. Simulated flights on ARM run [after each merge](#flights-on-arm). The `sim` suite queries fixture poses in two isolated, paused Gazebo servers. The mission-node tests use stand-in servers that are missing, dead, slow or silent, so warnings about `/mock/...` servers are expected.
 
-For routine simulated starts the stand-in fixtures explicitly request 0.5 s of silence. The killed-node restart test keeps the five-second default and checks elapsed time on both the simulated and monotonic clocks. One demo launch uses the shipped vehicle's startup settings. These overrides apply only to tests.
+The core suite also sends [fixed PX4 messages](../tests/platform/flight_samples.py) on a separate ROS domain. It tests bad numbers, old stamps, clock stops and bursts of goals. The sender never reads flight commands.
+
+### Flight programs on PX4
+
+After building both images, run `tools/demo test --flight`. For a development build use `tools/demo test --flight --platform-dev`. Start with the checkout stopped. The command starts one headless x500 without a camera at up to three times real time, runs the `pytest.mark.flight` tests and shuts down the stack. Use `-k` to select cases. Each case starts its own programs and leaves PX4 landed and disarmed. Most starts request 0.5 s of silence. The killed-node test keeps the five-second default and checks both clocks.
+
+[The flight client](../tests/platform/flight_sitl.py) watches PX4's own estimate, mode and land detector. It asks PX4 to switch to Hold or Land for pilot interventions. To interrupt telemetry it remaps only the topics of the node under test. A position reset shifts the estimate on the way in and shifts targets back on the way out. Route checks use the original PX4 estimate, which can itself drift.
 
 ### Trouble during a mission
 
-The core suite runs [the mission runner and flight node](../tests/platform/test_mission_flight.py)
-as separate processes against a [stand-in for PX4](../tests/platform/flight_stand_in.py).
-It waits for a flight phase before causing trouble. No simulator is needed.
+[The mission runner and flight node](../tests/platform/test_mission_flight.py) run as separate processes. The tests wait for a flight phase before causing trouble.
 
 | What happens | What must follow |
 | --- | --- |
 | The flight node dies during an indefinite hold | PX4 lands and disarms. The runner aborts. Without a new node to confirm the landing, it must report that it could not confirm it. |
-| The runner dies during a hold, then a pilot interrupts the automatic landing | Loss of progress must trigger Land. From the first handed-over state through disarm, PX4 must receive nothing more. The final reason must be the takeover. |
-| Positions stop for 0.15 s and the estimate shifts 0.7 m | The mission must succeed. The stand-in must actually slow below 0.3 m/s within 0.4 m of each point in order, then land and disarm. |
+| The runner dies during a hold, then a pilot interrupts the automatic landing | Loss of progress must trigger Land. The node must stop sending commands after handover. The final reason must be the takeover. |
+| Positions stop for 0.15 s, one arrives out of order and the estimate shifts 0.7 m | The drone must slow below 0.3 m/s within 0.4 m of each point in order, then land and disarm. |
 
-To replay just these cases after a core build, run
-`tools/demo test -m core tests/platform/test_mission_flight.py -k 'flight_node_that_dies or pilot_takes_over_while or short_gap_in_positions'`.
-The stand-in checks decisions and the route. Use the [flight report](#flight-behaviour-report) for measured flight performance.
+To replay these cases run `tools/demo test --flight -k 'flight_node_that_dies or pilot_takes_over_while or short_gap_in_positions'`.
+
+### Checking the logic model
+
+The [point mass](../tests/platform/flight_world.py) was written by hand from PX4 documentation and flight measurements. It lets the core suite try thousands of decisions without ROS. It cannot reproduce the estimator, motor dynamics, network timing or hardware. Use the [flight report](#flight-behaviour-report) for measured performance.
+
+[Three comparison flights](../tests/platform/test_flight_model.py) climb to 3 m, travel 12 m at a requested 3 m/s, then land by request, loss of mission progress or loss of position. The model and PX4 must agree on the sequence of phases and armed modes, failsafe state, result codes and whether the node requested Land. At the end of each stage the positions must be within 0.6 m in three dimensions. The model moves faster. Elapsed times may differ by up to 4.5 s for takeoff, 4 s for the leg and 3.5 s for landing including any wait for a failsafe.
 
 ## What runs on hosted runners
 
@@ -294,7 +302,7 @@ Every CI run checks the repository without ROS. Ready code PRs, pushes to `main`
 
 Each native core image runs on two separate runners, one pytest process per group. `-m core --core-group missions` selects `test_mission_flight.py` and `test_flight_core_random.py`. `-m core --core-group other` gets everything else, including new files. Both reject missing listed files. The missions job also checks the full, unfiltered core inventory against the checkout on each architecture. Put new core tests under `tests/platform` or `tests/reference`. Only `test_collection.py` from `tests/repo` runs as part of the core and sim suites.
 
-The desktop jobs fly with software rendering. They cover the default flight and camera, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent`, `target_map`, the [flight report](#flight-behaviour-report) and loss of the Offboard heartbeat. The separate four-vehicle matrix and release checks still run their own flights.
+The amd64 desktop jobs split the flight tests between them and use the images built in that run. They fly with software rendering. They cover the default flight and camera, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent`, `target_map`, the [flight report](#flight-behaviour-report) and loss of the Offboard heartbeat. The separate four-vehicle matrix and release checks still run their own flights.
 
 ## Flights on ARM
 

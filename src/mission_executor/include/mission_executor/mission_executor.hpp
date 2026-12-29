@@ -342,11 +342,11 @@ protected:
           : std::chrono::duration_cast<std::chrono::milliseconds>(now - state_at_).count();
       RCLCPP_WARN(
         node()->get_logger(),
-        "Rejecting goal name=%s shutting_down=%d busy=%d trees_loaded=%d state_age_ms=%lld "
-        "phase=%d "
+        "Rejecting goal name=%s shutting_down=%d busy=%d trees_loaded=%d clock_runs=%d "
+        "state_age_ms=%lld phase=%d "
         "ground=%d mission=%s not_ready=%s",
         name.c_str(), shutting_down_.load() ? 1 : 0, busy_.load() ? 1 : 0, trees_loaded_ ? 1 : 0,
-        state_age_ms, state_.phase, state_.ground, state_.mission_id.c_str(),
+        clockRuns() ? 1 : 0, state_age_ms, state_.phase, state_.ground, state_.mission_id.c_str(),
         state_.not_ready_reason.c_str());
       return false;
     }
@@ -772,6 +772,9 @@ private:
     }
   }
 
+  /// Simulated time is 0 until the first message on /clock arrives.
+  bool clockRuns() const { return mission_executor::missionTime(*clock_) > 0; }
+
   bool isFreshLocked(std::chrono::steady_clock::time_point now) const
   {
     const auto age = mission_executor::missionTime(*clock_) - state_time_;
@@ -781,10 +784,11 @@ private:
   }
 
   /// Enough to ask for a mission. If the drone is still not ready, the adapter's answer to
-  /// BeginMission says why.
+  /// BeginMission says why. The tree ticks on the simulator's clock: before that is heard, a
+  /// mission would stand still and send no progress, and the adapter would end it.
   bool isLandedAndIdleLocked(std::chrono::steady_clock::time_point now) const
   {
-    return isFreshLocked(now) && state_.phase == VehicleState::PHASE_IDLE &&
+    return clockRuns() && isFreshLocked(now) && state_.phase == VehicleState::PHASE_IDLE &&
            state_.ground != VehicleState::GROUND_UNKNOWN;
   }
 

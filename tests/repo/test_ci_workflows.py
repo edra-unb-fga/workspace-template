@@ -566,11 +566,14 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'tools/demo down' in core_runs[x500_idx:mf_idx]
 
     missions_runs = _runs(jobs['desktop-missions'])
+    assert "tools/demo test --flight -k 'not test_mission_flight'" in core_runs
+    assert "tools/demo test --flight -k 'test_mission_flight and not (test_cli or test_the_demo)'" in missions_runs
     assert 'for scenario in downstream_example mission_route flight_report; do' in missions_runs
     assert 'tools/demo verify' in missions_runs
     assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = _runs(jobs['desktop-aruco'])
+    assert "tools/demo test --flight -k 'test_mission_flight and (test_cli or test_the_demo)'" in aruco_runs
     assert 'mission_multi_flight' not in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'aruco_inspection-container.log' in aruco_runs

@@ -1,16 +1,11 @@
 """Tests of the tests: a core with one realistic mistake must fail the test that is there for it."""
 
 import importlib.util
-import sys
 from functools import partial
 
-import pytest
-
-import edra_pytest
-
-sys.path.insert(0, str(edra_pytest.repo_root() / 'tests/platform'))
 import flight_random
 import flight_world
+import pytest
 import test_flight_core_rules as rules
 import test_flight_core_table as table
 from flight_world import ft

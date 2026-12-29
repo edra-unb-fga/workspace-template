@@ -170,6 +170,8 @@ jobs:
           tools/demo failsafe > artifacts/failsafe.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/failsafe-container.log || true
           tools/demo down
+      - name: Test flight programs on PX4
+        run: tools/demo test --flight -k 'not test_mission_flight' --durations=15
       - name: Logs and cleanup
         if: always()
         run: |
@@ -238,6 +240,8 @@ jobs:
             tools/demo logs --no-follow --no-color > "artifacts/$scenario-container.log" || true
             tools/demo down
           done
+      - name: Test flight programs on PX4
+        run: tools/demo test --flight -k 'test_mission_flight and not (test_cli or test_the_demo)' --durations=15
       - name: Logs and cleanup
         if: always()
         run: |
@@ -285,6 +289,8 @@ jobs:
           tools/demo verify > artifacts/target_map.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/target_map-container.log || true
           tools/demo down
+      - name: Test flight programs on PX4
+        run: tools/demo test --flight -k 'test_mission_flight and (test_cli or test_the_demo)' --durations=15
       - name: Logs and cleanup
         if: always()
         run: |

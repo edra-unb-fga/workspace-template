@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 import rclpy
 from flight_interfaces.action import GoTo, Hold
-from flight_stand_in import STEP, StandIn, ft
-from flight_world import Px4, Rig
+from flight_samples import STEP, position
+from flight_world import Px4, Rig, ft
 from geometry_msgs.msg import TransformStamped
 from px4_msgs.msg import (
     BatteryStatus,
@@ -283,7 +283,16 @@ class RealDrone(Rig):
     def tell(self, failsafe=False, wrong_setting=False):
         """PX4 started 50 s after this computer."""
         self.px4.time += 0.02
-        msg = StandIn.as_px4(None, self.status(failsafe=failsafe))
+        status = self.status()
+        msg = VehicleStatus(
+            arming_state=2,
+            nav_state=status.nav,
+            nav_state_user_intention=status.selected_mode,
+            latest_arming_reason=status.arm_reason,
+            armed_time=round(status.armed_since * 1e6),
+            nav_state_timestamp=round(status.mode_since * 1e6),
+            failsafe=failsafe,
+        )
         msg.timestamp = round((self.wall if wrong_setting else self.now - 50.0) * 1e6)
         self.node._on_status(msg)
 
@@ -422,7 +431,7 @@ def test_late_words_of_the_old_px4_make_no_mission_possible(inside):
 
     def say(seconds):
         us = round(seconds * 1e6)
-        node._on_position(StandIn.as_px4(None, replace(Px4().position(), stamp=seconds)))
+        node._on_position(position(us))
         node._on_landed(VehicleLandDetected(timestamp=us, landed=True))
         node._on_estimator(EstimatorStatusFlags(timestamp=us, cs_yaw_align=True))
         node._on_battery(BatteryStatus(timestamp=us, connected=True))
@@ -456,10 +465,9 @@ def test_a_pose_the_state_and_the_end_of_a_goal_name_one_moment_alike(inside):
     drone, node, states = RealDrone(inside.node), inside.node, []
     node.state_pub.publish = states.append
     drone.tell()
-    position = StandIn.as_px4(None, drone.position())
-    position.timestamp_sample -= 50_000_000
-    node._on_position(position)
-    node._on_odometry(VehicleOdometry(timestamp_sample=position.timestamp_sample, pose_frame=1, velocity_frame=1))
+    sample = position(round((drone.now - 50) * 1e6), z=-5.0)
+    node._on_position(sample)
+    node._on_odometry(VehicleOdometry(timestamp_sample=sample.timestamp_sample, pose_frame=1, velocity_frame=1))
     drone.wall += 3600.0
     leg = Handle(GoTo.Goal(mission_id='m1', sequence=2))
     leg.request.target.header.frame_id, leg.request.target.point.z = 'mission', 5.0
@@ -500,6 +508,18 @@ def turn(axis, angle):
     )
 
 
+def px4_quaternion(roll, pitch, yaw):
+    """w x y z of yaw, then pitch, then roll, as in any book on aircraft."""
+    cr, sr, cp, sp = math.cos(roll / 2), math.sin(roll / 2), math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ]
+
+
 class Camera:
     """Sees the landmark from where the drone really is, and remembers it with the time."""
 
@@ -513,18 +533,37 @@ class Camera:
         t.x, t.y, t.z = CAMERA_AT
         q.y, q.w = math.sin(math.radians(30)), math.cos(math.radians(30))  # 60 degrees down
         self.static.sendTransform(mount)
+        self.start = world.time
+        self.jumped = False
+        self.position = world.position
+        world.position = self.sample
         world.on_step = self.look
+        world.silent = {VehicleOdometry}
+
+    def sample(self):
+        msg = self.position()
+        msg.x = min(self.world.time - self.start, 6.0)
+        if self.jumped:
+            msg.x -= 0.5
+            msg.y += 0.6
+            msg.z -= 0.2
+            msg.xy_reset_counter = msg.z_reset_counter = 1
+            msg.delta_xy, msg.delta_z = [-0.5, 0.6], -0.2
+        return msg
 
     def look(self):
-        """The drone rocks all the time. PX4 only sends every second pose, so half of the images fall in between."""
-        world, now = self.world, self.world.px4.time
-        world.silent = {VehicleOdometry} if self.blind or world.beat % 2 else set()
-        world.roll, world.pitch = 0.3 * math.sin(3 * now), 0.25 * math.sin(2 * now + 1)
-        # Nose up is a turn backwards about y, which points left in ROS.
-        body = turn('z', world.px4.heading) @ turn('y', -world.pitch) @ turn('x', world.roll)
+        """A fixed series of banked poses. Half the images fall between samples."""
+        world, now = self.world, self.world.time
+        roll, pitch, yaw = 0.3 * math.sin(3 * now), 0.25 * math.sin(2 * now + 1), 0.5 * (now - self.start)
+        if not self.blind and world.beat % 2 == 0:
+            msg, point = world.odometry(), self.sample()
+            msg.position = [point.x, point.y, point.z]
+            msg.q = px4_quaternion(roll, pitch, yaw)
+            world.pubs[VehicleOdometry].publish(msg)
+        body = turn('z', math.pi / 2 - yaw) @ turn('y', -pitch) @ turn('x', roll)
         camera = body @ turn('y', math.radians(60))
-        seen = camera.T @ (LANDMARK - np.array(world.px4.place) - body @ CAMERA_AT)
-        self.images.append((now, seen))
+        place = np.array([0.0, min(now - self.start, 6.0), 3.0])
+        self.images.append((now, camera.T @ (LANDMARK - place - body @ CAMERA_AT)))
 
     def resolve(self, now, seen):
         """Where the landmark is, in mission. Raises NoPose."""
@@ -538,31 +577,20 @@ class Camera:
         return [image for image in self.images if image[0] >= at]
 
 
-@pytest.fixture
-def world():
-    stand_in = StandIn(domain=DOMAIN, speed=2.0, quiet_after_start=0.5)
-    try:
-        yield stand_in
-    finally:
-        stand_in.close()
-
-
 def test_a_delayed_image_shows_the_right_place(world):
-    camera = Camera(world)
     world.start()
     world.begin()
     world.take_off()
-    start = world.px4.time
-    # Fly 6 m sideways and turn right round meanwhile.
-    leg = world.go_to(0.0, 6.0, 3.0, heading_mode=3, max_horizontal_speed=2.0)
-    world.run(1.5)
-    jumped = world.px4.time
-    world.px4.jump(sideways=(0.6, -0.5), height=0.2)
-    world.run(1.5)
+    camera = Camera(world)
+    world.run(0.5)
+    start = world.time
+    world.run(2.0)
+    jumped = world.time
+    camera.jumped = True
+    world.run(2.0)
     with pytest.raises(NoPose, match='too early'):
         camera.resolve(*camera.images[-1])
-    leg.ends('OK')
-    last = world.px4.time
+    last = world.time
     world.run(1.0)
     wrong, refused = [], []
     for at, seen in camera.since(start):
@@ -580,7 +608,7 @@ def test_a_delayed_image_shows_the_right_place(world):
 
     # A gap in PX4's poses. TF would draw a line across it.
     camera.blind = True
-    gap = world.px4.time
+    gap = world.time
     world.run(0.4)
     camera.blind = False
     world.run(0.6)
@@ -591,8 +619,8 @@ def test_a_delayed_image_shows_the_right_place(world):
     with pytest.raises(NoPose, match='no pose from the time'):
         camera.resolve(1.0, (0.0, 0.0, 1.0))  # long ago
 
-    world.px4.valid = False
-    lost = world.px4.time
+    world.valid = False
+    lost = world.time
     world.run(0.8)  # the next state is up to 0.3 s away
     with pytest.raises(NoPose, match='did not know'):
         camera.resolve(*camera.since(lost + 0.2)[0])
