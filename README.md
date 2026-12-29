@@ -44,7 +44,7 @@ tools/demo down
 
 | Page | About |
 | --- | --- |
-| [Walkthrough](docs/walkthrough.md) | One mission from build to cleanup. [Without Compose](docs/docker-only-walkthrough.md) |
+| [Walkthrough](docs/walkthrough.md) | One mission from build to cleanup. |
 | [Examples](docs/gui-audit.md) | Every scenario and what to look for |
 | [Architecture](docs/architecture.md) | Containers, packages and how they connect. [Deployment](docs/deployment.md) has the network between them |
 | [Builds](docs/building.md) | Building, editing code, which code runs |

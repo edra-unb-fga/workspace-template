@@ -1,6 +1,6 @@
 # One mission with Docker Compose
 
-From build to cleanup, on a Linux x86-64 desktop with X11. All commands run on the host from the repository root. You need Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), Python 3.11 or newer and `xauth`. ROS, PX4 and Gazebo stay inside the containers. Without Compose, use the [Docker-only walkthrough](docker-only-walkthrough.md).
+From build to cleanup, on a Linux x86-64 desktop with X11. All commands run on the host from the repository root. You need Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), Python 3.11 or newer and `xauth`. ROS, PX4 and Gazebo stay inside the containers.
 
 ## 1. Build the images
 
