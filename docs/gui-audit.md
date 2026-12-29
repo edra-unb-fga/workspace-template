@@ -27,7 +27,7 @@ The RViz image panel shows the real camera stream. The 3D panel is drawn relativ
 | `round_trip` | A fixed route in the arena with two pads: lands on one, takes off and lands back at the start ([check](verification.md#pad-landing-and-return-home)) |
 | `rough_mission` | Searches for a hidden pad, lands on it, takes off and flies home ([mission](scenarios.md#find-a-pad-and-fly-home)) |
 | `target_map` | Flies past three pads, then visits each one the [target map](target-map.md) remembers |
-| `target_map_errors` | The same with a pad seen 0.4 m off in every hundredth image ([detection errors](detections.md#deliberate-errors-in-simulation)) |
+| `target_map_errors` | The same with a pad seen 0.4 m off in every hundredth image that shows a pad ([detection errors](detections.md#deliberate-errors-in-simulation)) |
 | `x500_down --world default` | PX4's own world |
 | `x500_down --world aruco` | PX4's marker world |
 | `x500_down --world benchmark_yard --profile fast` | Walls, a helipad covered by parked mowers, small images, no shadows |
