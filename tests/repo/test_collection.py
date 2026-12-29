@@ -11,7 +11,7 @@ import pytest
 import edra_pytest
 
 ROOT = edra_pytest.repo_root()
-SUITES = {'repo', 'core', 'sim'}
+SUITES = {'repo', 'core', 'sim', 'flight'}
 OWNERSHIP_DIRS = {'platform', 'reference', 'repo'}
 
 
@@ -117,6 +117,7 @@ def test_satisfiable_suites_handles_unknown_markers():
 
 def test_core_collection_matches_inventory():
     _check_collection('core')
+    assert _collect('flight') == _inventory()['flight']
 
 
 @pytest.mark.sim

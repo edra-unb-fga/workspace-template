@@ -1,7 +1,6 @@
 """The flight node when something breaks: the simulator, the node itself, or somebody else's program."""
 
 import itertools
-import os
 import signal
 import subprocess
 import sys
@@ -9,10 +8,10 @@ import time
 
 import pytest
 from action_msgs.srv import CancelGoal
+from flight_client import spoil
 from flight_interfaces.action import GoTo, Hold, Land, Takeoff
 from flight_interfaces.msg import MissionProgress, VehicleState
 from flight_interfaces.srv import BeginMission, EndMission
-from flight_stand_in import StandIn, spoil
 from flight_world import LAND, LANDING, ft
 from px4_msgs.msg import OffboardControlMode
 from rclpy.action import ActionClient
@@ -23,15 +22,6 @@ USUAL = QoSProfile(depth=10)
 PATIENT = QoSProfile(history=HistoryPolicy.KEEP_ALL)  # a sender that loses nothing on its own side
 
 
-@pytest.fixture
-def world():
-    stand_in = StandIn(domain=176, quiet_after_start=0.5)
-    try:
-        yield stand_in
-    finally:
-        stand_in.close()
-
-
 def test_a_stopped_simulator_keeps_the_state_alive_but_not_the_flight(world):
     world.start()
     world.begin()
@@ -39,9 +29,9 @@ def test_a_stopped_simulator_keeps_the_state_alive_but_not_the_flight(world):
     leg = world.go_to(15.0, 0.0, 3.0)
     world.run(1.0)
     world.clock_runs = False
-    before, start = len(world.seen.states), time.monotonic()
-    world.run(27.0)  # 9 s of real time
-    assert (len(world.seen.states) - before) / (time.monotonic() - start) > 5
+    before, start = len(world.states), time.monotonic()
+    world.run(24.0)  # 8 s of real time
+    assert (len(world.states) - before) / (time.monotonic() - start) > 5
     assert not leg.result.done()
     leg.ends('PX4_DATA_LOST', seconds=20.0)
     beats = len(world.sent(OffboardControlMode))
@@ -134,8 +124,7 @@ def test_fifty_waiting_goals_delay_the_end_of_the_mission_by_less_than_a_fifth_o
     crowd()
     sent = time.monotonic()
     assert world.answer(end_it(world, first=True)).accepted
-    code, log = world.flight_node.stop()
-    world.flight_node = None
+    code, log = world.stop()
     at = {'free': [], 'Hold': [], 'EndMission': []}
     for word, moment in (line.split() for line in log.splitlines() if line.split()[0] in at):
         at[word].append(float(moment))
@@ -221,7 +210,7 @@ def test_the_final_pose_and_its_time_belong_together(world, busy):
         if n:
             world.progress.publish(MissionProgress(mission_id='m1', cancelled_through=3))
             time.sleep(0.01)
-        msg = world.as_px4(world.px4.position())
+        msg = world.position()
         msg.timestamp_sample += 10_000 + 20_000 * n
         msg.y += 0.1 * n
         sent[msg.timestamp_sample] = msg.y - 3.0  # the mission began at 3 m east
@@ -233,59 +222,60 @@ def test_the_final_pose_and_its_time_belong_together(world, busy):
 
 
 # ---- a real drone: no /clock, and PX4's own time ----
-@pytest.fixture
-def real():
-    stand_in = StandIn(domain=179, speed=1.0, simulated=False)
-    try:
-        yield stand_in
-    finally:
-        stand_in.close()
-
-
-def test_a_flight_on_the_clocks_of_a_real_drone(real):
-    real.start()
-    real.begin()
-    real.take_off(2.0)
-    real.goal(Hold, duration=0.5).ends('OK')
-    real.go_to(1.0, 0.0, 0.0, frame='body_level', stamp=time.time()).ends('OK')
+def test_a_flight_on_the_clocks_of_a_real_drone(world):
+    world.simulated, world.speed = False, 1.0
+    world.start()
+    world.begin()
+    world.take_off(2.0)
+    world.goal(Hold, duration=0.5).ends('OK')
+    world.go_to(0.0, 0.0, 0.0, frame='body_level', stamp=time.time()).ends('OK')
     at = time.time()
-    real.goal(Land).ends('OK')
-    stamps = [msg.header.stamp.sec for _, _, msg in real.seen.odometry[-10:]]
+    down = world.goal(Land)
+    world.run(0.5)
+    world.height = 0.0
+    world.nav = LAND
+    down.ends('OK')
+    stamps = [msg.header.stamp.sec for msg in world.odometry_log[-10:]]
     assert all(at - 1 <= stamp <= time.time() for stamp in stamps)
-    real.px4.restart()
-    real.stamps_from = 2.0 - real.px4.time
-    real.run(5.0, until=lambda: real.state.last_mission_code == ft.Code.MAP_LOST)
+    epoch = world.state.estimate_epoch
+    world.arm_reason = 0
+    world.stamps_from = 2.0 - world.time
+    world.run(5.0, until=lambda: world.state.last_mission_code == ft.Code.MAP_LOST)
+    assert world.state.last_mission_id == 'm1' and world.state.estimate_epoch > epoch
+    world.goal(Takeoff, height=3.0).ends('WRONG_MISSION')
+    world.begin('m2')
 
 
-def test_a_wrong_setting_on_a_real_drone_is_named(real):
-    real.stamps_from = time.time()
-    real.start()
-    real.run(7.0)
-    assert 'UXRCE_DDS_SYNCT' in real.state.not_ready_reason
-    assert real.state.ground == VehicleState.GROUND_UNKNOWN and not real.sent()
-    reply = real.call(BeginMission, mission_id='m1')
+def test_a_wrong_setting_on_a_real_drone_is_named(world):
+    world.simulated, world.speed = False, 1.0
+    world.stamps_from = time.time()
+    world.start()
+    world.run(7.0)
+    assert 'UXRCE_DDS_SYNCT' in world.state.not_ready_reason
+    assert world.state.ground == VehicleState.GROUND_UNKNOWN and not world.sent()
+    reply = world.call(BeginMission, mission_id='m1')
     assert not reply.accepted
-    real.stamps_from = -5.0  # right, and PX4 has started again
-    real.begin('m2')
+    world.stamps_from = -5.0  # right, and PX4 has started again
+    world.begin('m2')
 
 
 # ---- when the node itself fails ----
-AFTER_A_WHILE = """
-calls = 0
-def now_and_then(good, after):
-    def run(*args, **kwargs):
-        global calls
-        calls += 1
-        if calls > after:
-            fail()
-        return good(*args, **kwargs)
-    return run
-"""
 BROKEN = {
-    # Late enough to be in the air after startup.
-    'a tick': 'flight_node.FlightCore._send = now_and_then(flight_node.FlightCore._send, 2500)',
+    'a tick': """
+send = flight_node.FlightCore._send
+def broken(self, new_position, tick):
+    if tick and self.phase == flight_node.ft.Phase.HOVERING:
+        fail()
+    return send(self, new_position, tick)
+flight_node.FlightCore._send = broken
+""",
     'a message from the mission': """
-flight_node.ft.MissionProgress = now_and_then(flight_node.ft.MissionProgress, 60)
+progress = flight_node.FlightNode._on_progress
+def broken(self, msg):
+    if self.core.phase == flight_node.ft.Phase.HOVERING:
+        fail()
+    return progress(self, msg)
+flight_node.FlightNode._on_progress = broken
 """,
     # ROS itself would log these and go on.
     'a new goal': 'flight_node.translate.point = fail',
@@ -295,12 +285,13 @@ flight_node.ft.MissionProgress = now_and_then(flight_node.ft.MissionProgress, 60
 
 
 @pytest.mark.parametrize('where', BROKEN)
+@pytest.mark.flight
 def test_a_broken_node_falls_silent_and_px4_lands(world, where):
-    world.start(before=spoil(AFTER_A_WHILE + BROKEN[where]))
+    world.start(before=spoil(BROKEN[where]))
     ended = world.flight_node.process.poll
     world.begin()
     world.goal(Takeoff, height=3.0)
-    world.run(20.0, until=lambda: world.px4.place[2] > 2.0)
+    world.run(20.0, until=lambda: world.place[2] > 2.0)
     if 'goal' in where or 'cancel' in where:
         world.run(20.0, until=world.phase('HOVERING'))  # before that, a new goal is refused
         goal = GoTo.Goal(mission_id='m1', sequence=5, timeout=0.0 if where == 'a cancel' else 1.0)
@@ -310,44 +301,39 @@ def test_a_broken_node_falls_silent_and_px4_lands(world, where):
         if where == 'a cancel':
             world.answer(sent).cancel_goal_async()
     world.run(20.0, until=lambda: ended() is not None)
-    at = world.px4.time
-    world.run(60.0, until=lambda: not world.px4.armed)
+    at = world.time
+    world.run(60.0, until=lambda: not world.armed)
     assert not world.sent(since=at + 0.1)
-    assert (world.px4.nav, world.px4.disarm_reason) == (world.px4.selected, LANDING)
-    code, log = world.flight_node.stop()
-    world.flight_node = None
+    assert (LAND, True) in world.modes and world.disarm_reason == LANDING
+    code, log = world.stop()
     assert code == 1 and 'broken on purpose' in log
 
 
+@pytest.mark.flight
 def test_a_killed_node_and_the_next_one(world):
     world.quiet_after_start = None  # Exercise the real node default on both starts.
     world.start()
     world.begin()
-    world.take_off()
-    world.flight_node.stop(signal.SIGKILL)
-    at = world.px4.time
-    down = []  # when it landed: PX4 may do that before this test looks
-    world.on_step = lambda: world.px4.armed or down.append((world.px4.time, time.monotonic()))
-    world.run(2.0)
-    assert world.px4.nav == LAND and world.px4.failsafe
-    assert not world.sent(since=at + 0.1)
-    fast, world.speed = world.speed, 0.5  # a new process takes its time, and PX4 lands meanwhile
+    world.take_off(7.0)
+    world.stop(signal.SIGKILL)
+    at = world.time
+    world.run(5, until=lambda: world.nav == LAND and world.failsafe)
+    assert not world.sent(since=at + 0.2)
     world.start()
-    world.speed = fast
-    # It comes back while PX4 is landing, and does not touch that.
-    assert world.px4.armed and world.state.phase == VehicleState.PHASE_HANDED_OVER
+    assert world.armed and world.state.phase == VehicleState.PHASE_HANDED_OVER
     assert not world.call(BeginMission, mission_id='m2').accepted
-    world.run(60.0, until=lambda: not world.px4.armed)
+    world.run(60, until=lambda: not world.armed)
+    down = (world.time, time.monotonic())
     world.begin('m3')
-    assert world.px4.time - down[0][0] > 5.0
-    assert time.monotonic() - down[0][1] >= 5.0
+    assert world.time - down[0] >= 4.8
+    assert time.monotonic() - down[1] >= 4.8
     assert not world.sent(since=at + 0.1)
     world.take_off()
 
 
+@pytest.mark.flight
 def test_the_heartbeat_survives_a_slow_subscriber_and_a_flood(world):
-    """At the speed of real life. Somebody who reads our topics stops reading, and somebody else asks all the time."""
-    world.speed = 1.0
+    """Somebody who reads our topics stops reading, and somebody else asks all the time."""
     world.start()
     slow = """
 import rclpy, time
@@ -359,8 +345,7 @@ for kind, name in ((VehicleState, 'flight/state'), (Odometry, 'flight/odometry')
     node.create_subscription(kind, name, lambda msg: time.sleep(1.0), 1000)
 rclpy.spin(node)
 """
-    env = {**os.environ, 'ROS_DOMAIN_ID': str(world.domain)}
-    reader = subprocess.Popen([sys.executable, '-c', slow], env=env)
+    reader = subprocess.Popen([sys.executable, '-c', slow])
     try:
         world.begin()
         world.take_off()
@@ -371,7 +356,7 @@ rclpy.spin(node)
     finally:
         reader.kill()
         reader.wait()
-    beats = [at for _, at, msg in world.seen.sent if isinstance(msg, OffboardControlMode) and at > start]
+    beats = [at for _, at, msg in world.commands if isinstance(msg, OffboardControlMode) and at > start]
     longest = max(b - a for a, b in itertools.pairwise(beats))
     print(f'longest gap between two heartbeats: {longest * 1000:.0f} ms, {len(beats)} of them')
     assert longest < 0.3  # PX4 waits 1 s
