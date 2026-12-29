@@ -60,7 +60,7 @@ def repository_files(root):
             for d in dirs
             if d not in SKIP
             and not re.fullmatch(r'(build|install|log)(-.*)?', d)
-            and (folder / d).as_posix() not in {'src/px4_msgs', 'docs/benchmarks'}
+            and (folder / d).as_posix() != 'src/px4_msgs'
             and not (folder.parts[:1] == ('tests',) and d == 'fixtures')
         ]
         for name in names:

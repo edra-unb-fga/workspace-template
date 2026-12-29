@@ -7,7 +7,6 @@ from edra_lint.files import CPP, argument
 
 TELEMETRY = {
     'tools/failsafe.py': {'VehicleStatus', 'VehicleLocalPosition', 'VehicleLandDetected'},
-    'tools/benchmark_sample.py': {'VehicleCommand', 'VehicleCommandAck'},
 }
 # The failsafe test is its own mission program, and the flight node lands without this.
 SIGN_OF_LIFE = {'tools/failsafe.py': 'flight_interfaces.msg.MissionProgress'}
@@ -24,12 +23,11 @@ def _publishes(source, node, message):
 
 
 def px4(files, report):
-    """Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe and benchmark probes may subscribe to their specific telemetry types only, and publish nothing but the failsafe test's MissionProgress."""
+    """Only px4_flight_adapter imports or depends on px4_msgs or owns PX4 inputs. The failsafe probe may subscribe to its specific telemetry types only, and publishes nothing but its MissionProgress."""
     for source in files.values():
         if not source.name.startswith(('src/', 'tools/')) or source.name.startswith('src/px4_flight_adapter/'):
             continue
         allowed = TELEMETRY.get(source.name, set())
-        command_subscriptions = set()
         if source.suffix == '.py':
             subscriptions = set()
             life = {
@@ -43,10 +41,7 @@ def px4(files, report):
                 if isinstance(call, ast.Call):
                     method = source.symbol(call.func).split('.')[-1]
                     if method == 'create_subscription':
-                        message = source.symbol(argument(call, 0, 'msg_type'))
-                        subscriptions.add(message)
-                        if 'VehicleCommand' in allowed and message == 'px4_msgs.msg.VehicleCommand':
-                            command_subscriptions.add(argument(call, 1, 'topic'))
+                        subscriptions.add(source.symbol(argument(call, 0, 'msg_type')))
                     elif allowed and method in {'create_publisher', 'publish'}:
                         sign = SIGN_OF_LIFE.get(source.name)
                         by = call.func.value if isinstance(call.func, ast.Attribute) else None
@@ -76,8 +71,6 @@ def px4(files, report):
                 if source.cpp_code[match.start(1)] == '#':
                     report(source, source.location(match.start(1)), 'PX4 include outside the adapter')
         for value, pos in source.strings():
-            if pos in command_subscriptions and re.fullmatch(r'^/fmu/in/vehicle_command(?:_v\d+)?', value):
-                continue
             if re.search(r'(?:^|:=|\s)/fmu/in/', value):
                 report(source, pos, 'PX4 input topic outside the adapter')
 
