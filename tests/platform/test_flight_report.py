@@ -284,26 +284,25 @@ def test_missing_heartbeats():
     assert 'heartbeat_gap_s' in judge(data)[1]
 
 
-@pytest.mark.parametrize(
-    ('stamps', 'fails'),
-    [
-        ([7.0, 7.0], False),  # two positions in one step of the simulator
-        ([7.1, 7.0], True),  # time goes back
-        ([7.0] * 7, True),  # a time that stands still for 0.6 s
-    ],
-)
 @pytest.mark.parametrize('stream', ['truth', 'estimate'])
-def test_equal_times_are_no_fault_but_a_standing_clock_is(stream, stamps, fails):
+def test_two_messages_with_the_same_time_are_no_fault(stream):
+    data = trial()
+    data[stream].insert(70, dict(data[stream][70]))
+    assert judge(data)[1] == []
+
+
+@pytest.mark.parametrize('stream', ['truth', 'estimate'])
+@pytest.mark.parametrize('fault', ['goes back', 'stands still'])
+def test_a_time_that_goes_back_or_stands_still_is_a_fault(stream, fault):
     data = trial()
     rows = data[stream]
-    i = next(k for k, row in enumerate(rows) if row['t'] >= 7)
-    for row, t in zip(rows[i:], stamps, strict=False):
-        row['t'] = t
-    if fails:
-        with pytest.raises(ValueError, match=f'missing or interrupted {stream}'):
-            judge(data)
+    if fault == 'goes back':
+        rows[70], rows[71] = rows[71], rows[70]
     else:
-        assert judge(data)[1] == []
+        for row in rows[70:77]:
+            row['t'] = rows[70]['t']
+    with pytest.raises(ValueError, match=f'missing or interrupted {stream}'):
+        judge(data)
 
 
 def test_truth_gap():
