@@ -26,7 +26,7 @@ tools/demo logs                     # Ctrl-C stops following, not the simulator
 
 | To change | Add |
 | --- | --- |
-| Drone | Use `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down` |
+| Drone | Use `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down`, or `--vehicle x500_depth_down` / `--vehicle x500_vision` (no GPS) |
 | World | `--world aruco` or `--world benchmark_yard` |
 | Mission | `--mission route` or `--mission hover` |
 | Graphics | `--software` to use no graphics card, `--dri` to insist on Intel/AMD, `--nvidia` after [its setup](graphics.md#check-an-nvidia-host) (never tried on hardware) |

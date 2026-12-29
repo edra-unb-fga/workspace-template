@@ -250,7 +250,7 @@ def test_messages_name_sections_that_the_guides_have():
     named = {
         link
         for path in (ROOT / 'tools').glob('*.py')
-        for link in re.findall(r'(docs/[\w-]+\.md)#([\w-]+)', path.read_text(encoding='utf-8'))
+        for link in re.findall(r'(docs/(?:[\w-]+/)*[\w-]+\.md)#([\w-]+)', path.read_text(encoding='utf-8'))
     }
     assert named
     for guide, section in named:

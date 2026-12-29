@@ -439,6 +439,7 @@ def test_orientation_links_and_missing_catalogue_rule(tmp_path):
     write(tmp_path, 'docs/guide.md', '[Local](../AGENTS.md#title)\n[Broken](not-here.md)')
     write(tmp_path, 'AGENTS.md', 'Long line ' * 200 + '\n[Guide](docs/guide.md)')
     write(tmp_path, 'src/pkg/AGENTS.md', '[Missing](absent.md)')
+    write(tmp_path, 'docs/area/deep/page.md', '[Up](../../guide.md)\n[Broken](gone.md)')
     write(
         tmp_path,
         'src/pkg/package.xml',
@@ -453,11 +454,13 @@ def test_orientation_links_and_missing_catalogue_rule(tmp_path):
     findings, _ = lint(tmp_path, {'EDRA014'})
     assert [(f.path, 'Missing package' in f.message) for f in findings] == [
         ('docs/architecture.md', True),
+        ('docs/area/deep/page.md', False),
         ('docs/guide.md', False),
         ('docs/linting.md', False),
         ('src/pkg/AGENTS.md', False),
     ]
-    assert 'EDRA004' in findings[2].message
+    assert findings[1].message.endswith('gone.md')
+    assert 'EDRA004' in findings[3].message
     write(tmp_path, 'docs/architecture.md', 'Prose mentions alpha_pkg without a table.\n')
     assert [f.path for f in lint(tmp_path, {'EDRA014'})[0] if 'Missing package' in f.message] == [
         'docs/architecture.md'

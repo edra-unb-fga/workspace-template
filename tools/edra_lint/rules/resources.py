@@ -240,12 +240,12 @@ LINK = re.compile(r'(?:\]\(\s*|^ {0,3}\[[^\]]+\]:\s*)(?:<([^>]+)>|((?:[^\s()]|\(
 
 
 def orientation(files, report, root, registry):
-    """Keep relative file links in AGENTS.md, README.md and docs/*.md valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory."""
+    """Keep relative file links in AGENTS.md, README.md and Markdown files in docs/ and its subfolders valid. Document every registered rule in docs/linting.md. List every discovered src/ package and its service in the docs/architecture.md module map. A short AGENTS.md is advisory."""
     for source in files.values():
         if (
             source.name != 'README.md'
             and source.path.name != 'AGENTS.md'
-            and not re.fullmatch(r'docs/[^/]+\.md', source.name)
+            and not re.fullmatch(r'docs/.+\.md', source.name)
         ):
             continue
         for match in LINK.finditer(CODE.sub(blank, source.text)):

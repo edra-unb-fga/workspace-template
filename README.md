@@ -26,23 +26,9 @@ tools/demo mission           # take off, fly to a point, hold, land
 tools/demo down
 ```
 
-If startup warns that `net.core.rmem_max` is below 4 MiB, camera images may be lost. Linux 6.18 and newer default to 4 MiB. To raise a lower limit permanently, run this on the host:
+If startup warns that `net.core.rmem_max` is below 4 MiB, camera images may be lost. The warning names the fix, and the [camera page](docs/camera.md#transport-and-qos) explains it.
 
-```bash
-echo net.core.rmem_max=4194304 | sudo tee /etc/sysctl.d/99-edra-camera.conf && sudo sysctl --system
-```
-
-Containers that already run keep the old limit until `tools/demo up --restart`.
-
-Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are used when available, otherwise software rendering, which is slow. Options for `gui`:
-
-| To change | Use |
-| --- | --- |
-| Drone | `x500_front`, `x500_depth` or `x500` (no camera) instead of `x500_down`, or `--vehicle x500_depth_down` / `--vehicle x500_vision` (no GPS) |
-| World | `--world aruco` |
-| Mission | `--mission route` or `--mission hover` |
-| Graphics | `--software`, or `--nvidia` (never tried on hardware); see [graphics](docs/graphics.md) |
-| Speed | `--max-rtf 5` requests five times real speed (0.25 to 5, default 1). See the speed reached with `tools/demo measure` |
+Run `camera` and `mission` after Gazebo has loaded. Intel and AMD graphics are used when available, otherwise software rendering, which is slow. The [walkthrough](docs/walkthrough.md#2-start-the-simulator) lists the options for drone, world, mission, graphics and speed.
 
 Without a screen, this flies the same mission and checks flight, landing and camera:
 

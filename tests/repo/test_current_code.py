@@ -332,7 +332,7 @@ def test_dev_mode_refuses_edits_the_overlay_does_not_replace(checkout):
 def test_documented_compose_build_commands_select_the_build_file():
     """compose.yaml has no build sections, so a bare `docker compose build` succeeds and does nothing."""
     pattern = re.compile(r'docker[ -]compose\b[^`\n]*?\sbuild\b[^`\n]*')
-    documents = [ROOT / 'README.md', ROOT / 'AGENTS.md', *sorted((ROOT / 'docs').glob('*.md'))]
+    documents = [ROOT / 'README.md', ROOT / 'AGENTS.md', *sorted((ROOT / 'docs').rglob('*.md'))]
     bare = [
         f'{Path(path).relative_to(ROOT)}: {command}'
         for path in documents

@@ -2,8 +2,8 @@
 
 Gazebo publishes the stock model's RGB, CameraInfo, and optional depth streams. A runtime
 bridge maps discovered paths to stable ROS topics; the observer and RViz consume those
-topics. The optional ArUco observer estimates poses for inspection. Camera data cannot
-affect flight actions in this milestone.
+topics. The optional ArUco observer estimates poses and sends no flight commands. A mission
+can fly by what it sees, through the [target map](target-map.md).
 
 The public contract is `sensor_msgs/Image` plus calibrated `sensor_msgs/CameraInfo`,
 coherent simulation timestamps and `camera_optical_frame` (right/down/forward).
@@ -102,8 +102,8 @@ marker size, a wrong calibration or camera mount, and motion blur are not includ
 [how it compares with truth](detections.md#aruco-uncertainty-against-truth).
 
 Known marker placement is used to construct the scene, never to generate observations.
-Missing observations do not command flight. World-frame fusion and flight based on
-these observations remain separate work items.
+The detector never commands flight. The [target map](target-map.md) places sightings in the
+world, and a mission decides whether to fly there and land.
 
 Run `tools/demo evaluate-aruco` concurrently with `tools/demo mission` in
 `aruco_inspection` to compare body observations with the evaluation-only Gazebo
