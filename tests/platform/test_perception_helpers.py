@@ -1024,38 +1024,20 @@ def test_reported_uncertainty_is_compared_with_the_true_error():
     assert 'distance 4-6 m' not in summary
 
 
-@pytest.mark.parametrize('target', ['frames', 'detector'])
-def test_frames_and_detector_exit_cleanly_on_keyboard_interrupt(monkeypatch, target):
+def test_second_ctrl_c_cannot_interrupt_observer_cleanup(monkeypatch):
     from unittest.mock import Mock
 
-    import camera_tools.detector as detector_mod
-    import camera_tools.frames as frames_mod
+    from node_tools import runtime
 
-    fake_rclpy = Mock()
-    fake_rclpy.spin.side_effect = KeyboardInterrupt
-    node = Mock()
+    ros, node = Mock(), Mock(_parameter_overrides={})
+    ros.spin.side_effect = KeyboardInterrupt
+    monkeypatch.setattr(runtime, 'rclpy', ros)
+    before = signal.getsignal(signal.SIGINT)
     ignored = []
     node.destroy_node.side_effect = lambda: ignored.append(signal.getsignal(signal.SIGINT) is signal.SIG_IGN)
-    before = signal.getsignal(signal.SIGINT)
-    if target == 'frames':
-        from types import SimpleNamespace
-
-        from builtin_interfaces.msg import Time
-
-        node.declare_parameter.side_effect = lambda _name, default: SimpleNamespace(value=default)
-        node.get_clock.return_value.now.return_value.to_msg.return_value = Time()
-        monkeypatch.setattr(frames_mod, 'rclpy', fake_rclpy)
-        monkeypatch.setattr(frames_mod, 'Node', Mock(return_value=node))
-        monkeypatch.setattr(frames_mod, 'StaticTransformBroadcaster', Mock())
-        run = frames_mod.main
-    else:
-        monkeypatch.setattr(detector_mod, 'rclpy', fake_rclpy)
-        run = partial(detector_mod.run, Mock(return_value=node))
     try:
-        run()
-    except KeyboardInterrupt:
-        pytest.fail('Ctrl-C came through')  # Uncaught, it would end all of pytest.
+        runtime.run(lambda: node)
     finally:
         signal.signal(signal.SIGINT, before)
-    assert ignored == [True], 'a second Ctrl-C would break the clean-up'
-    fake_rclpy.try_shutdown.assert_called_once()
+    assert ignored == [True]
+    ros.try_shutdown.assert_called_once()

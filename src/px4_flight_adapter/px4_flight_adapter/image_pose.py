@@ -13,10 +13,11 @@ from collections import deque
 from operator import itemgetter
 
 from flight_interfaces.msg import VehicleState
-from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
+
+from node_tools.qos import FLIGHT_HISTORY, STATIC_TF, TF
 
 # In whole nanoseconds, as the stamps are.
 GAP = 100_000_000  # between the two transforms around the image. Not above NEAR_JUMP: the states must reach as far
@@ -28,6 +29,10 @@ when = itemgetter(0)
 
 class NoPose(Exception):
     """Nobody can say where the drone was. The text says why."""
+
+
+class NotYet(NoPose):
+    """A later state can still supply the missing history."""
 
 
 class ImagePose:
@@ -45,11 +50,11 @@ class ImagePose:
             TFMessage,
             '/tf_static',
             self._on_tf_static,
-            QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            STATIC_TF,
         )
         # The same message goes into the buffer and into our own list, so they cannot have different gaps.
-        node.create_subscription(TFMessage, '/tf', self._on_tf, 100)
-        node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
+        node.create_subscription(TFMessage, '/tf', self._on_tf, TF)
+        node.create_subscription(VehicleState, 'flight/state', self._on_state, FLIGHT_HISTORY)
 
     def _on_tf_static(self, msg):
         self.fixed |= {item.child_frame_id: item for item in msg.transforms}
@@ -103,7 +108,7 @@ class ImagePose:
 
     def _check(self, frame, at):
         if not self.states or self.states[-1][0] < at + NEAR_JUMP:
-            raise NoPose('too early to tell: ask again in a moment')
+            raise NotYet('too early to tell: ask again in a moment')
         self._check_states(frame, at, at)  # while PX4 knows no position there are no transforms to look at
         (first, before), (last, after) = _around(self.sent, at)
         self._check_states(frame, first, last)
@@ -134,7 +139,7 @@ def _around(history, at):
     """The last one up to this moment and the first one from it on. The same one twice if it fits exactly."""
     index = bisect_left(history, at, key=when)
     if index == len(history):
-        raise NoPose('too early to tell: ask again in a moment')
+        raise NotYet('too early to tell: ask again in a moment')
     after = history[index]
     before = after if after[0] == at else history[index - 1] if index else None
     if before is None or after[0] - before[0] > GAP:

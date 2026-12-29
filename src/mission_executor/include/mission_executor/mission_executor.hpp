@@ -32,6 +32,7 @@
 #include "mission_executor/flight_node.hpp"
 #include "mission_executor/mission_loader.hpp"
 #include "mission_executor/mission_timer.hpp"
+#include "mission_executor/topics.hpp"
 
 class TransitionLogger : public BT::StatusChangeLogger
 {
@@ -169,13 +170,14 @@ public:
       node, "mission_string_keys", "mission_string_values", string_values_);
     loadTypedParameters<bool>(node, "mission_bool_keys", "mission_bool_values", bool_values_);
 
+    namespace topics = mission_executor::topics;
     pub_ = node->create_publisher<flight_interfaces::msg::MissionState>(
-      "/mission/state", rclcpp::QoS(1).transient_local());
+      topics::kMission, topics::kMissionQoS);
     state_group_ = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions state_sub_opts;
     state_sub_opts.callback_group = state_group_;
     sub_ = node->create_subscription<VehicleState>(
-      "flight/state", 10,
+      topics::kState, topics::kFlightQoS,
       [this](VehicleState::SharedPtr msg) {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = *msg;
@@ -191,7 +193,7 @@ public:
                                        node->get_name(), node->get_namespace(), false) +
                                      "/_action/status";
     status_sub_ = node->create_subscription<action_msgs::msg::GoalStatusArray>(
-      action_status_topic, 10,
+      action_status_topic, topics::kStatusQoS,
       [this](action_msgs::msg::GoalStatusArray::ConstSharedPtr msg) {
         if (!busy_.load()) {
           return;
@@ -223,12 +225,12 @@ public:
     });
     // Advertise before execution so pre-existing observers discover the endpoint
     // before the first tick. The per-run logger owns identity, not endpoint lifetime.
-    transitions_ =
-      node->create_publisher<flight_interfaces::msg::BTTransition>("/mission/transitions", 100);
+    transitions_ = node->create_publisher<flight_interfaces::msg::BTTransition>(
+      topics::kTransitions, topics::kTransitionQoS);
     client_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     end_ =
       node->create_client<EndMission>("flight/end_mission", rclcpp::ServicesQoS(), client_group_);
-    progress_ = node->create_publisher<MissionProgress>("flight/mission_progress", 10);
+    progress_ = node->create_publisher<MissionProgress>(topics::kProgress, topics::kFlightQoS);
   }
 
   ~MissionExecutor() override { shutdown(); }

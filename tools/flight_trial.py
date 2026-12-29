@@ -44,6 +44,7 @@ from flight_report import (
     trial_route,
     window,
 )
+from node_tools.qos import FLIGHT, FLIGHT_HISTORY, TO_PX4
 from px4_flight_adapter.topics import VEHICLE_COMMAND_TOPIC, VehicleCommand
 
 AUTO, LOITER, LAND = 4.0, 3.0, 6.0  # PX4's custom modes
@@ -64,9 +65,9 @@ class Trial:
             kind: ActionClient(node, kind, f'flight/{name}')
             for kind, name in ((Takeoff, 'takeoff'), (GoTo, 'go_to'), (Hold, 'hold'), (Land, 'land'))
         }
-        self.progress = node.create_publisher(MissionProgress, 'flight/mission_progress', 10)
-        self.command = node.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, 10)
-        node.create_subscription(VehicleState, 'flight/state', self._on_state, 50)
+        self.progress = node.create_publisher(MissionProgress, 'flight/mission_progress', FLIGHT)
+        self.command = node.create_publisher(VehicleCommand, VEHICLE_COMMAND_TOPIC, TO_PX4)
+        node.create_subscription(VehicleState, 'flight/state', self._on_state, FLIGHT_HISTORY)
         node.create_timer(0.1, self._sign_of_life)  # simulated time, as in a tree that ticks
 
     def _on_state(self, msg):

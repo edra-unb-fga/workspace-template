@@ -54,8 +54,8 @@ def command_fields(msg):
 def record(node, data, body_height):
     import rclpy
     from geometry_msgs.msg import PoseStamped
-    from rclpy.qos import qos_profile_sensor_data
 
+    from node_tools.qos import RECORD, SENSOR
     from px4_flight_adapter import topics
 
     def now():
@@ -113,18 +113,12 @@ def record(node, data, body_height):
     def landed(m):
         data['landed'].append({'t': m.timestamp / 1e6, 'value': m.landed})
 
-    node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', pose, 100)
-    node.create_subscription(
-        topics.VehicleLocalPosition, topics.VEHICLE_LOCAL_POSITION_TOPIC, position, qos_profile_sensor_data
-    )
-    node.create_subscription(topics.VehicleStatus, topics.VEHICLE_STATUS_TOPIC, status, qos_profile_sensor_data)
-    node.create_subscription(
-        topics.VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, landed, qos_profile_sensor_data
-    )
-    node.create_subscription(
-        topics.EstimatorStatusFlags, topics.ESTIMATOR_STATUS_FLAGS_TOPIC, estimator, qos_profile_sensor_data
-    )
-    node.create_subscription(topics.FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, failsafe_flags, qos_profile_sensor_data)
+    node.create_subscription(PoseStamped, '/evaluation/vehicle_pose', pose, RECORD)
+    node.create_subscription(topics.VehicleLocalPosition, topics.VEHICLE_LOCAL_POSITION_TOPIC, position, SENSOR)
+    node.create_subscription(topics.VehicleStatus, topics.VEHICLE_STATUS_TOPIC, status, SENSOR)
+    node.create_subscription(topics.VehicleLandDetected, topics.VEHICLE_LAND_DETECTED_TOPIC, landed, SENSOR)
+    node.create_subscription(topics.EstimatorStatusFlags, topics.ESTIMATOR_STATUS_FLAGS_TOPIC, estimator, SENSOR)
+    node.create_subscription(topics.FailsafeFlags, topics.FAILSAFE_FLAGS_TOPIC, failsafe_flags, SENSOR)
 
     def command(kind):
         def receive(m):
@@ -142,11 +136,13 @@ def record(node, data, body_height):
 
         return receive
 
-    node.create_subscription(topics.VehicleCommand, topics.VEHICLE_COMMAND_TOPIC, command('command'), 100)
-    node.create_subscription(topics.OffboardControlMode, topics.OFFBOARD_CONTROL_MODE_TOPIC, command('heartbeat'), 100)
-    node.create_subscription(topics.TrajectorySetpoint, topics.TRAJECTORY_SETPOINT_TOPIC, command('setpoint'), 100)
+    node.create_subscription(topics.VehicleCommand, topics.VEHICLE_COMMAND_TOPIC, command('command'), RECORD)
+    node.create_subscription(
+        topics.OffboardControlMode, topics.OFFBOARD_CONTROL_MODE_TOPIC, command('heartbeat'), RECORD
+    )
+    node.create_subscription(topics.TrajectorySetpoint, topics.TRAJECTORY_SETPOINT_TOPIC, command('setpoint'), RECORD)
 
-    node.create_subscription(topics.GotoSetpoint, topics.GOTO_SETPOINT_TOPIC, command('goto'), 100)
+    node.create_subscription(topics.GotoSetpoint, topics.GOTO_SETPOINT_TOPIC, command('goto'), RECORD)
 
     def wait(predicate, seconds):
         wait_until(now, lambda: rclpy.spin_once(node, timeout_sec=0.1), predicate, seconds)

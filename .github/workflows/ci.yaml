@@ -194,20 +194,27 @@ jobs:
       - name: Test repository inside core
         run: |
           docker run --rm -v "$PWD:/workspace:ro" --entrypoint bash reference-core:ci /opt/reference/tools/inside.sh python3 -m pytest -q -m repo /workspace/tests
-      - name: Build and check a separate workspace
+      - name: Build, check and fly a separate workspace
         run: |
           tools/demo dev-build --platform-dev
           cp -R example_workspace "$RUNNER_TEMP/pad-workspace"
           export EDRA_PROJECT_ROOT="$RUNNER_TEMP/pad-workspace"
           tools/demo dev-build
           tools/demo up pad_visit --check --software
+          tools/demo up pad_visit --software --shadows off
+          tools/demo camera
+          tools/demo mission
           tools/demo down
       - name: Logs and cleanup
         if: always()
+        env:
+          EDRA_PROJECT_ROOT: ${{ runner.temp }}/pad-workspace
         run: |
           mkdir -p artifacts
-          tools/demo logs --no-follow --no-color > artifacts/container.log || true
-          tools/demo down
+          if [[ -d "$EDRA_PROJECT_ROOT" ]]; then
+            tools/demo logs --no-follow --no-color > artifacts/container.log || true
+            tools/demo down
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

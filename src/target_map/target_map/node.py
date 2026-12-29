@@ -9,11 +9,9 @@ import math
 from collections import deque
 
 import numpy as np
-import rclpy
 from flight_interfaces.msg import VehicleState
 from geometry_msgs.msg import TransformStamped
 from rclpy.clock import Clock, ClockType
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from target_interfaces.msg import Target, TargetList
@@ -22,7 +20,9 @@ from tf2_ros import TransformException
 from vision_msgs.msg import Detection3DArray
 
 from camera_tools.detections import in_frame
-from px4_flight_adapter.image_pose import ImagePose, NoPose
+from node_tools.qos import FLIGHT_HISTORY, MAP_INPUT, OBSERVATIONS
+from node_tools.runtime import run
+from px4_flight_adapter.image_pose import ImagePose, NoPose, NotYet
 
 from . import map_core, settings
 
@@ -80,10 +80,6 @@ class TargetMapNode(Node):
         super().__init__('target_map')
         # One text with every setting, so that nothing can be left out or go to a name that nobody reads.
         given = self.declare_parameter('settings', '{}').value
-        # ROS says nothing about a parameter that nobody declares, such as a misspelled `settings`.
-        for name in self._parameter_overrides:
-            if not self.has_parameter(name) and not name.startswith('qos_overrides.'):
-                raise ValueError(f'unknown parameter: {name}')
         self.get_logger().info(f'runs with: {given}')
         self.settings = settings.parse(json.loads(given))
         for line in settings.warnings(self.settings):
@@ -95,9 +91,9 @@ class TargetMapNode(Node):
         self.seen_t = 0.0  # the stamp of its newest message
         self.named = set()  # classes that the log has said something about
         self.published = None  # what the last list said about the map itself
-        self.publisher = self.create_publisher(TargetList, 'targets', 10)
-        self.create_subscription(VehicleState, 'flight/state', self.on_state, 50)
-        self.create_subscription(Detection3DArray, self.settings.detections, self.on_detections, 50)
+        self.publisher = self.create_publisher(TargetList, 'targets', OBSERVATIONS)
+        self.create_subscription(VehicleState, 'flight/state', self.on_state, FLIGHT_HISTORY)
+        self.create_subscription(Detection3DArray, self.settings.detections, self.on_detections, MAP_INPUT)
         self.create_service(MarkTarget, 'targets/mark', self.on_mark)
         # The computer's clock: the list must also go on while the simulator stands.
         wall = Clock(clock_type=ClockType.STEADY_TIME)
@@ -152,7 +148,7 @@ class TargetMapNode(Node):
             try:
                 pose = self.poses.look_up('mission', msg.header.frame_id, msg.header.stamp)
             except NoPose as why:
-                if str(why).startswith('too early') and self.now() - seconds(msg.header.stamp) < WAIT_FOR_POSE_S:
+                if isinstance(why, NotYet) and self.now() - seconds(msg.header.stamp) < WAIT_FOR_POSE_S:
                     return  # in order: a later image waits behind this one
                 self.pending.popleft()
                 self.get_logger().info(f'image not used: {why}', throttle_duration_sec=5.0)
@@ -218,13 +214,7 @@ class TargetMapNode(Node):
 
 
 def main():
-    rclpy.init()
-    try:
-        rclpy.spin(TargetMapNode())
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        rclpy.try_shutdown()
+    run(TargetMapNode)
 
 
 if __name__ == '__main__':

@@ -2,6 +2,7 @@
 
 import json
 import math
+import signal
 import sys
 import time
 
@@ -20,6 +21,7 @@ import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/target_map'))
+from node_tools.runtime import run
 from px4_flight_adapter.flight_messages import level, time_msg, transform
 from target_map import map_core
 from target_map.node import TargetMapNode, image
@@ -142,13 +144,15 @@ def flight():
         rclpy.shutdown()
 
 
-def test_a_parameter_that_nobody_declares_is_refused():
-    rclpy.init(domain_id=177, args=['--ros-args', '-p', 'setting:=x', '-p', 'use_sim_time:=false'])
+def test_a_parameter_that_nobody_declares_is_refused(monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['target_map', '--ros-args', '-p', 'setting:=x', '-p', 'use_sim_time:=false'])
+    monkeypatch.setenv('ROS_DOMAIN_ID', '177')
+    before = signal.getsignal(signal.SIGINT)
     try:
         with pytest.raises(ValueError, match=r'unknown parameter: setting$'):
-            TargetMapNode()
+            run(TargetMapNode)
     finally:
-        rclpy.shutdown()
+        signal.signal(signal.SIGINT, before)
 
 
 def test_the_messages_say_what_the_map_means():
@@ -292,3 +296,15 @@ def test_a_lost_position_is_published_at_once(flight):
     state.header.stamp = time_msg(time.time())
     flight.map.on_state(state)  # no timer runs in between
     assert published and not published[-1].targets[0].may_land
+
+
+def test_a_permanent_pose_error_does_not_block_the_queue(flight, monkeypatch):
+    from px4_flight_adapter.image_pose import NoPose
+
+    def refuse(*args):
+        raise NoPose('too early in the mission to have a pose')
+
+    monkeypatch.setattr(flight.map.poses, 'look_up', refuse)
+    flight.map.on_detections(detections(flight.map.now()))
+    flight.map.take_images()
+    assert not flight.map.pending
