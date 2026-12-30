@@ -613,11 +613,12 @@ TEST_F(DescentTest, FollowsThePadDownToTheMissionMinimumAndSettlesThere)
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(go.waitForGoals(2));
   EXPECT_DOUBLE_EQ(go.goal(1).target.point.z, 0.5);
-  world.change([](auto & s) { s.list.targets.front().place.z = -0.1; });
+  // A height estimate that drifts up takes the pad with it. The stop must not stay behind, nearer the pad.
+  world.change([](auto & s) { s.list.targets.front().place.z = 0; });
   settle();
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(go.waitForGoals(3));
-  EXPECT_DOUBLE_EQ(go.goal(2).target.point.z, 0.5);
+  EXPECT_DOUBLE_EQ(go.goal(2).target.point.z, 0.65);
   world.change([](auto & s) {
     s.speed = 0.25;
     s.list.targets.front().place.z = -0.5;
@@ -639,9 +640,29 @@ TEST_F(DescentTest, HandsOverFromALittleAboveTheStopWhenItComesNoLower)
     return std::pair{status, std::chrono::steady_clock::now() - start};
   };
   ASSERT_EQ(run_at(1.45).first, BT::NodeStatus::RUNNING);  // 30 cm above the stop
+  world.change([](auto & s) { s.z = 1.35; });
+  std::this_thread::sleep_for(1200ms);
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  world.change([](auto & s) { s.seen_ago = 0.6; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);  // a pause starts the wait again
+  world.change([](auto & s) { s.seen_ago = 0; });
   const auto [status, took] = run_at(1.35);
   EXPECT_EQ(status, BT::NodeStatus::SUCCESS) << tree.why();
   EXPECT_GT(took, 1400ms);
+}
+
+TEST_F(DescentTest, NeverHandsOverFromMoreThanTheHighestStop)
+{
+  world.change([](auto & s) {
+    s.z = 0.57;
+    s.list.targets.front().place.z = -0.7;
+  });
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();  // 1.27 m above the pad
+  world.change([](auto & s) { s.z = 0.53; });
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::SUCCESS) << tree.why();
 }
 
 TEST_F(DescentTest, NeedsTheMissionMinimumBeforeSendingAnyGoal)

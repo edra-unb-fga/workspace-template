@@ -20,7 +20,7 @@ def test_descent(package, mission):
     assert config['parameters']['land_height_m'] == 0.65
     trees = ET.parse(base / 'trees' / f'{mission}.xml')
     sequence = trees.find(f"./BehaviorTree[@ID='{config['tree']}']/Sequence")
-    assert sequence[0].get('code') == 'land_height_m >= 0.6 && land_height_m <= 2.0'
+    assert sequence[0].get('code') == 'land_height_m >= 0.6 && land_height_m <= 1.25'
     approach = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/SubTree')
     assert approach.get('_autoremap') == 'true'
     steps = trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/Sequence")

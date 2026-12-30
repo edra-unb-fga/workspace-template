@@ -5,7 +5,6 @@
 #include <optional>
 #include <cstdint>
 #include <cstdio>
-#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -637,7 +636,6 @@ private:
       return fail("need a landing watch and a height between 0.6 and 1.25 m above the pad");
     }
     height_ = *height;
-    last_goal_z_ = std::numeric_limits<double>::infinity();
     replies_ = std::make_shared<Replies>();
     sent_ = slow_since_ = near_since_ = paused_ = -1;
     seen_ = 0;
@@ -688,7 +686,7 @@ private:
       return fail("the mission minimum is more than 1.25 m above the pad");
     }
     if (pause || since(target.last_seen) > 0.5) {
-      slow_since_ = -1;
+      slow_since_ = near_since_ = -1;
       if (paused_ < 0) {
         paused_ = now;
       }
@@ -699,9 +697,7 @@ private:
     if (!here || !(here->z > target.place.z)) {
       return fail("no recent position above the target");
     }
-    // Follow a lower sighting, but never climb back to a noisy estimate of the pad.
-    const double stop =
-      std::max(floor, std::min({target.place.z + height_, here->z, last_goal_z_}));
+    const double stop = std::max(floor, target.place.z + height_);
     if (here->z > stop + 0.25) {
       near_since_ = -1;
     } else if (near_since_ < 0) {
@@ -719,7 +715,9 @@ private:
     if (replies_->pending) {
       return now - sent_ < 1 ? Status::RUNNING : fail("GoTo did not answer");
     }
-    if (low && std::hypot(here->x - target.place.x, here->y - target.place.y) <= 0.10 && slow()) {
+    if (
+      low && here->z - target.place.z <= kMaxHandoff &&
+      std::hypot(here->x - target.place.x, here->y - target.place.y) <= 0.10 && slow()) {
       return Status::SUCCESS;
     }
     const auto stamp = rclcpp::Time(target.last_seen).nanoseconds();
@@ -730,8 +728,7 @@ private:
       goal.target.header.frame_id = "mission";
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
-      goal.target.point.z = std::min(last_goal_z_, std::max(stop, here->z - 0.35));
-      last_goal_z_ = goal.target.point.z;
+      goal.target.point.z = std::max(stop, here->z - 0.35);
       goal.max_horizontal_speed = goal.target.point.z < 1.0 ? 0.5 : 1.5;
       goal.max_vertical_speed = 0.45;
       goal.tolerance = 0.10;
@@ -787,7 +784,7 @@ private:
   MissionPose pose_;
   Newest<Odometry> odometry_;
   std::shared_ptr<Replies> replies_;
-  double height_{}, last_goal_z_{}, sent_{-1}, slow_since_{-1}, near_since_{-1}, paused_{-1};
+  double height_{}, sent_{-1}, slow_since_{-1}, near_since_{-1}, paused_{-1};
   int64_t seen_{};
   uint32_t sequence_{};
 };

@@ -1,8 +1,8 @@
 <root BTCPP_format="4">
   <BehaviorTree ID="Rough">
     <Sequence>
-      <ScriptCondition name="land_height_m must be between 0.6 and 2.0 m inclusive"
-                       code="land_height_m &gt;= 0.6 &amp;&amp; land_height_m &lt;= 2.0"/>
+      <ScriptCondition name="land_height_m must be between 0.6 and 1.25 m inclusive"
+                       code="land_height_m &gt;= 0.6 &amp;&amp; land_height_m &lt;= 1.25"/>
       <BeginMission/>
       <TargetMapUsable/>
       <Script code="found := false; ready := false; visited := false"/>

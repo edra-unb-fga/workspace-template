@@ -69,7 +69,7 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
 The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
-A new estimate can lower the goal but cannot send the drone back up. If the stop would be more than 1.25 m above the pad, the descent fails.
+It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.
 
 The drone is low enough at 8 cm above the stop, or after 2 s within 25 cm of it: with a poor height estimate PX4 can hover above its goal. From then on the node keeps correcting towards the pad. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above that height restarts this wait.
 

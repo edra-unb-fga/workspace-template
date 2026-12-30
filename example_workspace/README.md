@@ -52,7 +52,7 @@ without `--no-follow` it goes on until Ctrl+C.
   Without a pad it lands at home and reports the missed visit as a failure.
 - `SurveyApproach` follows the pad down on the same landing watch. The straight lens uses
   `land_height_m: 0.65`. The fisheye loses sight of the pad below about 0.8 m, so its
-  scenario uses 0.9 m. The tree accepts heights from 0.6 to 2.0 m. A refusal on the
+  scenario uses 0.9 m. The tree accepts heights from 0.6 to 1.25 m. A refusal on the
   way down makes the drone brake, climb and try once more before returning home.
 - The mission's numbers, such as the search area and height, are in
   [visit.yaml](src/pad_flight/config/visit.yaml). A scenario can replace some of them:

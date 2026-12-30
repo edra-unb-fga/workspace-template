@@ -63,7 +63,7 @@ Set this height where the lens can still see the marker. The centered straight l
 Moving the same lens 25 cm forward can cut off the marker as high as 0.83 m.
 For that mount use `mission.parameters.land_height_m: 0.85` and check the view in flight.
 The example fisheye sits 25 cm ahead and loses the marker below about 0.8 m, so
-`pad_visit_fisheye` uses 0.9 m. The tree checks for 0.6 to 2.0 m before takeoff.
+`pad_visit_fisheye` uses 0.9 m. The tree checks for 0.6 to 1.25 m before takeoff.
 A lower goal on a flat pad can violate the vehicle's minimum flight height.
 After disarm it marks the pad visited, takes off and lands at the original start.
 
