@@ -46,7 +46,7 @@ If `/dev/dri` is absent, first establish whether the host actually exposes a GPU
 
 If the render node exists but the container gets `Permission denied`, inspect `ls -l /dev/dri/renderD*` and `docker info` for rootless mode. The current image runs as root with the usual rootful Docker daemon; `--dri` adds the render node's numeric group automatically. A rootless daemon may still need access to the host node's `render` group. Follow your distribution's group/device policy and [Docker's rootless guidance](https://docs.docker.com/engine/security/rootless/) rather than making the device world-writable.
 
-With the host ready, `--dri` adds [`compose.dri.yaml`](../compose.dri.yaml), which maps `/dev/dri` into the container. It is the **same flag and image** for Intel and AMD, and can be used with either `tools/demo gui` or headless `tools/demo up` for camera rendering. The corresponding Docker-only option is `--device /dev/dri:/dev/dri` in the [manual walkthrough](docker-only-walkthrough.md).
+With the host ready, `--dri` adds [`compose.dri.yaml`](../compose.dri.yaml), which maps `/dev/dri` into the container. It is the **same flag and image** for Intel and AMD, and can be used with either `tools/demo gui` or headless `tools/demo up` for camera rendering.
 
 ## Check an NVIDIA host
 
