@@ -55,8 +55,8 @@ change its `name` and the object's position (inside the lanes) and yaw, then add
 to `up`. Keep the 0.5 m marker with ID 7.
 
 The drone approaches 2 m above the remembered place, watches for 2 s, centres again and
-watches for 7 s. With permission to land it pauses at 1.2 m, reads the remembered place again
-and takes a last look before asking PX4 to land. Set `last_look_m` to the height above the pad
+watches for 7 s. With permission to land it pauses at 1.2 m, checks the same [landing permission](target-map.md#the-last-metres) again
+and checks it once more at the last look before asking PX4 to land. Set `last_look_m` to the height above the pad
 for that look (default 1.0 m). The tree refuses values outside 0.3 to 2.0 m before takeoff.
 On flat ground use at least 0.6 m: the drone also keeps 0.3 m above the height it started from,
 measured at its body, so a lower look is refused in the air and the mission flies home.

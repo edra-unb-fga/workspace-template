@@ -207,6 +207,85 @@ TEST(TargetPlaceTest, GivesThePlaceWhileALandingMayBegin)
   EXPECT_LT(tree.board->get<double>("age"), 0.5);
 }
 
+TEST(TargetPlaceTest, OnlyTheSameWatchCanContinueBelowMinimumRange)
+{
+  World world;
+  world.change([](auto & s) { s.list.targets[0].landing_watch = 7; });
+  Tree start(R"(<TargetPlace target="1" watch="{@watch}"/>)");
+  Tree descent(R"(<TargetPlace target="1" continue_watch="7"/>)");
+  settle();
+  ASSERT_EQ(start.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(start.board->get<uint64_t>("watch"), 7u);
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.may_land = false;
+    pad.code = Target::CODE_OUT_OF_RANGE;
+  });
+  settle();
+  EXPECT_EQ(start.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(descent.run(), BT::NodeStatus::SUCCESS);
+  world.change([](auto & s) { s.drone.estimate_epoch++; });
+  settle();
+  EXPECT_EQ(descent.run(), BT::NodeStatus::FAILURE);
+  world.change([](auto & s) {
+    s.list.estimate_epoch = s.drone.estimate_epoch;
+    s.list.targets[0].may_land = true;
+    s.list.targets[0].landing_watch = 8;
+  });
+  settle();
+  EXPECT_EQ(descent.run(), BT::NodeStatus::FAILURE);
+}
+
+TEST(TargetPlaceTest, WaitsBrieflyForTheSameWatchButNeverAcceptsAPause)
+{
+  World world;
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.landing_watch = 7;
+    pad.may_land = false;
+    pad.code = Target::CODE_NOT_WATCHED;
+  });
+  Tree start(R"(<TargetPlace target="1" watch="{@watch}"/>)");
+  Tree descent(R"(<TargetPlace target="1" continue_watch="7"/>)");
+  Tree plain(kPlace);
+  Tree other(R"(<TargetPlace target="1" continue_watch="6"/>)");
+  settle();
+  EXPECT_EQ(plain.tick(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(other.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(start.tick(), BT::NodeStatus::RUNNING);
+  EXPECT_EQ(descent.tick(), BT::NodeStatus::RUNNING);
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.may_land = true;
+    pad.code = Target::CODE_OK;
+  });
+  EXPECT_EQ(descent.run(), BT::NodeStatus::SUCCESS);
+  EXPECT_EQ(start.run(), BT::NodeStatus::SUCCESS);
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.may_land = false;
+    pad.code = Target::CODE_NOT_WATCHED;
+  });
+  settle();
+  EXPECT_EQ(descent.run(), BT::NodeStatus::FAILURE);
+}
+
+TEST(TargetPlaceTest, APositionJumpEndsEvenAPausedWatchImmediately)
+{
+  World world;
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.landing_watch = 7;
+    pad.may_land = false;
+    pad.code = Target::CODE_NOT_WATCHED;
+    ++s.drone.estimate_epoch;
+  });
+  Tree descent(R"(<TargetPlace target="1" continue_watch="7"/>)");
+  settle();
+  EXPECT_EQ(descent.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(descent.why().find("jumped"), std::string::npos);
+}
+
 TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
 {
   World world;

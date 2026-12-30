@@ -214,11 +214,12 @@ def test_a_target_is_listed_watched_and_marked(flight):
 
 
 def test_a_jump_and_a_lost_target_end_the_permission(flight):
-    flight.until(lambda m: m.targets and m.targets[0].may_land)
+    first = flight.until(lambda m: m.targets and m.targets[0].may_land).targets[0].landing_watch
+    assert first
     flight.epoch += 1
     jumped = flight.until(lambda m: m.estimate_epoch == 2).targets[0]
-    assert not jumped.may_land and jumped.reason
-    flight.until(lambda m: m.targets[0].may_land)
+    assert not jumped.may_land and jumped.reason and not jumped.landing_watch
+    assert flight.until(lambda m: m.targets[0].may_land).targets[0].landing_watch not in (0, first)
     flight.sees = False
     lost = flight.until(lambda m: not m.targets[0].may_land, timeout=3.0).targets[0]
     assert lost.code in (Target.CODE_NOT_WATCHED, Target.CODE_NOT_SURE)

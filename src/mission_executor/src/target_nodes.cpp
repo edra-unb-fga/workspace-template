@@ -135,9 +135,9 @@ protected:
   rclcpp::Clock::SharedPtr clock_;
   std::chrono::steady_clock::time_point came_;  // of the list
   Moment lost_;
+  mission_executor::MissionTimer timer_;
 
 private:
-  mission_executor::MissionTimer timer_;
   Newest<TargetList> list_;
 };
 
@@ -396,6 +396,8 @@ public:
       {BT::InputPort<int>("target", "The identity of the target"),
        BT::InputPort<bool>(
          "remembered", false, "true: the last known place, which is no permission to land"),
+       BT::OutputPort<uint64_t>("watch", "The watch at the start of descent"),
+       BT::InputPort<uint64_t>("continue_watch", "Require the same watch through descent"),
        BT::OutputPort<geometry_msgs::msg::Point>("place", "In the frame mission"),
        BT::OutputPort<double>("x", "The same place, for GoTo"), BT::OutputPort<double>("y", ""),
        BT::OutputPort<double>("z", ""),
@@ -438,11 +440,20 @@ private:
       return static_cast<double>(clock_->now().nanoseconds() - rclcpp::Time(stamp).nanoseconds()) *
              1e-9;
     };
+    if (remembered() && config().input_ports.count("continue_watch")) {
+      return fail("a remembered place cannot continue a descent");
+    }
     if (!remembered()) {
-      const auto refusal = against(list, target, since);
+      const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
+      const auto refusal = against(list, target, since, pause);
       if (!refusal.empty()) {
         return fail("no landing on target " + std::to_string(*wanted) + " now: " + refusal);
       }
+      if (pause) {
+        return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING
+                                        : fail("landing watch still paused");
+      }
+      setOutput("watch", target.landing_watch);
     }
     setOutput("place", target.place);
     setOutput("x", target.place.x);
@@ -455,12 +466,20 @@ private:
   /// Why a landing may not begin now. The list may be a moment old, so the age of the sighting and
   /// the newest news of the drone count.
   template <class Since>
-  std::string against(const TargetList & list, const Target & target, const Since & since)
+  std::string against(
+    const TargetList & list, const Target & target, const Since & since, bool paused)
   {
     if (!list.usable) {
       return "the target map is not usable: " + list.reason;
     }
-    if (!target.may_land) {  // whatever the text says: an empty answer of this function means yes
+    const bool continuing = config().input_ports.count("continue_watch") != 0;
+    if (continuing) {
+      const auto watch = getInput<uint64_t>("continue_watch");
+      if (!watch || !*watch || *watch != target.landing_watch) {
+        return "the landing watch ended during descent: " + target.reason;
+      }
+    }
+    if (!paused && !target.may_land && !(continuing && target.code == Target::CODE_OUT_OF_RANGE)) {
       return target.reason.empty() ? "the map does not allow it" : target.reason;
     }
     if (since(target.last_seen) < -kAhead) {
