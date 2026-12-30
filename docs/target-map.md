@@ -48,11 +48,11 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
-| `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m` |
+| `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
 
-`TargetPlace` judges again each time it is asked, with the newest news of the drone. A watch number alone gives no permission. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The list knows where the drone was up to 0.15 s ago, so a step that comes down must check the drone's distance itself.
+`TargetPlace` judges again each time it is asked, with the newest news of the drone. A watch number alone gives no permission. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The position on the list can lag behind the drone. Before handing over to `Land`, `DescendToTarget` checks the distance to the pad using the latest mission pose.
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
 
@@ -66,9 +66,11 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 <Land/>
 ```
 
-Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
-Within 8 cm of `land_height_m` the node needs a fresh permitted sighting and sideways speed at most 0.25 m/s on recent odometry. Wind can still push the drone sideways after handoff. It waits up to 1.2 s for that speed. Put `Land` immediately after success. It replaces the last goal and cannot be recalled. On failure the pad missions brake, climb straight up and try once more before going home.
+At or below `land_height_m` plus 8 cm, the node keeps correcting towards the pad at `land_height_m`. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above this band restarts the 2 s wait.
+
+Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
 
 ## Search an area
 

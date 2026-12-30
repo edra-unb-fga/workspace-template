@@ -17,6 +17,7 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <target_interfaces/msg/target_list.hpp>
 #include <target_interfaces/srv/mark_target.hpp>
+#include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/buffer_core.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 
@@ -113,7 +114,7 @@ public:
     const auto sample = list_.get();
     const auto waiting = waitingForList(sample, *mission_, needsFresh());
     if (!waiting.empty()) {
-      return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING : fail(waiting);
+      return canWaitForList() && timer_.seconds() < kWait ? BT::NodeStatus::RUNNING : fail(waiting);
     }
     came_ = sample.came;
     lost_ = sample.lost;
@@ -126,12 +127,13 @@ protected:
   virtual BT::NodeStatus decide(const TargetList & list) = 0;
   /// False if an old list will do.
   virtual bool needsFresh() { return true; }
+  virtual bool canWaitForList() const { return true; }
 
-  BT::NodeStatus fail(const std::string & reason)
+  BT::NodeStatus fail(const std::string & reason, int code = mission_executor::kNoCode)
   {
     const auto text = name() + " failed: " + reason;
     RCLCPP_WARN(logger_, "%s", text.c_str());
-    mission_->failed(UID(), mission_executor::kNoCode, text);
+    mission_->failed(UID(), code, text);
     return BT::NodeStatus::FAILURE;
   }
 
@@ -576,18 +578,18 @@ public:
   DescendToTarget(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
   : TargetReader(name, config, params),
-    go_(
-      mission_executor::detail::sharedLink<Link>(
-        mission_executor::detail::lockNode(params), "flight/go_to")),
+    params_(params),
     pose_(mission_executor::detail::lockNode(params)),
     odometry_(mission_executor::detail::lockNode(params), "flight/odometry")
   {
+    connect();  // Discover a literal name early. A mission parameter may only be set later.
   }
 
   static BT::PortsList providedPorts()
   {
     return withTopic(
-      {BT::InputPort<int>("target"), BT::InputPort<uint64_t>("continue_watch"),
+      {BT::InputPort<std::string>("action_name", "flight/go_to", "Name of the GoTo server"),
+       BT::InputPort<int>("target"), BT::InputPort<uint64_t>("continue_watch"),
        BT::InputPort<double>("land_height_m", "Height above the pad where Land takes over")});
   }
 
@@ -599,8 +601,24 @@ private:
     std::atomic<int> error{0};
   };
 
+  bool connect()
+  {
+    const auto server = getInput<std::string>("action_name");
+    if (!server || server->empty()) {
+      return false;
+    }
+    go_ = mission_executor::detail::sharedLink<Link>(
+      mission_executor::detail::lockNode(params_), *server);
+    return true;
+  }
+
+  bool canWaitForList() const override { return !sequence_; }
+
   Status onStart() override
   {
+    if (!connect()) {
+      return fail("missing GoTo action_name");
+    }
     const auto height = getInput<double>("land_height_m");
     const auto watch = getInput<uint64_t>("continue_watch");
     if (!height || !(*height >= 0.6 && *height <= 2.0) || !watch || !*watch) {
@@ -623,7 +641,8 @@ private:
 
   Status onRunning() override
   {
-    const auto status = ListNode::onRunning();
+    const int error = replies_->error;
+    const auto status = error ? fail("GoTo failed", error) : ListNode::onRunning();
     if (status == Status::FAILURE) {
       onHalted();
     }
@@ -637,16 +656,14 @@ private:
       return fail("descent took longer than 18 s");
     }
     if (!go_->ready()) {
-      return fail("GoTo server unavailable");
-    }
-    if (const int error = replies_->error) {
-      return fail("GoTo failed (code " + std::to_string(error) + ")");
+      return !sequence_ && now < kWait ? Status::RUNNING : fail("GoTo server unavailable");
     }
     const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
     if (const auto why = against(list, target, pause); !why.empty()) {
       return fail(why);
     }
     if (pause || since(target.last_seen) > 0.5) {
+      slow_since_ = -1;
       if (paused_ < 0) {
         paused_ = now;
       }
@@ -657,22 +674,20 @@ private:
     if (!here || !(here->z > target.place.z)) {
       return fail("no recent position above the target");
     }
+    const double stop = target.place.z + height_;
+    const bool low = here->z <= stop + 0.08;
+    if (!low) {
+      slow_since_ = -1;
+    } else if (slow_since_ < 0) {
+      slow_since_ = now;
+    } else if (now - slow_since_ >= 2.0) {
+      return fail("could not settle over the pad in 2 s");
+    }
     if (replies_->pending) {
       return now - sent_ < 1 ? Status::RUNNING : fail("GoTo did not answer");
     }
-    const double stop = target.place.z + height_;
-    if (here->z <= stop + 0.08) {
-      const auto sample = odometry_.get(0.25);
-      if (sample.message && rclcpp::Time(sample.message->header.stamp).nanoseconds() > 0) {
-        const auto & v = sample.message->twist.twist.linear;
-        if (std::hypot(v.x, v.y) <= 0.25) {
-          return Status::SUCCESS;
-        }
-      }
-      if (slow_since_ < 0) {
-        slow_since_ = now;
-      }
-      return now - slow_since_ < 1.2 ? Status::RUNNING : fail("no recent slow sideways speed");
+    if (low && std::hypot(here->x - target.place.x, here->y - target.place.y) <= 0.10 && slow()) {
+      return Status::SUCCESS;
     }
     const auto stamp = rclcpp::Time(target.last_seen).nanoseconds();
     if (stamp > seen_ && now - sent_ >= 0.12) {
@@ -683,7 +698,7 @@ private:
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
       goal.target.point.z = std::max(stop, here->z - 0.35);
-      goal.max_horizontal_speed = 1.5;
+      goal.max_horizontal_speed = goal.target.point.z < 1.0 ? 0.5 : 1.5;
       goal.max_vertical_speed = 0.45;
       goal.tolerance = 0.10;
       send(goal);
@@ -691,6 +706,23 @@ private:
       seen_ = stamp;
     }
     return Status::RUNNING;
+  }
+
+  bool slow() const
+  {
+    const auto odom = odometry_.get(0.25).message;
+    if (!odom || rclcpp::Time(odom->header.stamp).nanoseconds() <= 0) {
+      return false;
+    }
+    // Odometry gives velocity in base_link. Descent while tilted can mask sideways drift.
+    const auto & q = odom->pose.pose.orientation;
+    tf2::Quaternion attitude(q.x, q.y, q.z, q.w);
+    if (!std::isfinite(attitude.length2()) || attitude.length2() <= 0) {
+      return false;
+    }
+    const auto & v = odom->twist.twist.linear;
+    const auto level = tf2::quatRotate(attitude.normalize(), tf2::Vector3(v.x, v.y, v.z));
+    return std::hypot(level.x(), level.y()) <= 0.25;
   }
 
   void send(const GoTo::Goal & goal)
@@ -714,6 +746,7 @@ private:
     go_->client->async_send_goal(goal, options);
   }
 
+  BT::RosNodeParams params_;
   std::shared_ptr<Link> go_;
   MissionPose pose_;
   Newest<Odometry> odometry_;

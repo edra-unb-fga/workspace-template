@@ -32,6 +32,8 @@ def test_descent(package, mission):
     assert descent.get('continue_watch') == start.get('watch')
     assert descent.get('land_height_m') == '{land_height_m}'
     assert recovery.tag == 'ForceFailure'
-    brake, climb = recovery.find('Sequence')
+    attempt, climb = recovery.find('Sequence')
+    assert attempt.tag == 'ForceSuccess'  # A timed-out Hold must still lead to the vertical climb.
+    (brake,) = attempt
     assert brake.tag == 'Hold' and float(brake.get('duration')) > 0
     assert climb.tag == 'GoTo' and climb.get('frame') == 'body_level' and float(climb.get('z')) > 1

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -51,6 +52,7 @@ public:
     TargetList list;
     VehicleState drone;
     double x{0}, y{0}, z{2.5}, speed{0}, odometry_ago{0};
+    double vertical{0}, qy{0}, qw{1};
     bool map_sends{true};
     bool drone_sends{true};
     double seen_ago{0};                // s, since each target was last seen
@@ -130,6 +132,9 @@ private:
       odometry.header.stamp =
         rclcpp::Clock().now() - rclcpp::Duration::from_seconds(say_.odometry_ago);
       odometry.twist.twist.linear.x = say_.speed;
+      odometry.twist.twist.linear.z = say_.vertical;
+      odometry.pose.pose.orientation.y = say_.qy;
+      odometry.pose.pose.orientation.w = say_.qw;
       odometry_->publish(odometry);
       pose.transform.rotation.w = 1;
       tf_->publish(tf);
@@ -178,6 +183,7 @@ public:
     thread_.join();
   }
 
+  void halt() { tree_.haltTree(); }
   BT::NodeStatus tick() { return tree_.tickExactlyOnce(); }
   BT::NodeStatus run()
   {
@@ -615,10 +621,131 @@ TEST_F(DescentTest, ARefusedReplacementStopsTheDescent)
 {
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(go.waitForGoals(1));
-  go.finish(0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::OUTSIDE_LIMITS));
+  go.finish(0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::PILOT_TOOK_OVER));
   settle();
   EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  tree.mission->failed(0, mission_executor::FlightCode::NOT_IN_CONTROL, "Hold failed");
+  ASSERT_TRUE(tree.mission->cause);
+  EXPECT_EQ(tree.mission->cause->code, mission_executor::FlightCode::PILOT_TOOK_OVER);
   EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
+TEST_F(DescentTest, TiltedDescentCannotHideDriftOrUseAMissingAttitude)
+{
+  world.change([](auto & s) {
+    s.z = 1.2;
+    // At -20 degrees pitch, these body velocities mean 0.35 m/s sideways in map.
+    s.qy = -0.173648;
+    s.qw = 0.984808;
+    s.speed = 0.175;
+    s.vertical = -0.543;
+  });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  for (double w : {0.0, std::numeric_limits<double>::quiet_NaN()}) {
+    world.change([w](auto & s) {
+      s.qy = s.speed = s.vertical = 0;
+      s.qw = w;
+    });
+    std::this_thread::sleep_for(200ms);
+    EXPECT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  }
+  world.change([](auto & s) { s.qw = 1; });
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST_F(DescentTest, CorrectsAtTheStopAndRefusesIfStillTooFar)
+{
+  world.change([](auto & s) {
+    s.z = 0.7;
+    s.x = 3.26;
+    s.list.targets.front().place.z = 0;
+  });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  EXPECT_DOUBLE_EQ(go.goal(0).target.point.z, 0.65);
+  EXPECT_LE(go.goal(0).max_horizontal_speed, 0.5);
+  world.change([](auto & s) { s.list.targets.front().place.x = 3.04; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(2));
+  EXPECT_DOUBLE_EQ(go.goal(1).target.point.x, 3.04);
+  EXPECT_DOUBLE_EQ(go.goal(1).target.point.z, 0.65);
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("settle"), std::string::npos) << tree.why();
+}
+
+TEST_F(DescentTest, LeavingTheBandOrPausingRestartsTheWait)
+{
+  for (bool pause : {false, true}) {
+    world.change([](auto & s) {
+      s.z = 1.2;
+      s.speed = 0.3;
+    });
+    settle();
+    ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+    world.change([pause](auto & s) {
+      if (pause) {
+        s.seen_ago = 0.6;
+      } else {
+        s.z = 1.5;
+      }
+    });
+    settle();
+    ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(1600ms);
+    world.change([](auto & s) {
+      s.z = 1.2;
+      s.seen_ago = 0;
+    });
+    settle();
+    ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+    world.change([](auto & s) { s.speed = 0; });
+    ASSERT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+  }
+}
+
+TEST_F(DescentTest, LosingTheListAfterSendingAGoalFailsImmediately)
+{
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) { s.list.mission_id.clear(); });
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
+TEST_F(DescentTest, HaltingAnActiveGoalAndRetryingIgnoresItsLateResult)
+{
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  ASSERT_TRUE(eventually([&] { return go.resultRequested(0); }));
+  tree.halt();
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(2));
+  EXPECT_GT(go.goal(1).sequence, go.goal(0).sequence);
+  go.finish(0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::TIMEOUT));
+  world.change([](auto & s) { s.z = 1.2; });
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST_F(DescentTest, HaltCoversAPendingGoalOnTheConfiguredServer)
+{
+  StandInServer<GoTo> other("other_go_to", false, true);
+  Tree pending(
+    R"(<DescendToTarget action_name="other_go_to" target="1" continue_watch="17" land_height_m="0.65"/>)");
+  settle();
+  ASSERT_EQ(pending.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(other.waitForGoals(1));
+  pending.halt();
+  EXPECT_EQ(pending.mission->cancelled_through, other.goal(0).sequence);
+  other.answer(0, true);
+  EXPECT_TRUE(eventually([&] { return other.resultRequested(0); }));
+  EXPECT_EQ(go.goals(), 0u);
 }
 
 std::string search(const std::string & area, const std::string & options = "")
