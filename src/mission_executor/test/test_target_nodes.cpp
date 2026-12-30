@@ -641,6 +641,8 @@ TEST_F(DescentTest, HandsOverFromALittleAboveTheStopWhenItComesNoLower)
   };
   ASSERT_EQ(run_at(1.45).first, BT::NodeStatus::RUNNING);  // 30 cm above the stop
   world.change([](auto & s) { s.z = 1.35; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   std::this_thread::sleep_for(1200ms);
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   world.change([](auto & s) { s.seen_ago = 0.6; });
