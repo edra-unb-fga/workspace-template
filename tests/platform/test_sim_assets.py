@@ -231,6 +231,13 @@ def test_the_camera_position_is_read_from_the_model(tmp_path, name):
     assert recorded['extrinsics']['rotation_xyzw'] == pytest.approx(rotation, abs=1e-6)
 
 
+def test_the_vehicle_without_gps_publishes_its_position():
+    models = ROOT / 'src/reference_sim/gz/models'
+    folders = [models, Path('/opt/px4/Tools/simulation/gz/models')]
+    _root, model = module('prepare_sim').load_model(models / 'x500_vision_down', folders)
+    assert 'gz::sim::systems::OdometryPublisher' in [plugin.name() for plugin in model.plugins()]
+
+
 NOSE_MOUNT = '<joint name="nose_mount" type="fixed"><parent>base_link</parent><child>nose::camera_link</child></joint>'
 TWO_EYES = f"""<sdf version="1.9"><model name="two_eyes">
   <include merge="true"><uri>x500</uri></include>

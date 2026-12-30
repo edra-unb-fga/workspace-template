@@ -79,7 +79,7 @@ Because PX4 ignores external vision by default, an unconfigured `x500_vision` wo
 tools/demo up target_map --vehicle x500_vision_down
 ```
 
-**The position is not computed from the camera.** Gazebo publishes the drone's true position and attitude, with no added noise and no modelled delay, and PX4 fuses that. A real visual-inertial program would be worse. A trial added errors to this position on the way into PX4, in a mission that searched about 30 m, landed on a marked pad and flew home without seeing it. The script that added them is not part of this repository.
+**The position is not computed from the camera.** Gazebo publishes the drone's true position, velocity and attitude, with no added noise and no modelled delay, and PX4 fuses that. A real visual-inertial program would be worse. A trial added errors to this position on the way into PX4, in a mission that searched about 30 m, landed on a marked pad and flew home without seeing it. The script that added them is not part of this repository.
 
 | Error | Fine | Not fine |
 | --- | --- | --- |
@@ -106,4 +106,4 @@ While hovering in calm air, losing position drifted under 0.10 m. While cruising
 ## What this proves and what it does not
 
 - **This proves:** our software—startup checks, `flight_node`, behaviour-tree missions, repeated missions, multi-flight missions, `core` restarts on the ground, and flight verification—flies without GPS and without a global position when PX4 has a local position source.
-- **This does not prove:** that camera-based positioning (visual odometry, VIO, SLAM, or optical flow) works. In `x500_vision`, Gazebo's `OdometryPublisher` feeds exact simulator odometry directly into PX4's Gazebo bridge with no camera, feature tracking, noise model, or companion-computer latency. Real camera-based localization must still be built, calibrated, time-aligned, and verified separately.
+- **This does not prove:** that camera-based positioning (visual odometry, VIO, SLAM, or optical flow) works. In `x500_vision` and `x500_vision_down`, Gazebo's `OdometryPublisher` feeds exact simulator odometry directly into PX4's Gazebo bridge, without using a camera: there is no feature tracking, noise model, or companion-computer latency. Real camera-based localization must still be built, calibrated, time-aligned, and verified separately.
