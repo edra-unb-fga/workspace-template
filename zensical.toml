@@ -49,7 +49,6 @@ nav = [
     "roadmap.md",
     "flight-behaviour-measurements.md",
     "verification-history.md",
-    "released-baseline.md",
   ] },
 ]
 
