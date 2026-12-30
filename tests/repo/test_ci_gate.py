@@ -24,7 +24,12 @@ HEAVY = (
 
 
 def gate(heavy='success', *, event='pull_request', draft='false', docker='true', overrides=None):
-    results = {'static-checks': 'success', 'host-repo': 'success', **dict.fromkeys(HEAVY, heavy)}
+    results = {
+        'static-checks': 'success',
+        'host-repo': 'success',
+        'docs-site': 'success',
+        **dict.fromkeys(HEAVY, heavy),
+    }
     results.update(overrides or {})
     needs = {job: {'result': result} for job, result in results.items() if result is not None}
     env = os.environ | {'NEEDS': json.dumps(needs), 'EVENT': event, 'DRAFT': draft, 'RUN_DOCKER': docker}
@@ -48,7 +53,7 @@ def test_ready_code_pr_requires_success_even_with_string_false_draft():
     assert gate('skipped', draft='false') != 0
 
 
-@pytest.mark.parametrize('job', ['static-checks', 'host-repo', *HEAVY])
+@pytest.mark.parametrize('job', ['static-checks', 'host-repo', 'docs-site', *HEAVY])
 @pytest.mark.parametrize('result', ['skipped', 'failure', 'cancelled', 'neutral', None])
 def test_ready_code_rejects_missing_or_unsuccessful_jobs(job, result):
     assert gate(overrides={job: result}) != 0

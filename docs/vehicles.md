@@ -14,6 +14,7 @@ tools/demo up x500_down --vehicle x500_depth_down
 | `x500_depth` | PX4's `x500_depth` | forward RGB and depth |
 | `x500_depth_down` | [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf), PX4's x500 with its depth camera turned down | downward RGB and depth |
 | `x500_vision` | PX4's `x500_vision` (GPS off, Gazebo vision odometry fused in PX4) | none |
+| `x500_vision_down` | [`x500_vision_down`](../src/reference_sim/gz/models/x500_vision_down/model.sdf), PX4's `x500_vision` with its `mono_cam` turned down (no GPS, as `x500_vision`) | downward RGB |
 
 Without a position, `x500_vision` drifts during EKF2 dead-reckoning (~4 s before PX4 drops the position) and PX4's unbraked Descend mode (measured up to 14.8 m from 1.94 m/s, and further at higher speeds); see [losing the position](localization.md#losing-the-position).
 
@@ -155,12 +156,12 @@ gimbal is refused, because its position is read once.
 1. **Model.** Write a short SDF model that includes PX4's x500 and adds parts to it. Start from
    [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf). Its folder,
    `gz/models/<name>/`, holds `model.sdf` and `model.config`. Do not copy PX4's files.
-   - Include the x500 with `merge='true'`, so that its body stays called `base_link`.
-   - Give two cameras of the same kind different names: `<include><name>nose</name>...`, without `merge`.
+    - Include the x500 with `merge='true'`, so that its body stays called `base_link`.
+    - Give two cameras of the same kind different names: `<include><name>nose</name>...`, without `merge`.
      A joint must not have the same name as such a part.
-   - A sensor with a `<topic>` needs a folder in it, such as `front/image`. Gazebo puts the calibration into the
+    - A sensor with a `<topic>` needs a folder in it, such as `front/image`. Gazebo puts the calibration into the
      same folder, so `front` and `belly` would both send theirs to `/camera_info`.
-   - PX4's depth camera, `OakD-Lite`, has a fixed topic for depth. A vehicle can use the depth of one only if it has
+    - PX4's depth camera, `OakD-Lite`, has a fixed topic for depth. A vehicle can use the depth of one only if it has
      no second one.
 2. **File.** Write `vehicles/<name>.yaml` with `based_on`.
 3. **Check.** `tools/demo up <scenario> --vehicle <name>` checks both before it touches a running session.

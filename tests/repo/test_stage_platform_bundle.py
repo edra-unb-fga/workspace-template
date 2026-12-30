@@ -76,7 +76,7 @@ def _make_synthetic_repo(repo: Path) -> Path:
     (repo / 'LICENSE').write_text('license')
     for folder in ('scenarios', 'src', 'tests', 'vehicles'):
         (repo / 'example_workspace' / folder).mkdir(parents=True)
-    for name in ('.gitignore', 'README.md', 'LICENSE'):
+    for name in ('.gitignore', 'AGENTS.md', 'README.md', 'LICENSE'):
         (repo / 'example_workspace' / name).write_text(name)
     (repo / 'docs/guide.md').write_text('# Guide\n', encoding='utf-8')
     (repo / 'docs/image.png').write_bytes(b'png')
@@ -108,6 +108,7 @@ def test_stage_real_checkout_matches_contract(tmp_path):
     example = platform_dir / 'example_workspace'
     for rel in (
         'LICENSE',
+        'AGENTS.md',
         'scenarios/pad_visit.yaml',
         'src/pad_sim/gz/models/x500_survey/model.sdf',
         'tests/test_front_camera.py',
@@ -118,6 +119,15 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         text = guide.read_text()
         assert 'tools/demo build' not in text
         assert 'docker pull' in text and 'docker cp' in text and 'up pad_visit --check' in text
+    # Every relative link leads to a file in the bundle. The rest goes to GitHub at the release.
+    for page in platform_dir.rglob('*.md'):
+        for match in stager.CODE_OR_LINK.finditer(page.read_text()):
+            target = (match['target'] or '').partition('#')[0]
+            if target and ':' not in target:
+                assert (page.parent / target).exists(), f'{page.relative_to(platform_dir)}: {target}'
+    web = 'https://github.com/acme/project/blob/v1.0.0/'
+    assert f'({web}scenarios/arenas/hidden_pad.yaml)' in (docs / 'scenarios.md').read_text()
+    assert f'({web}docs/images/down-camera-at-1m.png?raw=true)' in (docs / 'camera.md').read_text()
     staged_docs = {p.relative_to(docs).as_posix() for p in docs.rglob('*') if p.is_file()}
     expected_docs = {'README.md'} | {p.relative_to(ROOT / 'docs').as_posix() for p in (ROOT / 'docs').rglob('*.md')}
     assert staged_docs == expected_docs
@@ -133,6 +143,23 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         help_out = subprocess.check_output([launcher / 'edra', option], text=True, cwd=tmp_path)
         assert 'dev-build' in help_out and 'land' in help_out and 'up' in help_out
         assert not any(word in help_out for word in ('tools/demo', 'measure', '-m repo', '--platform-dev'))
+
+
+def test_links_to_the_rest_of_the_repository_go_to_github(tmp_path):
+    (tmp_path / 'repo/docs').mkdir(parents=True)
+    (tmp_path / 'repo/other.md').touch()
+    page = tmp_path / 'platform/docs/page.md'
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        '[a](../other.md#x) [b](<../other.md>)\n[c]: ../other.md\n`[d](../other.md)`\n'
+        '~~~\n[e](../other.md)\n~~~\n```\n[f](../other.md)\n~~~\n[g](../other.md)\n```\n'
+    )
+    stager._point_links_at_github(tmp_path / 'repo', tmp_path / 'platform', _valid_manifest())
+    web = 'https://github.com/acme/project/blob/v1.0.0/other.md'
+    assert page.read_text() == (
+        f'[a]({web}#x) [b](<{web}>)\n[c]: {web}\n`[d](../other.md)`\n'
+        '~~~\n[e](../other.md)\n~~~\n```\n[f](../other.md)\n~~~\n[g](../other.md)\n```\n'
+    )
 
 
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):

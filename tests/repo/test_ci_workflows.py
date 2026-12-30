@@ -107,9 +107,10 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
     assert gate['permissions'] == {'contents': 'read'}
     assert (
         _needs(gate)
-        == set(jobs) - {'gate'}
+        == set(jobs) - {'gate', 'docs-deploy'}
         == {
             'static-checks',
+            'docs-site',
             'host-repo',
             'core-tests',
             'workspace',
@@ -128,6 +129,22 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
         'DRAFT': "${{ github.event.pull_request.draft || 'false' }}",
         'RUN_DOCKER': '${{ needs.static-checks.outputs.run_docker }}',
     }
+
+
+def test_documentation_website_builds_always_and_publishes_only_main():
+    jobs = _workflow('ci')['jobs']
+    build, deploy = jobs['docs-site'], jobs['docs-deploy']
+    assert not {'needs', 'if'} & build.keys()
+    assert build['permissions'] == {'contents': 'read'}
+    (site,) = [step for step in build['steps'] if step.get('run') == 'python3 tools/docs_site.py']
+    assert not {'if', 'continue-on-error'} & site.keys()
+    assert 'continue-on-error' not in build
+    main_only = "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
+    (upload,) = _action_steps(build, 'actions/upload-pages-artifact')
+    assert upload['if'] == deploy['if'] == main_only
+    assert deploy['permissions'] == {'pages': 'write', 'id-token': 'write'}
+    (publish,) = _action_steps(deploy, 'actions/deploy-pages')
+    assert publish['if'] == "steps.pages.outputs.on == 'true'"
 
 
 def test_release_ancestry_and_matrix_gates():

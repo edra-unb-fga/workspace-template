@@ -1,11 +1,27 @@
 # Visit a landing pad
 
-This is a separate ROS 2 workspace. With published images, follow the README
-in the extracted platform directory. It defines `pad_demo` for the commands below.
-For a local build, use a matching checkout on Linux x86-64 with Docker Engine 28+,
-Docker Compose and Python 3.11+. No ROS installation on the host is needed.
+This is a separate ROS 2 workspace. With published images, first follow the README in the
+extracted `platform` folder up to the block that copies this folder and pins it to the platform.
+Then, in the copy, in Bash (define the function again in each new shell):
 
-## Build and fly from a source checkout
+```bash
+pad_demo() { ../platform/launcher/edra "$@"; }
+pad_demo dev-build
+pad_demo test
+pad_demo up pad_visit --check --software
+pad_demo up pad_visit --software --shadows off
+pad_demo camera
+pad_demo mission
+pad_demo down
+```
+
+[AGENTS.md](AGENTS.md) is the short version of the rules, for people and coding agents.
+[What to look for](#what-to-look-for) says how a good run ends. No ROS installation on the host is needed.
+
+## Build and fly from a source checkout instead
+
+For a local build, use a matching checkout on Linux x86-64 with Docker Engine 28+,
+Docker Compose and Python 3.11+.
 
 Start in the platform checkout, in Bash. If its local images are missing, first run
 `tools/demo build` there. Build the platform once, then copy this directory out.
@@ -35,9 +51,23 @@ To fly the same mission with a downward fisheye camera, use
 [`pad_visit_fisheye`](scenarios/pad_visit_fisheye.yaml) in both `up` commands.
 Keep the stock resolution for the 130° diagonal view.
 
+## What to look for
+
 The check loads the mission, vehicle and simulator assets without starting a flight.
-The camera probe should give `errors=[]` twice, for `camera_optical_frame` (down)
-and `front_optical_frame`. Always run `pad_demo down` after a session, even on failure.
+`pad_demo camera` prints for this drone (the counts differ from run to run):
+
+```text
+camera camera:
+image=256 info=266 depth=0 depth_info=0 fps=20.0 errors=[]
+camera front:
+image=382 info=395 depth=0 depth_info=0 fps=30.0 errors=[]
+```
+
+`camera` is the downward camera and `front` the front one, by their names in the vehicle file.
+`image` and `info` count the images and calibrations received, `depth` stays 0 without a depth
+camera, and `fps` is images per simulated second. `errors=[]` also means that every message named
+the frame `<name>_optical_frame`, although the line does not print it. Always run `pad_demo down`
+after a session, even on failure.
 
 After a good flight `mission` prints `status=4` and `landed and disarmed confirmed`: the drone
 landed on the pad and came home. If it came home without a pad, the line says `last condition not
@@ -84,3 +114,55 @@ scenario and mission files need only `down` and `up`. Add `--vehicle <name>` to 
    [conditions.cpp](src/pad_flight/src/conditions.cpp). A condition looks once. To wait for it,
    put it into `RetryUntilSuccessful` as `VisitPad` does before takeoff: with `Wait` on the
    ground, and with `Hold` in the air, so that the drone stays where it is.
+
+### Example: count the images that show the marker
+
+The marker detector publishes `vision_msgs/Detection3DArray` on `/perception/aruco/optical`, one
+message for every image it looked at, also an empty one. It reports only the IDs in its settings
+(`target_id: 7` in the scenario). The name of a marker is `results[].hypothesis.class_id`, such as
+`DICT_4X4_50:7`. Save this as `src/pad_watch/pad_watch/marker_count.py`:
+
+```python
+"""Count the images that show marker 7."""
+
+from rclpy.node import Node
+from vision_msgs.msg import Detection3DArray
+
+from node_tools.qos import OBSERVATIONS
+from node_tools.runtime import run
+
+
+class MarkerCount(Node):
+    def __init__(self):
+        super().__init__('marker_count')
+        self.images = 0
+        self.create_subscription(Detection3DArray, '/perception/aruco/optical', self.seen, OBSERVATIONS)
+
+    def seen(self, message):
+        classes = {result.hypothesis.class_id for found in message.detections for result in found.results}
+        if 'DICT_4X4_50:7' in classes:
+            self.images += 1
+            self.get_logger().info(f'marker 7 in {self.images} images', throttle_duration_sec=2.0)
+
+
+def main():
+    run(MarkerCount)
+```
+
+`OBSERVATIONS` is the platform's setting for what detectors publish: reliable, the last 10 messages.
+Then:
+
+- in `src/pad_watch/setup.py`, add `'marker_count=pad_watch.marker_count:main'` to `console_scripts`;
+- in `src/pad_watch/package.xml`, add `<exec_depend>vision_msgs</exec_depend>`;
+- in `scenarios/pad_visit.yaml`, add under `nodes:`, beside `front_camera`:
+
+```yaml
+    - package: pad_watch
+      executable: marker_count
+```
+
+Run `pad_demo check --fix`, which also wraps the line in `setup.py` that became too long. Then
+run `pad_demo down`, `pad_demo dev-build`, `up` and `mission`, then read `pad_demo logs --no-follow core`.
+The number is how many images showed the marker, not how many targets were confirmed: one pad gives
+hundreds. For one entry per confirmed target, use the topic `targets` of the target map
+(`docs/target-map.md` in the platform).
