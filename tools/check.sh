@@ -28,8 +28,9 @@ if [[ ${BASH_SOURCE[0]} != /opt/edra-tools/bin/check.sh ]]; then
 fi
 
 # Check each producer directly. Process substitution hides discovery failures.
-cpp_paths="$(python3 -m edra_lint.files cpp)" || exit $?
-sh_paths="$(python3 -m edra_lint.files shell)" || exit $?
+no_files() { local code=$?; echo 'check: failed (file discovery)'; exit "$code"; }
+cpp_paths="$(python3 -m edra_lint.files cpp)" || no_files
+sh_paths="$(python3 -m edra_lint.files shell)" || no_files
 cpp=()
 sh=()
 if [[ -n $cpp_paths ]]; then mapfile -t cpp <<< "$cpp_paths"; fi

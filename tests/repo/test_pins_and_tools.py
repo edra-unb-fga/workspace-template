@@ -185,6 +185,7 @@ def test_tools_image_is_pinned_and_installs_both_locks():
         ('ruff format', 'check: failed (formatting)'),
         ('ruff check', 'check: failed (lint)'),
         ('python3 -m edra_lint --root', 'check: failed (rules)'),
+        ('python3 -m edra_lint.files', 'check: failed (file discovery)'),
     ],
 )
 def test_check_ends_with_one_overall_verdict(tmp_path, failing, verdict):
@@ -192,9 +193,8 @@ def test_check_ends_with_one_overall_verdict(tmp_path, failing, verdict):
         stub = tmp_path / name
         # Later steps go on and report success after an earlier one has failed.
         stub.write_text(
-            f'#!/bin/sh\ncase "{name} $*" in "python3 -m edra_lint.files"*) exit 0;; esac\n'
-            'echo "All checks passed!"\n'
-            f'if [ -n "$FAILING" ]; then case "{name} $*" in "$FAILING"*) exit 1;; esac; fi\n'
+            f'#!/bin/sh\nif [ -n "$FAILING" ]; then case "{name} $*" in "$FAILING"*) exit 1;; esac; fi\n'
+            f'case "{name} $*" in "python3 -m edra_lint.files"*) exit 0;; esac\necho "All checks passed!"\n'
         )
         stub.chmod(0o755)
     result = subprocess.run(

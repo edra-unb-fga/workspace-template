@@ -1,8 +1,8 @@
 # Visit a landing pad
 
-This is a separate ROS 2 workspace. With published images, first get the platform as the README
-in the extracted `platform` folder says, and copy this folder beside it. Then, here, in Bash
-(define the function again in each new shell):
+This is a separate ROS 2 workspace. With published images, first follow the README in the
+extracted `platform` folder up to the block that copies this folder and pins it to the platform.
+Then, in the copy, in Bash (define the function again in each new shell):
 
 ```bash
 pad_demo() { ../platform/launcher/edra "$@"; }
@@ -166,5 +166,5 @@ Then:
 Run `pad_demo check --fix`, which also wraps the line in `setup.py` that became too long. Then
 run `pad_demo down`, `pad_demo dev-build`, `up` and `mission`, then read `pad_demo logs --no-follow core`.
 The number is how many images showed the marker, not how many targets were confirmed: one pad gives
-hundreds. For targets, one entry for each real one, use the topic `targets` of the target map
+hundreds. For one entry per confirmed target, use the topic `targets` of the target map
 (`docs/target-map.md` in the platform).

@@ -31,8 +31,8 @@ FORBIDDEN_OUTPUT_NAMES = (
 
 # Code blocks and spans are matched first, so that nothing in them counts as a link.
 CODE_OR_LINK = re.compile(
-    r'(?P<code>^[ \t]*```.*?^[ \t]*```|`[^`\n]*`)'
-    r'|(?P<open>\]\([ \t]*|^ {0,3}\[[^\]\n]+\]:[ \t]*)(?P<target>[^\s()<>]+)',
+    r'(?P<code>^[ \t]*(?P<fence>```|~~~).*?^[ \t]*(?P=fence)|`[^`\n]*`)'
+    r'|(?P<open>\]\([ \t]*<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?)(?P<target>[^\s()<>]+)',
     re.M | re.S,
 )
 

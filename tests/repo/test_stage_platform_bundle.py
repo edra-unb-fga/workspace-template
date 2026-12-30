@@ -145,6 +145,23 @@ def test_stage_real_checkout_matches_contract(tmp_path):
         assert not any(word in help_out for word in ('tools/demo', 'measure', '-m repo', '--platform-dev'))
 
 
+def test_links_to_the_rest_of_the_repository_go_to_github(tmp_path):
+    (tmp_path / 'repo/docs').mkdir(parents=True)
+    (tmp_path / 'repo/other.md').touch()
+    page = tmp_path / 'platform/docs/page.md'
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        '[a](../other.md#x) [b](<../other.md>)\n[c]: ../other.md\n`[d](../other.md)`\n'
+        '~~~\n[e](../other.md)\n~~~\n```\n[f](../other.md)\n~~~\n[g](../other.md)\n```\n'
+    )
+    stager._point_links_at_github(tmp_path / 'repo', tmp_path / 'platform', _valid_manifest())
+    web = 'https://github.com/acme/project/blob/v1.0.0/other.md'
+    assert page.read_text() == (
+        f'[a]({web}#x) [b](<{web}>)\n[c]: {web}\n`[d](../other.md)`\n'
+        '~~~\n[e](../other.md)\n~~~\n```\n[f](../other.md)\n~~~\n[g](../other.md)\n```\n'
+    )
+
+
 def test_stage_synthetic_checkout_excludes_upstream_only_files(tmp_path):
     repo = _make_synthetic_repo(tmp_path / 'repo')
     manifest_path = _write_manifest(tmp_path / 'platform.json')
