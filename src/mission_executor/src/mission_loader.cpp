@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <regex>
+#include <sstream>
 #include <unordered_map>
 
 #include <ament_index_cpp/get_packages_with_prefixes.hpp>
@@ -520,7 +522,8 @@ std::string MissionLoader::culprit(
 }
 
 void MissionLoader::check(
-  BT::BehaviorTreeFactory & factory, const std::function<void(BT::Blackboard &)> & set_values) const
+  BT::BehaviorTreeFactory & factory, const std::function<void(BT::Blackboard &)> & set_values,
+  std::optional<TakeoffLimits> takeoff) const
 {
   // Like TreeExecutionServer: the mission's blackboard has an empty one above it.
   const auto global = BT::Blackboard::create();
@@ -773,6 +776,26 @@ void MissionLoader::check(
         }
       } else if (reg == "Takeoff") {
         require_positive("height");
+        if (const auto h = static_number("height"); takeoff && h && std::isfinite(*h) && *h > 0) {
+          // Takeoff.action carries a float. FlightCore applies the margin only to allowed_space.
+          const double height = static_cast<float>(*h);
+          const auto above = [&](double value, double limit) {
+            return value > limit + takeoff->relative_margin * std::max(1.0, std::abs(limit));
+          };
+          const auto refuse = [&](const char * field, double limit) {
+            std::ostringstream text;
+            text << where({scope, node, ""}) << ": Takeoff height " << std::setprecision(9) << *h
+                 << " m is outside the vehicle limits: " << field << " is " << limit << " m";
+            problems.insert(text.str());
+          };
+          if (height < takeoff->min_takeoff_height) {
+            refuse("flight.min_takeoff_height_m", takeoff->min_takeoff_height);
+          } else if (above(height, takeoff->max_height)) {
+            refuse("allowed_space.max_height_m", takeoff->max_height);
+          } else if (above(takeoff->min_height, height)) {
+            refuse("allowed_space.min_height_m", takeoff->min_height);
+          }
+        }
         require_non_negative("max_climb_speed");
         require_non_negative("timeout");
       } else if (reg == "GoTo") {

@@ -1398,9 +1398,12 @@ def wrap(angle):
     return math.remainder(angle, 2 * math.pi)
 
 
+RELATIVE_MARGIN = 1e-6
+
+
 def above(value, limit):
     """Messages carry 32-bit numbers, so a value equal to the limit may arrive a hair above it."""
-    return value > limit + 1e-6 * max(1.0, abs(limit))
+    return value > limit + RELATIVE_MARGIN * max(1.0, abs(limit))
 
 
 def need_numbers(**values):

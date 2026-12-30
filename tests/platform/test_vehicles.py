@@ -224,7 +224,7 @@ def test_the_defaults_of_the_programs_are_those_of_the_x500():
     assert Numbers.of(flight_parameters(X500)) == Numbers()
     program = (ROOT / 'src/mission_executor/include/mission_executor/mission_executor.hpp').read_text()
     (silence,) = re.findall(r'"adapter_silence_s", ([\d.]+)', program)
-    assert mission_parameters(X500) == {'adapter_silence_s': float(silence)}
+    assert mission_parameters(X500)['adapter_silence_s'] == float(silence)
 
 
 def received(vehicle):
@@ -253,6 +253,8 @@ def test_every_number_of_a_vehicle_arrives(block, name):
     assert all(before[who].keys() == after[who].keys() for who in before)
     if name == 'adapter_silence_s':
         expected = {'mission program'}
+    elif name in ('min_takeoff_height_m', 'min_height_m', 'max_height_m'):
+        expected = {'flight node', 'mission program'}
     elif block == 'limits':
         expected = {'PX4', 'flight node'} if name in FOR_BOTH else {'PX4'}
     else:
@@ -280,6 +282,13 @@ def test_low_flight_settings_and_high_min_height_vehicle(load):
     scenario.validate_flight(below, 'vehicle')
     assert flight_parameters(below)['low_height'] == 0.2
     assert flight_parameters(below)['low_speed'] == 0.4
+
+
+def test_takeoff_uses_the_selected_vehicles_height_limits(load, tmp_path):
+    load({'based_on': 'x500', 'allowed_space': {'min_height_m': 2.5}})
+    (tmp_path / 'scenarios/x500.yaml').write_text((ROOT / 'scenarios/x500.yaml').read_text())
+    with pytest.raises(scenario.ScenarioError, match=r'Takeoff height 2 m.*min_height_m is 2\.5 m'):
+        scenario.load_scenario('x500', vehicle='mine', preflight=True)
 
 
 def test_x500_vision_uses_vision_localization_and_airframe_4005(load):

@@ -718,6 +718,29 @@ def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, bo
 
 
 @pytest.mark.flight
+def test_cli_reports_pilot_still_in_hold_after_recovery_timeout(world, program, tmp_path):
+    # Take over between goals so the runner has only /flight/state, never an action result.
+    running = program(HOLD.replace(HOVER, '<Hold duration="1"/><Wait seconds="20"/>'), timeout=60.0)
+    handed_over = None
+
+    def takeover():
+        nonlocal handed_over
+        world.run(5, until=world.phase('HOVERING'))
+        world.pilot_takes()
+        world.run(5, until=world.phase('HANDED_OVER'))
+        assert world.state.control == VehicleState.CONTROL_PILOT
+        handed_over = world.time
+
+    out, err = run_cli(world, tmp_path / 'scenario.json', takeover)
+    assert world.armed and not world.landed
+    assert not world.sent(since=handed_over)
+    assert running.reports[-1].state == 'recovery_unconfirmed'
+    assert 'a pilot took over' in err and '(code 300)' in err, (out, err)
+    assert 'landing and disarming not confirmed; inspect /flight/state' in err
+    world.land()
+
+
+@pytest.mark.flight
 def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp_path):
     program(HOLD, timeout=60.0)
     scen = tmp_path / 'scenario.json'

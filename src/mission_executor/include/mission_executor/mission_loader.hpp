@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,12 @@ public:
   using std::runtime_error::runtime_error;
 };
 
+/// From the selected vehicle, in the order supplied by vehicle.mission_parameters.
+struct TakeoffLimits
+{
+  double min_takeoff_height, min_height, max_height, relative_margin;
+};
+
 /// BehaviorTree.ROS2 can load whole directories itself, but it logs a file or plugin that fails
 /// and goes on without it, and of two trees with one ID the last one read replaces the other.
 /// This class stops instead.
@@ -45,8 +52,8 @@ public:
   /// Creates the mission's tree without ticking it and checks that everything it reads is set by
   /// someone. `set_values` writes the mission's parameters. Throws MissionError.
   void check(
-    BT::BehaviorTreeFactory & factory,
-    const std::function<void(BT::Blackboard &)> & set_values) const;
+    BT::BehaviorTreeFactory & factory, const std::function<void(BT::Blackboard &)> & set_values,
+    std::optional<TakeoffLimits> takeoff = std::nullopt) const;
 
 private:
   struct File

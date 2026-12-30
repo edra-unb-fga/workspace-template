@@ -248,6 +248,15 @@ public:
   /// Throws MissionError when the mission must not fly.
   void loadMission()
   {
+    const auto limits =
+      node()->declare_parameter<std::vector<double>>("takeoff_limits", std::vector<double>{});
+    std::optional<mission_executor::TakeoffLimits> takeoff;
+    if (!limits.empty()) {
+      if (limits.size() != 4) {
+        throw mission_executor::MissionError("takeoff_limits needs four vehicle values");
+      }
+      takeoff = mission_executor::TakeoffLimits{limits[0], limits[1], limits[2], limits[3]};
+    }
     const auto unchecked = refusal(node()->get_parameters({"plugins", "behavior_trees"}));
     if (!unchecked.empty()) {
       throw mission_executor::MissionError(unchecked);
@@ -271,7 +280,7 @@ public:
     auto loader =
       std::make_unique<mission_executor::MissionLoader>(packages_, mission_, factory(), params);
     loader->registerTrees(factory());
-    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board); });
+    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board); }, takeoff);
     loader_ = std::move(loader);
     // hasMissionTree() must stay false until the server has registered them itself.
     factory().clearRegisteredBehaviorTrees();
@@ -641,7 +650,14 @@ private:
     }
     const bool current = state_.mission_id == id_;
     if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
-      return "the flight adapter ended the mission: " + state_.detail;
+      const auto reason = "the flight adapter ended the mission: " + state_.detail;
+      // Between goals there is no action result, and last_mission_code waits for disarm.
+      if (
+        current && state_.phase == VehicleState::PHASE_HANDED_OVER &&
+        state_.control == VehicleState::CONTROL_PILOT) {
+        flight_->failed(0, FlightCode::PILOT_TOOK_OVER, reason);
+      }
+      return reason;
     }
     if (seen_in_state_ && !current) {
       return "the flight adapter no longer knows this mission";

@@ -291,7 +291,7 @@ def validate_flight(vehicle, field):
         raise ScenarioError(f'{field}: {label}: the flight node refuses it: {exc}') from exc
 
 
-def validate_mission(mission):
+def validate_mission(mission, vehicle):
     """Let the mission runner itself load and check the mission, as it will before it accepts a flight."""
     try:
         from ament_index_python.packages import get_package_prefix, get_package_share_directory
@@ -301,7 +301,9 @@ def validate_mission(mission):
     runner = Path(get_package_prefix('mission_executor')) / 'lib/mission_executor/mission_runner'
     launch_file = Path(get_package_share_directory('reference_missions')) / 'launch/demo.launch.py'
     launch = load_python_launch_file_as_module(str(launch_file))
-    parameters = launch._write_executor_params_file(launch._executor_parameters(mission))
+    parameters = launch._write_executor_params_file(
+        launch._executor_parameters(mission) | launch.mission_parameters(vehicle)
+    )
     try:
         command = [runner, '--check', '--ros-args', '--log-level', 'error', '--params-file', parameters]
         result = subprocess.run(command, check=False, text=True, capture_output=True, timeout=60)
@@ -574,7 +576,7 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
             validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
-            validate_mission(resolved['mission'])
+            validate_mission(resolved['mission'], resolved['vehicle'])
     except ScenarioError as exc:
         raise ScenarioError(f'{label}: {exc}') from exc
     return resolved

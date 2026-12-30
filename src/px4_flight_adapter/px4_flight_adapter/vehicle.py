@@ -6,7 +6,7 @@ it is in tools/px4_settings.py. docs/vehicles.md explains every entry.
 
 import math
 
-from .flight_core import FlightCore
+from .flight_core import RELATIVE_MARGIN, FlightCore
 from .flight_types import Numbers
 
 # These blocks also serve PX4 or the reader, so their entries have names of their own.
@@ -88,7 +88,10 @@ def flight_parameters(vehicle):
 
 def mission_parameters(vehicle):
     """What the mission program needs to know about the vehicle."""
-    return {name: float(vehicle['flight'][name]) for name in MISSION_PROGRAM}
+    numbers = flight_parameters(vehicle)
+    return {name: float(vehicle['flight'][name]) for name in MISSION_PROGRAM} | {
+        'takeoff_limits': [numbers['min_takeoff_height'], numbers['min_height'], numbers['max_height'], RELATIVE_MARGIN]
+    }
 
 
 def check(vehicle):

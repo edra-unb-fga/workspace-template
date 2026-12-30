@@ -33,6 +33,8 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   adapter is silent for longer than the vehicle's `adapter_silence_s`, 3 s for the x500, and half a second
   more in case this program itself was frozen and has not read its messages yet, or has started
   again and no longer knows the mission.
+  If the pilot stays in Hold past `recovery_timeout_s`, the result still says `a pilot took over`
+  (code 300) and warns that landing and disarming were not confirmed. The adapter stays silent.
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
   and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
@@ -291,6 +293,10 @@ runner `mission_packages`: the mission's own package first, then those in `packa
   `BeginMission` sets only one of `min_height` and `max_height` (or `min_height > max_height`),
   or a flight/timing node gives a negative height, speed, limit, timeout, or non-positive
   `Takeoff` height or `TimeLimit` duration.
+- A fixed `Takeoff` height falls below the vehicle's `flight.min_takeoff_height_m` or outside
+  the range from `allowed_space.min_height_m` to `allowed_space.max_height_m`. Both `tools/demo up --check` and
+  the mission program check literals and mission parameters that the tree never changes.
+  The flight node checks heights computed in flight and the actual target relative to the mission start.
 
 ```text
 own_missions/config/patrol.yaml: the mission cannot fly
