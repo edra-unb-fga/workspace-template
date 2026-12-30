@@ -16,6 +16,7 @@ ROOT = edra_pytest.repo_root()
 sys.path.insert(0, str(ROOT / 'src/camera_tools'))
 sys.path.insert(0, str(ROOT / 'src/px4_flight_adapter'))
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, OPTICAL_FRAME  # noqa: E402
+from px4_flight_adapter.flight_core import RELATIVE_MARGIN  # noqa: E402
 from px4_flight_adapter.flight_types import Numbers  # noqa: E402
 from px4_flight_adapter.vehicle import flight_parameters, mission_parameters  # noqa: E402
 
@@ -224,7 +225,13 @@ def test_the_defaults_of_the_programs_are_those_of_the_x500():
     assert Numbers.of(flight_parameters(X500)) == Numbers()
     program = (ROOT / 'src/mission_executor/include/mission_executor/mission_executor.hpp').read_text()
     (silence,) = re.findall(r'"adapter_silence_s", ([\d.]+)', program)
-    assert mission_parameters(X500)['adapter_silence_s'] == float(silence)
+    loader = (ROOT / 'src/mission_executor/src/mission_loader.cpp').read_text()
+    assert float(re.search(r'kRelativeMargin = ([^;]+);', loader)[1]) == RELATIVE_MARGIN
+    numbers = Numbers()
+    assert mission_parameters(X500) == {
+        'adapter_silence_s': float(silence),
+        'takeoff_limits': [numbers.min_takeoff_height, numbers.min_height, numbers.max_height],
+    }
 
 
 def received(vehicle):

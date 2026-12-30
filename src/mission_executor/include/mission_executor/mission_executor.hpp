@@ -252,10 +252,10 @@ public:
       node()->declare_parameter<std::vector<double>>("takeoff_limits", std::vector<double>{});
     std::optional<mission_executor::TakeoffLimits> takeoff;
     if (!limits.empty()) {
-      if (limits.size() != 4) {
-        throw mission_executor::MissionError("takeoff_limits needs four vehicle values");
+      if (limits.size() != 3) {
+        throw mission_executor::MissionError("takeoff_limits needs three vehicle values");
       }
-      takeoff = mission_executor::TakeoffLimits{limits[0], limits[1], limits[2], limits[3]};
+      takeoff = mission_executor::TakeoffLimits{limits[0], limits[1], limits[2]};
     }
     const auto unchecked = refusal(node()->get_parameters({"plugins", "behavior_trees"}));
     if (!unchecked.empty()) {
@@ -522,10 +522,8 @@ protected:
                          : *ending_ == Ending::kDown
                            ? "landed and disarmed confirmed"
                            : "landing and disarming not confirmed; inspect /flight/state";
-    if (cancelled) {
-      detail = "mission cancelled; " + detail;
-    } else if (!succeeded) {
-      detail = whyItFailed() + "; " + detail;
+    if (!succeeded) {
+      detail = whyItFailed(cancelled) + "; " + detail;
     }
     logger_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -650,14 +648,7 @@ private:
     }
     const bool current = state_.mission_id == id_;
     if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
-      const auto reason = "the flight adapter ended the mission: " + state_.detail;
-      // Between goals there is no action result, and last_mission_code waits for disarm.
-      if (
-        current && state_.phase == VehicleState::PHASE_HANDED_OVER &&
-        state_.control == VehicleState::CONTROL_PILOT) {
-        flight_->failed(0, FlightCode::PILOT_TOOK_OVER, reason);
-      }
-      return reason;
+      return "the flight adapter ended the mission: " + state_.detail;
     }
     if (seen_in_state_ && !current) {
       return "the flight adapter no longer knows this mission";
@@ -665,8 +656,34 @@ private:
     return "";
   }
 
-  std::string whyItFailed() const
+  std::string whyItFailed(bool cancelled = false)
   {
+    // Read again after recovery, even if EndMission never answered. A pilot can take over
+    // during the landing, and the controller can change again without changing the cause.
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int code = state_.last_mission_id == id_ ? state_.last_mission_code
+                     : state_.mission_id == id_ && state_.mission_ending
+                       ? state_.mission_ending_code
+                       : FlightCode::OK;
+    // MISSION_ENDED just echoes our own request. Keep an action's more specific detail
+    // for the same code and retain a different failure that led to recovery.
+    if (code != FlightCode::OK && code != FlightCode::MISSION_ENDED) {
+      const auto adapter = "the flight adapter ended the mission: " + state_.detail;
+      const auto reason = FlightMission::formatCause({0, code, adapter});
+      if (cancelled) {
+        return "mission cancelled; " + reason;
+      }
+      if (flight_->cause) {
+        const auto cause = FlightMission::formatCause(*flight_->cause);
+        return flight_->cause->code == code ? cause : reason + "; before that: " + cause;
+      }
+      return stop_reason_.empty() || stop_reason_ == adapter
+               ? reason
+               : reason + "; before that: " + stop_reason_;
+    }
+    if (cancelled) {
+      return "mission cancelled";
+    }
     if (flight_->cause) {
       const auto cause = FlightMission::formatCause(*flight_->cause);
       if (flight_->cause->condition) {
@@ -743,7 +760,9 @@ private:
     }
     const int code = state_.last_mission_code;
     if (code != (completed ? FlightCode::OK : FlightCode::MISSION_ENDED)) {
-      flight_->failed(0, code, "the flight adapter ended the mission: " + state_.detail);
+      if (!flight_->cause && code == FlightCode::MISSION_ENDED) {
+        flight_->failed(0, code, "the flight adapter ended the mission: " + state_.detail);
+      }
       return false;
     }
     return completed;

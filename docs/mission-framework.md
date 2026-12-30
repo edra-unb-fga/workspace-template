@@ -35,6 +35,8 @@ The [flight contract](flight-behaviour.md) says what the drone does. This is wha
   again and no longer knows the mission.
   If the pilot stays in Hold past `recovery_timeout_s`, the result still says `a pilot took over`
   (code 300) and warns that landing and disarming were not confirmed. The adapter stays silent.
+  `VehicleState.mission_ending_code` says why the current mission is ending, even if control
+  changes again. After release, `last_mission_code` gives the final reason.
 - **The sign of life** goes out after each completed tick. A tree that hangs in a tick goes silent,
   and the adapter lands the drone after the vehicle's `mission_dead_after_s`, 5 s for the x500.
 - **Why a mission failed** is in the result, in `detail` of `/mission/state` and in the reason of
@@ -276,7 +278,11 @@ This works the same way in another workspace that is built on top of the platfor
 `mission_runner --check` loads the mission as for a flight and stops there. `tools/demo up`
 and `tools/demo gui` run it before they start the simulator, with the parameters of the standard
 launch file, and the runner repeats it when it starts. A launch file of your own must give the
-runner `mission_packages`: the mission's own package first, then those in `packages`. A mission is refused, with the file and mostly the line, if:
+runner `mission_packages`: the mission's own package first, then those in `packages`.
+Also pass `px4_flight_adapter.vehicle.mission_parameters(vehicle)` to the runner, since without
+these limits it skips the vehicle height check and the flight node still refuses unsafe goals.
+
+A mission is refused, with the file and mostly the line, if:
 
 - a package is not installed, or has neither trees nor nodes;
 - a tree or node is in no declared package; the message names the installed package that has it;
@@ -293,10 +299,12 @@ runner `mission_packages`: the mission's own package first, then those in `packa
   `BeginMission` sets only one of `min_height` and `max_height` (or `min_height > max_height`),
   or a flight/timing node gives a negative height, speed, limit, timeout, or non-positive
   `Takeoff` height or `TimeLimit` duration.
-- A fixed `Takeoff` height falls below the vehicle's `flight.min_takeoff_height_m` or outside
-  the range from `allowed_space.min_height_m` to `allowed_space.max_height_m`. Both `tools/demo up --check` and
-  the mission program check literals and mission parameters that the tree never changes.
-  The flight node checks heights computed in flight and the actual target relative to the mission start.
+- A fixed `Takeoff` height is below `flight.min_takeoff_height_m` at any takeoff.
+  Before the first `Land` in document order, with subtrees expanded, the height must also be
+  within `allowed_space.min_height_m` and `allowed_space.max_height_m`. After a landing the
+  ground can be higher or lower, so only the flight node checks the target relative to the
+  mission start. Both `tools/demo up --check` and the runner check literals and unchanged
+  mission parameters. The flight node checks heights computed in flight.
 
 ```text
 own_missions/config/patrol.yaml: the mission cannot fly

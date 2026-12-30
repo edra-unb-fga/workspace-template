@@ -351,7 +351,10 @@ public:
           if (last_code_ == Code::MISSION_ENDED && request->completed) {
             last_code_ = Code::OK;
           }
-          state_.mission_ending = true;
+          if (!state_.mission_ending) {
+            state_.mission_ending = true;
+            state_.mission_ending_code = last_code_ == Code::OK ? Code::MISSION_ENDED : last_code_;
+          }
           if (reply.on_ground) {
             releaseLocked();
           } else if (state_.phase != state_.PHASE_HANDED_OVER) {
@@ -455,6 +458,7 @@ private:
     state_.last_mission_code = last_code_;
     state_.mission_id.clear();
     state_.mission_ending = false;
+    state_.mission_ending_code = Code::OK;
     state_.phase = state_.PHASE_IDLE;
     state_.ground = state_.GROUND_CAN_BE_PREPARED;
     last_code_ = Code::MISSION_ENDED;

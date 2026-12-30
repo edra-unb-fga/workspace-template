@@ -31,7 +31,7 @@ public:
 /// From the selected vehicle, in the order supplied by vehicle.mission_parameters.
 struct TakeoffLimits
 {
-  double min_takeoff_height, min_height, max_height, relative_margin;
+  double min_takeoff_height, min_height, max_height;
 };
 
 /// BehaviorTree.ROS2 can load whole directories itself, but it logs a file or plugin that fails

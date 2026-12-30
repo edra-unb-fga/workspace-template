@@ -632,6 +632,18 @@ void MissionLoader::check(
     return key ? std::optional(std::string(key.value())) : std::nullopt;
   };
 
+  // The scopes below are separate. Walk the expanded tree once in document order to see
+  // which takeoffs still start at mission height zero, even across subtree calls.
+  std::set<const BT::TreeNode *> before_landing;
+  bool landed = false;
+  BT::applyRecursiveVisitor(tree.rootNode(), [&](const BT::TreeNode * item) {
+    if (item->registrationName() == "Land") {
+      landed = true;
+    } else if (!landed && item->registrationName() == "Takeoff") {
+      before_landing.insert(item);
+    }
+  });
+
   // BehaviorTree.CPP takes "3 s" for 3 and "0,5" for 0, so look at every text that becomes a number.
   // Those of the mission's own parameters are numbers in the tree already.
   std::map<std::shared_ptr<BT::Blackboard::Entry>, std::string> texts;
@@ -779,8 +791,9 @@ void MissionLoader::check(
         if (const auto h = static_number("height"); takeoff && h && std::isfinite(*h) && *h > 0) {
           // Takeoff.action carries a float. FlightCore applies the margin only to allowed_space.
           const double height = static_cast<float>(*h);
-          const auto above = [&](double value, double limit) {
-            return value > limit + takeoff->relative_margin * std::max(1.0, std::abs(limit));
+          const auto above = [](double value, double limit) {
+            constexpr double kRelativeMargin = 1e-6;  // flight_core.above
+            return value > limit + kRelativeMargin * std::max(1.0, std::abs(limit));
           };
           const auto refuse = [&](const char * field, double limit) {
             std::ostringstream text;
@@ -790,10 +803,12 @@ void MissionLoader::check(
           };
           if (height < takeoff->min_takeoff_height) {
             refuse("flight.min_takeoff_height_m", takeoff->min_takeoff_height);
-          } else if (above(height, takeoff->max_height)) {
-            refuse("allowed_space.max_height_m", takeoff->max_height);
-          } else if (above(takeoff->min_height, height)) {
-            refuse("allowed_space.min_height_m", takeoff->min_height);
+          } else if (before_landing.count(&self)) {
+            if (above(height, takeoff->max_height)) {
+              refuse("allowed_space.max_height_m", takeoff->max_height);
+            } else if (above(takeoff->min_height, height)) {
+              refuse("allowed_space.min_height_m", takeoff->min_height);
+            }
           }
         }
         require_non_negative("max_climb_speed");

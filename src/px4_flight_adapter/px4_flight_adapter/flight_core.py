@@ -1368,6 +1368,7 @@ class FlightCore:
             last_mission_code=self.last_mission[1],
             phase=self.phase,
             mission_ending=bool(mission and mission.ending),
+            mission_ending_code=mission.ending[0] if mission and mission.ending else Code.OK,
             ground=ground,
             not_ready_reason=self._why_px4_will_not_arm() if preparing and not why else why,
             control=control,

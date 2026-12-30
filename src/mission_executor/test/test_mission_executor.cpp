@@ -1194,6 +1194,82 @@ TEST(MissionExecutorFlightTest, PilotTakeoverWithTersePx4DetailSaysPilotTookOver
     << result->result->return_message;
 }
 
+TEST(MissionExecutorFlightTest, EndingCodeDoesNotFollowCurrentControl)
+{
+  // In both cases the pilot is flying now, after the failsafe ended the mission.
+  for (const bool landed : {false, true}) {
+    ExecutorHarness h(sequence({kBegin, kSleep}), {{"recovery_timeout_s", 0.8}});
+    h.adapter->flyWhenBegun();
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+    h.adapter->change([](VehicleState & s) {
+      s.phase = s.PHASE_HANDED_OVER;
+      s.control = s.CONTROL_PILOT;
+      s.mission_ending = true;
+      s.mission_ending_code = Code::PX4_FAILSAFE;
+      s.detail = "the battery is critical";
+    });
+    ASSERT_TRUE(h.waitForState("recovering"));
+    if (landed) {
+      h.adapter->endWith(Code::PX4_FAILSAFE, "the battery is critical");
+      h.adapter->touchDown();
+    }
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    ASSERT_TRUE(h.endedAs(landed ? "failed" : "recovery_unconfirmed"));
+    EXPECT_TRUE(has(h.lastDetail(), "the battery is critical (code 301)")) << h.lastDetail();
+    EXPECT_FALSE(has(h.lastDetail(), "a pilot took over")) << h.lastDetail();
+  }
+}
+
+TEST(MissionExecutorFlightTest, EndingCodeDuringRecoveryWithoutDisarm)
+{
+  for (const bool reply : {false, true}) {
+    ExecutorHarness h(
+      sequence({kBegin, "<AlwaysSuccess/>"}),
+      {{"recovery_timeout_s", 0.8}, {"finish_rpc_timeout_s", 0.2}});
+    h.adapter->flyWhenBegun();
+    if (!reply) {
+      h.adapter->ignoreEnds(100);
+    }
+    auto handle = h.sendGoal();
+    ASSERT_TRUE(eventually([&] { return !h.adapter->ends().empty(); }));
+    h.adapter->change([](VehicleState & s) {
+      s.phase = s.PHASE_HANDED_OVER;
+      s.control = s.CONTROL_UNKNOWN;
+      s.mission_ending = true;
+      s.mission_ending_code = Code::PILOT_TOOK_OVER;
+      s.detail = "PX4 is in mode 4";
+    });
+    const auto result = h.finish(handle);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(h.endedAs("recovery_unconfirmed"));
+    EXPECT_TRUE(has(h.lastDetail(), "a pilot took over")) << h.lastDetail();
+    EXPECT_TRUE(has(h.lastDetail(), "PX4 is in mode 4 (code 300)")) << h.lastDetail();
+    EXPECT_TRUE(has(h.lastDetail(), "landing and disarming not confirmed")) << h.lastDetail();
+  }
+}
+
+TEST(MissionExecutorFlightTest, EndingCodePreservesTheEarlierGoalFailure)
+{
+  ExecutorHarness h(sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 0.8}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  go_to.finish(0, go_to.kAborted, ending<GoTo>(Code::TIMEOUT, "it took too long"));
+  ASSERT_TRUE(eventually([&] { return !h.adapter->ends().empty(); }));
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_HANDED_OVER;
+    s.mission_ending_code = Code::POSITION_LOST;
+    s.detail = "no position";
+  });
+  ASSERT_TRUE(h.finish(handle));
+  ASSERT_TRUE(h.endedAs("recovery_unconfirmed"));
+  EXPECT_TRUE(has(h.lastDetail(), "it took too long (code 202)")) << h.lastDetail();
+  EXPECT_TRUE(has(h.lastDetail(), "no position (code 304)")) << h.lastDetail();
+}
+
 TEST(MissionExecutorFlightTest, CancelResultSaysMissionCancelled)
 {
   ExecutorHarness h(sequence({kBegin, kSleep}));
