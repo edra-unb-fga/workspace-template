@@ -538,6 +538,7 @@ class DescentTest : public ::testing::Test
 protected:
   void SetUp() override
   {
+    tree.mission->min_height = 0.5;
     world.change([](auto & s) {
       s.x = 3;
       s.y = 2;
@@ -593,6 +594,57 @@ TEST_F(DescentTest, ReplacesWithoutCancellingAndChecksTheFinalSpeedAndSighting)
   EXPECT_FALSE(go.cancelRequested(0));
 }
 
+TEST_F(DescentTest, FollowsThePadDownToTheMissionMinimumAndSettlesThere)
+{
+  world.change([](auto & s) {
+    s.z = 0.8;
+    s.list.targets.front().place.z = -0.05;
+  });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  EXPECT_DOUBLE_EQ(go.goal(0).target.point.z, 0.60);
+  world.change([](auto & s) {
+    s.z = 0.55;
+    s.speed = 0.3;
+    s.list.targets.front().place.z = -0.75;
+  });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(2));
+  EXPECT_DOUBLE_EQ(go.goal(1).target.point.z, 0.5);
+  world.change([](auto & s) { s.list.targets.front().place.z = -0.1; });
+  settle();
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(3));
+  EXPECT_DOUBLE_EQ(go.goal(2).target.point.z, 0.5);
+  world.change([](auto & s) {
+    s.speed = 0.25;
+    s.list.targets.front().place.z = -0.5;
+  });
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST_F(DescentTest, NeedsTheMissionMinimumBeforeSendingAnyGoal)
+{
+  tree.mission->min_height.reset();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("BeginMission"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 0u);
+}
+
+TEST_F(DescentTest, RefusesAsSoonAsTheStopIsTooHighAboveThePad)
+{
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  world.change([](auto & s) { s.list.targets.front().place.z = -0.76; });
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.25 m above the pad"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+}
+
 TEST_F(DescentTest, ABriefPauseSendsNothingAndAChangedWatchStopsTheLastGoal)
 {
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
@@ -621,9 +673,11 @@ TEST_F(DescentTest, ARefusedReplacementStopsTheDescent)
 {
   ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(go.waitForGoals(1));
-  go.finish(0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::PILOT_TOOK_OVER));
+  go.finish(
+    0, go.kAborted, ending<GoTo>(mission_executor::FlightCode::PILOT_TOOK_OVER, "manual control"));
   settle();
   EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(tree.why(), "DescendToTarget failed: GoTo failed: manual control");
   tree.mission->failed(0, mission_executor::FlightCode::NOT_IN_CONTROL, "Hold failed");
   ASSERT_TRUE(tree.mission->cause);
   EXPECT_EQ(tree.mission->cause->code, mission_executor::FlightCode::PILOT_TOOK_OVER);
@@ -738,6 +792,7 @@ TEST_F(DescentTest, HaltCoversAPendingGoalOnTheConfiguredServer)
   StandInServer<GoTo> other("other_go_to", false, true);
   Tree pending(
     R"(<DescendToTarget action_name="other_go_to" target="1" continue_watch="17" land_height_m="0.65"/>)");
+  pending.mission->min_height = 0.5;
   settle();
   ASSERT_EQ(pending.tick(), BT::NodeStatus::RUNNING);
   ASSERT_TRUE(other.waitForGoals(1));

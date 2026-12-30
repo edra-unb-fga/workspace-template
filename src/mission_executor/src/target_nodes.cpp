@@ -5,6 +5,7 @@
 #include <optional>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -573,6 +574,7 @@ class DescendToTarget : public TargetReader
   using Code = mission_executor::FlightCode;
   using Status = BT::NodeStatus;
   using Odometry = nav_msgs::msg::Odometry;
+  static constexpr double kMaxHandoff = 1.25;  // m above the pad
 
 public:
   DescendToTarget(
@@ -599,6 +601,16 @@ private:
   {
     std::atomic<bool> pending{false};
     std::atomic<int> error{0};
+    std::string message;
+
+    // ActionLink serializes callbacks. Publish the text once, before the tick sees the code.
+    void failed(int code, const std::string & why = {})
+    {
+      if (!error) {
+        message = why;
+        error = code;
+      }
+    }
   };
 
   bool connect()
@@ -621,10 +633,11 @@ private:
     }
     const auto height = getInput<double>("land_height_m");
     const auto watch = getInput<uint64_t>("continue_watch");
-    if (!height || !(*height >= 0.6 && *height <= 2.0) || !watch || !*watch) {
-      return fail("need a landing watch and a height between 0.6 and 2 m");
+    if (!height || !(*height >= 0.6 && *height <= kMaxHandoff) || !watch || !*watch) {
+      return fail("need a landing watch and a height between 0.6 and 1.25 m above the pad");
     }
     height_ = *height;
+    last_goal_z_ = std::numeric_limits<double>::infinity();
     replies_ = std::make_shared<Replies>();
     sent_ = slow_since_ = paused_ = -1;
     seen_ = 0;
@@ -642,7 +655,12 @@ private:
   Status onRunning() override
   {
     const int error = replies_->error;
-    const auto status = error ? fail("GoTo failed", error) : ListNode::onRunning();
+    if (error) {
+      onHalted();
+      const auto & why = replies_->message;
+      return fail(why.empty() ? "GoTo failed" : "GoTo failed: " + why, error);
+    }
+    const auto status = ListNode::onRunning();
     if (status == Status::FAILURE) {
       onHalted();
     }
@@ -655,12 +673,19 @@ private:
     if (now >= 18) {
       return fail("descent took longer than 18 s");
     }
+    if (!mission_->min_height) {
+      return fail("need the minimum height from BeginMission");
+    }
     if (!go_->ready()) {
       return !sequence_ && now < kWait ? Status::RUNNING : fail("GoTo server unavailable");
     }
     const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
     if (const auto why = against(list, target, pause); !why.empty()) {
       return fail(why);
+    }
+    const double floor = *mission_->min_height;
+    if (floor > target.place.z + kMaxHandoff) {
+      return fail("the mission minimum is more than 1.25 m above the pad");
     }
     if (pause || since(target.last_seen) > 0.5) {
       slow_since_ = -1;
@@ -674,7 +699,9 @@ private:
     if (!here || !(here->z > target.place.z)) {
       return fail("no recent position above the target");
     }
-    const double stop = target.place.z + height_;
+    // Follow a lower sighting, but never climb back to a noisy estimate of the pad.
+    const double stop =
+      std::max(floor, std::min({target.place.z + height_, here->z, last_goal_z_}));
     const bool low = here->z <= stop + 0.08;
     if (!low) {
       slow_since_ = -1;
@@ -697,7 +724,8 @@ private:
       goal.target.header.frame_id = "mission";
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
-      goal.target.point.z = std::max(stop, here->z - 0.35);
+      goal.target.point.z = std::min(last_goal_z_, std::max(stop, here->z - 0.35));
+      last_goal_z_ = goal.target.point.z;
       goal.max_horizontal_speed = goal.target.point.z < 1.0 ? 0.5 : 1.5;
       goal.max_vertical_speed = 0.45;
       goal.tolerance = 0.10;
@@ -731,7 +759,7 @@ private:
     replies_->pending = true;
     options.goal_response_callback = [reply = replies_](auto handle) {
       if (!handle) {
-        reply->error = mission_executor::kNoCode;
+        reply->failed(mission_executor::kNoCode);
       }
       reply->pending = false;
     };
@@ -740,7 +768,9 @@ private:
       if (
         code != Code::REPLACED &&
         (code != Code::OK || result.code != rclcpp_action::ResultCode::SUCCEEDED)) {
-        reply->error = code == Code::OK ? mission_executor::kNoCode : code;
+        reply->failed(
+          code == Code::OK ? mission_executor::kNoCode : code,
+          result.result ? result.result->message : "");
       }
     };
     go_->client->async_send_goal(goal, options);
@@ -751,7 +781,7 @@ private:
   MissionPose pose_;
   Newest<Odometry> odometry_;
   std::shared_ptr<Replies> replies_;
-  double height_{}, sent_{-1}, slow_since_{-1}, paused_{-1};
+  double height_{}, last_goal_z_{}, sent_{-1}, slow_since_{-1}, paused_{-1};
   int64_t seen_{};
   uint32_t sequence_{};
 };
