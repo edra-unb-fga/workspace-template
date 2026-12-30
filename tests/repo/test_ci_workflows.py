@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 import ci_changes
+import ci_gate
 import edra_pytest
 import yamlio
 
@@ -108,19 +109,7 @@ def test_ci_static_checks_gate_both_builds_and_report_one_final_check():
     assert (
         _needs(gate)
         == set(jobs) - {'gate', 'docs-deploy'}
-        == {
-            'static-checks',
-            'docs-site',
-            'host-repo',
-            'core-tests',
-            'workspace',
-            'build-core',
-            'build-sim',
-            'desktop-core',
-            'desktop-missions',
-            'desktop-aruco',
-            'arm64',
-        }
+        == {'static-checks', 'host-repo', 'docs-site', *ci_gate.HEAVY}
     )
     (step,) = [step for step in gate['steps'] if step.get('run') == 'python3 tools/ci_gate.py']
     assert step['env'] == {
@@ -232,6 +221,7 @@ def test_image_metadata_failures_stop_the_step(tmp_path):
         ('ci', 'build-sim'),
         ('ci', 'arm64'),
         ('ci', 'workspace'),
+        ('ci', 'flight-tests'),
         ('ci', 'desktop-core'),
         ('ci', 'desktop-missions'),
         ('ci', 'desktop-aruco'),
@@ -388,6 +378,31 @@ def test_core_consumer_checks_native_host_platform_and_fingerprint(tmp_path):
             assert (result.returncode == 0) == (not change)
 
 
+def test_every_flight_selection_and_the_repository_tests_inside_core_have_a_job():
+    jobs = _workflow('ci')['jobs']
+    flights = jobs['flight-tests']
+    assert flights['strategy']['fail-fast'] is False
+    groups = [entry['group'] for entry in flights['strategy']['matrix']['include']]
+    assert len(groups) == len(set(groups))  # Each group uploads its logs under its own name.
+    (tests,) = [step for step in flights['steps'] if 'tools/demo test' in step.get('run', '')]
+    # test_collection.py checks that the selections cover each flight test once.
+    assert tests['env'] == {'SELECT': '${{ matrix.select }}'}
+    assert 'tools/demo test --flight -k "$SELECT"' in tests['run']
+    repo = jobs['repo-in-core']
+    assert _needs(repo) == {'build-core'}
+    (download,) = _action_steps(repo, 'actions/download-artifact')
+    assert download['with']['name'] == 'image-core'
+    load, run, upload = repo['steps'][-3:]
+    assert load['run'].index('docker load') < load['run'].index('verify-local reference-core:ci')
+    assert '${{ needs.build-core.outputs.core_fingerprint }}' in load['run']
+    assert 'pytest -q -m repo /workspace/tests' in run['run']
+    assert run['shell'] == 'bash'  # Turns on pipefail, so failed tests are not hidden by tee.
+    assert upload['if'] == 'always()' and upload['with']['name'] == 'repo-in-core-logs'
+    for step in (repo, tests, load, run):
+        assert not {'if', 'continue-on-error'} & step.keys()
+    assert 'continue-on-error' not in flights and 'if' not in flights
+
+
 def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     ci = _workflow('ci')
     assert (
@@ -466,11 +481,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'docker rmi reference-core:ci' not in bc_runs
     assert 'pytest' not in bc_runs
     ws = _runs(jobs['workspace'])
-    assert (
-        ws.index('verify-local')
-        < ws.index('pytest -q -m repo /workspace/tests')
-        < ws.index('tools/demo dev-build --platform-dev')
-    )
+    assert ws.index('verify-local') < ws.index('tools/demo dev-build --platform-dev')
     assert 'tools/demo up pad_visit --check --software' in ws
     assert 'dev-build' not in _runs(jobs['desktop-core'])
     bs_runs = _runs(jobs['build-sim'])
@@ -520,10 +531,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         'desktop-core': 'desktop-core-logs',
         'desktop-missions': 'desktop-missions-logs',
         'desktop-aruco': 'desktop-aruco-logs',
+        'flight-tests': 'flight-tests-${{ matrix.group }}-logs',
     }
     for job_name, artifact_name in expected_artifacts.items():
         job = jobs[job_name]
-        assert _needs(job) == {'build-core', 'build-sim'} | ({'host-repo'} if job_name == 'workspace' else set())
+        assert _needs(job) == {'build-core', 'build-sim'}
         uses_list = [str(step.get('uses', '')) for step in job['steps']]
         assert './.github/actions/prepare-runner' in uses_list
         # Only images of this run: no build, no shared cache and no registry in a test job.
@@ -537,7 +549,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
         }
         (load,) = [step for step in job['steps'] if 'docker load' in step.get('run', '')]
         (check,) = [step for step in job['steps'] if 'verify-local' in step.get('run', '')]
-        first_run = next(step for step in job['steps'] if 'tools/demo up' in step.get('run', ''))
+        first_run = next(step for step in job['steps'] if re.search(r'tools/demo (up|test)', step.get('run', '')))
         for step in (download, load, check):
             assert not {'if', 'continue-on-error'} & step.keys()
         order = [job['steps'].index(step) for step in (download, load, check, first_run)]
@@ -583,14 +595,11 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'tools/demo down' in core_runs[x500_idx:mf_idx]
 
     missions_runs = _runs(jobs['desktop-missions'])
-    assert "tools/demo test --flight -k 'not test_mission_flight'" in core_runs
-    assert "tools/demo test --flight -k 'test_mission_flight and not (test_cli or test_the_demo)'" in missions_runs
     assert 'for scenario in downstream_example mission_route flight_report; do' in missions_runs
     assert 'tools/demo verify' in missions_runs
     assert 'artifacts/$scenario-container.log' in missions_runs
 
     aruco_runs = _runs(jobs['desktop-aruco'])
-    assert "tools/demo test --flight -k 'test_mission_flight and (test_cli or test_the_demo)'" in aruco_runs
     assert 'mission_multi_flight' not in aruco_runs
     assert 'aruco_inspection --camera-resolution 360p' in aruco_runs
     assert 'aruco_inspection-container.log' in aruco_runs

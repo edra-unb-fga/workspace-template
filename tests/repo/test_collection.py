@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import edra_pytest
+import yamlio
 
 ROOT = edra_pytest.repo_root()
 SUITES = {'repo', 'core', 'sim', 'flight'}
@@ -82,13 +83,14 @@ def _inventory():
     return expected
 
 
+def _cases(markexpr, *args):
+    command = [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', '-m', markexpr]
+    out = subprocess.check_output([*command, *args, 'tests'], cwd=ROOT, text=True)
+    return [line for line in out.splitlines() if line.startswith('tests/') and '::' in line]
+
+
 def _collect(markexpr):
-    out = subprocess.check_output(
-        [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', '-m', markexpr, 'tests'],
-        cwd=ROOT,
-        text=True,
-    )
-    return {line.split('[', 1)[0] for line in out.splitlines() if line.startswith('tests/') and '::' in line}
+    return {case.split('[', 1)[0] for case in _cases(markexpr)}
 
 
 def _check_collection(suite):
@@ -118,6 +120,13 @@ def test_satisfiable_suites_handles_unknown_markers():
 def test_core_collection_matches_inventory():
     _check_collection('core')
     assert _collect('flight') == _inventory()['flight']
+
+
+def test_ci_flight_selections_take_every_flight_test_exactly_once():
+    workflow = yamlio.load_unique((ROOT / '.github/workflows/ci.yaml').read_text(encoding='utf-8'))
+    groups = workflow['jobs']['flight-tests']['strategy']['matrix']['include']
+    selected = [case for group in groups for case in _cases('flight', '-k', group['select'])]
+    assert sorted(selected) == sorted(_cases('flight'))
 
 
 @pytest.mark.sim

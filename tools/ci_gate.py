@@ -12,6 +12,8 @@ HEAVY = (
     'arm64',
     'core-tests',
     'workspace',
+    'flight-tests',
+    'repo-in-core',
 )
 
 
