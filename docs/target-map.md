@@ -99,7 +99,7 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 
 All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is strictly higher than the pad and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
 
-**By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch. It must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
+**By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch, also when another sighting in the same image agrees. It must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
 
 **With `watch_rule: agreement`** an isolated wrong sighting can pause permission briefly without starting the watch again. Only sightings from above in the current watch count. Losing position or restarting the watch clears them. In the last 5 s, at least 4 s must lie between neighbouring sightings that both agree. A paused watch still expires from the last good sighting. A gap longer than `watch_gap_s` earns no time. The newest two sightings and every sighting in the last 0.2 s must agree too. A second possible place for the same entry in one image counts as a disagreement if it too lies within `above_m` of the drone. A single mistake can cost just a few images.
 
@@ -109,9 +109,9 @@ Check sideways and height separately. Allow 0.15 m, or the sighting’s own 95 %
 
 - the drone is no longer above the target (within `above_m`), judged by where it is now, not where it was in the last image. Without a present place there is no permission;
 - the drone takes off, its position jumps, or it is lost or guessed for a moment;
-- a clock of the map, the drone or the camera shows an earlier time than it did before, by however little;
+- a clock of the map, the drone or the camera goes back (a step of a few milliseconds between two messages can stay unnoticed);
 - the drone's time lies more than 0.25 s ahead of the map's clock;
-- no image arrives for `watch_gap_s`.
+- two images were taken more than `watch_gap_s` apart.
 
 **Both rules can be fooled** by a constant error, an error that grows slowly or long groups of wrong sightings. Agreement can also accept a wrong place that strict would refuse. For example, 3 s wrong, 0.2 s right and 1.3 s wrong can look like enough agreement. Four seconds of agreement give no guarantee about the true distance to the pad.
 
