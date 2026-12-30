@@ -42,6 +42,8 @@ tools/demo down
 
 ## Documentation
 
+Read it as a [website](https://edra-unb-fga.github.io/workspace-template/) (development version) or here:
+
 | Page | About |
 | --- | --- |
 | [Walkthrough](docs/walkthrough.md) | One mission from build to cleanup. |

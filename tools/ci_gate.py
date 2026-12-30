@@ -27,7 +27,7 @@ def main():
     run_docker = boolean('RUN_DOCKER')
     skip = os.environ.get('EVENT') == 'pull_request' and (draft or not run_docker)
     expected = dict.fromkeys(HEAVY, 'skipped' if skip else 'success')
-    expected['static-checks'] = expected['host-repo'] = 'success'
+    expected['static-checks'] = expected['host-repo'] = expected['docs-site'] = 'success'
     try:
         needs = json.loads(os.environ.get('NEEDS', ''))
     except ValueError as error:

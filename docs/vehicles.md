@@ -155,12 +155,12 @@ gimbal is refused, because its position is read once.
 1. **Model.** Write a short SDF model that includes PX4's x500 and adds parts to it. Start from
    [`x500_depth_down`](../src/reference_sim/gz/models/x500_depth_down/model.sdf). Its folder,
    `gz/models/<name>/`, holds `model.sdf` and `model.config`. Do not copy PX4's files.
-   - Include the x500 with `merge='true'`, so that its body stays called `base_link`.
-   - Give two cameras of the same kind different names: `<include><name>nose</name>...`, without `merge`.
+    - Include the x500 with `merge='true'`, so that its body stays called `base_link`.
+    - Give two cameras of the same kind different names: `<include><name>nose</name>...`, without `merge`.
      A joint must not have the same name as such a part.
-   - A sensor with a `<topic>` needs a folder in it, such as `front/image`. Gazebo puts the calibration into the
+    - A sensor with a `<topic>` needs a folder in it, such as `front/image`. Gazebo puts the calibration into the
      same folder, so `front` and `belly` would both send theirs to `/camera_info`.
-   - PX4's depth camera, `OakD-Lite`, has a fixed topic for depth. A vehicle can use the depth of one only if it has
+    - PX4's depth camera, `OakD-Lite`, has a fixed topic for depth. A vehicle can use the depth of one only if it has
      no second one.
 2. **File.** Write `vehicles/<name>.yaml` with `based_on`.
 3. **Check.** `tools/demo up <scenario> --vehicle <name>` checks both before it touches a running session.
