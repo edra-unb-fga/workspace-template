@@ -279,7 +279,7 @@ class TargetMap:
         duplicate = bool(e.seen and e.seen[-1] == img.t)
         if kind.watch_rule == 'agreement':
             self._record(e, s, img, kind, duplicate)
-        elif near and self._contradicts(e, s, img.t):
+        elif near and not duplicate and self._contradicts(e, s, img.t):
             self.watch_again(e)
             e.disputed = img.t
         if duplicate:
