@@ -625,6 +625,25 @@ TEST_F(DescentTest, FollowsThePadDownToTheMissionMinimumAndSettlesThere)
   EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
 }
 
+TEST_F(DescentTest, HandsOverFromALittleAboveTheStopWhenItComesNoLower)
+{
+  const auto run_at = [&](double z) {
+    world.change([z](auto & s) { s.z = z; });
+    settle();
+    const auto start = std::chrono::steady_clock::now();
+    auto status = tree.tick();
+    while (status == BT::NodeStatus::RUNNING && std::chrono::steady_clock::now() - start < 3s) {
+      std::this_thread::sleep_for(50ms);
+      status = tree.tick();
+    }
+    return std::pair{status, std::chrono::steady_clock::now() - start};
+  };
+  ASSERT_EQ(run_at(1.45).first, BT::NodeStatus::RUNNING);  // 30 cm above the stop
+  const auto [status, took] = run_at(1.35);
+  EXPECT_EQ(status, BT::NodeStatus::SUCCESS) << tree.why();
+  EXPECT_GT(took, 1400ms);
+}
+
 TEST_F(DescentTest, NeedsTheMissionMinimumBeforeSendingAnyGoal)
 {
   tree.mission->min_height.reset();

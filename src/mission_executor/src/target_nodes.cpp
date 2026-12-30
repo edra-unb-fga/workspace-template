@@ -639,7 +639,7 @@ private:
     height_ = *height;
     last_goal_z_ = std::numeric_limits<double>::infinity();
     replies_ = std::make_shared<Replies>();
-    sent_ = slow_since_ = paused_ = -1;
+    sent_ = slow_since_ = near_since_ = paused_ = -1;
     seen_ = 0;
     sequence_ = 0;
     return ListNode::onStart();
@@ -702,7 +702,13 @@ private:
     // Follow a lower sighting, but never climb back to a noisy estimate of the pad.
     const double stop =
       std::max(floor, std::min({target.place.z + height_, here->z, last_goal_z_}));
-    const bool low = here->z <= stop + 0.08;
+    if (here->z > stop + 0.25) {
+      near_since_ = -1;
+    } else if (near_since_ < 0) {
+      near_since_ = now;
+    }
+    // PX4 can hover a little above its goal for as long as its height estimate is poor.
+    const bool low = here->z <= stop + 0.08 || (near_since_ >= 0 && now - near_since_ >= 2.0);
     if (!low) {
       slow_since_ = -1;
     } else if (slow_since_ < 0) {
@@ -781,7 +787,7 @@ private:
   MissionPose pose_;
   Newest<Odometry> odometry_;
   std::shared_ptr<Replies> replies_;
-  double height_{}, last_goal_z_{}, sent_{-1}, slow_since_{-1}, paused_{-1};
+  double height_{}, last_goal_z_{}, sent_{-1}, slow_since_{-1}, near_since_{-1}, paused_{-1};
   int64_t seen_{};
   uint32_t sequence_{};
 };
