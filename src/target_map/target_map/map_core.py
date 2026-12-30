@@ -92,7 +92,7 @@ class Target:
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
     landing_watch: int = 0
-    valid_until: float = -math.inf
+    valid_until: float = 0.0
     confirmed: bool = False
     mark: int = NO_MARK
     verified: bool = True
@@ -141,6 +141,7 @@ class TargetMap:
         """What was watched of these, or of every target, is no proof any more."""
         for e in targets or self.targets:
             e.above.clear()
+            e.sightings.clear()
             e.landing_watch = 0
 
     def _above(self, e, at):
@@ -165,7 +166,6 @@ class TargetMap:
             self.path.clear()
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
-                e.sightings = deque((at - back, *rest) for at, *rest in e.sightings)
                 e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now
@@ -194,8 +194,6 @@ class TargetMap:
             if jumped or not self.guessing:  # one loss of position counts once
                 for e in self.targets:
                     e.seen.clear()
-                    if jumped:
-                        e.sightings.clear()  # positions before the jump are in different coordinates
                     e.var += self.settings.errors.jump_m**2  # the place may be wrong now by this much
                     e.var_z += self.settings.errors.jump_m**2
         if unproven or takeoff or unsure:
@@ -222,6 +220,10 @@ class TargetMap:
         clear = [s for s in sightings if math.hypot(s.noise, s.view) <= self.kind(s.cls).sighting_max_m]
         # The nearest first: two things in one image are never the same target.
         clear.sort(key=lambda s: min((self._apart(e, s) for e in self.targets if e.cls == s.cls), default=0.0))
+        # End the old watch before recording the first sighting after a gap.
+        for e in self.targets:
+            if e.above and img.t - e.above[-1][0] > self.kind(e.cls).watch_gap_s:
+                self.watch_again(e)
         touched = [self._add(s, img, rate) for s in clear]
         self._join(touched)
         for e in self.targets:
@@ -359,7 +361,7 @@ class TargetMap:
         """Remember what each image showed since the drone arrived above the target."""
         kind = self.kind(e.cls)
         above = self._above(e, img.at)
-        if not above or (e.above and img.t - e.above[-1][0] > kind.watch_gap_s):
+        if not above:
             self.watch_again(e)
         if above:
             e.above.append((img.t, e.t == img.t))
@@ -417,7 +419,8 @@ class TargetMap:
                 e.landing_watch = self.watch_number
         elif reason != PAUSED and (code != OUT_OF_RANGE or math.dist(self.here, e.place) >= self.kind(e.cls).near_m):
             e.landing_watch = 0
-        e.valid_until = self.yes_until(e)
+        if reason != PAUSED:
+            e.valid_until = self.yes_until(e)
         return code, reason, e.landing_watch
 
     def judge(self, identity, now):

@@ -444,22 +444,14 @@ private:
       return fail("a remembered place cannot continue a descent");
     }
     if (!remembered()) {
-      // An isolated bad sighting can pause a watch. Never accept the paused list itself.
-      if (
-        list.usable && target.code == Target::CODE_NOT_WATCHED && target.landing_watch &&
-        timer_.seconds() < kWait) {
-        if (config().input_ports.count("continue_watch")) {
-          const auto watch = getInput<uint64_t>("continue_watch");
-          if (watch && *watch == target.landing_watch) {
-            return BT::NodeStatus::RUNNING;
-          }
-        } else if (config().output_ports.count("watch")) {
-          return BT::NodeStatus::RUNNING;
-        }
-      }
-      const auto refusal = against(list, target, since);
+      const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
+      const auto refusal = against(list, target, since, pause);
       if (!refusal.empty()) {
         return fail("no landing on target " + std::to_string(*wanted) + " now: " + refusal);
+      }
+      if (pause) {
+        return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING
+                                        : fail("landing watch still paused");
       }
       setOutput("watch", target.landing_watch);
     }
@@ -474,7 +466,8 @@ private:
   /// Why a landing may not begin now. The list may be a moment old, so the age of the sighting and
   /// the newest news of the drone count.
   template <class Since>
-  std::string against(const TargetList & list, const Target & target, const Since & since)
+  std::string against(
+    const TargetList & list, const Target & target, const Since & since, bool paused)
   {
     if (!list.usable) {
       return "the target map is not usable: " + list.reason;
@@ -486,7 +479,7 @@ private:
         return "the landing watch ended during descent: " + target.reason;
       }
     }
-    if (!target.may_land && !(continuing && target.code == Target::CODE_OUT_OF_RANGE)) {
+    if (!paused && !target.may_land && !(continuing && target.code == Target::CODE_OUT_OF_RANGE)) {
       return target.reason.empty() ? "the map does not allow it" : target.reason;
     }
     if (since(target.last_seen) < -kAhead) {
