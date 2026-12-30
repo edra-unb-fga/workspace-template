@@ -698,6 +698,15 @@ def test_how_far_off_a_sighting_must_be_to_be_noticed(wrong, noticed):
     assert (seen_then(40, wrong, 1)[2] == [core.NOT_WATCHED]) == noticed
 
 
+def test_a_second_place_in_the_same_image_starts_the_strict_watch_again():
+    m, t = ready((0.0, 0.0))
+    assert m.judge(1, t)[0] == core.OK
+    see(m, t + 0.2, (0.0, 0.0), (0.02, 0.0))  # the same marker, reported twice
+    assert m.judge(1, t + 0.2)[0] == core.OK
+    see(m, t + 0.4, (0.0, 0.0), (0.6, 0.0))
+    assert m.judge(1, t + 0.4)[0] == core.NOT_WATCHED
+
+
 @pytest.mark.parametrize('wrong', [(0.6, 0.0), (0.0, 0.6)])
 def test_one_false_sighting_pauses_permission_until_two_good_looks(wrong):
     m, t, judged = seen_then(40, wrong, 1, watch_rule='agreement')
