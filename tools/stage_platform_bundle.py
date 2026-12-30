@@ -6,9 +6,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import platform_meta
 
@@ -24,6 +26,14 @@ LAUNCHER_TOOL_FILES = (
 FORBIDDEN_OUTPUT_NAMES = (
     frozenset({'compose.build.yaml', 'compose.platform-dev.yaml', '.git', '.runtime', 'artifacts', 'models'})
     | platform_meta.UPSTREAM_ONLY_COMPOSE_FILES
+)
+
+
+# Code blocks and spans are matched first, so that nothing in them counts as a link.
+CODE_OR_LINK = re.compile(
+    r'(?P<code>^[ \t]*```.*?^[ \t]*```|`[^`\n]*`)'
+    r'|(?P<open>\]\([ \t]*|^ {0,3}\[[^\]\n]+\]:[ \t]*)(?P<target>[^\s()<>]+)',
+    re.M | re.S,
 )
 
 
@@ -78,7 +88,7 @@ def _stage_docs(repo_root: Path, docs_dir: Path) -> None:
 
 def _stage_example(repo: Path, platform_dir: Path) -> None:
     example = Path('example_workspace')
-    for name in ('.gitignore', 'LICENSE', 'README.md'):
+    for name in ('.gitignore', 'AGENTS.md', 'LICENSE', 'README.md'):
         _copy_regular_file(repo, example / name, platform_dir / example / name)
     for name in ('scenarios', 'src', 'tests', 'vehicles'):
         source = repo / example / name
@@ -91,6 +101,32 @@ def _stage_example(repo: Path, platform_dir: Path) -> None:
                 continue
             rel = path.relative_to(repo)
             _copy_regular_file(repo, rel, platform_dir / rel)
+
+
+def _point_links_at_github(repo: Path, platform_dir: Path, manifest: dict) -> None:
+    """The bundle has only part of the repository. A link to the rest goes to GitHub at this release."""
+    web = f'https://github.com/{manifest["source"]["repo"]}/blob/{manifest["version"]}/'
+    for page in platform_dir.rglob('*.md'):
+        rel = page.relative_to(platform_dir)
+        # The two copies of the guide are the only files that move.
+        source = Path('docs/published.md') if rel.as_posix() in ('README.md', 'docs/README.md') else rel
+
+        def fix(match, page=page, source=source):
+            target = match['target']
+            if match['code'] or re.match(r'[a-z][a-z0-9+.-]*:|[#/]', target, re.I):
+                return match[0]
+            name, mark, anchor = target.partition('#')
+            wanted = Path(os.path.normpath(source.parent / unquote(name)))
+            there = Path(os.path.normpath(page.parent / unquote(name)))
+            # platform/README.md is not the repository's README.md, although a link would find it.
+            if there.exists() and there.is_relative_to(platform_dir) and there != platform_dir / 'README.md':
+                return match[0]
+            if not (repo / wanted).exists():
+                raise ValueError(f'{source}: broken link {target}')
+            picture = '?raw=true' if wanted.suffix == '.png' else ''
+            return f'{match["open"]}{web}{wanted.as_posix()}{picture}{mark}{anchor}'
+
+        page.write_text(CODE_OR_LINK.sub(fix, page.read_text(encoding='utf-8')), encoding='utf-8')
 
 
 def _audit_staged_output(output_dir: Path) -> None:
@@ -177,6 +213,7 @@ def stage_platform_bundle(
         _copy_regular_file(repo, Path(compose_name), launcher_dir / compose_name)
 
     _stage_docs(repo, docs_dir)
+    _point_links_at_github(repo, platform_dir, manifest)
     _audit_staged_output(out)
 
     if source_date_epoch is not None:

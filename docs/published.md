@@ -64,9 +64,12 @@ pad_demo down
 ```
 
 The first `up` checks the mission, scenario and simulator assets without starting a flight.
+It does not apply the flight node's limits, which are only checked in flight: a takeoff below 1 m,
+a point outside the vehicle's allowed space or a speed above its limit pass the check, and the flight
+refuses them. [Flight behaviour](flight-behaviour.md) lists what is refused.
 Run `pad_demo check` to check the files in your workspace with the platform's tools.
 It works offline. Use `pad_demo check --fix` to apply automatic Python and C/C++
-fixes and review the edits. The checks skip the platform's detector pattern
+fixes and review the edits. Its last line is `check: passed` or `check: failed (...)`. The checks skip the platform's detector pattern
 (EDRA003), documentation map (EDRA014) and Git blame history. See
 `docs/linting.md` in the platform for the rules. Put your tests in `tests/`.
 Unmarked tests run in core. A project with only core tests can show “no tests ran”
