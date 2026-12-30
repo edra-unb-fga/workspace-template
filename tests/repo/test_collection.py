@@ -159,6 +159,27 @@ def test_a_suite_skips_the_others_when_another_plugin_answers_first(tmp_path):
 
 
 @pytest.mark.repo
+def test_suite_markers_are_known_without_a_pytest_ini(tmp_path):
+    # A team's workspace has no settings file of its own. Only the plugin is loaded.
+    (tmp_path / 'test_marks.py').write_text(
+        'import pytest\n\n\n'
+        + ''.join(
+            f'@pytest.mark.{name}\ndef test_{name}():\n    pass\n\n\n'
+            for name in ('core', 'sim', 'flight', 'platform', 'reference', 'repo')
+        )
+    )
+    result = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-p', 'edra_pytest', '-W', 'error::pytest.PytestUnknownMarkWarning', '.'],
+        cwd=tmp_path,
+        env=os.environ | {'PYTHONPATH': str(ROOT / 'tools')},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0 and 'warning' not in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.repo
 def test_core_groups_partition_all_cases_and_reject_bad_inputs(tmp_path):
     (tmp_path / 'pytest.ini').write_text((ROOT / 'pytest.ini').read_text())
     platform = tmp_path / 'tests/platform'

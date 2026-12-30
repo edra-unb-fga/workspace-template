@@ -28,33 +28,45 @@ if [[ ${BASH_SOURCE[0]} != /opt/edra-tools/bin/check.sh ]]; then
 fi
 
 # Check each producer directly. Process substitution hides discovery failures.
-cpp_paths="$(python3 -m edra_lint.files cpp)" || exit $?
-sh_paths="$(python3 -m edra_lint.files shell)" || exit $?
+no_files() { local code=$?; echo 'check: failed (file discovery)'; exit "$code"; }
+cpp_paths="$(python3 -m edra_lint.files cpp)" || no_files
+sh_paths="$(python3 -m edra_lint.files shell)" || no_files
 cpp=()
 sh=()
 if [[ -n $cpp_paths ]]; then mapfile -t cpp <<< "$cpp_paths"; fi
 if [[ -n $sh_paths ]]; then mapfile -t sh <<< "$sh_paths"; fi
 
-status=0
+failed=()
+# Later steps print their own success, so the last line says which kind of check failed.
+run() {
+  local kind=$1; shift
+  "$@" && return
+  [[ " ${failed[*]} " == *" $kind "* ]] || failed+=("$kind")
+}
 if [[ ${1:-} == --fix ]]; then
-  ruff check "${ruff_args[@]}" --fix . || status=1
-  ruff format "${ruff_args[@]}" . || status=1
+  run lint ruff check "${ruff_args[@]}" --fix .
+  run formatting ruff format "${ruff_args[@]}" .
   if (( ${#cpp[@]} )); then
-    clang-format -i --style="$style" "${cpp[@]}" || status=1
+    run formatting clang-format -i --style="$style" "${cpp[@]}"
   fi
 fi
 
-ruff format "${ruff_args[@]}" --check --diff . || status=1
-ruff check "${ruff_args[@]}" --output-format=concise . || status=1
+run formatting ruff format "${ruff_args[@]}" --check --diff .
+run lint ruff check "${ruff_args[@]}" --output-format=concise .
 if (( ${#cpp[@]} )); then
-  clang-format --dry-run -Werror --style="$style" "${cpp[@]}" || status=1
+  run formatting clang-format --dry-run -Werror --style="$style" "${cpp[@]}"
 fi
 if (( ${#sh[@]} )); then
-  shellcheck "${shell_args[@]}" -x -S warning "${sh[@]}" || status=1
+  run shell shellcheck "${shell_args[@]}" -x -S warning "${sh[@]}"
 fi
-python3 -m edra_lint.actionlint_all || status=1
-python3 -m edra_lint --root . "${rules[@]}" || status=1
+run workflows python3 -m edra_lint.actionlint_all
+run rules python3 -m edra_lint --root . "${rules[@]}"
 if (( ! ${#rules[@]} )); then
-  python3 -m edra_lint.blame_revs .git-blame-ignore-revs || status=1
+  run 'blame list' python3 -m edra_lint.blame_revs .git-blame-ignore-revs
 fi
-exit "$status"
+if (( ${#failed[@]} )); then
+  list=$(printf ', %s' "${failed[@]}")
+  echo "check: failed (${list:2})"
+  exit 1
+fi
+echo 'check: passed'
