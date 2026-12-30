@@ -8,17 +8,10 @@ The goal is a foundation that other workspaces can build missions on: predictabl
 - Six vehicle configurations, with and without GPS, worlds and arenas, and scenario files that combine them.
 - Calibrated camera images, ArUco markers reported as poses, and a [target map](target-map.md) that remembers them.
 - A first mission ([#32](https://github.com/edra-unb-fga/workspace-template/issues/32)): find a marker pad, land on it, take off and fly home.
-- [Own workspaces](../example_workspace/README.md) with their own packages, missions, vehicles, worlds and detectors, on images built locally.
+- [Own workspaces](../example_workspace/README.md) with their own packages, missions, vehicles, worlds and detectors, on [published images](published.md) or images built locally.
 - Simulation at up to five times real speed, if the computer can.
 - Checks that the drone flew, landed and delivered camera images, also on hosted runners.
 - `core` builds and passes its tests on ARM64, and the simulator [flies on ARM](verification.md#flights-on-arm) after each merge that changes more than documentation. No Raspberry Pi, camera or flight controller has been connected.
-
-## v0.2.0: published images
-
-| Issue | What is left |
-| --- | --- |
-| [#11](https://github.com/edra-unb-fga/workspace-template/issues/11) | Publish the four images and follow the guide on a clean computer without a login. The release workflow is ready and was rehearsed. The only published image is the old one of v0.1.3, and it is private |
-| [#47](https://github.com/edra-unb-fga/workspace-template/issues/47) | A trial version used by someone who sees only what is published, short instructions in the example workspace, and an upgrade to v0.2.0 by changing the version |
 
 ## v0.2.x: repairs
 
