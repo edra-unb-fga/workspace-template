@@ -543,22 +543,14 @@ private:
       return fail("a remembered place cannot continue a descent");
     }
     if (!remembered()) {
-      // An isolated bad sighting can pause a watch. Never accept the paused list itself.
-      if (
-        list.usable && target.code == Target::CODE_NOT_WATCHED && target.landing_watch &&
-        timer_.seconds() < kWait) {
-        if (config().input_ports.count("continue_watch")) {
-          const auto watch = getInput<uint64_t>("continue_watch");
-          if (watch && *watch == target.landing_watch) {
-            return BT::NodeStatus::RUNNING;
-          }
-        } else if (config().output_ports.count("watch")) {
-          return BT::NodeStatus::RUNNING;
-        }
-      }
-      const auto refusal = against(list, target);
+      const bool pause = target.code == Target::CODE_NOT_WATCHED && target.landing_watch;
+      const auto refusal = against(list, target, pause);
       if (!refusal.empty()) {
         return fail("no landing on target " + std::to_string(target.id) + " now: " + refusal);
+      }
+      if (pause) {
+        return timer_.seconds() < kWait ? BT::NodeStatus::RUNNING
+                                        : fail("landing watch still paused");
       }
       setOutput("watch", target.landing_watch);
     }

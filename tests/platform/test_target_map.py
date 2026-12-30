@@ -976,6 +976,44 @@ def test_only_a_pad_strictly_below_the_drone_counts_toward_the_watch(height):
     assert m.judge(1, t)[0] == core.NOT_WATCHED
 
 
+@pytest.mark.parametrize('guessing', [False, True])
+def test_agreement_uses_only_the_current_watch_from_above(guessing):
+    m = begin(watch_rule='agreement')
+    watch(m, 1.1, (0, 0), seconds=1, at=(0 if guessing else 1, 0, 2))
+    if guessing:
+        state(m, 2.2, guessing=True)
+        state(m, 2.3)
+    # Enough images from above, but less than four seconds of agreement since the restart.
+    for i in range(42):
+        t = 2.6 + i / 10
+        state(m, t)
+        see(m, t, (0.45 if 17 <= i < 23 else 0, 0), at=(0, 0, 2))
+    assert 'agree with the present place for only' in why(m, 1, t)
+    t = watch(m, t + 0.1, (0, 0), seconds=1, at=(0, 0, 2))
+    assert m.judge(1, t)[0] == core.OK
+
+
+def test_a_paused_watch_expires_from_the_last_good_sighting():
+    m, t = ready(watch_rule='agreement')
+    e = m.find(1)
+    first = m.permission(e, t)[2]
+    expiry = e.valid_until
+    state(m, t + 0.9)
+    see(m, t + 0.9, (0.4, 0), sigma=0.05)
+    assert m.permission(e, t + 0.9) == (core.NOT_WATCHED, core.PAUSED, first)
+    assert e.valid_until == expiry
+    assert m.permission(e, expiry + 0.01)[2] == 0
+
+
+def test_continuing_a_watch_never_waives_the_maximum_range():
+    m, t = ready()
+    e = m.find(1)
+    assert m.permission(e, t)[2]
+    m.drone_at((0, 0, m.kind(e.cls).far_m + 0.1))
+    code, _, current = m.permission(e, t)
+    assert code == core.OUT_OF_RANGE and current == 0
+
+
 def test_one_bad_image_pauses_descent_without_ending_the_watch():
     m, t = ready(watch_rule='agreement')
     e = m.find(1)

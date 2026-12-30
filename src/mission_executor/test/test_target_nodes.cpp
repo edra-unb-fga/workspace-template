@@ -256,8 +256,10 @@ TEST(TargetPlaceTest, WaitsBrieflyForTheSameWatchButNeverAcceptsAPause)
   });
   Tree start(R"(<TargetPlace target="1" watch="{@watch}"/>)");
   Tree descent(R"(<TargetPlace target="1" continue_watch="7"/>)");
+  Tree plain(kPlace);
   Tree other(R"(<TargetPlace target="1" continue_watch="6"/>)");
   settle();
+  EXPECT_EQ(plain.tick(), BT::NodeStatus::RUNNING);
   EXPECT_EQ(other.tick(), BT::NodeStatus::FAILURE);
   EXPECT_EQ(start.tick(), BT::NodeStatus::RUNNING);
   EXPECT_EQ(descent.tick(), BT::NodeStatus::RUNNING);
@@ -275,6 +277,22 @@ TEST(TargetPlaceTest, WaitsBrieflyForTheSameWatchButNeverAcceptsAPause)
   });
   settle();
   EXPECT_EQ(descent.run(), BT::NodeStatus::FAILURE);
+}
+
+TEST(TargetPlaceTest, APositionJumpEndsEvenAPausedWatchImmediately)
+{
+  World world;
+  world.change([](auto & s) {
+    auto & pad = s.list.targets[0];
+    pad.landing_watch = 7;
+    pad.may_land = false;
+    pad.code = Target::CODE_NOT_WATCHED;
+    ++s.drone.estimate_epoch;
+  });
+  Tree descent(R"(<TargetPlace target="1" continue_watch="7"/>)");
+  settle();
+  EXPECT_EQ(descent.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(descent.why().find("jumped"), std::string::npos);
 }
 
 TEST(TargetPlaceTest, RefusesForEachReasonAndSaysWhich)
