@@ -21,6 +21,7 @@ Keep a single always-green `main` branch with short-lived feature, stacked, or w
 - **Tier 0 ([static-checks.yaml](workflows/static-checks.yaml))** runs on GitHub `ubuntu-24.04` for every PR event (`opened`, `synchronize`, `reopened`, `ready_for_review`), push to `main` and manual CI run. CI calls it twice in parallel. `static-checks` checks sources and workflows, verifies the ancestry of ignored revisions and classifies the changes. `host-repo` runs `pytest -q -m repo tests` without ROS. Both install the locked wheels and binaries from `docker/tools/`. The release and manual matrix workflows use the default mode, which still runs all these steps together.
 - **Tier 1 ([ci.yaml](workflows/ci.yaml))** runs for ready PRs when `run_docker == 'true'`, pushes to `main` and manual CI runs. Once `static-checks` passes, `build-core`, `arm64` and `build-sim` build [the images for this run](../docs/building.md). The four `core-tests` jobs need the two native core builds. The three desktop jobs need both AMD64 builds, including the sim tests. The `workspace` job also waits for `host-repo` and runs the repository tests inside core before checking the separate example workspace. The busiest stage uses eight runners. Default labels are `ubuntu-24.04` and `ubuntu-24.04-arm`. The Actions variables `CI_DESKTOP_RUNNER` and `CI_ARM64_RUNNER` can select compatible runners. An unavailable label leaves the job queued.
 - **Tier 2 ([matrix.yaml](workflows/matrix.yaml), [release.yaml](workflows/release.yaml))** covers the manual four-scenario matrix plus failsafe (`matrix.yaml`, gated by `static-checks`) and `v*` tag release (`release.yaml`, gated by `static-checks` and `verify-release-ref`, which explicitly fetches `origin/main` and requires `GITHUB_SHA` to be reachable from `refs/remotes/origin/main`).
+- **Documentation website:** on `main`, `docs-deploy` publishes what `docs-site` built to GitHub Pages. It is not part of `ci-gate`, and it only leaves a notice while Settings > Pages > Source is not "GitHub Actions".
 - **After a merge ([arm-flight.yaml](workflows/arm-flight.yaml))** flies the simulator on an ARM machine without a camera, on pushes to `main` that are not docs-only and by hand. The release calls it with a camera, and `publish` waits for it. It is not part of `ci-gate`: check the mark on the commit after merging. See [flights on ARM](../docs/verification.md#flights-on-arm).
 
 For version tags, see [package visibility and retrying a stopped release](../docs/publishing.md).
@@ -31,7 +32,7 @@ In Tier 1, `desktop-aruco` flies the [target map example](../docs/target-map.md)
 
 The final `gate` job in [ci.yaml](workflows/ci.yaml) reports **`ci-draft`** on draft PRs and **`ci-gate`** on ready PRs, pushes to `main` and manual runs. A passing draft cannot satisfy the ready check on the same commit. Draft and ready events use separate concurrency groups so a late draft event cannot cancel a ready run. A new PR run cancels older runs in its own group. Runs on `main` remain serialized.
 
-`tools/ci_gate.py` requires both `static-checks` and `host-repo` on every run. All Docker jobs must be skipped for draft or docs-only PRs and succeed otherwise. Missing, failed, cancelled or unexpectedly skipped jobs fail the gate. A repository test checks both axes of the core matrix and the gate's full dependency list.
+`tools/ci_gate.py` requires `static-checks`, `host-repo` and `docs-site` (the strict build of the documentation website) on every run. All Docker jobs must be skipped for draft or docs-only PRs and succeed otherwise. Missing, failed, cancelled or unexpectedly skipped jobs fail the gate. A repository test checks both axes of the core matrix and the gate's full dependency list.
 
 ### Docs-only allowlist (`tools/ci_changes.py`)
 
@@ -40,7 +41,7 @@ For `pull_request` events, `tools/ci_changes.py` inspects `git diff --name-only 
 - `docs/**`, except `docs/dependencies.md` (copied into `core` by `docker/Dockerfile`)
 - `**/*.md` outside `src/**`, except `docs/dependencies.md`
 - `.github/ISSUE_TEMPLATE/**`, `.github/pull_request_template.md`, `.github/WORKFLOW.md`
-- `.vscode/**`, `LICENSE`, `.git-blame-ignore-revs`
+- `.vscode/**`, `LICENSE`, `.git-blame-ignore-revs`, `zensical.toml`
 
 Non-PR events, missing or invalid SHAs, git errors, empty diffs, `.github/workflows/**`, `.github/actions/**`, `docs/dependencies.md`, and `src/**` always force `run_docker=true`.
 

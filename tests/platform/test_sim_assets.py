@@ -215,6 +215,7 @@ DOWNWARD = [-0.70710678037, 0.70710678037, -0.00003405673, 0.00003405673]
 MOUNTS = {
     'x500_front': ([0.12, 0.03, 0.002], FORWARD),
     'x500_down': ([0, 0, -0.14], DOWNWARD),
+    'x500_vision_down': ([0, 0, -0.14], DOWNWARD),
     'x500_depth': ([0.13233, 0, 0.02078], FORWARD),
     'x500_depth_down': ([0.01878, 0, -0.15233], DOWNWARD),
 }
@@ -228,6 +229,13 @@ def test_the_camera_position_is_read_from_the_model(tmp_path, name):
     translation, rotation = MOUNTS[name]
     assert recorded['extrinsics']['translation'] == pytest.approx(translation, abs=1e-5)
     assert recorded['extrinsics']['rotation_xyzw'] == pytest.approx(rotation, abs=1e-6)
+
+
+def test_the_vehicle_without_gps_publishes_its_position():
+    models = ROOT / 'src/reference_sim/gz/models'
+    folders = [models, Path('/opt/px4/Tools/simulation/gz/models')]
+    _root, model = module('prepare_sim').load_model(models / 'x500_vision_down', folders)
+    assert 'gz::sim::systems::OdometryPublisher' in [plugin.name() for plugin in model.plugins()]
 
 
 NOSE_MOUNT = '<joint name="nose_mount" type="fixed"><parent>base_link</parent><child>nose::camera_link</child></joint>'

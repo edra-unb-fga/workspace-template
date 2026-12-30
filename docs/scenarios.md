@@ -150,8 +150,7 @@ name and the takeoff point. `tools/demo` writes the objects to `.runtime/evaluat
 which the simulator and checks read (`/run/reference/evaluation/arena.json` in both containers).
 Nothing passes it to a mission or a perception node, no ROS topic carries it, and `tools/demo check`
 refuses this path and `scenarios/arenas` in `src/` (`EDRA002`). This prevents accidents; it does
-not hide the file from code that sets out to read it. With
-[Docker alone](docker-only-walkthrough.md) the record is not split and holds the objects too.
+not hide the file from code that sets out to read it.
 
 A scenario with an arena may set only `evaluation.ground_truth`. `tools/demo evaluate-aruco` then
 takes the target from the arena and needs exactly one object with the detector's marker. It has no

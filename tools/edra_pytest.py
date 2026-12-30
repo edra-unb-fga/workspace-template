@@ -81,6 +81,12 @@ def _file_suite_markers(path):
     return suites
 
 
+def pytest_configure(config):
+    # A team's workspace has no pytest.ini, so the plugin it loads names the markers.
+    for name in sorted(SUITE_MARKERS | OWNERSHIP_MARKERS | {'flight'}):
+        config.addinivalue_line('markers', f'{name}: EDRA suite or ownership mark')
+
+
 def pytest_sessionstart(session):
     platform = session.config.getoption('--edra-platform-root')
     if platform:

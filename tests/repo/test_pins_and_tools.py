@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import tarfile
 import tomllib
 from pathlib import Path
@@ -175,6 +176,37 @@ def test_tools_image_is_pinned_and_installs_both_locks():
     assert '--dest /opt/edra-tools/bin --licenses-dir /opt/edra-tools/LICENSES/' in runs
     assert instructions[-1] == 'ENTRYPOINT ["bash", "/opt/edra-tools/bin/check.sh"]'
     assert os.access(ROOT / 'tools/check.sh', os.X_OK)
+
+
+@pytest.mark.parametrize(
+    ('failing', 'verdict'),
+    [
+        ('', 'check: passed'),
+        ('ruff format', 'check: failed (formatting)'),
+        ('ruff check', 'check: failed (lint)'),
+        ('python3 -m edra_lint --root', 'check: failed (rules)'),
+        ('python3 -m edra_lint.files', 'check: failed (file discovery)'),
+    ],
+)
+def test_check_ends_with_one_overall_verdict(tmp_path, failing, verdict):
+    for name in ('ruff', 'python3', 'clang-format', 'shellcheck'):
+        stub = tmp_path / name
+        # Later steps go on and report success after an earlier one has failed.
+        stub.write_text(
+            f'#!/bin/sh\nif [ -n "$FAILING" ]; then case "{name} $*" in "$FAILING"*) exit 1;; esac; fi\n'
+            f'case "{name} $*" in "python3 -m edra_lint.files"*) exit 0;; esac\necho "All checks passed!"\n'
+        )
+        stub.chmod(0o755)
+    result = subprocess.run(
+        ['bash', str(ROOT / 'tools/check.sh'), '--workspace'],
+        cwd=tmp_path,
+        env=os.environ | {'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'FAILING': failing},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == bool(failing), result.stdout + result.stderr
+    assert result.stdout.splitlines()[-1] == verdict
 
 
 def test_tools_wheel_lock_matches_ruff_and_shared_python_pins():

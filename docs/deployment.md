@@ -1,6 +1,6 @@
 # Deployment boundaries
 
-The supported simulation runtime runs two Docker containers (`sim` and `core`) on one Linux x86-64 host over an isolated Docker bridge network (`N2`). Gazebo, PX4 SITL, XRCE-DDS Agent, `ros_gz_bridge`, RViz, ROS nodes, and tests remain containerized. The host supplies Docker and the Compose plugin for the primary walkthrough, plus [graphics access](graphics.md) and X11 authentication for GUI mode. The [Docker-only path](docker-only-walkthrough.md) does not require Compose. No networked multi-computer deployment is in scope.
+The supported simulation runtime runs two Docker containers (`sim` and `core`) on one Linux x86-64 host over an isolated Docker bridge network (`N2`). Gazebo, PX4 SITL, XRCE-DDS Agent, `ros_gz_bridge`, RViz, ROS nodes, and tests remain containerized. The host supplies Docker and the Compose plugin for the walkthrough, plus [graphics access](graphics.md) and X11 authentication for GUI mode. No networked multi-computer deployment is in scope.
 
 ## Simulator/core boundary and N2 networking
 
