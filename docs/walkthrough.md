@@ -1,6 +1,6 @@
 # One mission with Docker Compose
 
-From build to cleanup, on a Linux x86-64 desktop with X11. All commands run on the host from the repository root. You need Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), Python 3.11 or newer and `xauth`. ROS, PX4 and Gazebo stay inside the containers. Without Compose, use the [Docker-only walkthrough](docker-only-walkthrough.md).
+From build to cleanup, on a Linux x86-64 desktop with X11. All commands run on the host from the repository root. You need Docker Engine 28 or newer, the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/), Python 3.11 or newer and `xauth`. ROS, PX4 and Gazebo stay inside the containers.
 
 ## 1. Build the images
 
@@ -13,7 +13,7 @@ ls /dev/dri/renderD*                # optional: Intel/AMD graphics, selected aut
 tools/demo build
 ```
 
-The first build compiles PX4 and takes long. Later builds reuse what has not changed. [Building](building.md) covers caching, rebuilding and editing code. Nothing is downloaded from a registry of this project; the [released image](released-baseline.md) is older and optional.
+The first build compiles PX4 and takes long. Later builds reuse what has not changed. [Building](building.md) covers caching, rebuilding and editing code. To download the images instead of building them, use the [published images](published.md).
 
 ## 2. Start the simulator
 

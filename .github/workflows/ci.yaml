@@ -22,6 +22,49 @@ jobs:
     with:
       mode: repo
 
+  docs-site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the documentation website, stopping at any broken link
+        run: python3 tools/docs_site.py
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: build/site
+
+  docs-deploy:
+    needs: docs-site
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Publish only when GitHub Pages is on
+        id: pages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if answer="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>&1)"; then
+            if [[ $answer == workflow ]]; then echo on=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          elif [[ $answer != *"HTTP 404"* ]]; then
+            echo "$answer" >&2
+            exit 1
+          fi
+          echo '::notice::Not published: set Settings > Pages > Source to "GitHub Actions".'
+      - if: steps.pages.outputs.on == 'true'
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
   build-core:
     needs: static-checks
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.static-checks.outputs.run_docker == 'true')
@@ -410,7 +453,7 @@ jobs:
   gate:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'ci-draft' || 'ci-gate' }}
     if: always()
-    needs: [static-checks, host-repo, build-core, build-sim, arm64, core-tests, workspace, desktop-core, desktop-missions, desktop-aruco]
+    needs: [static-checks, host-repo, docs-site, build-core, build-sim, arm64, core-tests, workspace, desktop-core, desktop-missions, desktop-aruco]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

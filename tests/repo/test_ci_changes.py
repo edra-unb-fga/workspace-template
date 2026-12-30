@@ -45,6 +45,7 @@ def test_docs_only_allowlist_and_non_pr_events(git_repo):
         'LICENSE',
         '.vscode/settings.json',
         '.git-blame-ignore-revs',
+        'zensical.toml',
     )
     assert not classify(base, head)
     for event in ('push', 'workflow_dispatch', 'unknown'):

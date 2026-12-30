@@ -60,16 +60,16 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 | `Land` | Brakes, then PX4 lands it straight down | Landed and disarmed |
 
 - **A `GoTo` that moves sideways and in height ends both movements together.** PX4 keeps two speeds and no line. So the adapter lowers the speed of the movement that would end first: over 12 m with 5 m of height at the default speeds, it climbs with 0.83 instead of 1 m/s.
-  - The speeds of the goal, or the defaults, are limits. No limit is exceeded, and the leg takes as long as before.
-  - It is worked out from where the drone is, again and again on the way. So it also holds after a position jump, after a gust of wind, and for a goal that replaces another one in flight.
-  - On a leg that is almost level or almost vertical, the small movement gets a small speed, but never less than 0.02 m/s. If the drone is pushed away from the line, that speed rises with what is left to go.
+    - The speeds of the goal, or the defaults, are limits. No limit is exceeded, and the leg takes as long as before.
+    - It is worked out from where the drone is, again and again on the way. So it also holds after a position jump, after a gust of wind, and for a goal that replaces another one in flight.
+    - On a leg that is almost level or almost vertical, the small movement gets a small speed, but never less than 0.02 m/s. If the drone is pushed away from the line, that speed rises with what is left to go.
 - **Arrived** means inside the tolerance, slow, and at the requested heading if one was given.
 - **Slow** means total speed below 0.3 m/s.
 - **Braking** means flying to a stopping point, worked out once when braking begins:
-  - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.6 s), for the x500;
-  - height: the present height. The drone may pass it a little and come back. Aiming further down could mean aiming below the ground;
-  - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
-  - facing as before.
+    - sideways: the present position, plus the sideways velocity times (sideways speed / 6 + 0.6 s), for the x500;
+    - height: the present height. The drone may pass it a little and come back. Aiming further down could mean aiming below the ground;
+    - without a speed limit of our own, because PX4 brakes harder that way. PX4's own limits still hold;
+    - facing as before.
 - **Stopping comes before the edge of the allowed space.** A stopping point may lie outside it. A new goal may not.
 - **A new accepted goal ends the braking at once**, except when braking to land, and except a `Hold`, which takes the braking over.
 - **Measured from level flight at 3 m/s:** 3.5 m, 17° of tilt, and a swing back of about 0.2 m. With 0.4 s instead of 0.6 it is asked to stop shorter than it can: it passes the point and swings back 0.4 m, and 0.7 m from 5 m/s ([measurements](flight-behaviour-measurements.md#how-far-ahead-the-stopping-point-lies)). Aiming at the present position swung back almost 3 m. Asking for zero speed stopped shorter, but tilted 31° at 5 m/s. Braking out of a climb or a descent took about as long: 3.7 and 3.4 m. Braking while it was still speeding up took longer: about 4.6 m from 2.5 m/s in eight flights, and 5.1 m once. In wind (steady 5 m/s, gusts of 2 to 8 m/s) it took 3.5 to 3.6 m, with up to 20° of tilt and up to 0.6 m off the line.
@@ -228,8 +228,8 @@ PX4 sometimes corrects its own estimate in one step and reports by how much. The
 - After a heading correction, *keep* holds the direction the drone is really facing. *Angle*, *face a point* and *face the path* aim again with the better heading.
 - **If a report was missed**, the counter has grown by more than one and the exact amount is unknown. The map can no longer be trusted, so the drone brakes, lands and ends the mission. This should be very rare, because PX4 sends 50 positions a second.
 - **PX4 smooths goals internally and does not correct that part itself**, so shifting the goal alone still pulls the drone along by about a third of the jump. The adapter therefore makes PX4 start again from the new numbers:
-  1. With the position message that reports the jump, and with each of the next two, it sends `TrajectorySetpoint`: position and velocity from that same message, the present heading, and "not used" (NaN) for the rest. It sends no goal in between. The heartbeat goes on.
-  2. With the fourth message it sends whatever target is valid **then**: the shifted goal, a stopping point, or the place to hover. Never a target saved from before.
+    1. With the position message that reports the jump, and with each of the next two, it sends `TrajectorySetpoint`: position and velocity from that same message, the present heading, and "not used" (NaN) for the rest. It sends no goal in between. The heartbeat goes on.
+    2. With the fourth message it sends whatever target is valid **then**: the shifted goal, a stopping point, or the place to hover. Never a target saved from before.
 - **Only a drone that is flying and under our control gets this.** Before each message the adapter checks again that it is still in control, that the mission has not gone silent, and that position and velocity are valid. There is no timer, so nothing is left waiting to be sent after a pilot takes over, and nothing restarts a cancelled motion. PX4 can follow such a message in other modes too, so this matters.
 - **While preparing, or touching the ground in a takeoff**, only the stored numbers move, and the table above still decides whether the takeoff goes on. Sending the measured velocity there could make PX4 start the takeoff by itself.
 - **While PX4 is landing the drone, or after silence**, only the stored numbers move.
