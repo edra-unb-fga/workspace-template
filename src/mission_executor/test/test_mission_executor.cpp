@@ -1250,6 +1250,28 @@ TEST(MissionExecutorFlightTest, EndingCodeDuringRecoveryWithoutDisarm)
   }
 }
 
+TEST(MissionExecutorFlightTest, OneEndingIsNotReportedTwice)
+{
+  // "Land now" during the last landing: the adapter names the reason only when it is down.
+  ExecutorHarness h(sequence({kBegin, kSleep}), {{"recovery_timeout_s", 5.0}});
+  h.adapter->flyWhenBegun();
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(eventually([&] { return !h.adapter->begun().empty(); }));
+  h.adapter->change([](VehicleState & s) {
+    s.phase = s.PHASE_LANDING;
+    s.mission_ending = true;
+    s.mission_ending_code = Code::LAND_NOW;
+    s.detail = "goal 2";
+  });
+  ASSERT_TRUE(h.waitForState("recovering"));
+  h.adapter->endWith(Code::LAND_NOW, "land now: operator");
+  h.adapter->touchDown();
+  ASSERT_TRUE(h.finish(handle));
+  ASSERT_TRUE(h.endedAs("failed"));
+  EXPECT_TRUE(has(h.lastDetail(), "land now: operator (code 306)")) << h.lastDetail();
+  EXPECT_FALSE(has(h.lastDetail(), "before that")) << h.lastDetail();
+}
+
 TEST(MissionExecutorFlightTest, EndingCodePreservesTheEarlierGoalFailure)
 {
   ExecutorHarness h(sequence({kBegin, goTo(1)}), {{"recovery_timeout_s", 0.8}});

@@ -365,6 +365,7 @@ protected:
     ever_admitted_ = true;
     seen_in_state_ = false;
     stop_reason_.clear();
+    stop_code_ = FlightCode::OK;
     preflight_error_.clear();
     cancel_requested_ = false;
     stopped_ = false;
@@ -648,6 +649,7 @@ private:
     }
     const bool current = state_.mission_id == id_;
     if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
+      stop_code_ = current ? state_.mission_ending_code : state_.last_mission_code;
       return "the flight adapter ended the mission: " + state_.detail;
     }
     if (seen_in_state_ && !current) {
@@ -677,9 +679,9 @@ private:
         const auto cause = FlightMission::formatCause(*flight_->cause);
         return flight_->cause->code == code ? cause : reason + "; before that: " + cause;
       }
-      return stop_reason_.empty() || stop_reason_ == adapter
-               ? reason
-               : reason + "; before that: " + stop_reason_;
+      // The adapter may only find the words for the same ending once the drone is down.
+      return stop_reason_.empty() || stop_code_ == code ? reason
+                                                        : reason + "; before that: " + stop_reason_;
     }
     if (cancelled) {
       return "mission cancelled";
@@ -886,6 +888,7 @@ private:
   std::string preflight_error_;
   bool stopped_{false};      ///< by onLoopAfterTick()
   std::string stop_reason_;  ///< other than a failed node
+  int stop_code_ = 0;        ///< the adapter's, if it gave the stop reason
   std::optional<Ending> ending_;
   std::unique_ptr<TransitionLogger> logger_;
   rclcpp::CallbackGroup::SharedPtr state_group_;
