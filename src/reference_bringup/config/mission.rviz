@@ -78,9 +78,15 @@ Visualization Manager:
         Depth: 10
     - Class: vision_msgs_rviz_plugins/Detection3DArray
       Enabled: true
-      Name: Detections
+      Name: ArUco detections
       Topic:
         Value: /perception/aruco/optical
+        Depth: 10
+    - Class: vision_msgs_rviz_plugins/Detection3DArray
+      Enabled: true
+      Name: Pad detections
+      Topic:
+        Value: /perception/pads/optical
         Depth: 10
     - Class: rviz_default_plugins/Image
       Enabled: true

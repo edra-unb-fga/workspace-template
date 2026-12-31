@@ -82,7 +82,7 @@ timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint --topics \
   /fmu/out/vehicle_status_v4 /fmu/out/vehicle_local_position_v1 \
   /clock /tf /tf_static /flight/state /flight/odometry /flight/goal \
   /mission/state /mission/transitions /targets /search/area /search/lanes \
-  /view/markers /view/team /perception/aruco/optical \
+  /view/markers /view/team /perception/aruco/optical /perception/pads/optical \
   /camera/image_raw /camera/camera_info
 ```
 

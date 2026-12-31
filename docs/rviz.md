@@ -15,11 +15,14 @@ Every program publishes what it knows itself, in a standard message. So RViz and
 | Goal (axes) | `/flight/goal` | `geometry_msgs/PoseStamped` | Flight node, while a `Takeoff` or `GoTo` runs. RViz keeps showing the last one |
 | Search area (yellow), search lanes (green) | `/search/area`, `/search/lanes` | `PolygonStamped`, `nav_msgs/Path` | [`SearchArea`](target-map.md#search-an-area) when it starts, for late programs too. Drawn at the height of the start |
 | Targets and state | `/view/markers` | `visualization_msgs/MarkerArray` | `mission_view`, see below |
-| Detections | `/perception/aruco/optical` | `vision_msgs/Detection3DArray` | The [detector](detections.md), one message for each image |
+| ArUco detections | `/perception/aruco/optical` | `vision_msgs/Detection3DArray` | The [marker detector](detections.md), one message for each image |
+| Pad detections | `/perception/pads/optical` | `vision_msgs/Detection3DArray` | A detector of drawn pads, if one runs |
 | Camera image | `/camera/image_raw` | `sensor_msgs/Image` | The camera called `camera` |
 | Team | `/view/team` | `visualization_msgs/MarkerArray` | Nobody yet: [yours](#add-something-of-your-own) |
 
-A detection without a known orientation is not drawn, because RViz refuses it. A target made from it is.
+A detection is a grey box at the place, in the size and with the turn that the detector reports, while it sees the object. One without a known orientation is not drawn, because RViz refuses it. A target made from it is.
+
+**To see whether a detection lies on the real object,** add RViz's own `Camera` display: **Add**, **By topic**, `/camera/image_raw`, **Camera**, and untick **Drone and frames** under its **Visibility**. It draws the scene over the picture. The view keeps the plain image, because `Camera` stays blank without `/camera/camera_info` or a known position.
 
 `mission_view` turns the topics `targets` and `flight/state`, which RViz cannot draw, into markers:
 
@@ -38,6 +41,8 @@ It runs with every scenario, also without a target map, commands nothing and kee
 - the default quality of service (reliable), as the view expects;
 - your own `ns`, so that two programs do not replace each other's markers.
 
+**A detector of your own** shows up without a change if it publishes on one of the two detection topics. For another topic, add the display `Detection3DArray` with that topic to a view of your own.
+
 **For other displays, keep a view of your own.** Copy [`mission.rviz`](../src/reference_bringup/config/mission.rviz) to `config/<name>.rviz` in a package with `<edra_service>sim</edra_service>` that installs `config`, change it in RViz, save it there, and name it in the scenario:
 
 ```yaml
@@ -54,7 +59,7 @@ Start this in `tools/demo shell` before the mission. It keeps everything the pic
 timeout --signal=INT 300 ros2 bag record -o /artifacts/flight --topics \
   /clock /tf /tf_static /flight/state /flight/odometry /flight/goal \
   /mission/state /mission/transitions /targets /search/area /search/lanes \
-  /view/markers /view/team /perception/aruco/optical \
+  /view/markers /view/team /perception/aruco/optical /perception/pads/optical \
   /camera/image_raw /camera/camera_info
 ```
 
