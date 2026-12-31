@@ -310,18 +310,27 @@ HELP
   esac
 fi
 saved_project=''
+damaged_record=0
 _read_launch_record() {
   saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')" || return
   if [[ "$action" != test ]]; then _restore_launch_config; fi
 }
 if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
   if { ((landing)) || [[ "$action" == down ]]; } && ! (_read_launch_record) >/dev/null 2>&1; then
-    echo 'launch.json is damaged. Going on without it.' >&2
+    damaged_record=1
+    saved_project="$(LC_ALL=C sed -nE 's/.*"project_name": *"([a-z0-9][a-z0-9_-]*)".*/\1/p' .runtime/launch.json)" || saved_project=''
   else
     _read_launch_record
   fi
 fi
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkout_project_name)}}"
+if ((damaged_record)); then
+  if [[ -n "$saved_project" ]]; then
+    echo "launch.json is damaged. Going on with simulator $COMPOSE_PROJECT_NAME." >&2
+  else
+    echo "launch.json is damaged and its name is lost, so this acts on $COMPOSE_PROJECT_NAME. Check with docker ps." >&2
+  fi
+fi
 
 _check_foreign_edra_instances() {
   local mode="${1:-warn}" reason="${2:-}" checkout_real

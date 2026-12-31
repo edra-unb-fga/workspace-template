@@ -6,7 +6,9 @@ copied from the example is repaired in your copy, and in `example_workspace/` fo
 
 ## Try it with your workspace
 
-Fork the repository on GitHub. Then, beside your workspace, start from the version you use:
+Run `pad_demo down` in your workspace; the guide on [published images](published.md) defines that command.
+Fork the repository on GitHub. Then, in the folder that holds your workspace, start from the version you
+use, here v0.2.0:
 
 ```bash
 git clone https://github.com/<you>/workspace-template.git platform-source
@@ -14,9 +16,8 @@ cd platform-source
 git switch -c fix/<name> v0.2.0
 ```
 
-Make the repair, with a test that fails without it. Run `pad_demo down` in your workspace, then, still in
-`platform-source`, build the platform from source and use it. The first build takes long and needs about
-11 GB more disk.
+Make the repair, with a test that fails without it. Still in `platform-source`, build the platform from
+source, then use it in your workspace. The first build takes long and needs about 11 GB more disk.
 
 ```bash
 tools/demo build && tools/demo dev-build --platform-dev
@@ -35,9 +36,10 @@ To go back to the published platform, run `pad_demo dev-build --clean`.
 
 ## Open the pull request
 
-In `platform-source`:
+From your workspace:
 
 ```bash
+cd ../platform-source
 tools/demo check
 git add -A && git commit -m '<what is repaired>'
 git remote add upstream https://github.com/edra-unb-fga/workspace-template.git
