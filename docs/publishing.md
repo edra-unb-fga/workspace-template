@@ -25,6 +25,8 @@ the earlier `publish` job, even if the artifact has expired. This works while
 GitHub still allows a re-run of that run.
 A full rebuild can produce different binaries even for the same commit.
 
+If `publish` stops with `core ABI package mismatch`, one architecture was built from an older cache: run `gh cache delete --all`, then **Re-run all jobs**.
+
 The registry updates one tag at a time. Promotion checks all four destinations
 before writing, skips matching tags and publishes the platform last. A conflict
 stops the run. Keep the original tags and use a new version if the tested digests

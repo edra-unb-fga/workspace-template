@@ -167,6 +167,8 @@ cp platform/.image-ref pad-workspace/.edra-platform &&
 
 `pad_demo` works as before, because the new launcher is in the same place.
 
+The old version's images stay on disk: list them with `docker image ls --digests 'ghcr.io/edra-unb-fga/workspace-template/*'` and remove each with `docker image rm <repository>@<digest>`, after any `edra-workspace-*` images that `deps` built on them.
+
 ### What stays the same within v0.2.x
 
 After an upgrade from one v0.2 version to another and the rebuild above, your workspace keeps working without edits:
