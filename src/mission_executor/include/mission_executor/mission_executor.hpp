@@ -248,6 +248,15 @@ public:
   /// Throws MissionError when the mission must not fly.
   void loadMission()
   {
+    const auto limits =
+      node()->declare_parameter<std::vector<double>>("takeoff_limits", std::vector<double>{});
+    std::optional<mission_executor::TakeoffLimits> takeoff;
+    if (!limits.empty()) {
+      if (limits.size() != 3) {
+        throw mission_executor::MissionError("takeoff_limits needs three vehicle values");
+      }
+      takeoff = mission_executor::TakeoffLimits{limits[0], limits[1], limits[2]};
+    }
     const auto unchecked = refusal(node()->get_parameters({"plugins", "behavior_trees"}));
     if (!unchecked.empty()) {
       throw mission_executor::MissionError(unchecked);
@@ -271,7 +280,7 @@ public:
     auto loader =
       std::make_unique<mission_executor::MissionLoader>(packages_, mission_, factory(), params);
     loader->registerTrees(factory());
-    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board); });
+    loader->check(factory(), [this](BT::Blackboard & board) { setMissionValues(board); }, takeoff);
     loader_ = std::move(loader);
     // hasMissionTree() must stay false until the server has registered them itself.
     factory().clearRegisteredBehaviorTrees();
@@ -356,6 +365,7 @@ protected:
     ever_admitted_ = true;
     seen_in_state_ = false;
     stop_reason_.clear();
+    stop_code_ = FlightCode::OK;
     preflight_error_.clear();
     cancel_requested_ = false;
     stopped_ = false;
@@ -513,10 +523,8 @@ protected:
                          : *ending_ == Ending::kDown
                            ? "landed and disarmed confirmed"
                            : "landing and disarming not confirmed; inspect /flight/state";
-    if (cancelled) {
-      detail = "mission cancelled; " + detail;
-    } else if (!succeeded) {
-      detail = whyItFailed() + "; " + detail;
+    if (!succeeded) {
+      detail = whyItFailed(cancelled) + "; " + detail;
     }
     logger_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -641,6 +649,7 @@ private:
     }
     const bool current = state_.mission_id == id_;
     if (state_.last_mission_id == id_ || (current && state_.mission_ending)) {
+      stop_code_ = current ? state_.mission_ending_code : state_.last_mission_code;
       return "the flight adapter ended the mission: " + state_.detail;
     }
     if (seen_in_state_ && !current) {
@@ -649,8 +658,34 @@ private:
     return "";
   }
 
-  std::string whyItFailed() const
+  std::string whyItFailed(bool cancelled = false)
   {
+    // Read again after recovery, even if EndMission never answered. A pilot can take over
+    // during the landing, and the controller can change again without changing the cause.
+    std::lock_guard<std::mutex> lock(mutex_);
+    const int code = state_.last_mission_id == id_ ? state_.last_mission_code
+                     : state_.mission_id == id_ && state_.mission_ending
+                       ? state_.mission_ending_code
+                       : FlightCode::OK;
+    // MISSION_ENDED just echoes our own request. Keep an action's more specific detail
+    // for the same code and retain a different failure that led to recovery.
+    if (code != FlightCode::OK && code != FlightCode::MISSION_ENDED) {
+      const auto adapter = "the flight adapter ended the mission: " + state_.detail;
+      const auto reason = FlightMission::formatCause({0, code, adapter});
+      if (cancelled) {
+        return "mission cancelled; " + reason;
+      }
+      if (flight_->cause) {
+        const auto cause = FlightMission::formatCause(*flight_->cause);
+        return flight_->cause->code == code ? cause : reason + "; before that: " + cause;
+      }
+      // The adapter may only find the words for the same ending once the drone is down.
+      return stop_reason_.empty() || stop_code_ == code ? reason
+                                                        : reason + "; before that: " + stop_reason_;
+    }
+    if (cancelled) {
+      return "mission cancelled";
+    }
     if (flight_->cause) {
       const auto cause = FlightMission::formatCause(*flight_->cause);
       if (flight_->cause->condition) {
@@ -727,7 +762,9 @@ private:
     }
     const int code = state_.last_mission_code;
     if (code != (completed ? FlightCode::OK : FlightCode::MISSION_ENDED)) {
-      flight_->failed(0, code, "the flight adapter ended the mission: " + state_.detail);
+      if (!flight_->cause && code == FlightCode::MISSION_ENDED) {
+        flight_->failed(0, code, "the flight adapter ended the mission: " + state_.detail);
+      }
       return false;
     }
     return completed;
@@ -851,6 +888,7 @@ private:
   std::string preflight_error_;
   bool stopped_{false};      ///< by onLoopAfterTick()
   std::string stop_reason_;  ///< other than a failed node
+  int stop_code_ = 0;        ///< the adapter's, if it gave the stop reason
   std::optional<Ending> ending_;
   std::unique_ptr<TransitionLogger> logger_;
   rclcpp::CallbackGroup::SharedPtr state_group_;

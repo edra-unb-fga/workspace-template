@@ -946,8 +946,38 @@ def test_mission_is_checked_before_the_simulator_starts(tmp_path, monkeypatch, e
         )
 
 
+@pytest.mark.parametrize(('height', 'limit'), [(0.5, 'min_takeoff_height_m is 1 m'), (25, 'max_height_m is 20 m')])
+def test_takeoff_height_is_checked_before_startup(tmp_path, height, limit):
+    data = _base_scenario()
+    data['mission']['parameters']['takeoff_m'] = height
+    file = _write_scenario(tmp_path, data)
+    result = _run_cli(tmp_path, data['name'])
+    assert result.returncode == 2, result.stderr
+    assert str(file) in result.stderr and 'waypoint.xml:6' in result.stderr
+    assert f'Takeoff height {height:g} m' in result.stderr and limit in result.stderr
+
+
+def test_only_fixed_takeoff_heights_are_refused(tmp_path, monkeypatch):
+    data = _install_mission(tmp_path, monkeypatch, tree='<Takeoff height="0.5"/>')
+    _write_scenario(tmp_path, data)
+    result = _run_cli(tmp_path, data['name'])
+    assert result.returncode == 2 and 'own_missions/trees/own.xml:3: Takeoff height 0.5 m' in result.stderr
+
+    # The initial parameter is too low, but the tree changes it before takeoff.
+    data['mission']['parameters'] = {'hold_s': 0.5}
+    _write_scenario(tmp_path, data)
+    tree = tmp_path / 'share/own_missions/trees/own.xml'
+    tree.write_text(
+        tree.read_text().replace(
+            '<Takeoff height="0.5"/>', '<Sequence><Script code="hold_s = 2.0"/><Takeoff height="{hold_s}"/></Sequence>'
+        )
+    )
+    result = _run_cli(tmp_path, data['name'])
+    assert result.returncode == 0, result.stderr
+
+
 def test_mission_check_that_hangs_does_not_block_startup(tmp_path, monkeypatch):
-    mission = _variant(tmp_path, mission=_install_mission(tmp_path, monkeypatch)['mission'])['mission']
+    data = _variant(tmp_path, mission=_install_mission(tmp_path, monkeypatch)['mission'])
 
     def hang(command, timeout=None, **_):
         assert timeout, 'would wait for ever'
@@ -955,7 +985,7 @@ def test_mission_check_that_hangs_does_not_block_startup(tmp_path, monkeypatch):
 
     monkeypatch.setattr(scenario.subprocess, 'run', hang)
     with pytest.raises(scenario.ScenarioError, match=r'own_missions/config/own\.yaml: the check .* did not end'):
-        scenario.validate_mission(mission)
+        scenario.validate_mission(data['mission'], data['vehicle'])
 
 
 @pytest.mark.parametrize(

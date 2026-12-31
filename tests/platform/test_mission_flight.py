@@ -43,18 +43,20 @@ def go_to(x, y, z, frame='mission', more=''):
     return f'<GoTo frame="{frame}" x="{x}" y="{y}" z="{z}" {more}/>'
 
 
-def launch_parameters(mission):
+def launch_parameters(mission, vehicle):
     """What demo.launch.py makes of a mission, on the simulator's clock."""
     path = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
     spec = importlib.util.spec_from_file_location('demo_launch', path)
     launch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launch)
-    return launch._write_executor_params_file(launch._executor_parameters(mission))
+    params = launch._executor_parameters(mission) | launch.mission_parameters(vehicle)
+    return launch._write_executor_params_file(params)
 
 
-def mission_runner(mission):
+def mission_runner(mission, vehicle=None):
+    vehicle = vehicle or scenarios.load_vehicle('x500')
     program = get_package_prefix('mission_executor') + '/lib/mission_executor/mission_runner'
-    return [program, '--ros-args', '--params-file', launch_parameters(mission)]
+    return [program, '--ros-args', '--params-file', launch_parameters(mission, vehicle)]
 
 
 class Program:
@@ -155,8 +157,8 @@ def tree(tmp_path, monkeypatch):
 
 @pytest.fixture
 def check_tree(tree):
-    def check(body):
-        program, *args = mission_runner(tree(body))
+    def check(body, vehicle=None):
+        program, *args = mission_runner(tree(body), vehicle)
         return subprocess.run([program, '--check', *args], capture_output=True, text=True, timeout=30)
 
     return check
@@ -718,6 +720,29 @@ def test_cli_prints_real_cause_for_mission_failures(world, program, tmp_path, bo
 
 
 @pytest.mark.flight
+def test_cli_reports_pilot_still_in_hold_after_recovery_timeout(world, program, tmp_path):
+    # Take over between goals so the runner has only /flight/state, never an action result.
+    running = program(HOLD.replace(HOVER, '<Hold duration="1"/><Wait seconds="20"/>'), timeout=60.0)
+    handed_over = None
+
+    def takeover():
+        nonlocal handed_over
+        world.run(5, until=world.phase('HOVERING'))
+        world.pilot_takes()
+        world.run(5, until=world.phase('HANDED_OVER'))
+        assert world.state.mission_ending_code == ft.Code.PILOT_TOOK_OVER
+        handed_over = world.time
+
+    out, err = run_cli(world, tmp_path / 'scenario.json', takeover)
+    assert world.armed and not world.landed
+    assert not world.sent(since=handed_over)
+    assert running.reports[-1].state == 'recovery_unconfirmed'
+    assert 'a pilot took over' in err and '(code 300)' in err, (out, err)
+    assert 'landing and disarming not confirmed; inspect /flight/state' in err
+    world.land()
+
+
+@pytest.mark.flight
 def test_cli_prints_pilot_takeover_and_cancel_in_plain_words(world, program, tmp_path):
     program(HOLD, timeout=60.0)
     scen = tmp_path / 'scenario.json'
@@ -759,6 +784,24 @@ def test_cli_ends_quickly_with_reason_when_mission_runner_is_killed_in_flight(wo
     assert demo.process.returncode == 1
 
 
+@pytest.mark.parametrize(('minimum', 'height'), [(2.5, 2.0), (0.3, 20.2)])
+def test_takeoff_after_landing_can_start_on_different_ground(check_tree, tmp_path, minimum, height):
+    # From a pad 0.5 m higher the target is 2.5 m. From 0.5 m lower it is 19.7 m.
+    vehicle = scenarios.load_vehicle('x500')
+    vehicle['allowed_space']['min_height_m'] = minimum
+    land = '<SubTree ID="TouchDown"/>'
+    (tmp_path / 'share/test_trees/trees/land.xml').write_text(
+        '<root BTCPP_format="4"><BehaviorTree ID="TouchDown"><Land/></BehaviorTree></root>'
+    )
+    first = '<Takeoff height="3"/>'
+    second = f'<Takeoff height="{height}"/>'
+    result = check_tree(f'<Sequence>{first}{land}{second}</Sequence>', vehicle)
+    assert result.returncode == 0, result.stderr
+    assert check_tree(f'<Sequence>{second}{land}{first}</Sequence>', vehicle).returncode == 1
+    low = '<Takeoff height="0.9999999"/>'
+    assert check_tree(f'<Sequence>{first}{land}{low}</Sequence>', vehicle).returncode == 1
+
+
 def test_loader_port_checks_match_flight_core(check_tree):
     """Keep static port validation in mission_loader.cpp in step with FlightCore's request checks."""
     from flight_world import Rig
@@ -770,7 +813,7 @@ def test_loader_port_checks_match_flight_core(check_tree):
             rig = Rig().to(ft.Phase.WAITING if kind == 'takeoff' else ft.Phase.HOVERING)
             rig.goal({'takeoff': ft.Takeoff, 'hold': ft.Hold, 'goto': ft.GoTo}[kind], **kwargs)
             code = rig.code()
-        return code not in (ft.Code.INVALID_REQUEST, ft.Code.UNKNOWN_FRAME)
+        return code not in (ft.Code.INVALID_REQUEST, ft.Code.UNKNOWN_FRAME, ft.Code.OUTSIDE_LIMITS)
 
     pt = ft.Point('mission', 1.0, 0.0, 2.0)
     cases = [
@@ -792,6 +835,9 @@ def test_loader_port_checks_match_flight_core(check_tree):
         ('begin-neg-rad', '<BeginMission max_radius="-5"/>', ('begin', {'max_radius': -5.0})),
         ('begin-neg-spd', '<BeginMission max_horizontal_speed="-1"/>', ('begin', {'max_horizontal_speed': -1.0})),
     ]
+    for height in (0.9999999, 1.0, 20.0, 20.00001, 20.0001, 25.0):
+        xml = f'<Takeoff height="{height}"/>'
+        cases.append((xml, xml, ('takeoff', {'height': height})))
     for low, high in [(1.0, 5.0), (5.0, 1.0)]:
         xml = f'<BeginMission min_height="{low}" max_height="{high}"/>'
         cases.append((xml, xml, ('begin', {'set_heights': True, 'min_height': low, 'max_height': high})))

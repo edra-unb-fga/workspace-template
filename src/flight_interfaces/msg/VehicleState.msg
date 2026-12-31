@@ -18,6 +18,7 @@ uint8 PHASE_LANDING=7
 uint8 PHASE_HANDED_OVER=8
 uint8 phase
 bool mission_ending             # this landing is the last one
+uint16 mission_ending_code      # FlightCode for the current mission, 0 while it is not ending
 
 uint8 GROUND_UNKNOWN=0          # in the air, or not known to be down
 uint8 GROUND_SAFE=1             # landed and disarmed
