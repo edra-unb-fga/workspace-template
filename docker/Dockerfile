@@ -52,7 +52,7 @@ COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
 COPY tools/detection_errors.py /opt/reference/tools/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/drawing.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
@@ -146,7 +146,7 @@ COPY tests/reference/test_reference_assets.py /opt/reference/tests/reference/
 COPY LICENSE /opt/reference/LICENSE
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/env.sh docker/entrypoint-sim.sh /opt/reference/docker/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py tools/drawing.py /opt/reference/tools/
 COPY tools/bin /opt/reference/tools/bin
 RUN chmod +x /opt/reference/docker/entrypoint-sim.sh /opt/reference/tools/inside.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 ENV EDRA_SERVICE=sim
