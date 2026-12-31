@@ -11,7 +11,7 @@ from std_msgs.msg import Header
 import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
-from camera_tools.detections import in_frame, make_detection, orientation_known
+from camera_tools.detections import check_detection, in_frame, make_detection, orientation_known
 
 pytestmark = pytest.mark.core
 
@@ -59,6 +59,8 @@ def test_unknown_orientation_cannot_pass_for_a_known_one():
         ({'covariance': FULL, 'orientation': (0.0, 0.0, 0.0, 0.0)}, 'unit quaternion'),
         ({'covariance': FULL, 'orientation': (math.nan,) * 4}, 'unit quaternion'),
         ({'covariance': POSITION + np.eye(3, k=1) * 0.01}, 'symmetric'),
+        ({'outline': (0.0, 0.0, 0.0, 0.0)}, 'bbox'),
+        ({'covariance': FULL, 'orientation': UPRIGHT, 'outline': UPRIGHT}, 'outline'),
         ({'size': (0.5, -1.0, 0.0)}, 'size'),
         ({'size': (0.5, math.nan, 0.0)}, 'size'),
         ({'position': [0.0, 0.0, math.inf]}, 'needs a position'),
@@ -73,6 +75,29 @@ def test_detection_that_claims_nothing_or_too_much_is_refused(changes, message):
     make_detection(**valid)
     with pytest.raises(ValueError, match=message):
         make_detection(**(valid | changes))
+
+
+def test_outline_turns_with_the_frame_and_gives_no_heading():
+    half = math.sqrt(0.5)
+    seen = make_detection('pad', 0.7, [1.0, 2.0, 3.0], POSITION, outline=(0.0, 0.0, half, half))
+    transform = TransformStamped()
+    transform.transform.translation.z = -1.4
+    transform.transform.rotation.z = transform.transform.rotation.w = half
+    moved = in_frame(seen, transform, Header(frame_id='base_link'))
+    check_detection(moved)
+    q = moved.bbox.center.orientation
+    assert np.allclose(np.abs([q.x, q.y, q.z, q.w]), [0.0, 0.0, 1.0, 0.0])
+    for detection in (seen, moved):
+        assert not orientation_known(detection)
+        assert math.isnan(detection.results[0].pose.pose.orientation.w)
+        assert np.isinf(np.diag(covariance(detection))[3:]).all()
+
+
+def test_known_orientation_and_box_cannot_disagree():
+    detection = make_detection('pad', 0.7, [1.0, 2.0, 3.0], FULL, orientation=UPRIGHT)
+    detection.bbox.center.orientation.z, detection.bbox.center.orientation.w = 1.0, 0.0
+    with pytest.raises(ValueError, match='bbox'):
+        check_detection(detection)
 
 
 @pytest.mark.parametrize('known', [True, False])

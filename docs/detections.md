@@ -15,7 +15,10 @@ The messages are standard: `vision_msgs/Detection3DArray` on `/perception/<detec
 | **An unknown orientation is said to be unknown** | All four quaternion values are not-a-number, and the three variances are infinite |
 | **The score is about the class only** | Above 0 and up to 1. It says nothing about the position |
 
-`bbox` holds the same pose and the known size, or 0 for a size that is not known. What a
+`bbox` holds the same pose and the known size, or 0 for a size that is not known. When the orientation
+is unknown because the object looks the same after a turn, `bbox` may still say how its outline lies
+(`make_detection(..., outline=(x, y, z, w))`), so that RViz can draw it. It is one of several turns that look
+alike: never take a heading from it. What a
 detector accepts as seen is its own decision. A candidate that it rejects is not reported, and
 `/diagnostics` says that there was one. A
 detector that cannot tell a distance has no position, so it does not use these messages.
