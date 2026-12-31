@@ -167,6 +167,31 @@ in `scenarios/round_trip.yaml`, leave the arena alone, and repeat with
 `tools/demo up round_trip --platform-dev --software`. Restore the waypoint afterwards.
 The mission can finish successfully while the first touchdown fails.
 
+### Check any number of landings
+
+Use the same recorder. From a source checkout run
+
+```bash
+python3 tools/round_trip.py artifacts/flight-round-trip.json --many
+```
+
+Each touchdown shows the time, physical pad name and centre error. A touchdown
+at home or off all pads shows distance from launch. The check uses the same
+contact, takeoff, pad, foot and home limits as above. Each flight must have
+an arm, airborne evidence, a sustained contact, a landed report and a disarm.
+A repeat, a landing beside a pad, a gap in truth or PX4 state, or failure to
+stay home fails the check. A raised launch pad counts as home.
+
+Use `--expect` followed by the exact sequence of pad names, excluding home,
+to check for wrong or missing visits. Otherwise any distinct pads are accepted.
+Exit code 0 means at least one pad and a return home, 1 means a failure, and
+2 means only a return home. The default two-flight report remains the check
+for commands, motion and localization.
+
+For analysis, `round_trip.many_landings(data, expected=None)` returns the
+touchdowns and a list of failures. Each touchdown has `time`, `pad` (or
+`None`), `home`, `distance_m` and `xy`. It uses no mission result or map ID.
+
 ## What a headless run verifies
 
 Run `tools/demo up x500_down`, `tools/demo verify`, then `tools/demo down`.
