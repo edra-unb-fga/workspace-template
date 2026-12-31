@@ -41,7 +41,7 @@ For `pull_request` events, `tools/ci_changes.py` inspects `git diff --name-only 
 - `docs/**`, except `docs/dependencies.md` (copied into `core` by `docker/Dockerfile`)
 - `**/*.md` outside `src/**`, except `docs/dependencies.md`
 - `.github/ISSUE_TEMPLATE/**`, `.github/pull_request_template.md`, `.github/WORKFLOW.md`
-- `.vscode/**`, `LICENSE`, `.git-blame-ignore-revs`, `zensical.toml`
+- `.vscode/**`, `.git-blame-ignore-revs`, `zensical.toml`
 
 Non-PR events, missing or invalid SHAs, git errors, empty diffs, `.github/workflows/**`, `.github/actions/**`, `docs/dependencies.md`, and `src/**` always force `run_docker=true`.
 

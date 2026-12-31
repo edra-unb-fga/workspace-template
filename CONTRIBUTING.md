@@ -16,6 +16,10 @@ The [workflow](.github/WORKFLOW.md) has issues, branches and what CI runs. The p
 
 A maintainer merges changes to flight code and makes releases.
 
+## Monthly version updates
+
+Dependabot opens up to two pull requests a month: one for the GitHub Actions, one for the Python tools. A maintainer looks at them like at any other change. A Python version is also written in `docker/pins.json` and in [dependencies](docs/dependencies.md). The check says so when they differ: add them to the same pull request. PX4, ROS 2, Gazebo and the base images are not included, because they change together.
+
 ## Three rules
 
 - Before we build something ourselves, we look for the standard ROS 2, PX4 or Docker way, try it, and write the result down. A row in the [decision ledger](docs/decisions/README.md) is enough.
