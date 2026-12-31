@@ -67,6 +67,9 @@ def px4_settings(vehicle):
         Setting('COM_DISARM_LAND', 2.0, 'time from landing to disarming', 's'),
         Setting('COM_DISARM_PRFLT', 10.0, 'time armed without taking off', 's'),
         Setting('COM_ARM_WO_GPS', 1, 'arming without GPS', 'allowed'),
+        # Without a radio, as in simulation, these two do nothing. With one, PX4's default is to fly home.
+        Setting('NAV_RCL_ACT', LAND, 'reaction to losing the radio', 'Land'),
+        Setting('COM_RCL_EXCEPT', 0, 'modes that ignore losing the radio', 'none'),
         # The flight node measures every age with PX4's own clock. With PX4's default, 1, PX4 mixes its guess of our
         # wall clock into its stamps, and the node never becomes ready. In simulation, Gazebo's clock is also the
         # common one, so there is nothing to correct.
@@ -77,10 +80,7 @@ def px4_settings(vehicle):
     ]
     if supervisor == 'nobody':
         settings.append(Setting('COM_FAIL_ACT_T', 0.0, 'wait before a failsafe acts', 's'))
-    elif supervisor == 'radio':
-        settings.append(Setting('NAV_RCL_ACT', LAND, 'reaction to losing the radio', 'Land'))
-        settings.append(Setting('COM_RCL_EXCEPT', 0, 'modes that ignore losing the radio', 'none'))
-    else:
+    elif supervisor == 'ground_station':
         settings.append(Setting('COM_DLL_EXCEPT', 0, 'modes that ignore losing the ground station', 'none'))
     if localization == 'vision':
         settings += [

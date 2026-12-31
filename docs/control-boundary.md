@@ -37,7 +37,7 @@ before startup (see the [scenario contract](scenarios.md)).
 
 ## PX4's settings in simulation
 
-In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. None of them is about arming without a radio: PX4 asks for one only in modes that are flown with sticks, and Offboard is not one of them. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
+In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. None of them is about arming without a radio: PX4 asks for one only in modes that are flown with sticks, and Offboard is not one of them. The reaction to a lost radio is set to Land as well. It does nothing here, because PX4 ignores a radio that was missing when it armed. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 `tools/demo failsafe` tests that guard: it takes off, freezes the flight node, and PX4 must land and disarm without it. Then it wakes the node, which must release the mission.
 
