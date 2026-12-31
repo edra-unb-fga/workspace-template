@@ -204,7 +204,8 @@ class TargetMapNode(Node):
         out = Target(id=e.id, class_id=e.cls, mark=e.mark, verified=e.verified, heading=math.nan)
         out.place.x, out.place.y, out.place.z = map(float, e.place)
         out.sideways_m, out.height_m = self.map.errors(e, now)
-        out.last_seen, out.camera_above_m = stamp(e.t), e.camera_above
+        out.last_seen = stamp(e.t)
+        out.camera_above_m, out.camera_above_time = e.camera_above, stamp(max(0.0, e.image_t))
         out.code, out.reason, out.landing_watch = self.map.permission(e, now)
         out.may_land = out.code == map_core.OK
         out.may_land_until = stamp(e.valid_until)

@@ -643,7 +643,7 @@ private:
     if (!target || !(target->camera_above_m > 0)) {
       return 0;
     }
-    const auto seen = rclcpp::Time(target->last_seen).nanoseconds();
+    const auto seen = rclcpp::Time(target->camera_above_time).nanoseconds();
     const double age = static_cast<double>(clock_->now().nanoseconds() - seen) * 1e-9;
     if (seen == seen_ || age > 0.5 || age < -kAhead) {
       return 0;  // Each image counts once, and an old one says nothing about now.

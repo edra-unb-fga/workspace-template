@@ -8,7 +8,8 @@ geometry_msgs/Point place       # the top of the target, in the frame mission, i
 float32 sideways_m              # 95 % of errors are below this, sideways
 float32 height_m                # ... and in height
 builtin_interfaces/Time last_seen   # time of the newest image that showed it
-float32 camera_above_m          # how far above it the camera was in that image. PX4's height is not in it. 0: not known
+float32 camera_above_m          # how far above it the camera was, at camera_above_time. PX4's height is not in it. 0: not known
+builtin_interfaces/Time camera_above_time   # of the newest image with a sighting of it, also one that the map did not believe
 
 uint8 MARK_NONE=0
 uint8 MARK_VISITED=1            # for good

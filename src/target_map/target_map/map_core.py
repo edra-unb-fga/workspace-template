@@ -90,7 +90,7 @@ class Target:
     view: float  # the part of the error that averaging cannot remove
     view_z: float
     t: float  # the newest image that showed it
-    camera_above: float = 0.0  # m, how far above it the camera was then. PX4's height cancels out
+    camera_above: float = 0.0  # m, how far above it the camera was at image_t. PX4's height cancels out
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
     landing_watch: int = 0
@@ -171,7 +171,7 @@ class TargetMap:
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
                 e.disputed -= back
-                e.image_t = -math.inf
+                e.image_t, e.camera_above = -math.inf, 0.0
                 e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now
@@ -285,6 +285,8 @@ class TargetMap:
             self.targets.append(e)
         kind = self.kind(e.cls)
         duplicate, e.image_t = e.image_t == img.t, img.t
+        if not duplicate:  # also when it is not believed: then PX4's height may be what is wrong
+            e.camera_above = img.at[2] - s.z
         if kind.watch_rule == 'agreement':
             self._record(e, s, img, kind, duplicate)
         elif near and not duplicate and self._contradicts(e, s, img.t, kind.watch_s):
@@ -297,7 +299,7 @@ class TargetMap:
         e.seen.append(img.t)
         while e.seen[0] < img.t - max(HISTORY, kind.confirm_within_s):
             e.seen.popleft()
-        e.t, e.camera_above = img.t, img.at[2] - s.z
+        e.t = img.t
         e.confirmed = e.confirmed or self._looks(e, img.t) >= kind.confirm_looks
         return e
 

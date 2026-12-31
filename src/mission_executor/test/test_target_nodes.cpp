@@ -62,6 +62,7 @@ public:
     bool pose_sends{true};             // mission to base_link on /tf
     double pose_ago{0};                // s, how far the stamp of that pose lies back
     double seen_ago{0};                // s, since each target was last seen
+    double believed_ago{0};            // s, how much older the last sighting is that was believed
     double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
     int images{-1};  // so many new images are still to come. -1: one with each list
@@ -129,7 +130,8 @@ private:
       }
       list.header.stamp = now - rclcpp::Duration::from_seconds(say_.list_ago);
       for (auto & target : list.targets) {
-        target.last_seen = seen_;
+        target.camera_above_time = seen_;
+        target.last_seen = seen_ - rclcpp::Duration::from_seconds(say_.believed_ago);
         target.may_land_until = seen_ + rclcpp::Duration::from_seconds(say_.allowed);
       }
       lists_->publish(list);
@@ -622,6 +624,17 @@ TEST_F(KeepAboveTest, OneOddImageIsNotEnoughHoweverOftenTheListRepeatsIt)
   EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
   camera(0.8, 1);
   EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+}
+
+TEST_F(KeepAboveTest, ImagesThatTheMapDoesNotBelieveCountToo)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  world.change([](auto & s) { s.believed_ago = 3; });
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(1.1);
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NEAR(low(), 1.1, 1e-6);
 }
 
 TEST_F(KeepAboveTest, AnApproachThatBeginsLowMayClimb)

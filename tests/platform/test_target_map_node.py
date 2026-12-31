@@ -203,6 +203,7 @@ def test_a_target_is_listed_watched_and_marked(flight):
     assert pad.camera_above_m == pytest.approx(DRONE[2] - PLACE[2], abs=0.01)
     assert not pad.has_heading and math.isnan(pad.heading)
     seen, until = (s.sec * 10**9 + s.nanosec for s in (pad.last_seen, pad.may_land_until))
+    assert pad.camera_above_time == pad.last_seen
     assert 0 <= time.time_ns() - seen < 10**9 and until - seen == pytest.approx(10**9, abs=2000)
 
     refused = flight.mark('another', pad.id, Target.MARK_VISITED)

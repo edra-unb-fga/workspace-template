@@ -100,6 +100,33 @@ def test_the_height_of_the_camera_above_a_target_comes_from_the_newest_image_alo
     assert m.find(1).camera_above == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize('rate', [3, 4, 10])  # images a second
+@pytest.mark.parametrize('error', [0.5, 1.0, 1.4])  # m/s
+def test_the_distance_stays_right_in_every_image_while_px4s_height_runs_away(error, rate):
+    """The drone sinks and PX4 does not notice, so each sighting lies far from the place and from the one before."""
+    m = begin()
+    refused = 0
+    for i in range(12 * rate):
+        t = 1.1 + i / rate
+        camera = 2.0 - error * max(0.0, t - 8)
+        if camera < 0.1:
+            break
+        state(m, t)
+        m.image(core.Image(t, (0, 0, 2), (core.Detection('A', (0, 0, 2 - camera), (SEEN, 0.0, SEEN), SEEN),)))
+        assert (m.find(1).camera_above, m.find(1).image_t) == (pytest.approx(camera), t)
+        refused += m.find(1).t != t
+    assert camera < 0.6 and m.find(1).confirmed
+    assert refused or (error, rate) == (0.5, 10)  # `last_seen` keeps its meaning: only what moved the place
+
+
+def test_after_a_clock_went_back_no_distance_is_known_until_the_next_image():
+    m, t = ready()
+    state(m, t - 5)
+    assert m.find(1).camera_above == 0
+    see(m, t - 4.8, (0, 0))
+    assert m.find(1).camera_above == pytest.approx(3.0)
+
+
 def test_two_things_in_one_image_are_never_the_same_target():
     m = begin()
     see(m, 1.1, (0, 0))

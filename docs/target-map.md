@@ -81,12 +81,16 @@ requirements. Only a fresh permission can start the descent.
 
 Until the watch is over, `KeepAboveTarget` guards the flight with a distance that does
 not depend on PX4's height: how far the camera was above the target in each image
-(`camera_above_m` on the list). PX4's height can be wrong by a metre, and a drone can
-then sink onto the pad while every number looks right. If two images in a row show the
+(`camera_above_m` and `camera_above_time` on the list). PX4's height can be wrong by a
+metre, and a drone can then sink onto the pad while every number looks right. The map
+then often believes none of the sightings, so this distance also comes from
+[sightings that move nothing](#when-may-a-landing-begin). If two images in a row show the
 camera less than 1.2 m above the target, the tree stops the goal, climbs straight up by
 what is missing to 2 m, and fails. An approach that begins lower than that is not
 stopped on its way up. Without a fresh image of the target there is no guard, and it
-looks at this one target only, not at others or the ground.
+looks at this one target only, not at others or the ground. It needs two images before
+the target leaves the view, in one flight at about 0.9 m. With 3 or 4 images a second it
+can miss a height that goes wrong by 1 m/s or more. With 10 it almost always stops in time.
 
 For an independent
 height check, pass both `expected_z="{surface_z}"` in the mission frame and
