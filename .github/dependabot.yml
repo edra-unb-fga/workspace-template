@@ -1,0 +1,19 @@
+# Proposes new versions once a month, one pull request for each group. CONTRIBUTING.md says what to do with them.
+# PX4, px4_msgs, ROS 2, Gazebo and the base images are not here: they change together and on purpose.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}
+    groups:
+      actions: {patterns: ['*']}
+
+  - package-ecosystem: pip
+    directories: [/docker, /docker/tools]
+    schedule: {interval: monthly}
+    groups:
+      python-tools: {patterns: ['*']}
+    ignore:
+      # The limits in docker/constraints.txt.
+      - {dependency-name: setuptools, versions: ['>=80']}
+      - {dependency-name: numpy, versions: ['>=3']}

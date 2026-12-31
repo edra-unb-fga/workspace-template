@@ -12,7 +12,7 @@ def docs_only(path):
     return (
         path.startswith(('docs/', '.github/ISSUE_TEMPLATE/', '.vscode/'))
         or path.endswith('.md')
-        or path in {'LICENSE', '.git-blame-ignore-revs', 'zensical.toml'}
+        or path in {'.git-blame-ignore-revs', 'zensical.toml'}
     )
 
 
