@@ -520,6 +520,7 @@ class VehicleState:
     last_mission_code: Code
     phase: Phase
     mission_ending: bool
+    mission_ending_code: Code
     ground: Ground
     not_ready_reason: str
     control: Control

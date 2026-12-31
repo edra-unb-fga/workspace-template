@@ -61,8 +61,10 @@ A number can be given in three places, and none may go beyond the one before:
 3. **One goal** can ask for less than that, such as a lower speed. Its `tolerance` may be looser than the default, up
    to the vehicle's `max_tolerance_m`. Its `settle_time` and `timeout` have no limit.
 
-`limits`, `braking`, `allowed_space` and `flight` go to the flight node, and `flight.adapter_silence_s` goes to the
-mission program. [`vehicles/x500.yaml`](../vehicles/x500.yaml) lists every entry of `flight` with a short
+`limits`, `braking`, `allowed_space` and `flight` go to the flight node. The mission program gets
+`flight.adapter_silence_s`, `flight.min_takeoff_height_m` and both height limits from `allowed_space`
+for its [check before takeoff](mission-framework.md#what-is-checked-before-takeoff).
+[`vehicles/x500.yaml`](../vehicles/x500.yaml) lists every entry of `flight` with a short
 explanation. The most useful ones:
 
 | Entry | x500 | Meaning |

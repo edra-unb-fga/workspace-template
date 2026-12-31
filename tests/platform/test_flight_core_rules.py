@@ -2695,6 +2695,36 @@ def test_what_px4_shows_now_says_more_than_who_took_over():
     assert r.core.vehicle_state().control == ft.Control.PX4
 
 
+@pytest.mark.parametrize('fault', [Code.POSITION_LOST, Code.PX4_DATA_LOST, Code.PX4_FAILSAFE])
+def test_ending_code_during_our_own_landing(fault):
+    r = Rig().to(Phase.LANDING)
+    r.run(5.0, until=lambda: r.px4.nav == LAND)
+    r.run(0.2)
+    if fault == Code.POSITION_LOST:
+        r.give(r.position(valid=False))
+    elif fault == Code.PX4_DATA_LOST:
+        r.down.cut = {ft.Position}
+        r.run(0.6)
+    else:
+        r.give(r.battery(ft.BatteryLevel.CRITICAL))
+    state = r.core.vehicle_state()
+    assert state.mission_ending and r.code() == fault
+    assert state.mission_ending_code == fault
+
+
+def test_ending_code_survives_a_later_change_of_control():
+    r = Rig().to(Phase.HOVERING)
+    r.give(r.status(nav=LAND, failsafe=True))
+    r.give(r.status(nav=POSITION_MODE, selected_mode=POSITION_MODE))
+    state = r.core.vehicle_state()
+    assert state.control == ft.Control.PILOT
+    assert state.mission_ending_code == Code.PX4_FAILSAFE
+    r.hear(r.landed(True), r.status(armed=False, disarm_reason=LANDING))
+    r.give(ft.Tick())
+    state = r.core.vehicle_state()
+    assert state.last_mission_code == Code.PX4_FAILSAFE and state.mission_ending_code == Code.OK
+
+
 def test_px4_is_in_control_while_it_lands_for_us():
     r = Rig().to(Phase.LANDING)
     assert r.core.vehicle_state().control == ft.Control.ADAPTER

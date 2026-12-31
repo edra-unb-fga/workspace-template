@@ -1368,6 +1368,7 @@ class FlightCore:
             last_mission_code=self.last_mission[1],
             phase=self.phase,
             mission_ending=bool(mission and mission.ending),
+            mission_ending_code=mission.ending[0] if mission and mission.ending else Code.OK,
             ground=ground,
             not_ready_reason=self._why_px4_will_not_arm() if preparing and not why else why,
             control=control,
@@ -1398,9 +1399,12 @@ def wrap(angle):
     return math.remainder(angle, 2 * math.pi)
 
 
+RELATIVE_MARGIN = 1e-6
+
+
 def above(value, limit):
     """Messages carry 32-bit numbers, so a value equal to the limit may arrive a hair above it."""
-    return value > limit + 1e-6 * max(1.0, abs(limit))
+    return value > limit + RELATIVE_MARGIN * max(1.0, abs(limit))
 
 
 def need_numbers(**values):
