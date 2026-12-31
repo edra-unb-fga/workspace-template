@@ -341,6 +341,8 @@ Each pair is **runtime / time including scheduling** in minutes and seconds. A j
 
 Each native architecture passed 58 missions cases and 2,461 other cases, matching the original 2,519. The simulator passed 280 tests and both repository environments passed 503. The new jobs overlapped on up to eight runners. These runs had little queueing and do not measure cold builds or a busy organization.
 
+By 30 December 2026 a full run took 20 to 21 minutes, because flight tests had been added to the desktop jobs. Moving them to `flight-tests`, and the repository tests inside core to `repo-in-core`, brought [one run](https://github.com/edra-unb-fga/workspace-template/actions/runs/52866543455) to 15:42 with the same tests. `desktop-aruco` was the last job to finish.
+
 We kept the serial image loader. Median load time was 115.5 s across eight parallel loads, 112 s across twelve earlier serial loads ([one](https://github.com/edra-unb-fga/workspace-template/actions/runs/52092112470), [two](https://github.com/edra-unb-fga/workspace-template/actions/runs/52087661553), [three](https://github.com/edra-unb-fga/workspace-template/actions/runs/52060843066) and the baseline) and 128 s across the final four serial loads. Across all sixteen serial loads the median was 121.5 s. The difference was small compared with the 69–138 s range across runners, and the jobs ran on different machines.
 
 ### ArUco corner refinement and per-camera recall gates (2026-12-23, Issue #84)
