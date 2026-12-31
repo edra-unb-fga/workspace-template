@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Flat ground with a picture of grass and earth, for detectors that must not take the ground for granted.
+     The picture is filtered noise, made for this project. Sun, physics and place are those of marker.sdf. -->
+<sdf version="1.9">
+  <world name="meadow">
+    <physics type="ode"><max_step_size>0.004</max_step_size><real_time_factor>1</real_time_factor></physics>
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic"/>
+    <scene><grid>false</grid><ambient>0.6 0.6 0.6 1</ambient><background>0.7 0.8 0.9 1</background><shadows>true</shadows></scene>
+    <model name="ground_plane"><static>true</static><link name="ground">
+      <collision name="ground_collision"><geometry><plane><normal>0 0 1</normal><size>100 100</size></plane></geometry></collision>
+      <visual name="tile_00"><pose>-10 -10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_01"><pose>-10 0 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_02"><pose>-10 10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_10"><pose>0 -10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_11"><pose>0 0 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_12"><pose>0 10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_20"><pose>10 -10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_21"><pose>10 0 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+      <visual name="tile_22"><pose>10 10 0 0 0 0</pose><geometry><plane><normal>0 0 1</normal><size>10 10</size></plane></geometry>
+        <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular><pbr><metal><albedo_map>model://meadow_ground/materials/textures/ground.jpg</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr></material></visual>
+    </link></model>
+    <light name="sun" type="directional"><pose>0 0 500 0 0 0</pose><cast_shadows>true</cast_shadows><intensity>1</intensity><direction>0.001 0.625 -0.78</direction><diffuse>0.9 0.9 0.9 1</diffuse></light>
+    <spherical_coordinates><surface_model>EARTH_WGS84</surface_model><world_frame_orientation>ENU</world_frame_orientation><latitude_deg>47.397971057728974</latitude_deg><longitude_deg>8.546163739800146</longitude_deg><elevation>0</elevation></spherical_coordinates>
+  </world>
+</sdf>

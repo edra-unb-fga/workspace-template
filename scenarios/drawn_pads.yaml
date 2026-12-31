@@ -1,0 +1,12 @@
+schema: 2
+name: drawn_pads
+vehicle: x500_down
+arena: drawn_pads
+mission:
+  name: waypoint
+  package: reference_missions
+  parameters:
+    # From the takeoff point to above pad_target, the raised one.
+    waypoint_enu_m: [0.0, 3.0, 2.5]
+evaluation:
+  ground_truth: true
