@@ -22,10 +22,10 @@ def test_descent(package, mission):
     sequence = trees.find(f"./BehaviorTree[@ID='{config['tree']}']/Sequence")
     assert sequence[0].get('code') == 'land_height_m >= 0.6 && land_height_m <= 1.25'
     approach = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/SubTree')
-    assert approach.get('_autoremap') == 'true'
-    wrapper = trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/SubTree")
-    assert wrapper is not None and wrapper.get('ID') == 'ApproachTarget'
-    assert wrapper.get('target') == '{pad}' and wrapper.get('_autoremap') == 'true'
+    assert approach.get('ID') == 'ApproachTarget'
+    assert approach.get('target') == '{pad}' and approach.get('operating_m') == '{takeoff_m}'
+    assert approach.get('watch_s') == '{watch_s}' and approach.get('land_height_m') == '{land_height_m}'
+    assert approach.get('x') == '{x}' and approach.get('y') == '{y}'
     if mission == 'visit':
         assert 'reference_missions' in config['packages']
     assert trees.find('.//DescendToTarget') is None
@@ -35,8 +35,11 @@ def test_approach_target():
     trees = ET.parse(ROOT / 'src/reference_missions/trees/approach.xml')
     approach = trees.find("./BehaviorTree[@ID='ApproachTarget']")
     assert approach.find('.//Land') is None
-    steps, recovery = approach.find('Fallback')
-    first, clearance, travel, look, updated, above, correct, watch, start, height, descent = steps
+    steps = approach.find('Sequence')
+    assert steps is not None
+    first, clearance, travel, look, updated, above, correct, watch, start, height, fallback = steps
+    assert fallback.tag == 'Fallback'
+    descent, recovery = fallback
     for place in first, updated:
         assert place.tag == 'TargetPlace' and place.get('remembered') == 'true'
         assert place.get('target') == '{target}'
@@ -45,7 +48,7 @@ def test_approach_target():
         assert move.tag == 'GoTo' and move.get('frame') == 'mission'
         assert move.get('x') == '{x}' and move.get('y') == '{y}'
     assert first.get('z') == '{z}' and travel.get('z') == '{travel_z}'
-    assert clearance.get('code') == 'travel_z := z + 2 > operating_m ? z + 2 : operating_m'
+    assert clearance.get('code') == 'travel_z := operating_m <= 0 || z + 2 > operating_m ? z + 2 : operating_m'
     assert look.tag == 'Hold' and float(look.get('duration')) > 0
     assert updated.get('z') == '{z}' and above.get('code') == 'above := z + 2' and correct.get('z') == '{above}'
     assert watch.tag == 'Hold' and watch.get('duration') == '{watch_s}'
@@ -64,3 +67,9 @@ def test_approach_target():
     assert climb.get('x') == climb.get('y') == '0'
     defaults = trees.find("./TreeNodesModel/SubTree[@ID='ApproachTarget']")
     assert float(defaults.find("./input_port[@name='climb_m']").get('default')) > 1
+
+
+def test_nonpositive_height_gate_is_disabled():
+    trees = ET.parse(ROOT / 'src/reference_missions/trees/approach.xml')
+    guard = trees.find('.//ScriptCondition[@name="target height consistent"]')
+    assert guard.get('code').startswith('height_gate_m <= 0 || ')

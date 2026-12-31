@@ -68,9 +68,9 @@ The example fisheye sits 25 cm ahead and loses the marker below about 0.8 m, so
 A lower goal on a flat pad can violate the vehicle's minimum flight height.
 After disarm it marks the pad visited, takes off and lands at the original start.
 
-If the map refuses the landing or one of these checks fails, the drone goes back to 2 m
-above the pad and tries the whole approach once more. If both attempts fail, it climbs to the
-search height; then, or if no pad was found, it flies home and lands there. The mission then ends as
+A refusal before descent leads directly to one more approach. A failure during
+descent first triggers a brake and a vertical climb. If both attempts fail, the drone
+returns to search height. It then flies home and lands, as it also does if it found no pad. The mission then ends as
 failed with `last condition not met: landed on a pad`, although the drone is home and safe.
 A pilot takeover or a lost position ends the mission where it is, as in every mission. So does
 anything that fails once the landing on the pad has begun, such as the second takeoff, and a climb

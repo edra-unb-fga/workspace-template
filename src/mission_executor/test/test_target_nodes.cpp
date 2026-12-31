@@ -20,6 +20,7 @@
 #include <target_interfaces/srv/mark_target.hpp>
 
 #include "mission_executor/flight_node.hpp"
+#include "mission_executor/mission_loader.hpp"
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
@@ -532,6 +533,52 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
 
 using flight_interfaces::action::GoTo;
 using flight_interfaces::action::Hold;
+
+// Existing callers supplied only pad, watch_s and land_height_m. Unrelated mission
+// parameters must neither shadow defaults nor change the first flight goal.
+TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
+{
+  Workspace workspace;
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  workspace.tree(
+    "team", "old.xml",
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Old"><SubTree ID="ApproachPad" _autoremap="true"/></BehaviorTree></root>)");
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  for (bool extra : {false, true}) {
+    SCOPED_TRACE(extra);
+    auto node = std::make_shared<rclcpp::Node>("legacy_approach");
+    BT::BehaviorTreeFactory factory;
+    mission_executor::MissionLoader loader(
+      {"team", "reference_missions"}, "Old", factory, BT::RosNodeParams(node));
+    loader.registerTrees(factory);
+    auto parameters = [extra](BT::Blackboard & board) {
+      board.set("pad", 1);
+      board.set("watch_s", 7.0);
+      board.set("land_height_m", 0.65);
+      board.set("takeoff_m", 2.0);
+      if (extra) {
+        board.set("travel_m", 8.0);
+        board.set("climb_m", 5.0);
+      }
+    };
+    ASSERT_NO_THROW(loader.check(factory, parameters));
+    auto global = BT::Blackboard::create();
+    FlightMission::share(std::make_shared<FlightMission>("test"), *global);
+    auto tree = factory.createTree("Old", BT::Blackboard::create(global));
+    parameters(*tree.rootBlackboard());
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(node);
+    const auto count = go.goals();
+    ASSERT_TRUE(eventually([&] {
+      executor.spin_some();
+      tree.tickExactlyOnce();
+      return go.goals() > count;
+    }));
+    EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
+    tree.haltTree();
+  }
+}
 
 class DescentTest : public ::testing::Test
 {

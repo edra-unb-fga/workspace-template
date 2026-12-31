@@ -71,19 +71,24 @@ with a usable map and a target ID from `NextTarget`.
 </Sequence>
 ```
 
-The first goal is above the remembered place at `operating_m` (default 3 m in
-the mission frame) or 2 m above the surface, whichever is higher. Choose a clear
+The first goal is 2 m above the remembered surface. A positive `operating_m`
+in the mission frame sets a floor for that goal. It defaults to zero.
+The existing `ApproachPad` call still flies 2 m above the surface. Choose a clear
 route to it. After 2 s the tree reads the map again, centres 2 m above the new
 place and holds for `watch_s`. This duration does not change the map's watch
 requirements. Only a fresh permission can start the descent. For an independent
-height check, pass `expected_z` in the mission frame and a positive `height_gate_m`
-as numeric blackboard entries. The absolute error must be strictly smaller than
-the gate. Both default to zero, which disables the check.
+height check, pass both `expected_z="{surface_z}"` in the mission frame and
+`height_gate_m="{tolerance_m}"` as attributes of the `SubTree` call. The absolute
+error must be strictly smaller than the gate. A zero or negative gate disables
+the check. Both attributes default to zero. A `Script` setting these names in
+the caller and `_autoremap` alone can leave the defaults in effect, silently
+disabling the check. Map the attributes explicitly.
 
 Success means the same watch allowed descent to the handoff described below.
-`Land` belongs to the caller. On refusal the subtree tries to brake for 0.5 s,
-requests a vertical climb of `climb_m` (default 1.4 m) even if braking timed out,
-and returns failure. Failure does not guarantee that the climb was possible.
+`Land` belongs to the caller. A failed travel leg, refused watch or height
+mismatch returns failure without a climb. If `DescendToTarget` fails, the
+subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
+(default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
 
@@ -104,7 +109,7 @@ It follows each new estimate of the pad, down or up. If it would be more than 1.
 
 The drone is low enough at 8 cm above the stop, or after 2 s within 25 cm of it: with a poor height estimate PX4 can hover above its goal. From then on the node keeps correcting towards the pad. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above that height restarts this wait.
 
-Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
+Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On descent failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
 
 ## Search an area
 

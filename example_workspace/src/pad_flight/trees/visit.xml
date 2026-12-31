@@ -33,7 +33,8 @@
         <ScriptCondition name="no pad found" code="!found"/>
         <Sequence>
           <RetryUntilSuccessful num_attempts="2">
-            <SubTree ID="SurveyApproach" travel_m="{takeoff_m}" _autoremap="true"/>
+            <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
+                     watch_s="{watch_s}" land_height_m="{land_height_m}"/>
           </RetryUntilSuccessful>
           <Script code="ready := true"/>
         </Sequence>
@@ -56,12 +57,4 @@
       <ScriptCondition name="landed on a pad" code="visited"/>
     </Sequence>
   </BehaviorTree>
-
-  <!-- Keep the original subtree name and pad port for callers. -->
-  <BehaviorTree ID="SurveyApproach">
-    <SubTree ID="ApproachTarget" target="{pad}" operating_m="{travel_m}" _autoremap="true"/>
-  </BehaviorTree>
-  <TreeNodesModel>
-    <SubTree ID="SurveyApproach"><input_port name="travel_m" default="3"/></SubTree>
-  </TreeNodesModel>
 </root>
