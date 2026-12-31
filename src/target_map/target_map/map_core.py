@@ -20,6 +20,7 @@ SPEED_OVER = 0.5  # s of positions from which the drone's speed is worked out
 SPEED_GAP = 2.0  # s after which an earlier position says nothing about the speed
 UNKNOWN_SPEED, UNKNOWN_CLIMB = 2.0, 1.0  # m/s, assumed while it cannot be measured
 AHEAD = 0.25  # s. A time further after the clock's is a wrong clock, not the ordinary difference between two
+SECOND_LOOK = 0.2  # s after which a second sighting far from a confirmed place may move it, if both agree
 HISTORY = 10.0  # s of sightings that are kept, or more if a setting needs it
 
 PAUSED = 'a sighting just now lies elsewhere'
@@ -97,6 +98,7 @@ class Target:
     mark: int = NO_MARK
     verified: bool = True
     disputed: float = -math.inf
+    far: tuple = ()  # (since when, newest time, newest one) of the sightings far from its confirmed place
     sightings: deque = field(default_factory=deque)  # (time, sighting or None if ambiguous, side limit, height limit)
 
     @property
@@ -278,11 +280,11 @@ class TargetMap:
         kind = self.kind(e.cls)
         duplicate = bool(e.seen and e.seen[-1] == img.t)
         if kind.watch_rule == 'agreement':
-            self._record(e, s, img, kind, duplicate)
-        elif near and not duplicate and self._contradicts(e, s, img.t):
+            self._record(e, s, img, kind, duplicate or bool(e.sightings and e.sightings[-1][0] == img.t))
+        elif near and not duplicate and self._contradicts(e, s, img.t, kind.watch_s):
             self.watch_again(e)
             e.disputed = img.t
-        if duplicate:
+        if duplicate or not self._believable(e, s, img.t):
             return e
         if near:
             self._update(e, s, img.t, rate)
@@ -293,10 +295,21 @@ class TargetMap:
         e.confirmed = e.confirmed or self._looks(e, img.t) >= kind.confirm_looks
         return e
 
-    def _contradicts(self, e, s, t):
+    def _believable(self, e, s, t):
+        """A single sighting outside the 95 % errors of both never moves a confirmed place. A later one must agree."""
+        if not e.confirmed or not self._contradicts(e, s, t, 0.0):
+            e.far = ()
+            return True
+        since, newest, other = e.far or (t, t, s)
+        if t - newest > self.kind(e.cls).watch_gap_s or self._apart(s, other) > 4.9 * math.hypot(s.noise, s.view):
+            since = t
+        e.far = (since, t, s)
+        return t - since >= SECOND_LOOK - 1e-6
+
+    def _contradicts(self, e, s, t, watched):
         """The sighting lies farther from the place than the 95 % bounds of both explain, sideways or in height."""
         sideways, height = self.errors(e, t)
-        drift = self.settings.errors.drift_m * math.sqrt(self.kind(e.cls).watch_s)  # the position moves while watching
+        drift = self.settings.errors.drift_m * math.sqrt(watched)  # the position moves while watching
         sideways += 2.45 * (math.hypot(s.noise, s.view) + drift)
         height += 1.96 * (math.hypot(s.noise_z, s.view_z) + drift)
         return self._apart(e, s) > sideways or abs(e.z - s.z) > height
@@ -501,7 +514,7 @@ class TargetMap:
         looks = spaced((at for at, _ in images), kind.look_apart_s)
         seconds = newest - images[0][0] if images else 0.0
         if seconds < 0.8 * kind.watch_s or looks < kind.watch_looks:
-            since = ' since two sightings of it disagreed' if 0 <= e.t - e.disputed <= kind.watch_s else ''
+            since = ' since two sightings of it disagreed' if abs(e.t - e.disputed) <= kind.watch_s else ''
             return f'not watched long enough: {seconds:.1f} s and {looks} looks from above{since}; {again}'
         shown = sum(hit for _, hit in images)
         # Counted by themselves: an image that does not show it must not hide one that does a moment later.

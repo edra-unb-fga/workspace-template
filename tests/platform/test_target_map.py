@@ -283,7 +283,7 @@ def test_a_sighting_between_a_target_and_a_suspicion_belongs_to_the_target():
     m, t = ready()
     see(m, t + 0.1, (1.2, 0))  # seen once
     see(m, t + 0.2, (0.8, 0))
-    assert m.find(1).t == t + 0.2
+    assert m.find(2).t == t + 0.1 and m.find(1).far
 
 
 # ---- too close to a visited one
@@ -1162,3 +1162,32 @@ def test_only_a_smooth_track_gets_the_drift_allowance():
     assert follow(0.0)[0] == core.OK
     code, reason = follow(0.25)
     assert code == core.NOT_WATCHED and 'agree with the present place for only' in reason
+
+
+@pytest.mark.parametrize('rate', [3, 4, 10])
+def test_one_sighting_outside_both_errors_moves_nothing_and_a_second_must_agree(rate):
+    def look(*xs):
+        m = begin(apart_m=40.0)
+        watch(m, 1.1, (0, 0))
+        t = watch(m, 66.1, at=(5, 0, 3), seconds=1)
+        for x in xs:
+            t += 1 / rate
+            state(m, t)
+            see(m, t, (x, 0), at=(5, 0, 3))
+        return m.find(1)
+
+    alone = look(10)
+    assert (alone.x, alone.t) == (0, 7.1)  # neither its place nor its last sighting
+    assert look(10, 2, 10, 2).x == 0  # they do not agree with each other
+    assert look(10, 0, 10, 0).x == 0  # a good one in between ends it
+    assert look(*[10] * (1 + math.ceil(0.2 * rate))).x > 0.5  # the second, at least 0.2 s later
+
+
+def test_two_sightings_0_1_s_apart_are_not_a_second_opinion():
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    for _ in range(2):
+        t += 0.1
+        state(m, t)
+        see(m, t, (0.9, 0))
+    assert m.find(1).x == 0
