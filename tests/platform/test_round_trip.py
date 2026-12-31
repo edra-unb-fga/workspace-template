@@ -439,3 +439,15 @@ def test_many_merges_ground_jitter_and_hops(index, capsys):
     out = capsys.readouterr().out
     assert out.count('Touchdown') == 2
     assert 'Touchdown at 1.400 s: pad east' in out and 'Touchdown at 2.400 s: home' in out
+
+
+@pytest.mark.parametrize(('stop', 'end', 'reason'), [((3, 0), (4.2, 0), 'left-pad'), ((0, 0), (0.6, 0), 'no-home')])
+def test_many_rejects_a_hop_that_ends_beside_the_place(stop, end, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.02
+    for row in down[7:]:
+        row['p'] = [*end, 0]
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out

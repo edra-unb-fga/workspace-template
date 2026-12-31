@@ -266,6 +266,11 @@ def many_landings(data, expected=None):
                 errors.append('edge')
         elif not at_home:
             errors.append('off')
+        rest = run[-1]['p']  # A hop counts as the same landing only if it ends on the same surface.
+        if pad_under(rest, pads, ground) != name:
+            errors.append('left-pad')
+        elif at_home and math.dist(rest[:2], home) > HOME_M:
+            errors.append('no-home')
         hits.append(Touchdown(at, None if at_home else name, at_home, distance, xy))
 
         if len(edges) < 2 * i + 2:
