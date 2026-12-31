@@ -38,7 +38,7 @@ jobs:
           result="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-gate&filter=all&per_page=100" \
             --jq '.check_runs | sort_by(.id) | last | .conclusion')"
           if [[ "$result" != success ]]; then
-            echo "::error::The newest ci-gate on this commit did not succeed, or there is none. Start the full run with: gh workflow run ci.yaml --ref $GITHUB_REF_NAME. When ci-gate is green, rerun the failed jobs of this release, or tag again."
+            echo "::error::The newest ci-gate on this commit did not succeed, or there is none. Wait for a run still going, or start the full run with: gh workflow run ci.yaml --ref $GITHUB_REF_NAME. When ci-gate is green, rerun the failed jobs of this release, or tag again."
             exit 1
           fi
 

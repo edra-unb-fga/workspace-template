@@ -147,7 +147,11 @@ platform libraries are never upgraded, so a package that needs newer ones does n
 
 ## Upgrade to a new version
 
-Finish the flight first. In your workspace, with `pad_demo` defined as above:
+Finish the flight first. The old version's images stay on disk unless you remove them, which only works before `platform`
+is gone: after `pad_demo down`, remove any `edra-workspace-*` images that `deps` made, then run
+`python3 -c 'import json; print(*[i["ref"] for i in json.load(open("../platform/platform.json"))["images"].values()])' | xargs docker image rm`.
+
+Then, in your workspace, with `pad_demo` defined as above:
 
 ```bash
 pad_demo down && cd .. && rm -rf platform
@@ -166,8 +170,6 @@ cp platform/.image-ref pad-workspace/.edra-platform &&
 ```
 
 `pad_demo` works as before, because the new launcher is in the same place.
-
-The old version's images stay on disk: list them with `docker image ls --digests 'ghcr.io/edra-unb-fga/workspace-template/*'` and remove each with `docker image rm <repository>@<digest>`, after any `edra-workspace-*` images that `deps` built on them.
 
 ### What stays the same within v0.2.x
 
