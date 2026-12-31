@@ -110,7 +110,7 @@ def _mirrored(part, drawing, rotation, translation):
     if abs(drawing.width - drawing.height) < 0.01 * drawing.width:  # A square can also be turned over a diagonal.
         ways += [(y, x, z), (-y, -x, z)]
     return max(
-        fit.likeness(part.lab, rotation, translation, part.camera, replace(drawing, samples=np.column_stack(way)))[0]
+        fit.likeness(part.lab, rotation, translation, part.camera, replace(drawing, samples=np.column_stack(way)))
         for way in ways
     )
 
@@ -129,7 +129,7 @@ def judge(part, drawing, rotation, translation):
         normal = cv2.Rodrigues(change[3:])[0] @ rotation[:, 2]
         tilt = float(np.arccos(np.clip(normal @ part.up, -1, 1)))
         hessian = hessian + fit.tilt_equations(rotation, part.up)[0]
-    likeness = fit.likeness(part.lab, rotation, translation, part.camera, drawing)[0]
+    likeness = fit.likeness(part.lab, rotation, translation, part.camera, drawing)
     return Fit(
         rotation,
         translation,
@@ -155,6 +155,37 @@ def _other_tilt(part, drawing, rotation, translation):
     _, turns, places, _ = cv2.solvePnPGeneric(drawing.corners(), pixels, part.camera, None, flags=cv2.SOLVEPNP_IPPE)
     others = [(cv2.Rodrigues(r)[0], t.ravel()) for r, t in zip(turns, places, strict=True)]
     return max(others, key=lambda pose: np.arccos(np.clip(pose[0][:, 2] @ rotation[:, 2], -1, 1)))
+
+
+def _edges_want_another_tilt(part, drawing, best):
+    """Whether the edges, left free of the known tilt, find a clearly better place at another tilt.
+
+    Held to a wrong tilt the fit settles beside the pad, where one step from there does not see far enough back.
+    """
+    pose = (best.rotation, best.translation)
+    pose = fit.fit(part.lab, *pose, part.camera, drawing.edges.every(2), drawing, None, fit.coarse(best.size_px))
+    pose = fit.fit(part.lab, *pose, part.camera, drawing.edges, drawing, None, fit.FINE)
+    if pose[0][:, 2] @ part.up >= np.cos(MAX_TILT_RAD):
+        return False
+    free = judge(replace(part, up=None), drawing, *pose)
+    return free is not None and free.score > best.score + RIVAL_MARGIN
+
+
+def _beside(part, drawing, best):
+    """The widest strip of the box beside this pad, if most of another of its size would fit in it, else None."""
+    pixels, depth = project(drawing.corners(), best.rotation, best.translation, part.camera)
+    if (depth <= 0.05).any():
+        return None
+    (x0, y0), (x1, y1) = pixels.min(0), pixels.max(0)
+    left, top, right, bottom = part.box
+
+    def area(strip):
+        return max(strip[2] - strip[0], 0) * max(strip[3] - strip[1], 0)
+
+    strips = [(left, top, min(right, x0), bottom), (max(left, x1), top, right, bottom)]
+    strips += [(left, top, right, min(bottom, y0)), (left, max(top, y1), right, bottom)]
+    widest = max(strips, key=area)
+    return widest if area(widest) > 0.5 * (x1 - x0) * (y1 - y0) else None
 
 
 def _covariance(part, best):
@@ -185,21 +216,32 @@ def find(part, drawing, last=None):
 
     if last is not None:
         keep(_refine(part, drawing, last, ((8.0, 1.0, 4, False), *fit.FINE)))
-    if not settled():
-        for guess in first_poses(part, drawing):
+
+    def search(where, done):
+        for guess in first_poses(where, drawing):
             stages = fit.coarse(_size_px(part, drawing, guess[1]))
             pose = fit.fit(part.lab, *guess, part.camera, drawing.edges.every(2), drawing, part.up, stages)
-            if fit.likeness(part.lab, *pose, part.camera, drawing)[0] < 0.35:
+            if fit.likeness(part.lab, *pose, part.camera, drawing) < 0.35:
                 continue
             keep(_refine(part, drawing, pose, fit.FINE))
-            if settled():
+            if done():
                 break
+
+    if not settled():
+        search(part, settled)
     if not good:
         return 'not_found'
+    first = max(good, key=lambda result: result.score)
+    rest = _beside(part, drawing, first)
+    if rest is not None:  # A box that holds more than this pad may hold another like it.
+        apart = first.translation
+        search(replace(part, box=rest), lambda: any(np.linalg.norm(r.translation - apart) > 0.1 for r in good))
     best = max(good, key=lambda result: result.score)
     if part.up is None:  # Nothing but the picture says which way the pad is tipped.
         keep(_refine(part, drawing, _other_tilt(part, drawing, best.rotation, best.translation), fit.FINE))
         best = max(good, key=lambda result: result.score)
+    elif _edges_want_another_tilt(part, drawing, best):
+        return 'doubtful'
 
     # Another place that fits nearly as well makes this one doubtful; another heading makes the heading doubtful.
     heading_known = drawing.turns == 1

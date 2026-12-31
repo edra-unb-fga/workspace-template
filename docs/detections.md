@@ -194,14 +194,27 @@ target_map:
 | `level_frame` | Default `map`: a level frame. It gives the tilt of the camera, which makes the place much surer. `''` works without |
 
 **The boxes** carry the stamp of the picture they were made from, and one array is sent for every
-picture, also an empty one. A picture without boxes is not looked at. The best `class_id` of each box
-counts. Box coordinates start at the outer edge of the first pixel. A box may be loose or tight by
-about 15 %.
+picture, also an empty one. A picture without boxes is not looked at. Each picture is looked at once, and
+boxes that arrive after those of a newer picture are ignored. The best `class_id` of each box counts.
+Box coordinates start at the outer edge of the first pixel of the camera's own picture, before any lens
+correction. A box may be loose or tight by about 15 %.
+
+Boxes are looked at from the best score down. When most of `max_age_s` has passed, the rest of the
+picture's boxes are left out, so that what was found is still in time.
 
 **Without a detection** in a picture that has a box: the drawing was not found in it, or the place was
-doubtful, for example because two places fit about as well. `/diagnostics` says which. A drawing that
-looks the same after a half or quarter turn has an [unknown orientation](#rules-for-detections) every
-time, also when the pad is seen well.
+doubtful. It is doubtful when two places fit about as well (as with one box over two pads that look
+alike), or when the edges ask for another tilt than the level frame gives. A drawing that looks the same
+after a half or quarter turn has an [unknown orientation](#rules-for-detections) every time, also when
+the pad is seen well.
+
+**On `/diagnostics`**, beside what every detector says:
+
+| Value | Meaning |
+|---|---|
+| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, or `no_time` |
+| `tilt_known` | Whether the level frame gave the camera's tilt for this picture |
+| `missing_input` | `pictures` or `boxes`: none for 5 s. `matching_stamps`: both arrive, but no boxes carry a picture's stamp |
 
 **How it works.** `start.py` proposes places from features that the picture and the drawing share, and
 from the box alone. `fit.py` moves each until the edges of the drawing lie on the edges in the picture,
@@ -215,7 +228,7 @@ Simulated and rendered pictures, boxes from truth:
 | Pictures | Found | Reported but wrong | True place inside the 95 % region |
 |---|---|---|---|
 | 792 from simulated flights, seven drawings | 97.9 % | 1 | 99.2 % |
-| 560 with blur, dark, sun or shadow, boxes shaken by 15 % | 86.6 % | 7 | 95.7 % |
+| 560 with blur, dark, sun or shadow, boxes shaken by 15 % | 86.4 % | 7 | 95.7 % |
 | 330 rendered, hard: two drawings, 0.6 m and higher, small, cut or partly hidden | 70.0 % | 3 | 97.8 % |
 | 384 without the named pad: empty ground, another pad, a mirrored copy | none reported | | |
 
@@ -236,4 +249,6 @@ added, after a first run on these, so this is the second run on them.
 - **Drawings that differ only in small details** can be taken for each other. The box's class decides
   which drawing is tried. A mirrored copy is rejected when the drawing has no mirror axis.
 - **A drawing with little in it**, such as a plain square with a stripe, is wrong more often than others.
+- **A level frame that is off** by more than about 8 degrees gives no detection for a pad seen well. For a
+  small or far pad the picture may not show it, and the place is then off as well.
 - **Real cameras are not measured.** The pictures are simulated and rendered ones.

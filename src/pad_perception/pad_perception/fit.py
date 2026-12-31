@@ -74,15 +74,15 @@ def colours(lab, rotation, translation, camera, drawing):
 
 
 def likeness(lab, rotation, translation, camera, drawing):
-    """Correlation of the picture inside the pad with the drawing, and how much of the pad is seen."""
-    pixels, drawn, seen = _samples_seen(lab, rotation, translation, camera, drawing)
+    """Correlation of the picture inside the pad with the drawing."""
+    pixels, drawn, _ = _samples_seen(lab, rotation, translation, camera, drawing)
     if len(pixels) < 24:
-        return -1.0, float(seen.mean())
+        return -1.0
     a = _sample(lab, pixels[None])[0] * COLOUR_WEIGHTS
     b = drawn * COLOUR_WEIGHTS
     a, b = a - a.mean(0), b - b.mean(0)
     norm = np.sqrt((a * a).sum() * (b * b).sum())
-    return float((a * b).sum() / norm) if norm > 1e-3 else -1.0, float(seen.mean())
+    return float((a * b).sum() / norm) if norm > 1e-3 else -1.0
 
 
 def look(lab, rotation, translation, camera, edges, light, search, step, fine):

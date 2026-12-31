@@ -1,6 +1,8 @@
 """The place of a pad from its drawing: on rendered pictures with a known pose, and through the node."""
 
 import sys
+import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
@@ -16,7 +18,7 @@ import edra_pytest
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/pad_perception'))
-from pad_perception import drawn, place
+from pad_perception import drawn, place, start
 from pad_perception.node import PadNode
 
 CAMERA = np.array([[270.0, 0, 319.5], [0, 270.0, 179.5], [0, 0, 1]])
@@ -188,7 +190,7 @@ def test_two_places_that_fit_alike_give_none(drawings, monkeypatch):
     part = place.cut(picture, CAMERA, box, rotation[:, 2])
     monkeypatch.setattr(place, 'first_poses', lambda *_: [(rotation, t), (rotation, t + np.array((0.5, 0.0, 0.0)))])
     monkeypatch.setattr(place.fit, 'fit', lambda lab, turn, shift, *_: (turn, shift))
-    monkeypatch.setattr(place.fit, 'likeness', lambda *_: (0.7, 1.0))
+    monkeypatch.setattr(place.fit, 'likeness', lambda *_: 0.7)
     # Both pass every limit, neither so well that the search stops at it.
     monkeypatch.setattr(
         place,
@@ -264,6 +266,219 @@ def test_the_node_pairs_boxes_with_their_picture_and_reports_by_the_rules(drawin
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+@pytest.mark.parametrize(
+    ('yaw', 'where', 'turn'),
+    [(2.0, (-0.3, 0.2, 1.6), 1), (4.0, (0.0, 0.0, 1.5), 1), (1.2, (0.2, -0.1, 1.5), 1)],
+)
+def test_a_known_tilt_that_is_off_does_not_give_a_confident_wrong_place(drawings, yaw, where, turn):
+    _, pictures, models = drawings
+    rotation, t = pose(yaw=yaw, tilt=0.03, translation=where)
+    picture, box = rendered(pictures['skewed'], SIZES['skewed'], rotation, t)
+    up = cv2.Rodrigues(np.array([turn, 0.0, 0.0]) * np.radians(14))[0] @ rotation[:, 2]
+    found = place.find(place.cut(picture, CAMERA, box, up), models['skewed'])
+    # 10 to 14 cm off with under 1 cm stated, when the tilt is not questioned.
+    assert isinstance(found, str) or np.linalg.norm(found.translation - t) < 0.05
+
+
+@pytest.mark.parametrize(('name', 'gap', 'height'), [('skewed', 0.0, 2.5), ('round', 0.1, 3.0)])
+def test_one_box_over_two_identical_pads_is_doubtful(drawings, name, gap, height):
+    _, pictures, models = drawings
+    rotation, centre = pose(yaw=0.0, tilt=0.0, translation=(0.0, 0.0, height))
+    step = rotation @ np.array([SIZES[name][0] + gap, 0, 0])
+    one, box1 = rendered(pictures[name], SIZES[name], rotation, centre - step / 2)
+    two, box2 = rendered(pictures[name], SIZES[name], rotation, centre + step / 2)
+    left, top, right, bottom = (int(v) for v in box2)
+    one[top - 1 : bottom + 2, left : right + 2] = two[top - 1 : bottom + 2, left : right + 2]
+    union = (*np.minimum(box1[:2], box2[:2]), *np.maximum(box1[2:], box2[2:]))
+    assert place.find(place.cut(one, CAMERA, union, rotation[:, 2]), models[name]) == 'doubtful'
+
+
+@pytest.mark.parametrize('up', [(1, 0, 0), (-1, 0, 0), (0, 0, -1), (0.6, 0.0, -0.8)])
+def test_a_first_guess_exists_however_the_camera_is_rolled(up):
+    guess = start.upright(up)
+    assert np.allclose(guess.T @ guess, np.eye(3)) and np.linalg.det(guess) > 0
+    assert np.allclose(guess[:, 2], up / np.linalg.norm(up))
+
+
+@pytest.fixture
+def pad_node(drawings, monkeypatch):
+    """A node whose pictures are handed on to a list, with a clock that stands where the test puts it."""
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(drawings[0]))
+    settings = ['classes:=[a, b]', 'drawings:=[skewed.svg, round.svg]', 'widths_m:=[1.5, 1.0]', 'heights_m:=[1.0, 1.0]']
+    rclpy.init(domain_id=183, args=['test', '--ros-args', *(part for value in settings for part in ('-p', value))])
+    node = PadNode()
+    node.clock_s = 100.0
+    node.get_clock = Mock(
+        return_value=Mock(now=Mock(side_effect=lambda: rclpy.time.Time(nanoseconds=round(node.clock_s * 1e9))))
+    )
+    node.handed = []
+    node.latest.put = lambda msg, received: node.handed.append(msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9)
+    yield node
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+def stamped(node, seconds, picture=None):
+    image = node.bridge.cv2_to_imgmsg(
+        np.zeros((360, 640, 3), np.uint8) if picture is None else picture, encoding='bgr8'
+    )
+    image.header.frame_id = node.optical_frame
+    image.header.stamp = rclpy.time.Time(nanoseconds=round(seconds * 1e9)).to_msg()
+    return image
+
+
+def camera_info(image, lens=()):
+    return CameraInfo(header=image.header, width=640, height=360, k=CAMERA.ravel().tolist(), d=list(lens))
+
+
+def test_boxes_never_take_the_node_back_in_time(pad_node):
+    node = pad_node
+    images = [stamped(node, 99 + 0.1 * k) for k in range(5)]
+    for image in images:
+        node.image(image)
+    node.boxed(boxes(images[2].header.stamp))
+    node.boxed(boxes(images[2].header.stamp))  # said twice
+    node.boxed(boxes(images[0].header.stamp))  # late
+    assert node.handed == [99.2]
+    # Each picture once, and nothing older than it is kept.
+    assert [image.header for image in node.pictures] == [images[3].header, images[4].header] and not node.boxes
+    node.boxed(boxes(images[4].header.stamp))
+    assert node.handed == [99.2, 99.4] and not node.pictures
+
+    node.clock_s = 2.0  # The clock was set back, as when a recording starts again.
+    again = stamped(node, 1.9)
+    node.image(again)
+    node.boxed(boxes(again.header.stamp))
+    assert node.handed[-1] == 1.9
+
+
+def test_a_picture_keeps_its_boxes_while_later_ones_arrive(pad_node):
+    node = pad_node
+    first, later = stamped(node, 99.0), stamped(node, 100.0)
+    for image in (first, later):
+        node.image(image)
+        node.boxed(boxes(image.header.stamp))
+    node.header, node.received = first.header, time.monotonic()
+    findings = node.detect(np.zeros((360, 640, 3), np.uint8), camera_info(first))  # the worker was still on it
+    assert findings.detections == []
+    assert list(node.paired) == [10**11]  # taken out once looked at
+
+
+def test_many_boxes_do_not_make_the_whole_picture_late(pad_node, monkeypatch):
+    node = pad_node
+    looked = []
+
+    def slow(part, model, last=None):
+        looked.append(model.width)
+        time.sleep(0.09)
+        return 'not_found' if model.width == 1.0 else found_at((0.0, 0.0, 2.0))
+
+    monkeypatch.setattr(place, 'find', slow)
+    image = stamped(node, 100.0)
+    wanted = boxes(image.header.stamp, *[('b', (20 + 40 * k, 20, 80 + 40 * k, 90)) for k in range(12)])
+    wanted.detections += boxes(image.header.stamp, ('a', (200, 200, 300, 300))).detections
+    for detection in wanted.detections[:-1]:
+        detection.results[0].hypothesis.score = 0.3
+    node.paired[10**11] = wanted
+    node.tf.lookup_transform = Mock(return_value=level_transform(np.eye(3)))
+    node.optical, node.body = Mock(), Mock()
+    node.process(image, [camera_info(image)])
+    assert node.state == 'observed' and looked[0] == 1.5  # the best score first
+    assert len(looked) < 8 and 'b:no_time' in dict(node.snapshot.extra)['rejected']
+
+
+def test_the_box_of_a_distorted_picture_is_straightened_by_its_edges(pad_node, monkeypatch):
+    node = pad_node
+    lens = np.array([-0.30, 0.08, 0.0, 0.0, 0.0])
+    rotation, t = pose(yaw=0.3, tilt=0.0, translation=(-1.1, -0.6, 1.2))
+    side = np.linspace(-1, 1, 60)
+    outline = np.array(
+        [(0.75 * x, 0.5 * y, 0) for x in side for y in (-1, 1)]
+        + [(0.75 * x, 0.5 * y, 0) for x in (-1, 1) for y in side]
+    )
+    seen = outline @ rotation.T + t
+    bent = cv2.projectPoints(seen, np.zeros(3), np.zeros(3), CAMERA, lens)[0][:, 0]
+    bent = bent[(bent >= 0).all(1) & (bent < (640, 360)).all(1)]
+    straight = (seen @ CAMERA.T)[:, :2] / seen[:, 2:]
+    truth = np.array([np.clip(straight.min(0), 0, (640, 360)), np.clip(straight.max(0), 0, (640, 360))])
+    cut = Mock(return_value=None)
+    monkeypatch.setattr(place, 'cut', cut)
+    image = stamped(node, 100.0)
+    node.header, node.received = image.header, time.monotonic()
+    node.paired[10**11] = boxes(image.header.stamp, ('a', (*bent.min(0), *bent.max(0))))
+    node.detect(np.zeros((360, 640, 3), np.uint8), camera_info(image, lens))
+    box = np.array(cut.call_args.args[2]).reshape(2, 2) + 0.5
+    common = np.maximum(np.minimum(box[1], truth[1]) - np.maximum(box[0], truth[0]), 0).prod()
+    assert common / ((box[1] - box[0]).prod() + (truth[1] - truth[0]).prod() - common) > 0.85
+    assert (box >= 0).all() and (box <= (640, 360)).all()
+
+
+def found_at(translation):
+    return SimpleNamespace(
+        rotation=np.diag([1.0, -1.0, -1.0]),
+        translation=np.array(translation),
+        covariance=np.eye(6) * 1e-4,
+        heading_known=False,
+    )
+
+
+def level_transform(rotation):
+    level = TransformStamped()
+    vector = cv2.Rodrigues(rotation)[0].ravel()
+    angle = np.linalg.norm(vector)
+    q = level.transform.rotation
+    q.x, q.y, q.z = vector * np.sinc(angle / (2 * np.pi)) / 2
+    q.w = float(np.cos(angle / 2))
+    return level
+
+
+def test_the_last_place_of_the_nearer_pad_is_tried_and_only_with_the_same_kind_of_tilt(pad_node, monkeypatch):
+    node = pad_node
+    tried = []
+
+    def find(part, model, last=None):
+        middle = (part.box[0] + part.box[2]) / 2 - part.camera[0, 2] + CAMERA[0, 2]
+        tried.append((middle < 320, None if last is None else float(last[1][0])))
+        return found_at((-0.8 if middle < 320 else 0.8, 0.0, 2.0))
+
+    monkeypatch.setattr(place, 'find', find)
+    level = node._level = Mock(return_value=None)
+
+    def look_at(seconds):
+        image = stamped(node, seconds)
+        node.header, node.received = image.header, time.monotonic()
+        node.paired[round(seconds * 1e9)] = boxes(
+            image.header.stamp, ('a', (180, 150, 240, 210)), ('a', (400, 150, 460, 210))
+        )
+        node.detect(np.zeros((360, 640, 3), np.uint8), camera_info(image))
+        both = sorted(tried, key=lambda item: not item[0])
+        tried.clear()
+        return [last for _, last in both]
+
+    assert look_at(100.0) == [None, None]
+    assert look_at(100.1) == [-0.8, 0.8]
+    level.return_value = (np.eye(3), np.zeros(3))
+    assert look_at(100.2) == [None, None]  # kept without a level frame: not comparable
+    assert look_at(100.3) == [-0.8, 0.8]
+
+
+def test_diagnostics_say_what_does_not_arrive(pad_node):
+    node = pad_node
+    node.diagnostics = Mock()
+
+    def said(**seconds_ago):
+        for name, ago in seconds_ago.items():
+            node.heard[name] = time.monotonic() - ago
+        node.health()
+        (status,) = node.diagnostics.publish.call_args.args[0].status
+        return {item.key: item.value for item in status.values}['missing_input']
+
+    assert said(pictures=0, boxes=0, pairs=0) == ''
+    assert said(boxes=6) == 'boxes'
+    assert said(boxes=0, pictures=6) == 'pictures'
+    assert said(pictures=0, pairs=6) == 'matching_stamps'
 
 
 def test_the_parameter_lists_must_match():

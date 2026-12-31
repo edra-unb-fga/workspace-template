@@ -34,6 +34,8 @@ def upright(up):
     """The pose of a pad lying flat with its drawing upright in the picture, without its distance."""
     z = np.asarray(up, float) / np.linalg.norm(up)
     x = np.array([1.0, 0.0, 0.0]) - z[0] * z
+    if np.linalg.norm(x) < 1e-3:  # The camera is rolled a quarter turn: its right points up or down.
+        x = np.array([0.0, 1.0, 0.0]) - z[1] * z
     x /= np.linalg.norm(x)
     return np.column_stack([x, np.cross(z, x), z])
 
