@@ -102,7 +102,7 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 <Land/>
 ```
 
-Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. Sideways it asks for up to 1.5 m/s, and never for more than the limits that `BeginMission` accepted. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
 The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
 It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.

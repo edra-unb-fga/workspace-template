@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -145,6 +146,9 @@ struct FlightMission
   Begin begin{Begin::kNotSent};
   /// Metres above the start, from the accepted BeginMission.
   std::optional<double> min_height;
+  /// m/s, from the accepted BeginMission. For nodes that choose a speed themselves.
+  double max_horizontal_speed{std::numeric_limits<double>::infinity()};
+  double max_vertical_speed{std::numeric_limits<double>::infinity()};  ///< the lower of up and down
   uint32_t last_sequence{0};      ///< of the goals that were sent
   uint32_t cancelled_through{0};  ///< goals up to this number are cancelled
   uint32_t mark_revision{0};      ///< of the target list that has the last mark

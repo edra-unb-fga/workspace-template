@@ -729,8 +729,9 @@ private:
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
       goal.target.point.z = std::max(stop, here->z - 0.35);
-      goal.max_horizontal_speed = goal.target.point.z < 1.0 ? 0.5 : 1.5;
-      goal.max_vertical_speed = 0.45;
+      goal.max_horizontal_speed =
+        std::min(goal.target.point.z < 1.0 ? 0.5 : 1.5, mission_->max_horizontal_speed);
+      goal.max_vertical_speed = std::min(0.45, mission_->max_vertical_speed);
       goal.tolerance = 0.10;
       send(goal);
       sent_ = now;

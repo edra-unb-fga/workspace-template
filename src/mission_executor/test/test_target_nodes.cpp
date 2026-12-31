@@ -13,6 +13,7 @@
 #include <flight_interfaces/action/go_to.hpp>
 #include <flight_interfaces/action/hold.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -25,6 +26,7 @@
 
 using namespace std::chrono_literals;
 using flight_interfaces::msg::VehicleState;
+using flight_interfaces::srv::BeginMission;
 using mission_executor::FlightMission;
 using target_interfaces::msg::Target;
 using target_interfaces::msg::TargetList;
@@ -61,6 +63,7 @@ public:
     double seen_ago{0};                // s, since each target was last seen
     double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
+    flight_interfaces::msg::FlightLimits limits;  // of each mission that begins
   };
 
   World() : node_(std::make_shared<rclcpp::Node>("world"))
@@ -83,6 +86,13 @@ public:
         reply->accepted = refusal.empty();
         reply->message = refusal;
         reply->revision = reply->accepted ? static_cast<uint32_t>(requests.size()) : 0;
+      });
+    begin_ = node_->create_service<BeginMission>(
+      "flight/begin_mission",
+      [this](BeginMission::Request::SharedPtr, BeginMission::Response::SharedPtr reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        reply->accepted = true;
+        reply->limits = say_.limits;
       });
     timer_ = node_->create_wall_timer(50ms, [this] { send(); });
     executor_.add_node(node_);
@@ -155,6 +165,7 @@ private:
   rclcpp::Publisher<TargetList>::SharedPtr lists_;
   rclcpp::Publisher<VehicleState>::SharedPtr states_;
   rclcpp::Service<MarkTarget>::SharedPtr marks_;
+  rclcpp::Service<BeginMission>::SharedPtr begin_;
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::executors::SingleThreadedExecutor executor_;
   std::thread thread_;
@@ -654,6 +665,35 @@ TEST_F(DescentTest, ReplacesWithoutCancellingAndChecksTheFinalSpeedAndSighting)
   EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
   EXPECT_EQ(tree.mission->cancelled_through, 0u);
   EXPECT_FALSE(go.cancelRequested(0));
+}
+
+TEST_F(DescentTest, NeverAsksForMoreSpeedThanTheMissionMayFly)
+{
+  struct Row
+  {
+    float sideways, climb, descent, asks_sideways, asks_vertical;
+  };
+  for (const auto & row :
+       {Row{5, 2, 1.5, 1.5, 0.45}, Row{1, 2, 0.3, 1, 0.3}, Row{1, 0.2, 1.5, 1, 0.2}}) {
+    SCOPED_TRACE(row.asks_vertical);
+    world.change([&row](auto & s) {
+      s.limits.min_height = 0.5;
+      s.limits.max_horizontal_speed = row.sideways;
+      s.limits.max_climb_speed = row.climb;
+      s.limits.max_descent_speed = row.descent;
+    });
+    Tree begun{
+      R"(<Sequence><BeginMission/><DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/></Sequence>)"};
+    const auto sent = go.goals();
+    ASSERT_TRUE(eventually([&] {
+      begun.tick();
+      return go.goals() > sent;
+    }))
+      << begun.why();
+    EXPECT_FLOAT_EQ(go.goal(sent).max_horizontal_speed, row.asks_sideways);
+    EXPECT_FLOAT_EQ(go.goal(sent).max_vertical_speed, row.asks_vertical);
+    begun.halt();
+  }
 }
 
 TEST_F(DescentTest, FollowsThePadDownToTheMissionMinimumAndSettlesThere)
