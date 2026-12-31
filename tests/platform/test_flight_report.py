@@ -38,7 +38,9 @@ def trial(case='leg'):
         pos = min(max(0, t - 5) * 2, 12) if case == 'leg' else min(max(0, t - 5) * 3, 6)
         z = max(0, min(3, t - 1, 16 - t))
         data['truth'].append({'t': t, 'p': [pos, 0, z], 'q': [0, 0, 0, 1], 'v': [speed, 0, -1 if 13 < t <= 16 else 0]})
-        data['estimate'].append({'t': t, 'heading': 360, 'speed': speed, 'vz': 0, 'valid': True})
+        data['estimate'].append(
+            {'t': t, 'heading': 360, 'speed': speed, 'vz': data['truth'][-1]['v'][2], 'valid': True}
+        )
         data['status'].append(
             {'t': t, 'seen': t, 'armed': armed, 'offboard': armed and t < 13, 'landing': t >= 13, 'failsafe': False}
         )
@@ -63,11 +65,11 @@ def to_its_end(case):
     data = trial()
     height, target = trial_route(case)
     data.update(case=case, height=height, target=target)
-    for row in data['truth']:
+    for row, estimate in zip(data['truth'], data['estimate'], strict=True):
         x, _, z = row['p']
         row['p'][2] = z / 3 * (height + x / 12 * (target[2] - height))
         if 5 < row['t'] <= 11:
-            row['v'][2] = (target[2] - height) / 6
+            row['v'][2] = estimate['vz'] = (target[2] - height) / 6
     return data
 
 
@@ -82,7 +84,7 @@ def test_pass(case):
         ('level_leg_m', 'truth', 80, {'p': [6, 1, 3]}),
         ('speed_m_s', 'truth', 80, {'v': [2.41, 0, 0]}),
         ('tilt_deg', 'truth', 80, {'q': [0.5, 0, 0, math.sqrt(0.75)]}),
-        ('heading_deg', 'estimate', 125, {'heading': 90}),
+        ('heading_deg', 'estimate', 125, {'heading': 368}),
         ('arrival_m', 'truth', 125, {'p': [11, 0, 3]}),
         ('settle_m_s', 'truth', 130, {'v': [0, 0, 0.3]}),
         ('touchdown_down_m_s', 'truth', 160, {'v': [0, 0, -1.01]}),
@@ -529,6 +531,8 @@ def test_the_recorder_wants_every_speed_to_be_valid(monkeypatch):
     for wrong in (None, *names):
         heard[VehicleLocalPosition](VehicleLocalPosition(**{name: name != wrong for name in names}))
         assert data['estimate'][-1]['valid'] == (wrong is None)
+    heard[VehicleLocalPosition](VehicleLocalPosition(x=1.0, y=2.0, z=-3.0))
+    assert data['estimate'][-1]['p'] == [2, 1, 3]  # east, north, up
 
 
 @pytest.mark.parametrize('i', [69, 75])
@@ -838,6 +842,9 @@ def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch
             callbacks[topics.VEHICLE_LOCAL_POSITION_TOPIC](
                 SimpleNamespace(
                     timestamp=stamp,
+                    x=0.0,
+                    y=0.0,
+                    z=0.0,
                     vx=0.0,
                     vy=row['speed'],
                     vz=-row['vz'],

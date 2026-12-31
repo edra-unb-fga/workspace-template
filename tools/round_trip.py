@@ -231,6 +231,11 @@ def flights(data, check):
         check('second takeoff feet top error_m', abs(stood[2] - ground - pad['height_m']), CONTACT_M)
 
 
+def show(metrics):
+    for name, value in metrics.items():
+        print(name, f'{value:.4f}')
+
+
 def judge(data):
     failed = False
 
@@ -243,6 +248,7 @@ def judge(data):
         print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
 
     flight.check_streams(data, data['start'], data['end'], data['start'], check)
+    show(flight.check_estimate(data, data['start'], data['end'], check))
     for number, start, end, takeoff, touchdown, home in flights(data, check):
         check_flight(data, number, start, end, takeoff, touchdown, home, check)
     if failed:
@@ -262,6 +268,7 @@ MANY_ERRORS = {
     'touchdown_down_m_s': 'hard-impact',
     'touchdown_side_m_s': 'hard-impact',
     'final_tilt_deg': 'tipped',
+    'vertical_speed_wrong_s': 'vertical-speed',
 }
 
 
@@ -297,6 +304,8 @@ def many_landings(data, expected=None):
     flying = flight.in_flight(data, estimate)
     if not flying or not all(map(flight.usable, flying)):
         errors.append('estimate')
+    else:
+        flight.check_estimate(data, start, end, check)
     edges = [b['t'] for a, b in itertools.pairwise(status) if a['armed'] != b['armed']]
     if len(edges) != 2 * (len(runs) - 1) or status[-1]['armed']:
         errors.append('arm-count')
@@ -360,6 +369,12 @@ def judge_many(data, expected):
     for hit in hits:
         site = 'home' if hit.home else f'pad {hit.pad}' if hit.pad is not None else 'off pad'
         print(f'Touchdown at {hit.time:.3f} s: {site}, distance {hit.distance_m:.3f} m')
+    if 'estimate' not in errors:
+        found = {}
+        height = flight.check_estimate(
+            data, data['start'], data['end'], lambda name, value, _: found.update({name: value})
+        )
+        show(found | height)
     for error in errors:
         print('FAIL', error)
     if errors:

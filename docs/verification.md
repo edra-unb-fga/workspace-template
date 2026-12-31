@@ -69,6 +69,22 @@ cancelled is twice as long with the same slope, so that the speed can become ste
 at cancel in those two cases.
 Landing in response to cancellation fails.
 
+### PX4's estimate against the truth
+
+This report and both checks of a [pad landing](#pad-landing-and-return-home) compare what PX4
+believed in flight with the simulator's position. They use the times when PX4 reports that
+it is off the ground.
+
+| Printed name | What it is | Fails |
+| --- | --- | --- |
+| `vertical_speed_wrong_s` | The longest time that PX4's vertical speed was wrong by more than 0.4 m/s | above 2 s |
+| `height_wrong_m` | The largest error of PX4's height since the start. Older recordings do not have it | never |
+
+A drone whose vertical speed is wrong for long sinks or climbs without noticing. In more than
+300 recordings the time was at most 1.1 s, except in one flight that sank onto a pad (11.5 s) and
+when the simulator had only three or four processors (up to 3.8 s). There PX4 misses samples of
+its sensors, so repeat such a flight on a faster computer before you look for a fault.
+
 ### Proposed report tolerances pending approval
 
 These checks supplement the contract. They are grouped in `tools/flight_report.py`.
@@ -192,8 +208,9 @@ an arm, airborne evidence, a sustained contact, a landed report and a disarm.
 A repeat, a landing beside a pad, a gap in truth or PX4 state, or failure to
 stay home fails the check. A raised launch pad counts as home.
 So do an impact above 1 m/s downwards or 0.3 m/s sideways (`hard-impact`), a drone on its
-side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), or an invalid estimate in flight
-(`estimate`).
+side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), an invalid estimate in flight
+(`estimate`), and an [estimate that is far from the truth](#px4s-estimate-against-the-truth)
+(`vertical-speed`).
 
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.

@@ -81,6 +81,7 @@ def record(node, data, body_height):
         data['estimate'].append(
             {
                 't': m.timestamp / 1e6,
+                'p': [float(m.y), float(m.x), -float(m.z)],  # east, north, up from where PX4 started
                 'speed': math.hypot(m.vx, m.vy),
                 'vz': -float(m.vz),
                 'heading': 90 - math.degrees(m.heading),

@@ -549,3 +549,24 @@ def test_many_judges_the_first_impact_and_not_the_one_after_a_bounce(capsys):
     data['truth'][28].update(p=[3, 0, 0.2])
     assert report(data, many=True) == 1
     assert 'FAIL hard-impact' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('many', [False, True])
+def test_px4_must_notice_that_it_sinks(many, capsys):
+    data = recording()
+    for row in data['truth']:
+        row['v'] = [0, 0, -0.5 if 3 <= row['t'] <= 5 else 0]
+    assert report(data, many=many) == 0
+    assert 'vertical_speed_wrong_s 2.0' in capsys.readouterr().out
+    data['truth'][51]['v'] = [0, 0, -0.5]
+    assert report(data, many=many) == 1
+    assert 'FAIL vertical' in capsys.readouterr().out
+
+
+def test_height_error_is_reported_from_the_start(capsys):
+    data = recording()
+    for true, row in zip(data['truth'], data['estimate'], strict=True):
+        row['p'] = [*true['p'][:2], true['p'][2] - 7 + (0.4 if 3 < row['t'] < 4 else 0)]
+    assert report(data) == 0
+    assert report(data, many=True) == 0
+    assert capsys.readouterr().out.count('height_wrong_m 0.4000') == 2

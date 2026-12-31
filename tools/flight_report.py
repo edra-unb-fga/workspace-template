@@ -36,6 +36,11 @@ TAKEOFF_HEIGHT_M = 1.0
 VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
+# PX4's estimate against the simulator's truth, in flight. An error in vertical speed that lasts means that PX4 lets the
+# drone sink or climb without noticing. Recordings stay below 1.1 s. On three processors, too few for the
+# simulator, PX4 misses samples and was wrong for up to 3.8 s.
+VERTICAL_WRONG = 0.4
+VERTICAL_WRONG_S = 2.0
 HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
@@ -127,6 +132,31 @@ def in_flight(data, rows):
 
 def usable(estimate):
     return estimate['valid'] and math.isfinite(estimate['speed']) and math.isfinite(estimate['vz'])
+
+
+def check_estimate(data, start, end, check):
+    """How far PX4's own idea of height and vertical speed was from the truth. Returns the height error since
+    the start, which has no limit: PX4 may correct its height in flight."""
+    truth = data['truth']
+    rows = in_flight(data, window(data['estimate'], start, end))
+    if not rows:
+        raise ValueError('no estimate in flight')
+    longest, since = 0.0, None
+    for r in rows:
+        if abs(r['vz'] - latest(truth, r['t'])['v'][2]) <= VERTICAL_WRONG:
+            since = None
+        else:
+            since = r['t'] if since is None else since
+            longest = max(longest, r['t'] - since)
+    check('vertical_speed_wrong_s', longest, VERTICAL_WRONG_S)
+    if not all('p' in r for r in rows):  # An older recording
+        return {}
+
+    def height_error(r):
+        return r['p'][2] - latest(truth, r['t'])['p'][2]
+
+    before = height_error(latest(data['estimate'], start))
+    return {'height_wrong_m': max(abs(height_error(r) - before) for r in rows)}
 
 
 def from_line(place, start, end):
@@ -330,6 +360,7 @@ def judge(data):
     if not start < go < cut < end:
         raise ValueError('invalid trial')
     check_streams(data, start, end, go)
+    metrics.update(check_estimate(data, start, end, check))
     truth = data['truth']
     estimate = data['estimate']
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)
