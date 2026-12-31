@@ -849,7 +849,7 @@ def test_a_teams_copy_of_the_example_gets_its_own_checks():
     ours = (ROOT / '.github/workflows/ci.yaml').read_text(encoding='utf-8')
     for line in text.splitlines():
         if 'uses:' in line:
-            assert line.split('uses:')[1].strip() in ours
+            assert line.split('uses:')[1].strip() in ours, 'update example_workspace/.github/workflows/checks.yaml too'
     # A team has the published platform only: no file of this repository.
     runs = _runs(job)
     assert 'tools/demo' not in runs

@@ -2766,7 +2766,7 @@ def test_checkout_tests_need_only_the_images_they_run_in(consumer, monkeypatch, 
 
 
 @pytest.mark.parametrize('damage', ['{"overlays": [', '[]', '{}', '{"overlays": ["other.yaml"]}'])
-def test_a_damaged_launch_record_does_not_stop_a_landing(consumer, damage):
+def test_a_damaged_launch_record_stops_neither_a_landing_nor_down(consumer, damage):
     _, project, run = consumer
     assert run('up', '--software')[0].returncode == 0
     (project / '.runtime/launch.json').write_text(damage)
@@ -2776,3 +2776,6 @@ def test_a_damaged_launch_record_does_not_stop_a_landing(consumer, damage):
         assert any('exec' in args and f'/opt/reference/tools/{script}' in args for args, _ in calls)
     refused, _ = run('mission', LIVE='1')
     assert refused.returncode != 0
+    stopped, calls = run('down', LIVE='1')
+    assert stopped.returncode == 0, stopped.stderr
+    assert any(args[-1] == 'down' for args, _ in calls)

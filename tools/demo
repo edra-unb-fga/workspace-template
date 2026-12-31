@@ -315,8 +315,8 @@ _read_launch_record() {
   if [[ "$action" != test ]]; then _restore_launch_config; fi
 }
 if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
-  if ((landing)) && ! (_read_launch_record) >/dev/null 2>&1; then
-    echo 'launch.json is damaged. Landing without it.' >&2
+  if { ((landing)) || [[ "$action" == down ]]; } && ! (_read_launch_record) >/dev/null 2>&1; then
+    echo 'launch.json is damaged. Going on without it.' >&2
   else
     _read_launch_record
   fi
