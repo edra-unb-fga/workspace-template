@@ -22,7 +22,7 @@ low at the end of braking. A real drone keeps the value of its own GPS receiver.
 
 Also in simulation only, startup writes `SDLOG_ROTATE` 100. PX4 begins a new log at every takeoff. With its
 default, 90, it first deletes the logs of the earlier flights of the same run unless a tenth of the
-disk is free. With 100 it does so only when less than 1 GiB is free.
+disk and 1 GiB more are free. With 100 it does so only when less than 1 GiB is free.
 
 For a vehicle with `localization: vision` (such as `x500_vision`), startup writes and reads back the
 following settings so PX4 fuses external vision without GPS (see [localization](localization.md)):

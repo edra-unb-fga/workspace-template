@@ -610,6 +610,9 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
     state = _safe_msg('')
     stopped_at = [None]
 
+    def px4_stamp():
+        return round((now[0] + 500) * 1e6)  # PX4 has a clock of its own
+
     def spin_once(_node, timeout_sec):
         now[0] += timeout_sec
         flying = px4['arming_state'] == status.ARMING_STATE_ARMED
@@ -619,13 +622,13 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
             frozen = now[0] - stopped_at[0]
             late = {'after 2.5 s in Offboard': 2.5, 'after a long time in Offboard': 31}
             if frozen > late.get(landing, 1) and px4['nav_state'] == status.NAVIGATION_STATE_OFFBOARD:
-                px4['nav_state_timestamp'] = round(now[0] * 1e6)
+                px4['nav_state_timestamp'] = px4_stamp()
                 other = status.NAVIGATION_STATE_AUTO_RTL
                 px4['nav_state'] = other if landing == 'another mode' else status.NAVIGATION_STATE_AUTO_LAND
             if frozen > 40 and landing != 'never':
                 px4['arming_state'] = status.ARMING_STATE_DISARMED
         topics[failsafe.VEHICLE_STATUS_TOPIC](status(pre_flight_checks_pass=True, **px4))
-        position = failsafe.VehicleLocalPosition(timestamp=round(now[0] * 1e6), xy_valid=True, z_valid=True)
+        position = failsafe.VehicleLocalPosition(timestamp=px4_stamp(), xy_valid=True, z_valid=True)
         topics[failsafe.VEHICLE_LOCAL_POSITION_TOPIC](position)
         topics[failsafe.VEHICLE_LAND_DETECTED_TOPIC](failsafe.VehicleLandDetected(landed=not flying))
 

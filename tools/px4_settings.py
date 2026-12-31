@@ -98,7 +98,8 @@ def px4_settings(vehicle):
 
 
 # PX4 begins a new log at every takeoff. With its default, 90, it first deletes the logs of the earlier flights of the
-# same run, unless a tenth of the disk is free. With 100 it does that only below 1 GiB. px4_logs.py removes old runs.
+# same run, unless a tenth of the disk and 1 GiB more are free. With 100 it needs only the 1 GiB. px4_logs.py removes
+# old runs.
 KEEP_LOGS = Setting('SDLOG_ROTATE', 100, 'share of the disk that logs may fill', '%')
 SIMULATION = (
     KEEP_LOGS,
