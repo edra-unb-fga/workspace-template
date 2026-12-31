@@ -170,6 +170,7 @@ class TargetMap:
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
                 e.disputed -= back
+                e.image_t = -math.inf
                 e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now

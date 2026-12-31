@@ -1207,6 +1207,15 @@ def test_only_the_nearest_thing_in_an_image_is_an_opinion():
     assert m.find(1).t == t and m.find(1).far  # the second one neither counts nor ends the doubt
 
 
+def test_an_image_with_the_time_of_one_before_a_clock_step_counts():
+    m = begin(watch_rule='agreement')
+    t = watch(m, 1.1, (0, 0))
+    state(m, t - 3)  # the clock goes back
+    state(m, t)
+    see(m, t, (0, 0))
+    assert m.find(1).seen[-1] == t
+
+
 def test_sightings_that_wander_away_never_agree():
     m = begin(apart_m=40.0)
     watch(m, 1.1, (0, 0))
