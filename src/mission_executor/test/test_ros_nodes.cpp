@@ -584,6 +584,7 @@ public:
         BeginMission::Request::SharedPtr request, BeginMission::Response::SharedPtr response) {
         this->request = *request;
         response->accepted = code == Code::OK;
+        response->limits.min_height = 0.5f;
         response->code = code;
         response->message = message;
       });
@@ -759,6 +760,7 @@ TEST(FlightNodeTest, BeginMissionFollowsTheAnswer)
   Mission plain(R"(<BeginMission service_name="/mock/begin"/>)");
   EXPECT_EQ(plain.run(), BT::NodeStatus::SUCCESS);
   EXPECT_FALSE(server.request.limits.set_heights);
+  EXPECT_EQ(plain.flight->min_height, 0.5);
   Mission half(R"(<BeginMission service_name="/mock/begin" max_height="5"/>)");
   EXPECT_EQ(half.run(), BT::NodeStatus::FAILURE);
   EXPECT_EQ(half.flight->begin, Begin::kNotSent);

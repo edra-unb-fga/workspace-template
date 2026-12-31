@@ -80,6 +80,7 @@ public:
     answered(reply.code);
     if (reply.accepted) {
       mission().begin = Begin::kAccepted;
+      mission().min_height = reply.limits.min_height;
     } else if (mission().begin == Begin::kSent) {
       mission().begin = Begin::kRefused;
     }

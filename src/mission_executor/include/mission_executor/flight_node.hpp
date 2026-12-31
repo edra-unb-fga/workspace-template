@@ -143,6 +143,8 @@ struct FlightMission
 
   const std::string id;
   Begin begin{Begin::kNotSent};
+  /// Metres above the start, from the accepted BeginMission.
+  std::optional<double> min_height;
   uint32_t last_sequence{0};      ///< of the goals that were sent
   uint32_t cancelled_through{0};  ///< goals up to this number are cancelled
   uint32_t mark_revision{0};      ///< of the target list that has the last mark
