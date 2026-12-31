@@ -1119,3 +1119,46 @@ def test_watch_rule_defaults_to_strict_and_only_agreement_forgives_one_error():
     assert m.permission(e, t + 0.1)[2] == 0
     t = watch(m, t + 0.2, (0, 0), seconds=0.5)
     assert m.judge(1, t)[0] == core.NOT_WATCHED
+
+
+def test_the_agreement_rule_for_one_class_leaves_the_others_strict():
+    given = settings.parse({'targets': {'B': {'watch_rule': 'agreement'}}})
+    assert given.default.watch_rule == 'strict' and given.kind('B').watch_rule == 'agreement'
+    assert settings.warnings(given) == [
+        'target_map.targets.B.watch_rule allows isolated wrong sightings without restarting the watch'
+    ]
+    for cls, forgiven in (('A', False), ('B', True)):
+        m = begin(m=core.TargetMap(given))
+        t = watch(m, 1.1, (0, 0), cls=cls)
+        for x in (0.4, 0, 0):  # one wrong sighting, then two good looks
+            t += 0.2
+            state(m, t)
+            see(m, t, (x, 0), cls=cls)
+        assert (m.judge(1, t)[0] == core.OK) == forgiven, cls
+
+
+def test_a_clock_set_back_leaves_no_sighting_behind_for_the_agreement_rule():
+    m = begin(watch_rule='agreement')
+    state(m, 500.0)
+    t = watch(m, 500.1, (0, 0))
+    assert m.judge(1, t)[0] == core.OK
+    state(m, t - 400)
+    assert m.judge(1, t - 400)[0] == core.NOT_WATCHED
+    later = watch(m, t - 399.9, (0, 0))
+    assert m.judge(1, later)[0] == core.OK, why(m, 1, later)
+
+
+def test_only_a_smooth_track_gets_the_drift_allowance():
+    def follow(step):
+        """The place drifts by 5 cm a second. One sighting in the middle of the watch is `step` m off."""
+        m = begin(watch_rule='agreement')
+        for i in range(61):
+            t = 1.1 + i / 10
+            state(m, t)
+            x = 0.05 * i / 10
+            see(m, t, (x + (step if i == 40 else 0), 0), at=(x, 0, 2))
+        return m.judge(1, t)
+
+    assert follow(0.0)[0] == core.OK
+    code, reason = follow(0.25)
+    assert code == core.NOT_WATCHED and 'agree with the present place for only' in reason
