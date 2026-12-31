@@ -38,9 +38,10 @@ COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/node_tools /opt/reference/src/node_tools
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
+COPY src/pad_perception /opt/reference/src/pad_perception
 COPY src/target_map /opt/reference/src/target_map
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions node_tools camera_tools aruco_perception target_map --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions node_tools camera_tools aruco_perception pad_perception target_map --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
 COPY vehicles /opt/reference/vehicles
 COPY profiles /opt/reference/profiles

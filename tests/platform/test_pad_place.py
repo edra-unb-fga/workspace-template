@@ -1,4 +1,4 @@
-"""The place of a pad from its drawing, on rendered pictures with a known pose."""
+"""The place of a pad from its drawing: on rendered pictures with a known pose, and through the node."""
 
 import sys
 from unittest.mock import Mock
@@ -6,12 +6,18 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
+import rclpy
+from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import CameraInfo
+from vision_msgs.msg import BoundingBox2D, Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
 import drawing
 import edra_pytest
 
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/pad_perception'))
 from pad_perception import drawn, place
+from pad_perception.node import PadNode
 
 CAMERA = np.array([[270.0, 0, 319.5], [0, 270.0, 179.5], [0, 0, 1]])
 # A dark rim, a black L, a red square and a blue bar: it looks different after every turn.
@@ -190,3 +196,80 @@ def test_two_places_that_fit_alike_give_none(drawings, monkeypatch):
         lambda part, model, turn, shift: place.Fit(turn, shift, np.eye(6), 0.5, 100, 50, 0.6, 0.7, 0.0, 0.9, 0.0),
     )
     assert place.find(part, drawings[2]['skewed']) == 'doubtful'
+
+
+def boxes(stamp, *items):
+    message = Detection2DArray()
+    message.header.stamp = stamp
+    for class_id, (left, top, right, bottom) in items:
+        result = ObjectHypothesisWithPose()
+        result.hypothesis.class_id, result.hypothesis.score = class_id, 0.8
+        box = BoundingBox2D(size_x=float(right - left), size_y=float(bottom - top))
+        box.center.position.x, box.center.position.y = float(left + right) / 2, float(top + bottom) / 2
+        message.detections.append(Detection2D(results=[result], bbox=box))
+    return message
+
+
+def test_the_node_pairs_boxes_with_their_picture_and_reports_by_the_rules(drawings, monkeypatch):
+    workspace, pictures, _ = drawings
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(workspace))
+    settings = ['classes:=[a, b]', 'drawings:=[skewed.svg, round.svg]', 'widths_m:=[1.5, 1.0]', 'heights_m:=[1.0, 1.0]']
+    rclpy.init(domain_id=183, args=['test', '--ros-args', *(part for value in settings for part in ('-p', value))])
+    node = PadNode()
+    try:
+        rotation, t = pose()
+        picture, box = rendered(pictures['skewed'], SIZES['skewed'], rotation, t)
+        now = rclpy.time.Time(seconds=10)
+        node.get_clock = Mock(return_value=Mock(now=Mock(return_value=now)))
+        # The level frame: z up. Its up, in camera axes, is the pad's.
+        level = TransformStamped()
+        q = cv2.Rodrigues(rotation)[0].ravel()
+        angle = np.linalg.norm(q)
+        level.transform.rotation.x, level.transform.rotation.y, level.transform.rotation.z = (
+            q / angle * np.sin(angle / 2)
+        )
+        level.transform.rotation.w = float(np.cos(angle / 2))
+        identity = TransformStamped()
+        identity.transform.rotation.w = 1.0
+        node.tf.lookup_transform = Mock(
+            side_effect=lambda target, source, *a, **k: level if source == 'map' else identity
+        )
+        node.optical, node.body = Mock(), Mock()
+
+        image = node.bridge.cv2_to_imgmsg(picture, encoding='bgr8')
+        image.header.frame_id = node.optical_frame
+        image.header.stamp = now.to_msg()
+        info = CameraInfo(header=image.header, width=640, height=360, k=CAMERA.ravel().tolist())
+        # Boxes count from the edge of the first pixel.
+        wanted = boxes(image.header.stamp, ('a', np.add(box, 0.5)), ('b', (20, 20, 90, 90)), ('tree', (0, 0, 50, 50)))
+
+        node.image(image)
+        assert node.latest.dropped_count == 0 and not node.paired  # a picture alone is not looked at
+        node.boxed(wanted)
+        assert list(node.paired.values()) == [wanted]
+
+        node.process(image, [info])
+        published = node.optical.publish.call_args.args[0]
+        assert published.header == image.header
+        (found,) = published.detections  # 'b' is not there, 'tree' is no pad
+        assert found.results[0].hypothesis.class_id == 'a' and found.results[0].hypothesis.score == 0.8
+        position = found.results[0].pose.pose.position
+        assert np.linalg.norm([position.x, position.y, position.z] - t) < 0.02
+        assert (found.bbox.size.x, found.bbox.size.y, found.bbox.size.z) == (1.5, 1.0, 0.0)
+        assert dict(node.snapshot.extra) == {'rejected': 'b:not_found', 'tilt_known': 'true'}
+
+        node.paired[10**10] = boxes(image.header.stamp)  # looked, saw nothing
+        node.process(image, [info])
+        assert node.optical.publish.call_args.args[0].detections == [] and node.state == 'missing'
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_the_parameter_lists_must_match():
+    from pad_perception.node import load
+
+    with pytest.raises(ValueError, match='one length'):
+        load(['a'], ['x.svg', 'y.svg'], [1.0], [1.0])
+    with pytest.raises(ValueError, match='positive'):
+        load(['a'], ['x.svg'], [0.0], [1.0])

@@ -234,6 +234,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         'node_tools',
         'camera_tools',
         'aruco_perception',
+        'pad_perception',
         'target_map',
     }
     core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
