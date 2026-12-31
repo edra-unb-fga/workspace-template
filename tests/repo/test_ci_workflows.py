@@ -835,3 +835,25 @@ def test_workflows_use_fork_safe_runner_variables():
     for workflow in sorted((ROOT / '.github' / 'workflows').glob('*.yaml')):
         text = workflow.read_text(encoding='utf-8')
         assert 'blacksmith-' not in text, f'{workflow.name} must not hardcode Blacksmith runner labels'
+
+
+def test_a_teams_copy_of_the_example_gets_its_own_checks():
+    text = (ROOT / 'example_workspace/.github/workflows/checks.yaml').read_text(encoding='utf-8')
+    workflow = yamlio.load_unique(text)
+    assert workflow['permissions'] == {'contents': 'read'}
+    assert workflow[True] == {'pull_request': None, 'push': {'branches': ['main']}}
+    assert workflow['concurrency']['group'] == '${{ github.workflow }}-${{ github.ref }}'
+    (job,) = workflow['jobs'].values()
+    assert job['timeout-minutes']
+    # The same actions at the same commits as ours, so that one update covers both.
+    ours = (ROOT / '.github/workflows/ci.yaml').read_text(encoding='utf-8')
+    for line in text.splitlines():
+        if 'uses:' in line:
+            assert line.split('uses:')[1].strip() in ours, 'update example_workspace/.github/workflows/checks.yaml too'
+    # A team has the published platform only: no file of this repository.
+    runs = _runs(job)
+    assert 'tools/demo' not in runs
+    commands = re.findall(r'launcher/edra ([a-z-]+)', runs)
+    assert commands == ['check', 'deps', 'dev-build', 'test', 'up', 'camera', 'mission', 'logs', 'down']
+    stop = next(step for step in job['steps'] if step.get('name') == 'Stop the simulator')
+    assert stop['if'] == 'always()'

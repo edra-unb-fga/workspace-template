@@ -1493,7 +1493,7 @@ from pathlib import Path
 args = sys.argv[1:]
 env = os.environ
 with open('calls', 'a') as stream:
-    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('BUILDX_', 'EDRA_', 'REFERENCE_'))}]), file=stream)
+    print(json.dumps([args, {k: v for k, v in env.items() if k.startswith(('BUILDX_', 'COMPOSE_PROJECT', 'EDRA_', 'REFERENCE_'))}]), file=stream)
 if args[:2] == ['context', 'show']:
     print('rootless')
     sys.exit(0)
@@ -2763,3 +2763,39 @@ def test_checkout_tests_need_only_the_images_they_run_in(consumer, monkeypatch, 
     calls = [json.loads(line)[0] for line in (platform / 'calls').read_text().splitlines()]
     inspected = {args[2] for args in calls if args[:2] == ['image', 'inspect']}
     assert inspected == {f'reference-{service}:local' for service in needed.split()}
+
+
+@pytest.mark.parametrize('damage', ['{"overlays": [', '[]', '{}', '{"overlays": ["other.yaml"]}'])
+def test_a_damaged_launch_record_stops_neither_a_landing_nor_down(consumer, damage):
+    _, project, run = consumer
+    assert run('up', '--software')[0].returncode == 0
+    (project / '.runtime/launch.json').write_text(damage)
+    for command, script in ((('land',), 'land_now.py'), (('mission', '--cancel'), 'run_mission.py')):
+        result, calls = run(*command, LIVE='1')
+        assert result.returncode == 0, result.stderr
+        assert any('exec' in args and f'/opt/reference/tools/{script}' in args for args, _ in calls)
+    refused, _ = run('mission', LIVE='1')
+    assert refused.returncode != 0
+    stopped, calls = run('down', LIVE='1')
+    assert stopped.returncode == 0, stopped.stderr
+    assert any(args[-1] == 'down' for args, _ in calls)
+
+
+@pytest.mark.parametrize(
+    'damage,name',
+    [
+        ('{"project_name": "my-stack", "overlays": [', 'my-stack'),
+        ('{"project_name": "my-stack", "overlays": ["other.yaml"]}', 'my-stack'),
+        ('{"overlays": [', None),
+    ],
+)
+def test_a_damaged_launch_record_still_names_its_simulator(consumer, damage, name):
+    _, project, run = consumer
+    assert run('up', '--software')[0].returncode == 0
+    for command in (('land',), ('mission', '--cancel'), ('down',)):
+        (project / '.runtime/launch.json').write_text(damage)
+        result, calls = run(*command, LIVE='1')
+        assert result.returncode == 0, result.stderr
+        used = {env.get('COMPOSE_PROJECT_NAME') for args, env in calls if {'exec', 'down'} & set(args)}
+        assert len(used) == 1
+        assert name in used if name else f'its name is lost, so this acts on {used.pop()}' in result.stderr

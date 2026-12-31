@@ -652,11 +652,13 @@ def test_actionlint_checks_workflows_and_unique_composite_steps(tmp_path, monkey
     action = '.github/actions/example/action.yaml'
     write(tmp_path, workflow, 'name: check')
     write(tmp_path, action, 'runs:\n  steps:\n    - run: echo ok\n      shell: bash\n')
+    example = 'example_workspace/.github/workflows/checks.yaml'
+    write(tmp_path, example, 'name: checks')
     calls = []
     monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: calls.append((list(map(str, args)), kwargs)))
     actionlint_all.main()
     (workflows, options), (stdin, job) = calls
-    assert workflows == ['actionlint', workflow] and options['check']
+    assert workflows == ['actionlint', workflow, example] and options['check']
     assert stdin == ['actionlint', '-stdin-filename', action, '-'] and job['check']
     assert yamlio.load_unique(job['input'])['jobs']['composite'] == {
         'runs-on': 'ubuntu-24.04',
