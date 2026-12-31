@@ -56,6 +56,37 @@ Mark a target that was landed on before the next takeoff. A position jump during
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
 
+## Approach a target
+
+[ApproachTarget](../src/reference_missions/trees/approach.xml) is a subtree in
+`reference_missions`. In another package, add `packages: [reference_missions]` to
+the mission file and an execution dependency on that package. Call it while airborne
+with a usable map and a target ID from `NextTarget`.
+
+```xml
+<Sequence>
+  <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}"
+           watch_s="{watch_s}" land_height_m="{land_height_m}"/>
+  <Land/>
+</Sequence>
+```
+
+The first goal is above the remembered place at `operating_m` (default 3 m in
+the mission frame) or 2 m above the surface, whichever is higher. Choose a clear
+route to it. After 2 s the tree reads the map again, centres 2 m above the new
+place and holds for `watch_s`. This duration does not change the map's watch
+requirements. Only a fresh permission can start the descent. For an independent
+height check, pass `expected_z` in the mission frame and a positive `height_gate_m`
+as numeric blackboard entries. The absolute error must be strictly smaller than
+the gate. Both default to zero, which disables the check.
+
+Success means the same watch allowed descent to the handoff described below.
+`Land` belongs to the caller. On refusal the subtree tries to brake for 0.5 s,
+requests a vertical climb of `climb_m` (default 1.4 m) even if braking timed out,
+and returns failure. Failure does not guarantee that the climb was possible.
+The caller chooses whether to retry. Use explicit mappings to keep the working
+coordinates and watch private to this call.
+
 ## The last metres
 
 The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The map numbers each watch (`landing_watch` on the target list). `DescendToTarget` checks the same watch on every tick. A reported jump, an unusable map, conflicting sightings, too little agreement or expiry ends that number. Even if the pad looks good again before the next tick, the old number fails. Only the minimum range is waived. A new descent cannot begin below `near_m`.

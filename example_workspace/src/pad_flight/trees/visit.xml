@@ -33,7 +33,7 @@
         <ScriptCondition name="no pad found" code="!found"/>
         <Sequence>
           <RetryUntilSuccessful num_attempts="2">
-            <SubTree ID="SurveyApproach" _autoremap="true"/>
+            <SubTree ID="SurveyApproach" travel_m="{takeoff_m}" _autoremap="true"/>
           </RetryUntilSuccessful>
           <Script code="ready := true"/>
         </Sequence>
@@ -57,27 +57,11 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- A refused descent brakes and climbs straight up before a retry or the way home. -->
+  <!-- Keep the original subtree name and pad port for callers. -->
   <BehaviorTree ID="SurveyApproach">
-    <Sequence>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="2"/>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="{watch_s}"/>
-      <TargetPlace target="{pad}" watch="{landing_watch}"/>
-      <Fallback>
-        <DescendToTarget target="{pad}" continue_watch="{landing_watch}" land_height_m="{land_height_m}"/>
-        <ForceFailure>
-          <Sequence>
-            <ForceSuccess><Hold duration="0.5"/></ForceSuccess>
-            <GoTo frame="body_level" x="0" y="0" z="1.4"/>
-          </Sequence>
-        </ForceFailure>
-      </Fallback>
-    </Sequence>
+    <SubTree ID="ApproachTarget" target="{pad}" operating_m="{travel_m}" _autoremap="true"/>
   </BehaviorTree>
+  <TreeNodesModel>
+    <SubTree ID="SurveyApproach"><input_port name="travel_m" default="3"/></SubTree>
+  </TreeNodesModel>
 </root>

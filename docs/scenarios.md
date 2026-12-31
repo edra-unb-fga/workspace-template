@@ -54,8 +54,9 @@ it is, copy [the arena](../scenarios/arenas/hidden_pad.yaml) to `scenarios/arena
 change its `name` and the object's position (inside the lanes) and yaw, then add `--arena <name>`
 to `up`. Keep the 0.5 m marker with ID 7.
 
-The drone approaches 2 m above the remembered place, watches for 2 s, centres again and
-watches for 7 s. [DescendToTarget](target-map.md#the-last-metres) checks the same permission
+[ApproachTarget](target-map.md#approach-a-target) flies above the remembered place at
+the search height, or higher for at least 2 m of clearance. It watches for 2 s,
+centres again at 2 m above the pad and watches for 7 s. [DescendToTarget](target-map.md#the-last-metres) checks the same permission
 on the way down and corrects towards the latest place. It hands over to `Land` near
 `land_height_m` above the pad, with a fresh sighting and low sideways speed.
 

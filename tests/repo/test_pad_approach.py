@@ -23,12 +23,36 @@ def test_descent(package, mission):
     assert sequence[0].get('code') == 'land_height_m >= 0.6 && land_height_m <= 1.25'
     approach = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/SubTree')
     assert approach.get('_autoremap') == 'true'
-    steps = trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/Sequence")
-    start, fallback = steps[-2:]
-    assert start.tag == 'TargetPlace' and start.get('watch') == '{landing_watch}'
-    descent, recovery = fallback
+    wrapper = trees.find(f"./BehaviorTree[@ID='{approach.get('ID')}']/SubTree")
+    assert wrapper is not None and wrapper.get('ID') == 'ApproachTarget'
+    assert wrapper.get('target') == '{pad}' and wrapper.get('_autoremap') == 'true'
+    if mission == 'visit':
+        assert 'reference_missions' in config['packages']
+    assert trees.find('.//DescendToTarget') is None
+
+
+def test_approach_target():
+    trees = ET.parse(ROOT / 'src/reference_missions/trees/approach.xml')
+    approach = trees.find("./BehaviorTree[@ID='ApproachTarget']")
+    assert approach.find('.//Land') is None
+    steps, recovery = approach.find('Fallback')
+    first, clearance, travel, look, updated, above, correct, watch, start, height, descent = steps
+    for place in first, updated:
+        assert place.tag == 'TargetPlace' and place.get('remembered') == 'true'
+        assert place.get('target') == '{target}'
+        assert place.get('x') == '{x}' and place.get('y') == '{y}'
+    for move in travel, correct:
+        assert move.tag == 'GoTo' and move.get('frame') == 'mission'
+        assert move.get('x') == '{x}' and move.get('y') == '{y}'
+    assert first.get('z') == '{z}' and travel.get('z') == '{travel_z}'
+    assert clearance.get('code') == 'travel_z := z + 2 > operating_m ? z + 2 : operating_m'
+    assert look.tag == 'Hold' and float(look.get('duration')) > 0
+    assert updated.get('z') == '{z}' and above.get('code') == 'above := z + 2' and correct.get('z') == '{above}'
+    assert watch.tag == 'Hold' and watch.get('duration') == '{watch_s}'
+    assert start.tag == 'TargetPlace' and start.get('watch') == '{landing_watch}' and 'remembered' not in start.attrib
+    assert height.tag == 'ScriptCondition' and 'expected_z' in height.get('code')
     assert descent.tag == 'DescendToTarget'
-    assert descent.get('target') == start.get('target') == '{pad}'
+    assert descent.get('target') == start.get('target') == '{target}'
     assert descent.get('continue_watch') == start.get('watch')
     assert descent.get('land_height_m') == '{land_height_m}'
     assert recovery.tag == 'ForceFailure'
@@ -36,4 +60,7 @@ def test_descent(package, mission):
     assert attempt.tag == 'ForceSuccess'  # A timed-out Hold must still lead to the vertical climb.
     (brake,) = attempt
     assert brake.tag == 'Hold' and float(brake.get('duration')) > 0
-    assert climb.tag == 'GoTo' and climb.get('frame') == 'body_level' and float(climb.get('z')) > 1
+    assert climb.tag == 'GoTo' and climb.get('frame') == 'body_level' and climb.get('z') == '{climb_m}'
+    assert climb.get('x') == climb.get('y') == '0'
+    defaults = trees.find("./TreeNodesModel/SubTree[@ID='ApproachTarget']")
+    assert float(defaults.find("./input_port[@name='climb_m']").get('default')) > 1
