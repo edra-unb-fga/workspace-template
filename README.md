@@ -9,7 +9,7 @@ A forkable starter for drone missions with PX4 and ROS 2, on a simulated drone. 
 
 The default mission takes off, flies to one point, holds, and lands. PX4 stabilises the drone and keeps its own failsafes. Real hardware has not been flown.
 
-To work in a separate project, [use published images](docs/published.md) when available
+To work in a separate project, [use published images](docs/published.md)
 or [copy the example from a local build](example_workspace/README.md).
 
 ## Run the demonstration
@@ -56,7 +56,7 @@ Read it as a [website](https://edra-unb-fga.github.io/workspace-template/) (deve
 | [Camera](docs/camera.md) | Topics, calibration and ArUco markers |
 | [Graphics](docs/graphics.md), [performance](docs/performance.md) | Drivers, speed and measurements |
 | [Verification](docs/verification.md), [troubleshooting](docs/troubleshooting.md) | What the checks prove, and common problems |
-| [Dependencies](docs/dependencies.md) | Pinned versions. [Older released image](docs/released-baseline.md) |
+| [Dependencies](docs/dependencies.md) | Pinned versions. |
 | [Roadmap](docs/roadmap.md), [decisions](docs/decisions/README.md) | What comes next, what was decided and why |
 
-To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). This repository is a GitHub template: until images are published, start your own project from a copy of it.
+To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md). For your own project, start from [published images](docs/published.md) instead of a copy of this repository: repairs then arrive by changing one version number.

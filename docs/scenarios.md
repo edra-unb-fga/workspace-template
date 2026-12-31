@@ -55,15 +55,16 @@ change its `name` and the object's position (inside the lanes) and yaw, then add
 to `up`. Keep the 0.5 m marker with ID 7.
 
 The drone approaches 2 m above the remembered place, watches for 2 s, centres again and
-watches for 7 s. With permission to land it pauses at 1.2 m, reads the remembered place again
-and takes a last look before asking PX4 to land. Set `last_look_m` to the height above the pad
-for that look (default 1.0 m). The tree refuses values outside 0.3 to 2.0 m before takeoff.
-On flat ground use at least 0.6 m: the drone also keeps 0.3 m above the height it started from,
-measured at its body, so a lower look is refused in the air and the mission flies home.
-If the last look is higher than 1.2 m, the drone also pauses at that height.
-After the pause and again at the last look, the last sighting must be at most 1 s old
-(`max_sighting_age_s`). At the last look the pad must also still be within 0.15 m of where the drone went
-(`max_shift_m`), in case the map has learned a better place, or the pad has moved.
+watches for 7 s. [DescendToTarget](target-map.md#the-last-metres) checks the same permission
+on the way down and corrects towards the latest place. It hands over to `Land` near
+`land_height_m` above the pad, with a fresh sighting and low sideways speed.
+
+Set this height where the lens can still see the marker. The centered straight lens uses 0.65 m.
+Moving the same lens 25 cm forward can cut off the marker as high as 0.83 m.
+For that mount use `mission.parameters.land_height_m: 0.85` and check the view in flight.
+The example fisheye sits 25 cm ahead and loses the marker below about 0.8 m, so
+`pad_visit_fisheye` uses 0.9 m. The tree checks for 0.6 to 1.25 m before takeoff.
+A lower goal on a flat pad can violate the vehicle's minimum flight height.
 After disarm it marks the pad visited, takes off and lands at the original start.
 
 If the map refuses the landing or one of these checks fails, the drone goes back to 2 m

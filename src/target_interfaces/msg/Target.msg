@@ -30,5 +30,9 @@ string reason                   # empty if a landing may begin
 bool may_land
 builtin_interfaces/Time may_land_until
 
+# Identifies a watch begun in range. CODE_NOT_WATCHED with a number means wait, never descend.
+# Only CODE_OK or CODE_OUT_OF_RANGE below near_m may continue the same watch before expiry.
+uint64 landing_watch
+
 bool has_heading                # step 1 knows no headings
 float32 heading                 # radians in mission, NaN without one

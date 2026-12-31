@@ -19,6 +19,7 @@ class Kind:
     forget_after_s: float = 30.0  # something that was never confirmed
     near_m: float = 1.0  # from here ...
     far_m: float = 6.0  # ... to here the detector is reliable. Only from there may a landing begin
+    watch_rule: str = 'strict'  # agreement lets a single wrong sighting pause the watch instead of restarting it
     watch_s: float = 5.0  # watched from above for this long (80 % of it is enough)
     watch_looks: int = 10  # ... and always so many looks ...
     watch_looks_found: int = 7  # ... and so many of them that showed it
@@ -105,6 +106,11 @@ def _values(mapping, cls, path):
     _known(mapping, types, path)
     out = {}
     for name, value in mapping.items():
+        if name == 'watch_rule':
+            if value not in ('strict', 'agreement'):
+                raise ValueError(f'{path}.watch_rule: choose strict or agreement')
+            out[name] = value
+            continue
         whole = types[name] in (int, 'int')
         low = 0 if name in NOT_ZERO_OK else 1e-9
         if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
@@ -182,6 +188,8 @@ def warnings(settings):
         (f'targets.{name}', kind, Kind()) for name, kind in {DEFAULT: settings.default, **settings.classes}.items()
     ]
     for path, given, approved in pairs:
+        if isinstance(given, Kind) and given.watch_rule == 'agreement':
+            out.append(f'{BLOCK}.{path}.watch_rule allows isolated wrong sightings without restarting the watch')
         for name, way in LOOSER.items():
             value, usual = getattr(given, name, None), getattr(approved, name, None)
             if value is not None and (value - usual) * way > 0:

@@ -7,6 +7,7 @@ holds a target back, it says why a landing may not begin, and the mission decide
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 # The same numbers as in target_interfaces/msg/Target.
 OK, NOT_USABLE, VISITED, NOT_FLYING, MAY_BE_VISITED, NOT_WATCHED, OUT_OF_RANGE, NOT_SURE = range(8)
@@ -21,6 +22,7 @@ UNKNOWN_SPEED, UNKNOWN_CLIMB = 2.0, 1.0  # m/s, assumed while it cannot be measu
 AHEAD = 0.25  # s. A time further after the clock's is a wrong clock, not the ordinary difference between two
 HISTORY = 10.0  # s of sightings that are kept, or more if a setting needs it
 
+PAUSED = 'a sighting just now lies elsewhere'
 NO_MISSION = 'no mission has begun'
 MID_MISSION = 'the map started in the middle of the mission; it is usable again in the next one'
 MISSION_OVER = 'the mission is over'
@@ -89,10 +91,13 @@ class Target:
     t: float  # the newest image that showed it
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
+    landing_watch: int = 0
+    valid_until: float = 0.0
     confirmed: bool = False
     mark: int = NO_MARK
     verified: bool = True
-    disputed: float = -math.inf  # the last image that did not fit the place
+    disputed: float = -math.inf
+    sightings: deque = field(default_factory=deque)  # (time, sighting or None if ambiguous, side limit, height limit)
 
     @property
     def place(self):
@@ -114,6 +119,7 @@ class TargetMap:
         self.mission, self.why = '', NO_MISSION  # `why` it is not usable. Empty if it is
         self.targets, self.count = [], 0
         self.since = -math.inf  # only images taken after this moment count. It never moves back
+        self.watch_number = 0
         self.revision = 0  # grows with each mark
         self.classes = set()  # of all sightings of this mission
         self.flying = self.landing = self.guessing = False
@@ -135,9 +141,11 @@ class TargetMap:
         """What was watched of these, or of every target, is no proof any more."""
         for e in targets or self.targets:
             e.above.clear()
+            e.sightings.clear()
+            e.landing_watch = 0
 
     def _above(self, e, at):
-        return at is not None and math.dist(e.place[:2], at[:2]) <= self.kind(e.cls).above_m
+        return at is not None and at[2] > e.z and math.dist(e.place[:2], at[:2]) <= self.kind(e.cls).above_m
 
     def drone_at(self, here):
         """Where the drone is now, as (x, y, z) in mission, or None. Call it before asking about a landing."""
@@ -212,6 +220,10 @@ class TargetMap:
         clear = [s for s in sightings if math.hypot(s.noise, s.view) <= self.kind(s.cls).sighting_max_m]
         # The nearest first: two things in one image are never the same target.
         clear.sort(key=lambda s: min((self._apart(e, s) for e in self.targets if e.cls == s.cls), default=0.0))
+        # End the old watch before recording the first sighting after a gap.
+        for e in self.targets:
+            if e.above and img.t - e.above[-1][0] > self.kind(e.cls).watch_gap_s:
+                self.watch_again(e)
         touched = [self._add(s, img, rate) for s in clear]
         self._join(touched)
         for e in self.targets:
@@ -256,12 +268,6 @@ class TargetMap:
         ]
         if near:
             e = min(near)[-1]
-            if e.seen and e.seen[-1] == img.t:
-                return e
-            if self._contradicts(e, s, img.t):  # asked before the sighting may move the place
-                self.watch_again(e)
-                e.disputed = img.t
-            self._update(e, s, img.t, rate)
         else:
             self.count += 1
             e = Target(
@@ -270,6 +276,16 @@ class TargetMap:
             )  # fmt: skip
             self.targets.append(e)
         kind = self.kind(e.cls)
+        duplicate = bool(e.seen and e.seen[-1] == img.t)
+        if kind.watch_rule == 'agreement':
+            self._record(e, s, img, kind, duplicate)
+        elif near and not duplicate and self._contradicts(e, s, img.t):
+            self.watch_again(e)
+            e.disputed = img.t
+        if duplicate:
+            return e
+        if near:
+            self._update(e, s, img.t, rate)
         e.seen.append(img.t)
         while e.seen[0] < img.t - max(HISTORY, kind.confirm_within_s):
             e.seen.popleft()
@@ -284,6 +300,48 @@ class TargetMap:
         sideways += 2.45 * (math.hypot(s.noise, s.view) + drift)
         height += 1.96 * (math.hypot(s.noise_z, s.view_z) + drift)
         return self._apart(e, s) > sideways or abs(e.z - s.z) > height
+
+    @staticmethod
+    def _record(e, s, img, kind, duplicate):
+        if duplicate:
+            # The nearest was used first. Only a second place below the drone competes for the watch.
+            if math.dist(img.at[:2], (s.x, s.y)) <= kind.above_m:
+                e.sightings[-1] = (img.t, None, 0.0, 0.0)
+            return
+        side = min(2 * kind.sideways_m, max(kind.sideways_m, 2.45 * math.hypot(s.noise, s.view)))
+        height = min(2 * kind.height_m, max(kind.height_m, 1.96 * math.hypot(s.noise_z, s.view_z)))
+        e.sightings.append((img.t, s, side, height))
+        while e.sightings[0][0] < img.t - kind.watch_s - 1e-6:
+            e.sightings.popleft()
+
+    def _disagreement(self, e, kind):
+        """Recheck the raw sightings against today's estimate. Count time, not frames."""
+        if len(e.sightings) < 2:
+            return 'fewer than two sightings in the watch'
+        recent = min(e.sightings[-2][0], e.t - kind.look_apart_s)
+        # Only a smooth track can use the position drift budget. Never explain a step or ambiguity as drift.
+        smooth = all(
+            a is not None and b is not None and self._apart(a, b) <= kind.sideways_m
+            for (_, a, _, _), (_, b, _, _) in pairwise(e.sightings)
+        )
+        seconds, previous, agreed = 0.0, 0.0, False
+        pause = False
+        for at, sighting, side, height in e.sightings:
+            limit = side
+            if smooth and at < recent - 1e-6:
+                drift = self.settings.errors.drift_m * math.sqrt(e.t - at)
+                limit = min(2 * kind.sideways_m, side + 2.45 * drift)
+            fits = sighting is not None and self._apart(e, sighting) <= limit and abs(e.z - sighting.z) <= height
+            if not fits and at >= recent - 1e-6:
+                if pause or sighting is None:
+                    return 'conflicting sightings just now'
+                pause = True
+            if agreed and fits and at - previous <= kind.watch_gap_s:
+                seconds += at - previous
+            previous, agreed = at, fits
+        if seconds < 0.8 * kind.watch_s - 1e-6:
+            return f'the sightings agree with the present place for only {seconds:.2f} s'
+        return PAUSED if pause else ''
 
     def _update(self, e, s, t, rate):
         drift = self.settings.errors.drift_m**2 * (t - e.t)
@@ -303,7 +361,7 @@ class TargetMap:
         """Remember what each image showed since the drone arrived above the target."""
         kind = self.kind(e.cls)
         above = self._above(e, img.at)
-        if not above or (e.above and img.t - e.above[-1][0] > kind.watch_gap_s):
+        if not above:
             self.watch_again(e)
         if above:
             e.above.append((img.t, e.t == img.t))
@@ -314,7 +372,7 @@ class TargetMap:
         """Something unconfirmed near a target is that target. Two confirmed ones stay two."""
         for a in touched:
             for b in [b for b in self.targets if b is not a and b.cls == a.cls]:
-                if a not in self.targets or math.dist(a.place[:2], b.place[:2]) > self._gate(a):
+                if a not in self.targets or self._apart(a, b) > min(self._gate(a), self._gate(b)):
                     continue
                 if a.confirmed and b.confirmed:
                     continue
@@ -350,6 +408,21 @@ class TargetMap:
         late = self.settings.errors.drift_m**2 * max(0.0, t - e.t)
         return 2.45 * math.sqrt(e.var + e.view**2 + late), 1.96 * math.sqrt(e.var_z + e.view_z**2 + late)
 
+    def permission(self, e, now):
+        """Publish a new watch number only when a landing may begin. Never revive an expired one."""
+        if now > e.valid_until:
+            e.landing_watch = 0
+        code, reason = self.judge(e.id, now)
+        if code == OK:
+            if not e.landing_watch:
+                self.watch_number += 1
+                e.landing_watch = self.watch_number
+        elif reason != PAUSED and (code != OUT_OF_RANGE or math.dist(self.here, e.place) >= self.kind(e.cls).near_m):
+            e.landing_watch = 0
+        if reason != PAUSED:
+            e.valid_until = self.yes_until(e)
+        return code, reason, e.landing_watch
+
     def judge(self, identity, now):
         """(OK, '') if a landing on this target may begin now, otherwise a code and the reason."""
         e = self.find(identity)
@@ -364,10 +437,12 @@ class TargetMap:
         if why := self._doubt(e):
             return MAY_BE_VISITED, why
         kind = self.kind(e.cls)
-        if why := self._not_watched(e, now):
+        why = self._not_watched(e, now)
+        if why and why != PAUSED:
             return NOT_WATCHED, why
         away = math.dist(e.place, self.here)
-        if not kind.near_m <= away <= kind.far_m:
+        # Only the minimum range may be waived on descent. Check uncertainty even below it.
+        if away > kind.far_m:
             return OUT_OF_RANGE, (
                 f'the drone is {away:.1f} m from it; the detector is reliable from {kind.near_m:g} to {kind.far_m:g} m'
             )
@@ -377,6 +452,10 @@ class TargetMap:
                 f'not sure enough where it is: 95 % of errors are within {sideways:.2f} m sideways and '
                 f'{height:.2f} m in height, the limits are {kind.sideways_m:g} and {kind.height_m:g} m'
             )
+        if why == PAUSED:
+            return NOT_WATCHED, why
+        if away < kind.near_m:
+            return OUT_OF_RANGE, f'the drone is {away:.1f} m from it, closer than {kind.near_m:g} m'
         return OK, ''
 
     def yes_until(self, e):
@@ -429,7 +508,7 @@ class TargetMap:
         found = spaced((at for at, hit in images if hit), kind.look_apart_s)
         if found < kind.watch_looks_found or shown < kind.found_share * len(images):
             return f'not seen often enough: in {shown} of {len(images)} images from above'
-        return ''
+        return self._disagreement(e, kind) if e.sightings else ''
 
     def mark(self, mission, identity, mark):
         """(revision of the list that contains the mark, ''), or (0, why not)."""

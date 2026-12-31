@@ -45,14 +45,35 @@ Mark a target that was landed on before the next takeoff. A position jump during
 |---|---|---|
 | `TargetMapUsable` | if the map is usable. Ask after `BeginMission` and before `Takeoff` | |
 | `NextTarget` | with the nearest target that has no mark | out `target`; in `leave_out`, such as `"2;5"`, to put targets off without a mark |
-| `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen) |
-| `TargetPlace remembered="true"` | with the last known place, for flying there | the same |
+| `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
+| `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
+| `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
+| `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
 
-`TargetPlace` judges again each time it is asked, with the newest news of the drone. A permission is never stored. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The list knows where the drone was up to 0.15 s ago, so a step that comes down must check the drone's distance itself.
+`TargetPlace` judges again each time it is asked, with the newest news of the drone. A watch number alone gives no permission. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The position on the list can lag behind the drone. Before handing over to `Land`, `DescendToTarget` checks the distance to the pad using the latest mission pose.
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
+
+## The last metres
+
+The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The map numbers each watch (`landing_watch` on the target list). `DescendToTarget` checks the same watch on every tick. A reported jump, an unusable map, conflicting sightings, too little agreement or expiry ends that number. Even if the pad looks good again before the next tick, the old number fails. Only the minimum range is waived. A new descent cannot begin below `near_m`.
+
+```xml
+<TargetPlace target="{pad}" watch="{w}"/>
+<DescendToTarget target="{pad}" continue_watch="{w}" land_height_m="0.65"/>
+<Land/>
+```
+
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+
+The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
+It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.
+
+The drone is low enough at 8 cm above the stop, or after 2 s within 25 cm of it: with a poor height estimate PX4 can hover above its goal. From then on the node keeps correcting towards the pad. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above that height restarts this wait.
+
+Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
 
 ## Search an area
 
@@ -79,18 +100,23 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 
 ## When may a landing begin
 
-All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is above it and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
+All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is strictly higher than the pad and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
 
-**Watching starts again** whenever what was watched is no longer proof:
+**By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch. Only the sighting nearest to the place counts in each image: a second one beside it is ignored, so that frequent false sightings do not stop every landing. A contradicting sighting must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
+
+**With `watch_rule: agreement`** an isolated wrong sighting can pause permission briefly without starting the watch again. Only sightings from above in the current watch count. Losing position or restarting the watch clears them. In the last 5 s, at least 4 s must lie between neighbouring sightings that both agree. A paused watch still expires from the last good sighting. A gap longer than `watch_gap_s` earns no time. The newest two sightings and every sighting in the last 0.2 s must agree too. A second possible place for the same entry in one image counts as a disagreement if it too lies within `above_m` of the drone. A single mistake can cost just a few images.
+
+Check sideways and height separately. Allow 0.15 m, or the sighting’s own 95 % error if larger, up to 0.30 m. For older sightings only, if every consecutive pair in the watch is within 0.15 m sideways and no image is ambiguous, add the position drift allowance sideways (2.45 × `drift_m` × the square root of the seconds to the newest sighting). The 0.30 m cap still applies. The newest two sightings and the last 0.2 s never get this allowance. These numbers follow the landing limits and twice those limits. The times follow `watch_s`, 80 % of it and `look_apart_s`. A reported position jump and every restart of the watch empty this history.
+
+**The watch from above starts again** when:
 
 - the drone is no longer above the target (within `above_m`), judged by where it is now, not where it was in the last image. Without a present place there is no permission;
 - the drone takes off, its position jumps, or it is lost or guessed for a moment;
-- a clock of the map, the drone or the camera shows an earlier time than it did before, by however little;
+- a clock of the map, the drone or the camera goes back (a step of a few milliseconds between two messages can stay unnoticed);
 - the drone's time lies more than 0.25 s ahead of the map's clock;
-- a sighting lies farther from the place than its uncertainty and the sighting's explain, sideways or in height;
-- no image arrives for `watch_gap_s`.
+- two images were taken more than `watch_gap_s` apart.
 
-**What it cannot notice.** A sighting contradicts the place only if it is farther off than the 95 % bounds of both, plus what the position may drift during one watch (`drift_m`). With the default numbers and a good detector, seen from 2 m, false sightings less than about 0.33 m off sideways or 0.24 m in height are taken for the target and move its place. The other way round, a detector whose errors are larger than it says is contradicted again and again, and a good landing is refused: with 2 cm claimed, 8 cm of real noise or one wild reading in 100 images already costs landings.
+**Both rules can be fooled** by a constant error, an error that grows slowly or long groups of wrong sightings. Agreement can also accept a wrong place that strict would refuse. For example, 3 s wrong, 0.2 s right and 1.3 s wrong can look like enough agreement. Four seconds of agreement give no guarantee about the true distance to the pad.
 
 **Clocks.** The camera, the drone and the map should run on one clock, or on clocks that are kept equal. A time more than 0.25 s after the map's clock never allows a landing. After a clock was set back, the map goes on by itself. On a real drone the flight node can move its estimate of PX4's time back a little, which starts a watch again.
 
@@ -102,7 +128,7 @@ In the scenario or the mission file, without a rebuild. The scenario wins over t
 target_map:
   detections: /perception/aruco/optical   # one detector
   targets:
-    default: {apart_m: 2.0}
+    default: {apart_m: 2.0, watch_rule: strict}
     "DICT_4X4_50:7": {watch_s: 8.0}       # by class_id of the detections
   position_errors: {heading_deg: 5.0}     # what the map believes about the drone
 ```
@@ -113,13 +139,14 @@ target_map:
 | `near_m`, `far_m` | 1.0, 6.0 | Where the detector is reliable |
 | `confirm_looks`, `confirm_within_s`, `look_apart_s` | 4, 3.0, 0.2 | A target is listed after this many looks in this time, each this far apart |
 | `forget_after_s` | 30 | Something seen less often than that is forgotten |
+| `watch_rule` | `strict` | One conflicting sighting restarts the watch. Choose `agreement` to allow isolated errors without a restart. A constant error, slowly growing error or long group of wrong sightings can fool either rule |
 | `watch_s`, `watch_looks`, `watch_looks_found`, `watch_gap_s` | 5.0, 10, 7, 1.5 | How long to watch (80 % of it is enough), how many looks, how many must show it, and the longest pause |
 | `found_share` | 0.7 | In how many images a visible target is found. Above 0: with 0, things that are only now and then taken for a target would be landed on |
 | `above_m` | 0.5 | Sideways distance within which the drone is above a target |
 | `last_seen_s` | 1.0 | Oldest last sighting for a landing |
 | `sideways_m`, `height_m` | 0.15, 0.15 | Largest 95 % error for a landing |
 | `sighting_max_m` | 0.35 | A sighting less sure than this (one sigma) is not used |
-| `visited_gate_m` | 1.0 | A sighting farther away never belongs to a visited target |
+| `visited_gate_m` | 1.0 | A visited target takes a sighting or joins another entry only within both this distance and half of `apart_m`. A neighbour outside either limit stays separate and can still be doubtful |
 | `doubt_share` | 0.85 | Closer than this share of `apart_m` to a visited one, it may be that one |
 
 | `position_errors` | Default | Meaning |
@@ -146,10 +173,11 @@ The mission log and the mission's failure reason have the text.
 | nothing heard from the drone | `flight/state` is missing: is the flight node running? |
 | the mission is over | Marks and landings end with the mission. The list can still be read |
 | there is no target / no target is left | Fly where it can be seen. It needs 4 looks in 3 s to be listed. Check `target_map.detections` and that the detector runs |
-| not watched long enough / the map's yes has run out / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If it starts again and again, the detector reports more than one place for it; the reason then says that two sightings disagreed |
+| not watched long enough / the map's yes has run out / last seen … s ago | Hover above it, within `above_m`, for `watch_s`. If sightings disagree with the present place, check for false detections or two pads with the same number |
 | nobody knows where the drone is now | `/tf` has no `mission` to `base_link` from the last second: is the flight node running? |
 | the position was lost, or a clock was wrong, a moment ago | Ask again a quarter of a second later: only a list made after that moment counts |
 | the list is stamped after this moment | Set the computers to the same clock |
+| the landing watch ended during descent | Return to 2 m and ask again after watching the pad |
 | the map does not allow it | The map refused without a reason: read its log |
 | images arrive … s after they were taken | Use a faster detector or a smaller image, or set the clocks alike |
 | not seen often enough | Look at the camera image: light, size of the marker, something in the way |

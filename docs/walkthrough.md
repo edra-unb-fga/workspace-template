@@ -13,7 +13,7 @@ ls /dev/dri/renderD*                # optional: Intel/AMD graphics, selected aut
 tools/demo build
 ```
 
-The first build compiles PX4 and takes long. Later builds reuse what has not changed. [Building](building.md) covers caching, rebuilding and editing code. Nothing is downloaded from a registry of this project; the [released image](released-baseline.md) is older and optional.
+The first build compiles PX4 and takes long. Later builds reuse what has not changed. [Building](building.md) covers caching, rebuilding and editing code. To download the images instead of building them, use the [published images](published.md).
 
 ## 2. Start the simulator
 

@@ -9,7 +9,7 @@ PX4 keeps the **only** estimate of where the drone is. The [flight behaviour](fl
 
 ## What works today and what needs a platform change
 
-- **`localization: vision` works with Gazebo's own position only (`x500_vision`).** A localization source over ROS cannot start with `localization: vision` today, because startup verifies that PX4 is already fusing vision *before* `MicroXRCEAgent` connects ROS to PX4. With `localization: gps`, PX4 ignores external vision (`EKF2_EV_CTRL=0`).
+- **`localization: vision` works with Gazebo's own position only (`x500_vision`, `x500_vision_down`).** A localization source over ROS cannot start with `localization: vision` today, because startup verifies that PX4 is already fusing vision *before* `MicroXRCEAgent` connects ROS to PX4. With `localization: gps`, PX4 ignores external vision (`EKF2_EV_CTRL=0`).
 - **The vehicle file supports only the two presets `gps` and `vision`.** Any other `EKF2_*` settings (for example position-only vision without velocity, optical flow, custom delays, lever arms, or GPS + vision together) require changing the platform (`tools/scenario.py` and `tools/px4_settings.py`).
 - **Only `src/px4_flight_adapter` may publish to `/fmu/in/...`.** Static rule `EDRA001` forbids `/fmu/in/` topics and `px4_msgs` imports outside `src/px4_flight_adapter`.
 
@@ -71,6 +71,22 @@ Because PX4 ignores external vision by default, an unconfigured `x500_vision` wo
     - `vehicle_global_position`: never published, or both `lat_lon_valid` and `alt_valid` are `False`.
 - **During every verified flight** (`tools/demo verify` via [`tools/run_mission.py`](../tools/run_mission.py) and every `tools/demo flight-report` case via [`tools/record_flight.py`](../tools/record_flight.py) and [`tools/flight_report.py`](../tools/flight_report.py)), both tools apply the same shared check in `tools/px4_settings.py` against PX4's `/fmu/out/estimator_status_flags`, `/fmu/out/vehicle_local_position`, and `/fmu/out/failsafe_flags`: from takeoff to landing, no stream may have a gap by message time, also not at the start and the end: at most 3.5 s for `estimator_status_flags`, which PX4 sends once a second and at each change, and 2.5 s for the other two, and every sample must report vision fusion active, no GNSS fusion, and no global position.
 
+### With a camera: `x500_vision_down`
+
+[`x500_vision_down`](../vehicles/x500_vision_down.yaml) is `x500_vision` with the downward camera of `x500_down`, for missions that need both a picture and flight without GPS:
+
+```bash
+tools/demo up target_map --vehicle x500_vision_down
+```
+
+**The position is not computed from the camera.** Gazebo publishes the drone's true position, velocity and attitude, with no added noise and no modelled delay, and PX4 fuses that. A real visual-inertial program would be worse. A trial added errors to this position on the way into PX4, in a mission that searched about 30 m, landed on a marked pad and flew home without seeing it. The script that added them is not part of this repository.
+
+| Error | Fine | Not fine |
+| --- | --- | --- |
+| Drift, as a share of the distance flown | 0.5 % | 2 %: home was missed by about 0.6 m |
+| Delay, with the capture time stamped correctly | 150 ms | 300 ms: PX4 does not use it, so nothing takes off |
+| Silence in flight | 2 s | 5 s: PX4 loses the position and lands |
+
 ## Losing the position
 
 When PX4 loses its local position estimate in flight, `flight_node` stops sending commands and PX4 brings the drone down by itself. Without a position it cannot hold a point, so it drifts with its velocity and any wind. With GPS lost we saw PX4's Descend mode; in the two flights without GPS the mode was not recorded.
@@ -90,4 +106,4 @@ While hovering in calm air, losing position drifted under 0.10 m. While cruising
 ## What this proves and what it does not
 
 - **This proves:** our software—startup checks, `flight_node`, behaviour-tree missions, repeated missions, multi-flight missions, `core` restarts on the ground, and flight verification—flies without GPS and without a global position when PX4 has a local position source.
-- **This does not prove:** that camera-based positioning (visual odometry, VIO, SLAM, or optical flow) works. In `x500_vision`, Gazebo's `OdometryPublisher` feeds exact simulator odometry directly into PX4's Gazebo bridge with no camera, feature tracking, noise model, or companion-computer latency. Real camera-based localization must still be built, calibrated, time-aligned, and verified separately.
+- **This does not prove:** that camera-based positioning (visual odometry, VIO, SLAM, or optical flow) works. In `x500_vision` and `x500_vision_down`, Gazebo's `OdometryPublisher` feeds exact simulator odometry directly into PX4's Gazebo bridge, without using a camera: there is no feature tracking, noise model, or companion-computer latency. Real camera-based localization must still be built, calibrated, time-aligned, and verified separately.

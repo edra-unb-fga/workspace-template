@@ -306,6 +306,9 @@ def test_x500_vision_uses_vision_localization_and_airframe_4005(load):
         'vision',
         {},
     )
+    down = scenario.load_vehicle('x500_vision_down')
+    assert (down['model'], down['airframe'], down['localization']) == ('x500_vision_down', 4005, 'vision')
+    assert down['cameras'].keys() == {'camera'}
     assert scenario.load_vehicle('x500')['localization'] == 'gps'
     # A standalone vehicle file written before localization existed still loads and defaults to gps.
     assert load(copy(name='mine', localization=None))['localization'] == 'gps'
