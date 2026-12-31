@@ -179,6 +179,8 @@ Press Enter before 600 seconds of simulator time have elapsed since the recorder
 announced readiness. On timeout the recording lacks `end`, so the judge rejects it.
 The first sustained contact counts even if the drone bounces. Ground jitter or a
 hop adds no new touchdown until a rise of at least 0.5 m from the previous contact.
+Every touch until then must be as good as the first: a hop or a slide to another place fails,
+even if the drone comes back.
 It must end on the same pad, or within the home limit.
 
 Each touchdown shows the time, physical pad name and centre error. A touchdown

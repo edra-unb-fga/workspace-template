@@ -252,25 +252,28 @@ def many_landings(data, expected=None):
         errors.append('arm-count')
         if len(edges) // 2 > len(runs) - 1:
             errors.append('takeoff')  # An arm and disarm without a full rise.
-    for i, (previous, run) in enumerate(itertools.pairwise(runs)):
-        at, place = run[0]['t'], run[0]['p']
-        xy = place[:2]
-        name = pad_under(place, pads, ground)
+
+    def site(place):
+        """Which pad this is, if it is home, how far from the middle, and what is wrong with it."""
+        xy, name = place[:2], pad_under(place, pads, ground)
         pad = next((p for p in pads if p['name'] == name), None)
         distance = math.dist(xy, home)
         at_home = name == base and distance <= HOME_M and abs(place[2] - origin[2]) <= CONTACT_M
-        if pad:
-            if not at_home:
-                distance = math.dist(xy, pad['position_enu_m'])
-            if (not at_home and distance > PAD_M) or pad_offset(pad, xy) + feet > pad['pad_size_m'] / 2:
-                errors.append('edge')
-        elif not at_home:
-            errors.append('off')
-        rest = run[-1]['p']  # A hop counts as the same landing only if it ends on the same surface.
-        if pad_under(rest, pads, ground) != name:
-            errors.append('left-pad')
-        elif at_home and math.dist(rest[:2], home) > HOME_M:
-            errors.append('no-home')
+        if pad and not at_home:
+            distance = math.dist(xy, pad['position_enu_m'])
+        if pad and ((not at_home and distance > PAD_M) or pad_offset(pad, xy) + feet > pad['pad_size_m'] / 2):
+            return name, at_home, distance, 'edge'
+        return name, at_home, distance, None if pad or at_home else 'off'
+
+    for i, (previous, run) in enumerate(itertools.pairwise(runs)):
+        at, xy = run[0]['t'], run[0]['p'][:2]
+        touches = [site(row['p']) for row in run]
+        name, at_home, distance, fault = touches[0]
+        if fault:
+            errors.append(fault)
+        # A hop or a slide belongs to the same landing only as long as every touch is as good as the first.
+        elif any((pad, at_base, wrong) != (name, at_home, None) for pad, at_base, _, wrong in touches):
+            errors.append('no-home' if at_home else 'left-pad')
         hits.append(Touchdown(at, None if at_home else name, at_home, distance, xy))
 
         if len(edges) < 2 * i + 2:

@@ -451,3 +451,32 @@ def test_many_rejects_a_hop_that_ends_beside_the_place(stop, end, reason, capsys
         row['p'] = [*end, 0]
     assert report(data, many=True) == 1
     assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('stop', 'touched', 'reason'),
+    [
+        ((3, 0), (4.2, 0, 0), 'left-pad'),
+        ((3, 0), (0, 3, 0.02), 'left-pad'),
+        ((3, 0), (3.35, 0, 0.02), 'left-pad'),
+        ((0, 0), (0.6, 0, 0), 'no-home'),
+    ],
+    ids=['ground', 'other pad', 'rim', 'beside home'],
+)
+def test_many_rejects_a_touch_elsewhere_even_when_it_comes_back(stop, touched, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.2
+    down[7]['p'] = list(touched)
+    down[8]['p'][2] += 0.2
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+def test_many_rejects_a_slide_to_the_rim(capsys):
+    data = several((3, 0), (0, 0))
+    for i, row in enumerate(r for r in data['truth'] if 1.4 <= r['t'] < 2):
+        row['p'][0] += 0.05 * i
+    assert report(data, many=True) == 1
+    assert 'left-pad' in capsys.readouterr().out
