@@ -336,6 +336,8 @@ Every CI run checks the repository without ROS. Ready code PRs, pushes to `main`
 Each native core image runs on two separate runners, one pytest process per group. `-m core --core-group missions` selects `test_mission_flight.py` and `test_flight_core_random.py`. `-m core --core-group other` gets everything else, including new files. Both reject missing listed files. The missions job also checks the full, unfiltered core inventory against the checkout on each architecture. Put new core tests under `tests/platform` or `tests/reference`. Only `test_collection.py` from `tests/repo` runs as part of the core and sim suites.
 
 The amd64 desktop jobs split the flight tests between them and use the images built in that run. They fly with software rendering. They cover the default flight and camera, `mission_multi_flight`, `mission_route`, `downstream_example`, `aruco_inspection`, `aruco_absent`, `target_map`, the [flight report](#flight-behaviour-report) and loss of the Offboard heartbeat. The separate four-vehicle matrix and release checks still run their own flights.
+`desktop-core` also flies `first_hover` with the [start files of a drone's computer](deployment.md#the-computer-on-a-drone): the
+unchanged `core` image without the simulator's clock, over a simulated serial cable. It shows nothing about real hardware.
 
 ## Flights on ARM
 

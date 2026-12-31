@@ -213,6 +213,11 @@ jobs:
           tools/demo failsafe > artifacts/failsafe.log 2>&1
           tools/demo logs --no-follow --no-color > artifacts/failsafe-container.log || true
           tools/demo down
+      - name: Fly the start files of a drone's computer over a simulated serial cable
+        run: |
+          tools/demo up first_hover
+          python3 tools/drone_trial.py
+          tools/demo down
       - name: Logs and cleanup
         if: always()
         run: |

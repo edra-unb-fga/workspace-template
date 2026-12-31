@@ -1,0 +1,10 @@
+# An example of a drone with a camera that looks down. Measure your own and change the numbers.
+schema: 1
+name: my_drone
+based_on: x500_down
+cameras:
+  camera:
+    image_sensor: camera
+    mount:
+      position_m: [0.0, 0.0, -0.05] # of the lens, from the middle of the drone: forward, left, up
+      rpy_deg: [0, 90, 0] # looks down, and the top of the picture points forward

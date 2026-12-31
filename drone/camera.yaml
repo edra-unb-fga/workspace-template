@@ -1,0 +1,11 @@
+# Settings of camera_ros: https://github.com/christianrauch/camera_ros#parameters
+camera: # keep this name: it makes the topics /camera/image_raw and /camera/camera_info
+  ros__parameters:
+    width: 640
+    height: 480
+    format: RGB888
+    FrameDurationLimits: [66666, 66666] # microseconds between two pictures: 15 a second
+    # sensor_mode: '1640:1232' # the whole view of a Camera Module 2; without it, a small picture may be cut out
+    frame_id: camera_optical_frame
+    # Made with ROS's camera_calibration at exactly this size. Without it, no detector accepts a picture.
+    camera_info_url: file:///drone/calibration.yaml
