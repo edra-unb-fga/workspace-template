@@ -302,8 +302,8 @@ def many_landings(data, expected=None):
         if not value <= limit:
             errors.append(MANY_ERRORS[name])
 
-    flying = flight.in_flight(data, estimate)
-    if not flying or not all(map(flight.usable, flying)):
+    in_flight = [r for r in estimate if flight.flying(data, r)]
+    if not in_flight or not all(map(flight.usable, in_flight)):
         errors.append('estimate')
     else:
         flight.check_estimate(data, start, end, check)
@@ -325,6 +325,17 @@ def many_landings(data, expected=None):
             return name, at_home, distance, 'edge'
         return name, at_home, distance, None if pad or at_home else 'off'
 
+    def approach(way, height, name):
+        """When the drone last could not touch the place: half a metre above it, or beside a pad that is higher than the
+        ground. Every impact after that counts, so a bounce cannot hide the first one."""
+        pad = next((p for p in pads if p['name'] == name and p['height_m'] > flight.TOUCHDOWN_BAND_M), None)
+        away = [
+            r['t']
+            for r in way
+            if r['p'][2] - height >= TAKEOFF_M or (pad and pad_offset(pad, r['p'][:2]) > pad['pad_size_m'] / 2 + feet)
+        ]
+        return away[-1] if away else max(way, key=lambda r: r['p'][2])['t']
+
     for i, (previous, run) in enumerate(itertools.pairwise(runs)):
         at, xy = run[0]['t'], run[0]['p'][:2]
         touches = [site(row['p']) for row in run]
@@ -334,10 +345,9 @@ def many_landings(data, expected=None):
         # A hop or a slide belongs to the same landing only as long as every touch is as good as the first.
         elif any((pad, at_base, wrong) != (name, at_home, None) for pad, at_base, _, wrong in touches):
             errors.append('no-home' if at_home else 'left-pad')
-        # From half a metre up, so that a bounce cannot hide the first impact.
-        high = [r['t'] for r in truth if previous[-1]['t'] < r['t'] < at and r['p'][2] - run[0]['p'][2] >= TAKEOFF_M]
         whole = [r for r in truth if r['t'] <= run[-1]['t']]
-        flight.check_landing(data, whole, math.inf, max(high, default=previous[-1]['t']), run[0]['p'][2], check)
+        above = approach([r for r in truth if previous[-1]['t'] < r['t'] < at], run[0]['p'][2], name)
+        flight.check_landing(data, whole, math.inf, above, run[0]['p'][2], check)
         hits.append(Touchdown(at, None if at_home else name, at_home, distance, xy))
 
         if len(edges) < 2 * i + 2:

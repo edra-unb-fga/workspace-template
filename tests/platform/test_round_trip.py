@@ -483,12 +483,13 @@ def test_many_rejects_a_slide_to_the_rim(capsys):
     assert 'left-pad' in capsys.readouterr().out
 
 
-def stand(data, start, end, height, tilt=0.0, moving=0.0):
-    """Between the times the drone stands at (1.5, 0), or moves there by that many metres a second."""
-    for row in data['truth']:
+def stand(data, start, end, height, tilt=0.0, moving=0.0, rocking=0.0):
+    """Between the times the drone stands at (1.5, 0), or moves there by that many metres a second, or rocks."""
+    for i, row in enumerate(data['truth']):
         if start <= row['t'] <= end:
             row['p'] = [1.5 + moving * (row['t'] - start), 0, height]
-            row['q'] = [math.sin(tilt / 2), 0, 0, math.cos(tilt / 2)]
+            half, sign = (tilt + rocking * (i % 2)) / 2, (-1) ** i  # q and -q are the same attitude
+            row['q'] = [sign * math.sin(half), 0, 0, sign * math.cos(half)]
 
 
 def long_flight():
@@ -513,9 +514,10 @@ def test_many_sees_a_rest_on_something_that_is_no_pad(height, tilt, capsys):
     assert 'FAIL off' in capsys.readouterr().out
 
 
-def test_the_calmest_recorded_hover_is_no_rest():
+@pytest.mark.parametrize('hover', [{'moving': 0.0006}, {'rocking': math.radians(0.1)}])
+def test_a_calm_hover_is_no_rest(hover):
     data = long_flight()
-    stand(data, 1.5, 3.5, 3, moving=0.0006)
+    stand(data, 1.5, 3.5, 3, **hover)
     assert report(data, many=True) == 0
 
 
@@ -550,6 +552,42 @@ def test_many_judges_the_first_impact_and_not_the_one_after_a_bounce(capsys):
     data['truth'][28].update(p=[3, 0, 0.2])
     assert report(data, many=True) == 1
     assert 'FAIL hard-impact' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('impact', 'code'), [([0, 0, -0.9], 0), ([3, 0, -6], 1)])
+def test_many_judges_the_impact_on_a_raised_pad_after_a_low_flight(impact, code, capsys):
+    data = from_a_pad()
+    for i, row in enumerate(data['truth'][90:]):
+        row['p'][2] = min(
+            row['p'][2], 1.18 + 0.001 * (i % 2)
+        )  # 0.93 m above the pad it leaves, 0.45 m above the one it lands on
+    data['truth'][160]['v'] = impact
+    assert report(data, many=True) == code
+    assert ('FAIL hard-impact' in capsys.readouterr().out) == bool(code)
+
+
+def test_many_ignores_the_speed_beside_a_raised_pad_before_the_landing(capsys):
+    data = several((3, 0), (0, 0))
+    data['arena']['objects'][0]['height_m'] = 1.5
+    for row in data['truth']:
+        if row['p'] == [3, 0, 0.02]:
+            row['p'] = [3, 0, 1.5]
+    data['truth'][26].update(p=[1.5, 0, 1.54], v=[0.5, 0, 0])
+    data['truth'][27].update(p=[3, 0, 1.6])
+    assert report(data, many=True) == 0
+    data['truth'][28].update(v=[0.5, 0, 0])
+    assert report(data, many=True) == 1
+    assert 'FAIL hard-impact' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('many', [False, True])
+def test_the_time_on_the_ground_is_no_time_of_wrong_vertical_speed(many, capsys):
+    data = recording()
+    for i in (72, 105):  # the last one in the air of the first flight, and the first one of the second
+        assert not data['landed'][i]['value']
+        data['estimate'][i]['vz'] = 0.5
+    assert report(data, many=many) == 0
+    assert 'vertical_speed_wrong_s 0.0000' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('many', [False, True])

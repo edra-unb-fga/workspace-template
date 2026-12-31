@@ -131,9 +131,9 @@ def latest(rows, t):
     return rows[max(0, bisect.bisect_right(rows, t, key=lambda r: r['t']) - 1)]
 
 
-def in_flight(data, rows):
-    """Those at times when PX4 reports that it is not on the ground."""
-    return [r for r in rows if not latest(data['landed'], r['t'])['value']]
+def flying(data, row):
+    """Whether PX4 reports at that time that it is not on the ground."""
+    return not latest(data['landed'], row['t'])['value']
 
 
 def usable(estimate):
@@ -144,16 +144,19 @@ def check_estimate(data, start, end, check):
     """How far PX4's own idea of height, vertical speed and heading was from the truth. Returns the height error since
     the start, which has no limit: PX4 may correct its height in flight."""
     truth = data['truth']
-    rows = in_flight(data, window(data['estimate'], start, end))
-    if not rows:
-        raise ValueError('no estimate in flight')
-    longest, since = 0.0, None
-    for r in rows:
+    rows, longest, since = [], 0.0, None
+    for r in window(data['estimate'], start, end):
+        if not flying(data, r):
+            since = None
+            continue
+        rows.append(r)
         if abs(r['vz'] - latest(truth, r['t'])['v'][2]) <= VERTICAL_WRONG:
             since = None
         else:
             since = r['t'] if since is None else since
             longest = max(longest, r['t'] - since)
+    if not rows:
+        raise ValueError('no estimate in flight')
     check('vertical_speed_wrong_s', longest, VERTICAL_WRONG_S)
     turned = max(abs(math.remainder(r['heading'] - true_heading(latest(truth, r['t'])), 360)) for r in rows)
     check('heading_wrong_deg', turned, HEADING_WRONG)
