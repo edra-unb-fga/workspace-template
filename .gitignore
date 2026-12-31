@@ -14,4 +14,4 @@ __pycache__/
 .ruff_cache/
 *.pyc
 # Trained models are downloaded, never committed. Their .yaml description may be.
-/models/*.onnx
+/models/**/*.onnx

@@ -82,6 +82,8 @@ DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
 BOX_NODE = ('pad_perception', 'box_node')
+PAD_NODE = ('pad_perception', 'pad_node')
+PAD_BOXES_TOPIC = '/perception/pads/boxes'
 CRITICAL_NODES = {
     ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
@@ -251,7 +253,11 @@ def validate_perception_executables(nodes):
 
 
 def validate_box_models(nodes):
-    """Open each trained model as box_node will, so a missing or wrong one stops the start."""
+    """Open each trained model as box_node will, so a missing or wrong one stops the start.
+
+    A pad_node that reads these boxes must look for classes that a model names, or it would find nothing in flight.
+    """
+    known = {}  # boxes topic -> the classes of the models that publish there, in their order
     for node in nodes:
         if (node['package'], node['executable']) != BOX_NODE:
             continue
@@ -259,9 +265,20 @@ def validate_box_models(nodes):
 
         parameters = node.get('parameters', {})
         try:
-            Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
+            model = Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
         except ValueError as exc:
             raise ScenarioError(f'perception box_node: {exc}') from exc
+        known.setdefault(parameters.get('boxes_topic', PAD_BOXES_TOPIC), {}).update(dict.fromkeys(model.names))
+    for node in nodes:
+        if (node['package'], node['executable']) != PAD_NODE:
+            continue
+        parameters = node.get('parameters', {})
+        names = known.get(parameters.get('boxes_topic', PAD_BOXES_TOPIC))
+        if names and (unknown := [str(c) for c in parameters.get('classes', []) if c not in names]):
+            raise ScenarioError(
+                f'perception pad_node: the model on its boxes topic has no class {", ".join(unknown)}; '
+                f'it has {", ".join(names)}'
+            )
 
 
 def validate_launch(launch):

@@ -87,19 +87,21 @@ class Model:
         self.family = told['model_family']
         names = json.loads(told['names'])
         self.names = [str(names[key]) for key in sorted(names, key=int)]
-        if sorted(map(int, names)) != list(range(len(names))) or told.get('task', 'detect') != 'detect':
-            raise ValueError('it must be a detector whose classes are numbered from 0')
+        if not names or sorted(map(int, names)) != list(range(len(names))) or told.get('task', 'detect') != 'detect':
+            raise ValueError('it must be a detector with named classes, numbered from 0')
         (taken,), shapes = self.session.get_inputs(), [output.shape for output in self.session.get_outputs()]
         self.input, shape, classes = taken.name, taken.shape, len(self.names)
-        if len(shape) != 4 or shape[:2] != [1, 3] or not all(isinstance(side, int) for side in shape[2:]):
-            raise ValueError(f'its input must be [1, 3, height, width], not {shape}')
+        sized = len(shape) == 4 and shape[:2] == [1, 3] and all(isinstance(n, int) and n > 0 for n in shape[2:])
+        if taken.type != 'tensor(float)' or not sized:
+            raise ValueError(f'its input must be float32 [1, 3, height, width], not {taken.type} {shape}')
         self.height, self.width = shape[2:]
+        batch = all(len(found) == 3 and found[0] == 1 for found in shapes)  # one picture, two more axes
         if self.family == 'libreyolo26':
             self.pad = 'center'
-            fits = len(shapes) == 2 and shapes[0][2:] == [4] and shapes[1][2:] == [classes]
+            fits = batch and len(shapes) == 2 and shapes[0][2] == 4 and shapes[1][1:] == [shapes[0][1], classes]
         elif self.family == 'yolo9':
             self.pad = told.get('letterbox_pad', 'topleft')
-            fits = len(shapes) == 1 and shapes[0][1:2] == [4 + classes] and self.pad in ('topleft', 'center')
+            fits = batch and len(shapes) == 1 and shapes[0][1] == 4 + classes and self.pad in ('topleft', 'center')
         else:
             raise ValueError(f'model_family {self.family!r}; box_node reads libreyolo26 and yolo9')
         if not fits:

@@ -51,6 +51,9 @@ def message(header, boxes):
 class BoxNode(Node):
     def __init__(self):
         super().__init__('box_detector')
+        # First what destroy_node() needs: it also runs when a wrong setting stops the start.
+        self.latest = LatestSlot()
+        self.worker = threading.Thread(target=self.work, daemon=True)
         self.model = Model(fixed(self, 'model', ''), fixed(self, 'provider', CPU), fixed(self, 'threads', THREADS))
         rate = float(fixed(self, 'rate_hz', RATE_HZ))
         if not rate > 0:
@@ -59,7 +62,6 @@ class BoxNode(Node):
         self.max_age = float(fixed(self, 'max_age_s', 0.5))  # As in every detector: an older picture is no use.
         self.quiet_s = 1 / rate + self.max_age  # So long without a picture looked at and /diagnostics says stale.
         self.bridge = CvBridge()
-        self.latest = LatestSlot()
         self.looked_ns = None
         self.times = deque(maxlen=400)  # (when, milliseconds) of the pictures looked at
         self.snapshot = DiagnosticSnapshot('waiting', 0, time.monotonic(), time.monotonic(), 0, 0, 0)
@@ -73,7 +75,6 @@ class BoxNode(Node):
             f'{self.model.name} sha256 {self.model.checksum} on {self.model.provider}, '
             f'classes {", ".join(self.model.names)}, above {self.model.confidence}'
         )
-        self.worker = threading.Thread(target=self.work, daemon=True)
         self.worker.start()
 
     def image(self, msg):
@@ -85,17 +86,20 @@ class BoxNode(Node):
             if item is not None:
                 self.process(*item)
 
+    def no_use(self, stamp, received):
+        """Whether this picture is of no use by now: it has no time stamp, or is older than max_age_s."""
+        now = self.get_clock().now().nanoseconds
+        age = evaluate_freshness(stamp, now, received, time.monotonic(), max_age_s=self.max_age)
+        # A stamp a little ahead of this node's clock is not old: the clock topic can lag behind the camera.
+        return age.reason not in ('ok', 'clock_rewind')
+
     def process(self, picture, received):
         """Look at this picture, unless it is too soon after the last one."""
         stamp = stamp_ns(picture.header)
         if self.looked_ns is not None and 0 <= stamp - self.looked_ns < self.apart_ns:
             return
-        now = self.get_clock().now().nanoseconds
-        age = evaluate_freshness(stamp, now, received, time.monotonic(), max_age_s=self.max_age)
-        # A stamp a little ahead of this node's clock is not old: the clock topic can lag behind the camera.
-        if age.reason in ('sim_stale', 'wall_stale'):
-            stale = self.snapshot.stale_results + 1
-            self.snapshot = replace(self.snapshot, state='stale', stale_results=stale, last_received_wall_s=received)
+        if self.no_use(stamp, received):
+            self.snapshot = replace(self.snapshot, state='stale', last_received_wall_s=received)
             return
         self.looked_ns = stamp
         started = time.monotonic()
@@ -103,13 +107,19 @@ class BoxNode(Node):
             if error := image_error(picture, depth=False, allow_mono8=True):
                 raise ValueError(error)
             boxes = self.model.boxes(self.bridge.imgmsg_to_cv2(picture, desired_encoding='bgr8'))
+            self.times.append((time.monotonic(), 1000 * (time.monotonic() - started)))
+            if self.no_use(stamp, received):  # The model took too long for this one.
+                stale = self.snapshot.stale_results + 1
+                self.snapshot = replace(
+                    self.snapshot, state='stale_result', stale_results=stale, last_received_wall_s=received
+                )
+                return
             self.publisher.publish(message(picture.header, boxes))
         except Exception as exc:  # This picture gets no answer; the next one may.
             state = f'rejected: {exc}'
             self.get_logger().warning(state, throttle_duration_sec=5.0)
             self.snapshot = replace(self.snapshot, state=state, last_received_wall_s=received)
             return
-        self.times.append((time.monotonic(), 1000 * (time.monotonic() - started)))
         self.snapshot = replace(
             self.snapshot,
             state='observed' if boxes else 'missing',
@@ -146,7 +156,8 @@ class BoxNode(Node):
 
     def destroy_node(self):
         self.latest.close()
-        self.worker.join(timeout=2)
+        if self.worker.is_alive():  # It never started when the start failed.
+            self.worker.join(timeout=2)
         return super().destroy_node()
 
 

@@ -5,6 +5,7 @@ The tiny models give constant boxes, made with data/make_tiny_models.py.
 
 import hashlib
 import shutil
+import signal
 import sys
 import time
 from pathlib import Path
@@ -22,11 +23,12 @@ import scenario
 
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/pad_perception'))
-from pad_perception.box_node import BoxNode
+from pad_perception.box_node import BoxNode, main
 from pad_perception.model import Model
 
 FAMILIES = ('libreyolo26', 'yolo9')
 DATA = Path(__file__).parent / 'data'
+NAMES = '{"0": "ref_pad_target", "1": "ref_pad_base"}'
 PICTURE = np.zeros((360, 640, 3), np.uint8)
 TARGET, CUT_BASE, LOW_BASE = (100, 50, 200, 150), (500, 0, 600, 60), (0, 300, 80, 360)
 
@@ -127,6 +129,70 @@ def test_the_start_is_refused_before_the_simulator_runs(tmp_path):
         scenario.validate_box_models([node(model='/models/none.onnx')])
 
 
+def test_a_model_for_another_number_type_is_refused_at_load(tmp_path):
+    with pytest.raises(ValueError, match=r'input must be float32 .*float16'):
+        Model(str(place_model(tmp_path, 'fp16')))
+
+
+@pytest.mark.parametrize(
+    ('family', 'shapes', 'names'),
+    [
+        ('yolo9', [[1, 6, 8, 8]], NAMES),
+        ('yolo9', [[2, 6, 7]], NAMES),
+        ('libreyolo26', [[1, 10, 4], [1, 5, 2]], NAMES),
+        ('libreyolo26', [[2, 7, 4], [2, 7, 2]], NAMES),
+        ('libreyolo26', [[1, 7, 4, 1], [1, 7, 2]], NAMES),
+        ('libreyolo26', [[1, 7, 4], [1, 7, 0]], '{}'),
+    ],
+)
+def test_outputs_that_would_fail_in_flight_are_refused_at_load(tmp_path, family, shapes, names):
+    model = Model(str(place_model(tmp_path)))
+    taken = Mock(shape=[1, 3, 320, 320], type='tensor(float)')
+    taken.name = 'images'
+    model.session = Mock(get_inputs=lambda: [taken], get_outputs=lambda: [Mock(shape=shape) for shape in shapes])
+    with pytest.raises(ValueError, match=r'outputs|classes'):
+        model._read_metadata({'model_family': family, 'names': names})
+
+
+def test_a_pad_class_that_no_model_knows_stops_the_start(tmp_path):
+    model = str(place_model(tmp_path))
+
+    def box(**parameters):
+        return {'package': 'pad_perception', 'executable': 'box_node', 'parameters': {'model': model} | parameters}
+
+    def pad(*classes, **parameters):
+        return {
+            'package': 'pad_perception',
+            'executable': 'pad_node',
+            'parameters': {'classes': list(classes)} | parameters,
+        }
+
+    words = 'pad_node: .*no class pad_base; it has ref_pad_target, ref_pad_base'
+    with pytest.raises(scenario.ScenarioError, match=words):
+        scenario.validate_box_models([pad('ref_pad_target', 'pad_base'), box()])
+    scenario.validate_box_models([box(), pad('ref_pad_base')])
+    # Boxes on another topic come from somebody else.
+    scenario.validate_box_models([box(), pad('pad_base', boxes_topic='/other/boxes')])
+    scenario.validate_box_models([pad('pad_base')])
+
+
+@pytest.mark.parametrize(
+    ('settings', 'words'),
+    [(['model:=/models/none.onnx'], 'no ONNX file'), (['rate_hz:=0.0'], 'rate_hz must be above 0')],
+)
+def test_a_start_that_fails_says_why_in_one_line(tmp_path, monkeypatch, settings, words):
+    if not settings[0].startswith('model:='):
+        settings = [f'model:={place_model(tmp_path)}', *settings]
+    monkeypatch.setattr(sys, 'argv', ['box_node', '--ros-args', *(part for s in settings for part in ('-p', s))])
+    monkeypatch.setenv('ROS_DOMAIN_ID', '184')
+    interrupt = signal.getsignal(signal.SIGINT)
+    try:
+        with pytest.raises(SystemExit, match=f'box_node: .*{words}'):
+            main()
+    finally:
+        signal.signal(signal.SIGINT, interrupt)  # run() leaves it ignored.
+
+
 @pytest.fixture
 def box_node(tmp_path):
     path = place_model(tmp_path)
@@ -208,9 +274,31 @@ def test_a_picture_that_is_already_old_is_left_out(box_node):
     node.process(picture(10.5), time.monotonic() - 0.6)  # Waited too long on this computer.
     assert not node.publisher.publish.called
     message, values = said(node)
-    assert message == 'stale' and values['stale_results'] == '2'
+    assert message == 'stale' and values['stale_results'] == '0'  # No result was thrown away.
     node.process(picture(10.62), time.monotonic())  # A stamp a little ahead of this node's clock is not old.
     assert node.publisher.publish.call_count == 1
+
+
+def test_boxes_that_grew_old_while_the_model_ran_are_not_published(box_node):
+    node = box_node
+    looked = node.model.boxes
+
+    def slow(frame):
+        set_clock(node, 10.6)
+        return looked(frame)
+
+    node.model.boxes = slow
+    node.process(picture(10.0), time.monotonic())
+    assert not node.publisher.publish.called
+    message, values = said(node)
+    assert message == 'stale_result' and values['stale_results'] == '1' and values['observations'] == '0'
+
+
+def test_a_picture_without_a_time_stamp_is_refused_and_starts_no_waiting(box_node):
+    node = box_node
+    node.process(picture(0.0), time.monotonic())
+    assert not node.publisher.publish.called and node.looked_ns is None
+    assert said(node)[0] == 'stale'
 
 
 def test_a_broken_picture_gets_no_answer_and_diagnostics_say_why(box_node):

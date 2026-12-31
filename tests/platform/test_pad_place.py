@@ -269,16 +269,19 @@ def test_the_node_pairs_boxes_with_their_picture_and_reports_by_the_rules(drawin
         node.process(image, [info])
         published = node.optical.publish.call_args.args[0]
         assert published.header == image.header
-        (found,) = published.detections  # 'b' is not there, 'tree' is no pad
+        (found,) = published.detections  # 'b' is not there, 'tree' is no pad that this node knows
         assert found.results[0].hypothesis.class_id == 'a' and found.results[0].hypothesis.score == 0.8
         position = found.results[0].pose.pose.position
         assert np.linalg.norm([position.x, position.y, position.z] - t) < 0.02
         assert (found.bbox.size.x, found.bbox.size.y, found.bbox.size.z) == (1.5, 1.0, 0.0)
-        assert dict(node.snapshot.extra) == {'rejected': 'b:not_found', 'tilt_known': 'true'}
+        assert dict(node.snapshot.extra) == {'rejected': 'b:not_found,tree:unknown_class', 'tilt_known': 'true'}
 
         node.paired[10**10] = boxes(image.header.stamp)  # looked, saw nothing
         node.process(image, [info])
         assert node.optical.publish.call_args.args[0].detections == [] and node.state == 'missing'
+        node.paired[10**10] = boxes(image.header.stamp, ('tree', (0, 0, 50, 50)))  # nothing that it looks for
+        node.process(image, [info])
+        assert node.state == 'missing' and dict(node.snapshot.extra)['rejected'] == 'tree:unknown_class'
     finally:
         node.destroy_node()
         rclpy.shutdown()

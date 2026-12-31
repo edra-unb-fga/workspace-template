@@ -1,4 +1,5 @@
-"""Makes the two tiny ONNX files of test_box_node.py: constant boxes in the two output forms of a detector.
+"""Makes the tiny ONNX files of test_box_node.py: constant boxes in the two output forms of a detector, and one
+that wants float16 pictures, which box_node does not give.
 
 Needs the `onnx` package, which the images do not have: `pip install onnx`, then run this file.
 
@@ -24,7 +25,7 @@ BOXES = [
 ]
 
 
-def make(family, top):
+def make(family, top, name=None, number=TensorProto.FLOAT):
     """`top` is how far down the input the picture begins: scale 0.5, so 180 of 320 rows are picture."""
     canvas = np.float32([box for box, *_ in BOXES]) * 0.5 + np.float32([0, top, 0, top])
     scores = np.float32([scores for _, *scores in BOXES])
@@ -40,16 +41,17 @@ def make(family, top):
             for name, value in outputs.items()
         ],
         f'tiny_{family}',
-        [helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 320, 320])],
+        [helper.make_tensor_value_info('images', number, [1, 3, 320, 320])],
         [helper.make_tensor_value_info(name, TensorProto.FLOAT, value.shape) for name, value in outputs.items()],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
     model.ir_version = 7
     helper.set_model_props(model, metadata)
     checker.check_model(model)
-    save(model, Path(__file__).with_name(f'tiny_{family}.onnx'))
+    save(model, Path(__file__).with_name(f'tiny_{name or family}.onnx'))
 
 
 if __name__ == '__main__':
     make('libreyolo26', top=70)
     make('yolo9', top=0)
+    make('libreyolo26', top=70, name='fp16', number=TensorProto.FLOAT16)

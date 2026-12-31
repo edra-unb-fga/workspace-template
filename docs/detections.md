@@ -213,7 +213,7 @@ the pad is seen well.
 
 | Value | Meaning |
 |---|---|
-| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, or `no_time` |
+| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, `no_time`, or `unknown_class` for a class not in `classes` |
 | `tilt_known` | Whether the level frame gave the camera's tilt for this picture |
 | `missing_input` | `pictures` or `boxes`: none for 5 s. `matching_stamps`: both arrive, but no boxes carry a picture's stamp |
 
@@ -244,8 +244,9 @@ curl -fL -o models/pads.onnx '<address of your file>'
 tools/demo up drawn_pads_detector   # refuses a missing, damaged or unsuitable model
 ```
 
-A team workspace keeps `models/*.onnx` in its `.gitignore`, and names its own model's classes in `pad_node`'s
-`classes`: a box of another class is ignored.
+A team workspace keeps `models/**/*.onnx` in its `.gitignore`, and names its own model's classes in `pad_node`'s
+`classes`. `tools/demo up` refuses a class there that the model does not have, and `pad_node` reports a box of a
+class it does not look for as `unknown_class`. The model must take float32 pictures: export it without `half`.
 
 | Parameter | Meaning |
 |---|---|
@@ -253,11 +254,12 @@ A team workspace keeps `models/*.onnx` in its `.gitignore`, and names its own mo
 | `provider` | Default `CPUExecutionProvider`, the only one in the image. A provider that is missing stops the start; the CPU is never used in its place |
 | `threads` | Default 1. Threads of ONNX Runtime and of OpenCV. A LibreYOLO26n at 320 took 22 ms a picture on one thread of a desktop PC; 2 and 4 threads took 18 and 17 ms and 1.5 and 2.4 times the processor time |
 | `rate_hz` | Default 5. Pictures looked at in a second, by their stamps; always the newest one, the rest are left out. The target map counts a sighting at most every 0.2 s, and a descent wants one younger than 0.5 s |
-| `max_age_s` | Default 0.5, as in the other detectors. A picture that is older is left out: nobody would use its boxes |
+| `max_age_s` | Default 0.5, as in the other detectors. A picture that is older, or has no time stamp, is not looked at; boxes that are older once the model has run are not published |
 | `boxes_topic` | Default `/perception/pads/boxes` |
 
 On `/diagnostics`, `box_detector` says `observed` or `missing`, `pictures_per_s`, `time_ms` for one picture,
-`provider`, `threads`, `model`, `sha256` and `classes`, with `stale` and `stale_results` for pictures left out as old.
+`provider`, `threads`, `model`, `sha256` and `classes`. As in the other detectors, it says `stale` for a picture it
+did not look at and `stale_result` when the model was too slow: raise `max_age_s` then, on a slow computer.
 
 ### Pad uncertainty against truth
 
