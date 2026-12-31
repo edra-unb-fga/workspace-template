@@ -131,3 +131,14 @@ cp platform/.image-ref pad-workspace/.edra-platform &&
 ```
 
 `pad_demo` works as before, because the new launcher is in the same place.
+
+### What stays the same within v0.2.x
+
+After an upgrade from one v0.2 version to another and the rebuild above, your workspace keeps working without edits:
+
+- **Missions, scenarios, vehicles and settings** keep their names, units and meaning. New ones can be added.
+- **ROS messages, services and actions** can gain fields. No field is removed, renamed or given another meaning. Always rebuild, because programs built with the old messages cannot talk to the new ones.
+
+Two things can still change. A repair can refuse a flight that was never safe or never worked, and then says why. The missions that ship with the platform can be improved, so copy one if you need it to stay as it is.
+
+Larger changes wait for v0.3.0 and come with a short guide.
