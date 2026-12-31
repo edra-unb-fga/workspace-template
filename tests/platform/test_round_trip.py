@@ -429,3 +429,13 @@ def test_many_requires_a_takeoff_between_contacts(capsys):
             r['p'][2] = 0.5  # Only 0.48 m above the pad
     assert report(data, many=True) == 1
     assert 'takeoff' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('index', [8, 33, 35, 53, 55])
+def test_many_merges_ground_jitter_and_hops(index, capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'][index]['p'][2] += 0.02
+    assert report(data, many=True) == 0
+    out = capsys.readouterr().out
+    assert out.count('Touchdown') == 2
+    assert 'Touchdown at 1.400 s: pad east' in out and 'Touchdown at 2.400 s: home' in out

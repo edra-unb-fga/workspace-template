@@ -17,7 +17,7 @@ CONTACT_S = 0.2
 TAKEOFF_M = 0.5
 
 
-def contacts(truth, pads, ground, feet):
+def contacts(truth, pads, ground, feet, *, merge_hops=False):
     """Keep the *start* of each sustained contact, including contacts outside the target."""
 
     def grounded(row):
@@ -28,11 +28,17 @@ def contacts(truth, pads, ground, feet):
             for pad in pads
         )
 
+    contact = []
     for on_ground, rows in itertools.groupby(truth, grounded):
         if on_ground:
             run = list(rows)
-            if run[-1]['t'] - run[0]['t'] >= CONTACT_S - 1e-9:
-                yield run
+            if contact or run[-1]['t'] - run[0]['t'] >= CONTACT_S - 1e-9:
+                contact.extend(run)
+        elif contact and (not merge_hops or any(r['p'][2] - contact[-1]['p'][2] >= TAKEOFF_M for r in rows)):
+            yield contact
+            contact = []
+    if contact:
+        yield contact
 
 
 def pad_under(place, pads, ground):
@@ -232,7 +238,7 @@ def many_landings(data, expected=None):
     ground = origin[2] - arena['takeoff']['height_m']
     home = arena['takeoff'].get('position_enu_m', origin[:2])
     base = pad_under(origin, pads, ground)
-    runs = list(contacts(truth, pads, ground, feet))
+    runs = list(contacts(truth, pads, ground, feet, merge_hops=True))
     if not runs or runs[0][0] != truth[0] or status[0]['armed'] or not landed[0]['value']:
         raise ValueError('missing initial landed and disarmed state')
 
@@ -244,6 +250,8 @@ def many_landings(data, expected=None):
     edges = [b['t'] for a, b in itertools.pairwise(status) if a['armed'] != b['armed']]
     if len(edges) != 2 * (len(runs) - 1) or status[-1]['armed']:
         errors.append('arm-count')
+        if len(edges) // 2 > len(runs) - 1:
+            errors.append('takeoff')  # An arm and disarm without a full rise.
     for i, (previous, run) in enumerate(itertools.pairwise(runs)):
         at, place = run[0]['t'], run[0]['p']
         xy = place[:2]
