@@ -138,7 +138,7 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 
 All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is strictly higher than the pad and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
 
-**One sighting far away moves nothing.** If it lies outside the 95 % errors of both, a confirmed place stays where it is and counts as not seen. A second one, at least 0.2 s later, must agree with the first before the place follows.
+**One sighting far away moves nothing.** If it lies outside the 95 % errors of both, a confirmed place stays where it is and counts as not seen. A second one, at least 0.2 s later, must agree with the first, sideways and in height, before the place follows. A position jump, a takeoff or a clock that goes back starts this again.
 
 **By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch. Only the sighting nearest to the place counts in each image: a second one beside it is ignored, so that frequent false sightings do not stop every landing. A contradicting sighting must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
 

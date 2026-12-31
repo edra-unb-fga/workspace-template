@@ -98,7 +98,8 @@ class Target:
     mark: int = NO_MARK
     verified: bool = True
     disputed: float = -math.inf
-    far: tuple = ()  # (since when, newest time, newest one) of the sightings far from its confirmed place
+    far: tuple = ()  # (first time, newest time, first one) of the sightings that agree on a place far from this one
+    image_t: float = -math.inf  # of the last image with a sighting of it, used or not
     sightings: deque = field(default_factory=deque)  # (time, sighting or None if ambiguous, side limit, height limit)
 
     @property
@@ -168,6 +169,7 @@ class TargetMap:
             self.path.clear()
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
+                e.disputed -= back
                 e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now
@@ -200,6 +202,8 @@ class TargetMap:
                     e.var_z += self.settings.errors.jump_m**2
         if unproven or takeoff or unsure:
             self.watch_again()
+            for e in self.targets:
+                e.far = ()
         self.flying, self.landing = drone.airborne, drone.landing
         self.epoch, self.guessing = drone.epoch, drone.guessing
 
@@ -278,9 +282,9 @@ class TargetMap:
             )  # fmt: skip
             self.targets.append(e)
         kind = self.kind(e.cls)
-        duplicate = bool(e.seen and e.seen[-1] == img.t)
+        duplicate, e.image_t = e.image_t == img.t, img.t
         if kind.watch_rule == 'agreement':
-            self._record(e, s, img, kind, duplicate or bool(e.sightings and e.sightings[-1][0] == img.t))
+            self._record(e, s, img, kind, duplicate)
         elif near and not duplicate and self._contradicts(e, s, img.t, kind.watch_s):
             self.watch_again(e)
             e.disputed = img.t
@@ -300,11 +304,14 @@ class TargetMap:
         if not e.confirmed or not self._contradicts(e, s, t, 0.0):
             e.far = ()
             return True
-        since, newest, other = e.far or (t, t, s)
-        if t - newest > self.kind(e.cls).watch_gap_s or self._apart(s, other) > 4.9 * math.hypot(s.noise, s.view):
-            since = t
-        e.far = (since, t, s)
-        return t - since >= SECOND_LOOK - 1e-6
+        first, newest, other = e.far or (t, t, s)
+        side = 2.45 * (math.hypot(s.noise, s.view) + math.hypot(other.noise, other.view))
+        height = 1.96 * (math.hypot(s.noise_z, s.view_z) + math.hypot(other.noise_z, other.view_z))
+        agree = self._apart(s, other) <= side and abs(s.z - other.z) <= height
+        if not agree or t - newest > self.kind(e.cls).watch_gap_s:
+            first, other = t, s
+        e.far = (first, t, other)
+        return t - first >= SECOND_LOOK - 1e-6
 
     def _contradicts(self, e, s, t, watched):
         """The sighting lies farther from the place than the 95 % bounds of both explain, sideways or in height."""

@@ -1183,6 +1183,41 @@ def test_one_sighting_outside_both_errors_moves_nothing_and_a_second_must_agree(
     assert look(*[10] * (1 + math.ceil(0.2 * rate))).x > 0.5  # the second, at least 0.2 s later
 
 
+def test_a_second_opinion_agrees_in_height_too_and_comes_from_the_same_time():
+    def look(m, t, z):
+        assert m.image(core.Image(t, (0, 0, 3), (core.Detection('A', (0, 0, z), (0.0009, 0, 0.0009), 0.0009),)))
+        return m.find(1).z
+
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    assert look(m, t + 0.2, 5) == look(m, t + 0.4, -5) == 0  # 10 m apart in height
+    state(m, t + 0.5, epoch=1)  # PX4 moves its position
+    t += 0.6 + core.AFTER_JUMP
+    assert look(m, t, -5) == 0  # what came before the jump does not count
+    state(m, t - 50, epoch=1)  # the clock goes back
+    assert look(m, t - 49.5, -5) == look(m, t - 49.4, -5) == 0
+    assert look(m, t - 49.2, -5) < -1  # and it does not wait for the old time to return
+
+
+def test_only_the_nearest_thing_in_an_image_is_an_opinion():
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    seen = [core.Detection('A', place, (0.0009, 0, 0.0009), 0.0009) for place in ((0, 0, 5), (0.1, 0, 0))]
+    assert m.image(core.Image(t + 0.1, (0, 0, 3), tuple(seen)))
+    assert m.find(1).t == t and m.find(1).far  # the second one neither counts nor ends the doubt
+
+
+def test_sightings_that_wander_away_never_agree():
+    m = begin(apart_m=40.0)
+    watch(m, 1.1, (0, 0))
+    t = watch(m, 66.1, at=(10, 0, 3), seconds=1)
+    for i in range(6):  # each near the one before, but not near the first
+        t += 0.1
+        state(m, t)
+        see(m, t, (10 + 0.15 * i, 0), at=(10, 0, 3))
+    assert m.find(1).x == 0
+
+
 def test_two_sightings_0_1_s_apart_are_not_a_second_opinion():
     m = begin()
     t = watch(m, 1.1, (0, 0))
