@@ -48,6 +48,7 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
+| `KeepAboveTarget` | when its child does. Stops the child and fails if [the camera comes too close](#approach-a-target) above the target | in `target`, `min_m`; out `low_m`: how high the camera was then, or 0 |
 | `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
@@ -76,7 +77,18 @@ in the mission frame sets a floor for that goal. It defaults to zero.
 The existing `ApproachPad` call still flies 2 m above the surface. Choose a clear
 route to it. After 2 s the tree reads the map again, centres 2 m above the new
 place and holds for `watch_s`. This duration does not change the map's watch
-requirements. Only a fresh permission can start the descent. For an independent
+requirements. Only a fresh permission can start the descent.
+
+Until the watch is over, `KeepAboveTarget` guards the flight with a distance that does
+not depend on PX4's height: how far the camera was above the target in each image
+(`camera_above_m` on the list). PX4's height can be wrong by a metre, and a drone can
+then sink onto the pad while every number looks right. If two images in a row show the
+camera less than 1.2 m above the target, the tree stops the goal, climbs straight up by
+what is missing to 2 m, and fails. An approach that begins lower than that is not
+stopped on its way up. Without a fresh image of the target there is no guard, and it
+looks at this one target only, not at others or the ground.
+
+For an independent
 height check, pass both `expected_z="{surface_z}"` in the mission frame and
 `height_gate_m="{tolerance_m}"` as attributes of the `SubTree` call. The absolute
 error must be strictly smaller than the gate. A zero or negative gate disables
@@ -86,7 +98,7 @@ disabling the check. Map the attributes explicitly.
 
 Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
-mismatch returns failure without a climb. If `DescendToTarget` fails, the
+mismatch returns failure without a climb. If the camera came too close, see above. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working

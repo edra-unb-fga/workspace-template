@@ -53,6 +53,16 @@ using mission_executor::detail::Newest;
 
 bool unsure(const VehicleState & state) { return !state.position_valid || state.dead_reckoning; }
 
+/// The target with this identity, also if it has another one by now. nullptr: the list has none.
+const Target * findTarget(const TargetList & list, int wanted)
+{
+  const auto found = std::find_if(list.targets.begin(), list.targets.end(), [&](const Target & t) {
+    return static_cast<int>(t.id) == wanted ||
+           std::count(t.earlier_ids.begin(), t.earlier_ids.end(), wanted) != 0;
+  });
+  return found == list.targets.end() ? nullptr : &*found;
+}
+
 std::string waitingForList(
   const Newest<TargetList>::Sample & sample, const FlightMission & mission, bool fresh)
 {
@@ -431,12 +441,8 @@ protected:
     if (!wanted) {
       return fail(wanted.error());
     }
-    const auto found =
-      std::find_if(list.targets.begin(), list.targets.end(), [&](const Target & t) {
-        return static_cast<int>(t.id) == *wanted ||
-               std::count(t.earlier_ids.begin(), t.earlier_ids.end(), *wanted) != 0;
-      });
-    if (found == list.targets.end()) {
+    const auto * found = findTarget(list, *wanted);
+    if (!found) {
       if (!list.usable) {
         return fail("the target map is not usable: " + list.reason);
       }
@@ -563,6 +569,102 @@ private:
     setOutput("age", since(target.last_seen));
     return BT::NodeStatus::SUCCESS;
   }
+};
+
+// Stops its child when the camera comes too close above the target. PX4's height can be wrong by more than
+// a metre, and the distance in an image does not depend on it.
+class KeepAboveTarget : public BT::DecoratorNode
+{
+public:
+  KeepAboveTarget(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : DecoratorNode(name, config),
+    mission_(FlightMission::of(config)),
+    logger_(mission_executor::detail::lockNode(params)->get_logger()),
+    clock_(mission_executor::detail::lockNode(params)->get_clock()),
+    list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this))
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return ListNode::withTopic(
+      {BT::InputPort<int>("target", "The identity of the target"),
+       BT::InputPort<double>("min_m", "The camera stays this far above it, in metres"),
+       BT::OutputPort<double>("low_m", "How far above it the camera was when it stopped, or 0")});
+  }
+
+  BT::NodeStatus tick() override
+  {
+    if (!mission_) {
+      throw BT::RuntimeError(name(), ": only a mission has targets");
+    }
+    const auto target = getInput<int>("target");
+    const auto least = getInput<double>("min_m");
+    if (!target || !least || !(*least > 0)) {
+      throw BT::RuntimeError(name(), ": needs a target and min_m above 0");
+    }
+    if (status() == BT::NodeStatus::IDLE) {
+      was_above_ = false;
+      low_images_ = 0;
+      setOutput("low_m", 0.0);
+      setStatus(BT::NodeStatus::RUNNING);
+    }
+    if (const double low = tooClose(*target, *least); low > 0) {
+      resetChild();
+      setOutput("low_m", low);
+      char text[160];
+      std::snprintf(
+        text, sizeof(text),
+        "%s failed: the camera is %.1f m above target %d, closer than %.1f m. Is PX4's height "
+        "wrong?",
+        name().c_str(), low, *target, *least);
+      RCLCPP_WARN(logger_, "%s", text);
+      mission_->failed(UID(), mission_executor::kNoCode, text);
+      return BT::NodeStatus::FAILURE;
+    }
+    const auto result = child_node_->executeTick();
+    if (result != BT::NodeStatus::RUNNING) {
+      resetChild();
+    }
+    return result;
+  }
+
+private:
+  /// The distance if two images in a row show that the drone came closer than allowed, else 0.
+  double tooClose(int wanted, double least)
+  {
+    const auto sample = list_.get();
+    const auto & list = sample.message;
+    if (!list || !sample.recent(kMaxAge) || list->mission_id != mission_->id) {
+      return 0;
+    }
+    const auto * target = findTarget(*list, wanted);
+    if (!target || !(target->camera_above_m > 0)) {
+      return 0;
+    }
+    const auto seen = rclcpp::Time(target->last_seen).nanoseconds();
+    const double age = static_cast<double>(clock_->now().nanoseconds() - seen) * 1e-9;
+    if (seen == seen_ || age > 0.5 || age < -kAhead) {
+      return 0;  // Each image counts once, and an old one says nothing about now.
+    }
+    seen_ = seen;
+    if (target->camera_above_m >= least) {
+      was_above_ = true;
+      low_images_ = 0;
+    } else if (was_above_) {  // An approach that begins low is on its way up.
+      ++low_images_;
+    }
+    return low_images_ >= 2 ? target->camera_above_m : 0;
+  }
+
+  const std::shared_ptr<FlightMission> mission_;
+  rclcpp::Logger logger_;
+  rclcpp::Clock::SharedPtr clock_;
+  Newest<TargetList> list_;
+  int64_t seen_{};
+  bool was_above_{false};
+  int low_images_{0};
 };
 
 // Each new goal replaces its predecessor. A cancellation between the two would brake the drone.
@@ -868,6 +970,7 @@ BT_REGISTER_ROS_NODES(factory, params)
   factory.registerNodeType<TargetMapUsable>("TargetMapUsable", params);
   factory.registerNodeType<NextTarget>("NextTarget", params);
   factory.registerNodeType<TargetPlace>("TargetPlace", params);
+  factory.registerNodeType<KeepAboveTarget>("KeepAboveTarget", params);
   factory.registerNodeType<DescendToTarget>("DescendToTarget", params);
   factory.registerNodeType<MarkTarget>("MarkTarget", params);
 }

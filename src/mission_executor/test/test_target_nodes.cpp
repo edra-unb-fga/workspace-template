@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <limits>
@@ -63,6 +64,7 @@ public:
     double seen_ago{0};                // s, since each target was last seen
     double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
+    int images{-1};  // so many new images are still to come. -1: one with each list
     flight_interfaces::msg::FlightLimits limits;  // of each mission that begins
   };
 
@@ -121,11 +123,14 @@ private:
     if (say_.map_sends) {
       auto list = say_.list;
       const auto now = rclcpp::Clock().now();
-      const auto seen = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+      if (say_.images != 0) {
+        seen_ = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+        say_.images = std::max(-1, say_.images - 1);
+      }
       list.header.stamp = now - rclcpp::Duration::from_seconds(say_.list_ago);
       for (auto & target : list.targets) {
-        target.last_seen = seen;
-        target.may_land_until = seen + rclcpp::Duration::from_seconds(say_.allowed);
+        target.last_seen = seen_;
+        target.may_land_until = seen_ + rclcpp::Duration::from_seconds(say_.allowed);
       }
       lists_->publish(list);
     }
@@ -166,6 +171,7 @@ private:
   rclcpp::Publisher<VehicleState>::SharedPtr states_;
   rclcpp::Service<MarkTarget>::SharedPtr marks_;
   rclcpp::Service<BeginMission>::SharedPtr begin_;
+  rclcpp::Time seen_{0, 0, RCL_SYSTEM_TIME};
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::executors::SingleThreadedExecutor executor_;
   std::thread thread_;
@@ -562,6 +568,97 @@ using flight_interfaces::action::Hold;
 
 // Existing callers supplied only pad, watch_s and land_height_m. Unrelated mission
 // parameters must neither shadow defaults nor change the first flight goal.
+class KeepAboveTest : public ::testing::Test
+{
+protected:
+  void SetUp() override { camera(2.0); }
+  /// How far above the pad the camera is, in this many new images. -1: in all that follow.
+  void camera(float above, int images = -1)
+  {
+    world.change([=](auto & s) {
+      s.list.targets.front().camera_above_m = above;
+      s.images = images;
+    });
+  }
+  BT::NodeStatus tickFor(std::chrono::milliseconds time)
+  {
+    auto status = BT::NodeStatus::RUNNING;
+    const auto end = std::chrono::steady_clock::now() + time;
+    while (status == BT::NodeStatus::RUNNING && std::chrono::steady_clock::now() < end) {
+      status = tree.tick();
+      std::this_thread::sleep_for(10ms);
+    }
+    return status;
+  }
+  double low() { return tree.board->get<double>("low"); }
+
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  Tree tree{R"(<KeepAboveTarget target="1" min_m="1.2" low_m="{@low}">
+                 <GoTo frame="mission" x="3" y="2" z="2.5"/></KeepAboveTarget>)"};
+};
+
+TEST_F(KeepAboveTest, TwoImagesFromTooCloseStopTheFlightAndSayWhy)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING) << tree.why();
+  ASSERT_TRUE(go.waitForGoals(1));
+  EXPECT_EQ(low(), 0);
+  camera(1.1);
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NEAR(low(), 1.1, 1e-6);
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+  camera(2.0);  // the next attempt begins afresh
+  EXPECT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(low(), 0);
+}
+
+TEST_F(KeepAboveTest, OneOddImageIsNotEnoughHoweverOftenTheListRepeatsIt)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+}
+
+TEST_F(KeepAboveTest, AnApproachThatBeginsLowMayClimb)
+{
+  camera(0.7);
+  EXPECT_EQ(tickFor(600ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(1.3);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.0);
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+}
+
+TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  camera(0);  // a map that does not say it
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  world.change([](auto & s) {
+    s.list.targets.front().camera_above_m = 0.8;
+    s.seen_ago = 0.6;
+  });
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  world.change([](auto & s) {
+    s.seen_ago = 0;
+    s.list.mission_id = "another";
+  });
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+}
+
+TEST_F(KeepAboveTest, TheAnswerOfTheFlightIsPassedOn)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  go.finish(0, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
 TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
 {
   Workspace workspace;
@@ -604,6 +701,57 @@ TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
     EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
     tree.haltTree();
   }
+}
+
+TEST(ApproachPadTest, TooCloseByCameraClimbsBackToTheWatchHeightAndFails)
+{
+  Workspace workspace;
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  const auto camera = [&world](float above) {
+    world.change([above](auto & s) { s.list.targets.front().camera_above_m = above; });
+  };
+  camera(3.0);
+  auto node = std::make_shared<rclcpp::Node>("too_close");
+  BT::BehaviorTreeFactory factory;
+  mission_executor::MissionLoader loader(
+    {"reference_missions"}, "ApproachTarget", factory, BT::RosNodeParams(node));
+  loader.registerTrees(factory);
+  auto global = BT::Blackboard::create();
+  const auto mission = std::make_shared<FlightMission>("test");
+  FlightMission::share(mission, *global);
+  auto board = BT::Blackboard::create(global);
+  board->set("target", 1);
+  board->set("watch_s", 7.0);
+  board->set("land_height_m", 0.65);
+  board->set("operating_m", 0.0);
+  auto tree = factory.createTree("ApproachTarget", board);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  auto status = BT::NodeStatus::RUNNING;
+  const auto until = [&](const std::function<bool()> & done) {
+    return eventually([&] {
+      executor.spin_some();
+      status = tree.tickExactlyOnce();
+      return done();
+    });
+  };
+  ASSERT_TRUE(until([&] { return go.goals() == 1; }));
+  const auto start = std::chrono::steady_clock::now();
+  ASSERT_TRUE(until([&] { return std::chrono::steady_clock::now() - start > 300ms; }));
+  camera(1.1);
+  ASSERT_TRUE(until([&] { return go.goals() == 2; }));
+  EXPECT_EQ(go.goal(1).target.header.frame_id, "body_level");
+  EXPECT_EQ(go.goal(1).target.point.x, 0);
+  EXPECT_NEAR(go.goal(1).target.point.z, 0.9, 1e-6);
+  EXPECT_EQ(mission->cancelled_through, go.goal(0).sequence);
+  EXPECT_EQ(status, BT::NodeStatus::RUNNING);
+  go.finish(1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  ASSERT_TRUE(until([&] { return status != BT::NodeStatus::RUNNING; }));
+  EXPECT_EQ(status, BT::NodeStatus::FAILURE);
+  EXPECT_NE(mission->cause->text.find("above target 1"), std::string::npos) << mission->cause->text;
+  EXPECT_EQ(go.goals(), 2u);
 }
 
 class DescentTest : public ::testing::Test

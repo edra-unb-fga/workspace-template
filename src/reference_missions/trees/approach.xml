@@ -2,14 +2,28 @@
   <!-- An approach hands over to Land. It never commits to landing itself. -->
   <BehaviorTree ID="ApproachTarget">
     <Sequence>
-      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="travel_z := operating_m &lt;= 0 || z + 2 &gt; operating_m ? z + 2 : operating_m"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{travel_z}" tolerance="0.15" name="Over target"/>
-      <Hold duration="2"/>
-      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="{watch_s}"/>
+      <!-- The camera alone tells how far the pad is below. If PX4's height is wrong, stop and climb back. -->
+      <Fallback>
+        <KeepAboveTarget target="{target}" min_m="1.2" low_m="{low_m}">
+          <Sequence>
+            <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+            <Script code="travel_z := operating_m &lt;= 0 || z + 2 &gt; operating_m ? z + 2 : operating_m"/>
+            <GoTo frame="mission" x="{x}" y="{y}" z="{travel_z}" tolerance="0.15" name="Over target"/>
+            <Hold duration="2"/>
+            <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+            <Script code="above := z + 2"/>
+            <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+            <Hold duration="{watch_s}"/>
+          </Sequence>
+        </KeepAboveTarget>
+        <ForceFailure>
+          <Sequence>
+            <ScriptCondition name="too close to the target" code="low_m &gt; 0"/>
+            <Script code="back_m := 2 - low_m"/>
+            <GoTo frame="body_level" x="0" y="0" z="{back_m}"/>
+          </Sequence>
+        </ForceFailure>
+      </Fallback>
       <TargetPlace target="{target}" watch="{landing_watch}" z="{seen_z}"/>
       <ScriptCondition name="target height consistent"
                        code="height_gate_m &lt;= 0 || (seen_z - expected_z &lt; height_gate_m &amp;&amp; expected_z - seen_z &lt; height_gate_m)"/>

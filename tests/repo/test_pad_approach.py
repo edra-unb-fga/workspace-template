@@ -37,8 +37,19 @@ def test_approach_target():
     assert approach.find('.//Land') is None
     steps = approach.find('Sequence')
     assert steps is not None
-    first, clearance, travel, look, updated, above, correct, watch, start, height, fallback = steps
-    assert fallback.tag == 'Fallback'
+    guarded, start, height, fallback = steps
+    assert guarded.tag == fallback.tag == 'Fallback'
+    guard, climb_back = guarded
+    assert guard.tag == 'KeepAboveTarget' and guard.get('target') == '{target}'
+    assert 1 < float(guard.get('min_m')) < 1.4  # above the detector's near_m, below what good approaches reached
+    first, clearance, travel, look, updated, above, correct, watch = guard.find('Sequence')
+    # Only the guard's own stop climbs, by what is missing to the 2 m of the watch. Then the approach fails.
+    assert climb_back.tag == 'ForceFailure'
+    stopped, missing, back = climb_back.find('Sequence')
+    assert stopped.tag == 'ScriptCondition' and stopped.get('code') == 'low_m > 0' and guard.get('low_m') == '{low_m}'
+    assert missing.get('code') == 'back_m := 2 - low_m'
+    assert (back.tag, back.get('frame'), back.get('z')) == ('GoTo', 'body_level', '{back_m}')
+    assert back.get('x') == back.get('y') == '0'
     descent, recovery = fallback
     for place in first, updated:
         assert place.tag == 'TargetPlace' and place.get('remembered') == 'true'

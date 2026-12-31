@@ -90,6 +90,7 @@ class Target:
     view: float  # the part of the error that averaging cannot remove
     view_z: float
     t: float  # the newest image that showed it
+    camera_above: float = 0.0  # m, how far above it the camera was then. PX4's height cancels out
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
     landing_watch: int = 0
@@ -296,7 +297,7 @@ class TargetMap:
         e.seen.append(img.t)
         while e.seen[0] < img.t - max(HISTORY, kind.confirm_within_s):
             e.seen.popleft()
-        e.t = img.t
+        e.t, e.camera_above = img.t, img.at[2] - s.z
         e.confirmed = e.confirmed or self._looks(e, img.t) >= kind.confirm_looks
         return e
 
