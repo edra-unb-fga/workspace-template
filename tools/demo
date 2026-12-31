@@ -310,9 +310,16 @@ HELP
   esac
 fi
 saved_project=''
-if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
-  saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')"
+_read_launch_record() {
+  saved_project="$(python3 -c 'import json;print(json.load(open(".runtime/launch.json")).get("project_name",""))')" || return
   if [[ "$action" != test ]]; then _restore_launch_config; fi
+}
+if [[ -r .runtime/launch.json && "$action" != check && "$action" != build && "$action" != dev-build && "$action" != up && "$action" != gui ]]; then
+  if ((landing)) && ! (_read_launch_record) >/dev/null 2>&1; then
+    echo 'launch.json is damaged. Landing without it.' >&2
+  else
+    _read_launch_record
+  fi
 fi
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${saved_project:-$(_checkout_project_name)}}"
 

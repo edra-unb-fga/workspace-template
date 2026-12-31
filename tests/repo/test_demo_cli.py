@@ -2763,3 +2763,16 @@ def test_checkout_tests_need_only_the_images_they_run_in(consumer, monkeypatch, 
     calls = [json.loads(line)[0] for line in (platform / 'calls').read_text().splitlines()]
     inspected = {args[2] for args in calls if args[:2] == ['image', 'inspect']}
     assert inspected == {f'reference-{service}:local' for service in needed.split()}
+
+
+@pytest.mark.parametrize('damage', ['{"overlays": [', '[]', '{}', '{"overlays": ["other.yaml"]}'])
+def test_a_damaged_launch_record_does_not_stop_a_landing(consumer, damage):
+    _, project, run = consumer
+    assert run('up', '--software')[0].returncode == 0
+    (project / '.runtime/launch.json').write_text(damage)
+    for command, script in ((('land',), 'land_now.py'), (('mission', '--cancel'), 'run_mission.py')):
+        result, calls = run(*command, LIVE='1')
+        assert result.returncode == 0, result.stderr
+        assert any('exec' in args and f'/opt/reference/tools/{script}' in args for args, _ in calls)
+    refused, _ = run('mission', LIVE='1')
+    assert refused.returncode != 0
