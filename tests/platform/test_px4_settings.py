@@ -123,7 +123,7 @@ def test_x500_vision_translates_to_vision_without_gps_settings():
     }
     assert settings == X500 | FAILSAFES | SUPERVISED['nobody'] | vision_expected
     sim_settings = {s.name: s.value for s in px4_settings.simulation_settings(vehicle)}
-    assert sim_settings == {'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
+    assert sim_settings == {'SDLOG_ROTATE': 100, 'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
     with pytest.raises(px4_settings.SettingsError, match='no PX4 settings are agreed for localization lidar'):
         px4_settings.px4_settings(vehicle | {'localization': 'lidar'})
 
@@ -165,6 +165,7 @@ def test_startup_writes_every_setting_it_checks(running, capsys, record):
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
     assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
         'SENS_GPS0_DELAY': 0,
+        'SDLOG_ROTATE': 100,
     }
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
     px4_settings.main(['check', record])
@@ -336,7 +337,7 @@ def startup(tmp_path):
 def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
     assert startup.ready, startup.output
-    assert 'PX4 has all 20 agreed settings' in startup.output
+    assert 'PX4 has all 21 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
     assert startup.events.count('read') >= 2 * 20 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
@@ -530,7 +531,7 @@ def test_startup_checks_vision_reports_before_agent_connects(startup, gps_leaked
         assert 'fusing GPS or global position' in startup.output
     else:
         assert startup.ready, startup.output
-        assert 'PX4 has all 26 agreed settings' in startup.output
+        assert 'PX4 has all 27 agreed settings' in startup.output
         assert 'PX4 reports vision aiding active, no GPS and no global position' in startup.output
         assert startup.events[-1] == 'agent'
 

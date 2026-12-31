@@ -2,6 +2,8 @@
 
 PX4 writes its own ULog files (`*.ulg`) under `artifacts/px4-logs-*/` while flying.
 Each simulator start reserves a fresh directory and keeps the previous nine runs.
+PX4 begins a new file at every takeoff. It deletes the earlier files of the same run only
+when less than 1 GiB of the disk is free.
 If the mount is unwritable, PX4 uses temporary storage and the logs disappear on shutdown.
 
 ## Flight behaviour report

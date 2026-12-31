@@ -97,11 +97,16 @@ def px4_settings(vehicle):
     return settings
 
 
+# PX4 begins a new log at every takeoff. With its default, 90, it first deletes the logs of the earlier flights of the
+# same run, unless a tenth of the disk is free. With 100 it does that only below 1 GiB. px4_logs.py removes old runs.
+KEEP_LOGS = Setting('SDLOG_ROTATE', 100, 'share of the disk that logs may fill', '%')
 SIMULATION = (
+    KEEP_LOGS,
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
 SIMULATION_VISION = (
+    KEEP_LOGS,
     # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
     Setting('SIM_GZ_EN_GPS', 0, 'simulated GPS bridge', 'off'),
     Setting('SIM_GZ_EN_ODOM', 1, 'simulated odometry bridge', 'on'),
