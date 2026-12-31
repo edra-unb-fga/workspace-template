@@ -1,0 +1,6 @@
+tree: FirstHover
+package: reference_missions
+parameters:
+  takeoff_m: 1.5
+  hold_s: 10.0
+  mission_timeout_s: 120.0

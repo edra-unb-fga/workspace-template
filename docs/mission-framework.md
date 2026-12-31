@@ -7,6 +7,8 @@ tasks; the Python adapter alone owns PX4 messages and recovery. Perception publi
 
 Select examples at startup: `tools/demo up x500_down --mission route`, or use
 `mission_route`, `mission_hover`, and the regression scenario `mission_multi_flight`.
+`first_hover` is the smallest one, for the [first flight of a real drone](first-real-flight.md): up to 1.5 m, 10 s
+in place, down, within 3 m and at most 1 m/s.
 The named `mission_route` scenario overrides its second waypoint to 3 m ENU altitude,
 while the first waypoint and return height are 2 m; it demonstrates independent
 route heights. Passing `--mission route` on another scenario switches to `route`'s
