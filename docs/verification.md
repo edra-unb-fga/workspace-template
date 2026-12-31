@@ -303,7 +303,7 @@ four-vehicle matrix retains stock resolution.
 
 ### Loss of the flight adapter
 
-`tools/demo failsafe` pauses the adapter in flight on purpose and checks that PX4 lands the drone by itself. Give it a fresh session, and start no mission beside it:
+`tools/demo failsafe` pauses the adapter in flight on purpose and checks that PX4 lands the drone by itself. It prints how long PX4 took to leave Offboard, from PX4's own time stamps, and fails above 2 s. PX4 is set to wait 1 s. The test does not judge where or how hard the drone lands. Give it a fresh session, and start no mission beside it:
 
 ```bash
 tools/demo up x500
