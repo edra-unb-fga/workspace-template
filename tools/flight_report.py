@@ -37,10 +37,11 @@ VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been mea
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
 # PX4's estimate against the simulator's truth, in flight. An error in vertical speed that lasts means that PX4 lets the
-# drone sink or climb without noticing. Recordings stay below 1.1 s. On three processors, too few for the
+# drone sink or climb without noticing. Recordings stay below 1.1 s and 7.3°. On three processors, too few for the
 # simulator, PX4 misses samples and was wrong for up to 3.8 s.
 VERTICAL_WRONG = 0.4
 VERTICAL_WRONG_S = 2.0
+HEADING_WRONG = 10
 HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
@@ -121,6 +122,11 @@ def tilt(row):
     return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
 
 
+def true_heading(row):
+    x, y, z, w = row['q']
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+
 def latest(rows, t):
     return rows[max(0, bisect.bisect_right(rows, t, key=lambda r: r['t']) - 1)]
 
@@ -135,7 +141,7 @@ def usable(estimate):
 
 
 def check_estimate(data, start, end, check):
-    """How far PX4's own idea of height and vertical speed was from the truth. Returns the height error since
+    """How far PX4's own idea of height, vertical speed and heading was from the truth. Returns the height error since
     the start, which has no limit: PX4 may correct its height in flight."""
     truth = data['truth']
     rows = in_flight(data, window(data['estimate'], start, end))
@@ -149,6 +155,8 @@ def check_estimate(data, start, end, check):
             since = r['t'] if since is None else since
             longest = max(longest, r['t'] - since)
     check('vertical_speed_wrong_s', longest, VERTICAL_WRONG_S)
+    turned = max(abs(math.remainder(r['heading'] - true_heading(latest(truth, r['t'])), 360)) for r in rows)
+    check('heading_wrong_deg', turned, HEADING_WRONG)
     if not all('p' in r for r in rows):  # An older recording
         return {}
 

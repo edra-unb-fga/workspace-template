@@ -534,6 +534,7 @@ def test_round_trip_sees_a_rest_on_a_box(capsys):
         ('truth', 39, {'q': [1, 0, 0, 0]}, 'tipped'),
         ('status', 25, {'failsafe': True}, 'failsafe'),
         ('estimate', 12, {'valid': False}, 'estimate'),
+        ('estimate', 12, {'heading': 11}, 'heading'),
     ],
 )
 def test_many_rejects_a_bad_flight(stream, at, change, reason, capsys):
@@ -570,3 +571,12 @@ def test_height_error_is_reported_from_the_start(capsys):
     assert report(data) == 0
     assert report(data, many=True) == 0
     assert capsys.readouterr().out.count('height_wrong_m 0.4000') == 2
+
+
+def test_heading_is_compared_with_the_truth(capsys):
+    data = recording()
+    turned = math.radians(11)
+    for row in data['truth']:
+        row['q'] = [0, 0, math.sin(turned / 2), math.cos(turned / 2)]
+    assert report(data) == 1
+    assert 'FAIL heading_wrong_deg 11.0' in capsys.readouterr().out

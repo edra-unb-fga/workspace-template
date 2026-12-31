@@ -269,6 +269,7 @@ MANY_ERRORS = {
     'touchdown_side_m_s': 'hard-impact',
     'final_tilt_deg': 'tipped',
     'vertical_speed_wrong_s': 'vertical-speed',
+    'heading_wrong_deg': 'heading',
 }
 
 

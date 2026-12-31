@@ -80,12 +80,14 @@ it is off the ground.
 | Printed name | What it is | Fails |
 | --- | --- | --- |
 | `vertical_speed_wrong_s` | The longest time that PX4's vertical speed was wrong by more than 0.4 m/s | above 2 s |
+| `heading_wrong_deg` | The largest error of PX4's heading | above 10° |
 | `height_wrong_m` | The largest error of PX4's height since the start. Older recordings do not have it | never |
 
 A drone whose vertical speed is wrong for long sinks or climbs without noticing. In more than
 300 recordings the time was at most 1.1 s, except in one flight that sank onto a pad (11.5 s) and
 when the simulator had only three or four processors (up to 3.8 s). There PX4 misses samples of
-its sensors, so repeat such a flight on a faster computer before you look for a fault.
+its sensors, so repeat such a flight on a faster computer before you look for a fault. The
+heading was wrong by up to 7.3°.
 
 ### Proposed report tolerances pending approval
 
@@ -212,7 +214,7 @@ stay home fails the check. A raised launch pad counts as home.
 So do an impact above 1 m/s downwards or 0.3 m/s sideways (`hard-impact`), a drone on its
 side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), an invalid estimate in flight
 (`estimate`), and an [estimate that is far from the truth](#px4s-estimate-against-the-truth)
-(`vertical-speed`).
+(`vertical-speed`, `heading`).
 
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.

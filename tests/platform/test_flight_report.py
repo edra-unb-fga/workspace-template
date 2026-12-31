@@ -85,6 +85,7 @@ def test_pass(case):
         ('speed_m_s', 'truth', 80, {'v': [2.41, 0, 0]}),
         ('tilt_deg', 'truth', 80, {'q': [0.5, 0, 0, math.sqrt(0.75)]}),
         ('heading_deg', 'estimate', 125, {'heading': 368}),
+        ('heading_wrong_deg', 'estimate', 80, {'heading': 371}),
         ('arrival_m', 'truth', 125, {'p': [11, 0, 3]}),
         ('settle_m_s', 'truth', 130, {'v': [0, 0, 0.3]}),
         ('touchdown_down_m_s', 'truth', 160, {'v': [0, 0, -1.01]}),
