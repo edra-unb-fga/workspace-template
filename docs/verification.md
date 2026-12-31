@@ -219,7 +219,8 @@ side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), an invalid
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.
 Exit code 0 means at least one pad and a return home, 1 means a failure, and
-2 means only a return home. The default two-flight report remains the check
+2 means only a return home. CI judges the pad landing of the `workspace` job this way.
+The default two-flight report remains the check
 for commands, motion and localization.
 
 For analysis, `round_trip.many_landings(data, expected=None)` returns the

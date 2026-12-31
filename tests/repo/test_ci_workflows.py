@@ -727,6 +727,30 @@ def test_desktop_flight_failure_stops_the_step(tmp_path, job, scenario, check):
     assert result.returncode == 42
 
 
+@pytest.mark.parametrize('broken', [None, 'record-round-trip', 'mission', 'judge'])
+def test_the_workspace_landing_is_recorded_and_judged(tmp_path, broken):
+    steps = _workflow('ci')['jobs']['workspace']['steps']
+    (flight,) = [step for step in steps if 'pad_visit' in step.get('run', '')]
+    for folder in ('tools', 'artifacts', 'example_workspace/artifacts'):
+        (tmp_path / folder).mkdir(parents=True)
+    demo, docker = tmp_path / 'tools/demo', tmp_path / 'docker'
+    demo.write_text(
+        '#!/bin/bash\nif [[ "$1" == "$BROKEN" ]]; then exit 42; fi\nif [[ "$1" == mission ]]; then touch flown; fi\n'
+        'if [[ "$1" == record-round-trip ]]; then echo "Ready. Run"; read -r; [[ -e flown ]] || exit 1; '
+        'echo {} > "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json"; fi\n'
+    )
+    docker.write_text(
+        '#!/bin/bash\n[[ "$*" == *"--many --expect pad_hidden" && -s artifacts/flight-round-trip.json ]] '
+        '|| exit 2\nif [[ "$BROKEN" == judge ]]; then exit 1; fi\ntouch judged\n'
+    )
+    for program in (demo, docker):
+        program.chmod(0o755)
+    env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'BROKEN': broken or ''}
+    result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path, env=env, timeout=30)
+    assert (result.returncode == 0) == (tmp_path / 'judged').exists() == (broken is None)
+    assert '- name: pad_hidden\n' in (ROOT / 'scenarios/arenas/hidden_pad.yaml').read_text()
+
+
 def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):
     images = tmp_path / 'images'
     images.mkdir()

@@ -243,7 +243,22 @@ jobs:
           tools/demo up pad_visit --check --software
           tools/demo up pad_visit --software --shadows off
           tools/demo camera
+          # The recorder ends when it reads a line. The mission says that it landed on the pad, the judge asks Gazebo.
+          mkfifo "$RUNNER_TEMP/finish"
+          exec 3<> "$RUNNER_TEMP/finish"
+          tools/demo record-round-trip <&3 > artifacts/record.log 2>&1 &
+          recorder=$!
+          until grep -q 'Ready\. Run' artifacts/record.log; do
+            kill -0 "$recorder"
+            sleep 0.5
+          done
           tools/demo mission
+          echo >&3
+          wait "$recorder"
+          cp "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json" artifacts/
+          docker run --rm -v "$PWD/artifacts:/artifacts:ro" --entrypoint bash reference-core:ci \
+            /opt/reference/tools/inside.sh python3 /opt/reference/tools/round_trip.py \
+            /artifacts/flight-round-trip.json --many --expect pad_hidden
           tools/demo down
       - name: Logs and cleanup
         if: always()
