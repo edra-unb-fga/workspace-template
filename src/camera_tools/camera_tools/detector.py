@@ -29,6 +29,45 @@ from node_tools.parameters import fixed
 from node_tools.qos import OBSERVATIONS, SENSOR
 from node_tools.runtime import run as run, timer_clock
 
+# A lens does not change from one image to the next, so the calibration of a recent image is as good as its own.
+CALIBRATION_MAX_AGE_NS = 1_000_000_000
+
+
+def calibration_for(image, infos):
+    """Return the calibration that holds for an image, or None and the diagnostic state that says why not.
+
+    A camera driver may publish it after the image, and this never waits: without the image's own calibration
+    it takes the newest one, as long as all recent ones say the same.
+    """
+    stamp = stamp_ns(image.header)
+    recent = [
+        info
+        for info in infos
+        if info.header.frame_id == image.header.frame_id
+        and (info.width, info.height) == (image.width, image.height)
+        and abs(stamp_ns(info.header) - stamp) <= CALIBRATION_MAX_AGE_NS
+    ]
+    if not recent:
+        return None, 'camera_info_mismatch'
+    for info in recent:
+        if stamp_ns(info.header) == stamp:
+            return info, ''
+    newest = max(recent, key=lambda info: stamp_ns(info.header))
+    if any(_lens(info) != _lens(newest) for info in recent):
+        return None, 'camera_info_changed'
+    return newest, ''
+
+
+def _lens(info):
+    """All a CameraInfo says except when it was sent."""
+    roi = info.roi
+    return (
+        info.distortion_model,
+        *(tuple(values) for values in (info.d, info.k, info.r, info.p)),
+        (info.binning_x, info.binning_y),
+        (roi.x_offset, roi.y_offset, roi.width, roi.height, roi.do_rectify),
+    )
+
 
 @dataclass(frozen=True)
 class Findings:
@@ -222,18 +261,10 @@ class DetectorNode(Node):
         if image.header.frame_id != self.optical_frame:
             self._commit('unexpected_frame', received)
             return
-        matching = [
-            i
-            for i in infos
-            if i.header.frame_id == image.header.frame_id
-            and i.width == image.width
-            and i.height == image.height
-            and abs(stamp_ns(i.header) - stamp) <= 50_000_000
-        ]
-        if not matching:
-            self._commit('camera_info_mismatch', received)
+        info, why = calibration_for(image, infos)
+        if info is None:
+            self._commit(why, received)
             return
-        info = min(matching, key=lambda i: abs(stamp_ns(i.header) - stamp))
         if calibration_error(info) or (info.distortion_model == 'equidistant' and len(info.d) != 4):
             self._commit('invalid_calibration', received)
             return
