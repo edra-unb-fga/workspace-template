@@ -107,7 +107,8 @@ class PadNode(DetectorNode):
 
     def _pair(self):
         """Hand on the newest picture that has its boxes, each once, and never one older than the last."""
-        if self.get_clock().now().nanoseconds + REMEMBER_NS < self.newest:  # The clock was set back.
+        now = self.get_clock().now().nanoseconds
+        if 0 < now < self.newest - REMEMBER_NS:  # The clock was set back. 0 is no clock yet.
             self.newest = 0
         waiting = {stamp_ns(boxes.header): boxes for boxes in self.boxes}
         for picture in reversed(self.pictures):

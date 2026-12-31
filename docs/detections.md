@@ -228,24 +228,30 @@ Simulated and rendered pictures, boxes from truth:
 | Pictures | Found | Reported but wrong | True place inside the 95 % region |
 |---|---|---|---|
 | 792 from simulated flights, seven drawings | 97.9 % | 1 | 99.2 % |
-| 560 with blur, dark, sun or shadow, boxes shaken by 15 % | 86.4 % | 7 | 95.7 % |
-| 330 rendered, hard: two drawings, 0.6 m and higher, small, cut or partly hidden | 70.0 % | 3 | 97.8 % |
+| 560 with blur, dark, sun or shadow, boxes shaken by 15 % | 86.1 % | 6 | 96.1 % |
+| 330 rendered, hard: two drawings, 0.6 m and higher, small, cut or partly hidden | 69.4 % | 0 | 99.1 % |
 | 384 without the named pad: empty ground, another pad, a mirrored copy | none reported | | |
 
-Wrong means more than 10 cm off to the side from below 2 m, or 30 cm from higher. All eight wrong ones of the
-first two rows are one drawing with little in it, a plain square with one stripe, at most 18 cm to the side. One
-of them was also placed at a quarter of its distance, with an uncertainty of many metres that says so. The three
-hard ones are up to 55 cm off. Five more are off by these amounts only in distance, all seen from 5 m or farther,
-at most 55 cm. The position inside the region by distance: 97.6 % below 2 m, 97.9 % from 2 to 6 m, 99.2 % farther.
+Wrong means more than 10 cm off to the side from below 2 m, or 30 cm from higher. All seven wrong ones are one
+drawing with little in it, a plain square with one stripe, at most 18 cm to the side. One of them was also placed
+at a quarter of its distance, with an uncertainty of many metres that says so. Three more are off by these amounts
+only in distance, all seen from 4.8 m or farther, at most 33 cm. The position inside the region by distance: 97.7 %
+below 2 m, 98.4 % from 2 to 6 m, 100 % farther.
 
 The limits were chosen on other pictures than these. One was changed, and the check for mirrored copies
-added, after a first run on these, so this is the second run on them.
+added, after a first run on these. After a second run came another look a little nearer and farther when a place
+does not explain the picture well: the outline may lie on the wrong edge of a wide rim, above all when the picture
+cuts the pad. On 598 pads in pictures never used before it changed the wrong places, distance included, from 11 to 6
+and the pads found from 70.1 to 69.9 %.
 
 ### What it cannot do
 
 - **A far, blurred pad with a thin dark rim** looks smaller than it is when its rim cannot be told from
   the ground, and then seems farther away. The stated uncertainty grows with a poor fit, but not always
   enough.
+- **A pad that slides out of the picture** can be placed too near just before it is gone. In two simulated
+  landings this happened to the other pad for at most four pictures in a row, by about 45 cm, with a small stated
+  uncertainty.
 - **Drawings that differ only in small details** can be taken for each other. The box's class decides
   which drawing is tried. A mirrored copy is rejected when the drawing has no mirror axis.
 - **A drawing with little in it**, such as a plain square with a stripe, is wrong more often than others.

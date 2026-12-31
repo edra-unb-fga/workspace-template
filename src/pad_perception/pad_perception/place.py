@@ -18,6 +18,7 @@ MIN_OVERLAP = 0.45  # of the pad's outline with the box
 MIRROR_MARGIN = 0.05  # in likeness: how much better the drawing turned over may match
 MAX_TILT_RAD = np.radians(8)  # between the tilt the edges alone ask for and the known one
 RIVAL_MARGIN = 0.08  # in score
+SURE_LIKENESS = 0.9  # Below this the outline may lie on the wrong edge of a rim.
 # The uncertainty: what moves all edges alike cannot average out, and a common factor on everything.
 GROW_PER_RMS = 1.0  # px per px of residual: edges drawn too far in or out, the pad looks nearer or farther
 SHIFT_PX = 0.5  # the whole picture: a calibration does not say if it counts from the centre or the edge of a pixel
@@ -188,6 +189,11 @@ def _beside(part, drawing, best):
     return widest if area(widest) > 0.5 * (x1 - x0) * (y1 - y0) else None
 
 
+def _apart(result):
+    """From how many metres on two places are two and not one."""
+    return max(0.1, 0.04 * np.linalg.norm(result.translation))
+
+
 def _covariance(part, best):
     sigma = max(best.rms, 0.6)
     covariance = np.linalg.inv(best.hessian + np.diag([1e-3] * 6)) * sigma**2
@@ -234,9 +240,15 @@ def find(part, drawing, last=None):
     first = max(good, key=lambda result: result.score)
     rest = _beside(part, drawing, first)
     if rest is not None:  # A box that holds more than this pad may hold another like it.
-        apart = first.translation
-        search(replace(part, box=rest), lambda: any(np.linalg.norm(r.translation - apart) > 0.1 for r in good))
+        far = _apart(first)
+        search(
+            replace(part, box=rest), lambda: any(np.linalg.norm(r.translation - first.translation) > far for r in good)
+        )
     best = max(good, key=lambda result: result.score)
+    if best.likeness < SURE_LIKENESS:  # Look a little nearer and farther: there the outline meets the rim's other edge.
+        for scale in (0.88, 1.14):
+            keep(_refine(part, drawing, (best.rotation, best.translation * scale), ((8.0, 1.0, 4, False), *fit.FINE)))
+        best = max(good, key=lambda result: result.score)
     if part.up is None:  # Nothing but the picture says which way the pad is tipped.
         keep(_refine(part, drawing, _other_tilt(part, drawing, best.rotation, best.translation), fit.FINE))
         best = max(good, key=lambda result: result.score)
@@ -245,11 +257,10 @@ def find(part, drawing, last=None):
 
     # Another place that fits nearly as well makes this one doubtful; another heading makes the heading doubtful.
     heading_known = drawing.turns == 1
-    apart = max(0.1, 0.04 * np.linalg.norm(best.translation))
     for other in good:
         if other.score < best.score - RIVAL_MARGIN:
             continue
-        if np.linalg.norm(other.translation - best.translation) > apart:
+        if np.linalg.norm(other.translation - best.translation) > _apart(best):
             return 'doubtful'
         if np.trace(other.rotation.T @ best.rotation) < 2.8:  # more than about 26 degrees apart
             heading_known = False

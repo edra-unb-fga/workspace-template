@@ -200,6 +200,22 @@ def test_two_places_that_fit_alike_give_none(drawings, monkeypatch):
     assert place.find(part, drawings[2]['skewed']) == 'doubtful'
 
 
+def test_a_far_pad_held_by_the_wrong_edge_of_its_rim_is_put_right(drawings, monkeypatch):
+    rotation, t = pose(translation=(0.3, -0.2, 5.0))
+    picture, box = rendered(drawings[1]['skewed'], SIZES['skewed'], rotation, t)
+    part = place.cut(picture, CAMERA, box, rotation[:, 2])
+    monkeypatch.setattr(place, 'first_poses', lambda *_: [(rotation, 1.13 * t)])
+    monkeypatch.setattr(place.fit, 'fit', lambda lab, turn, shift, *_: (turn, shift))  # Stays where it starts.
+    monkeypatch.setattr(place.fit, 'likeness', lambda *_: 0.7)
+
+    def judge(part, model, turn, shift):
+        right = np.linalg.norm(shift - t) < 0.05
+        return place.Fit(turn, shift, np.eye(6), 0.5, 66, 50, 0.9 if right else 0.6, 0.8, 0.0, 0.9, 0.0)
+
+    monkeypatch.setattr(place, 'judge', judge)
+    assert np.linalg.norm(place.find(part, drawings[2]['skewed']).translation - t) < 0.05
+
+
 def boxes(stamp, *items):
     message = Detection2DArray()
     message.header.stamp = stamp
@@ -352,6 +368,16 @@ def test_boxes_never_take_the_node_back_in_time(pad_node):
     node.image(again)
     node.boxed(boxes(again.header.stamp))
     assert node.handed[-1] == 1.9
+
+
+def test_boxes_do_not_go_back_in_time_before_the_clock_runs(pad_node):
+    node = pad_node
+    node.clock_s = 0.0
+    for seconds in (50.0, 49.0):
+        image = stamped(node, seconds)
+        node.image(image)
+        node.boxed(boxes(image.header.stamp))
+    assert node.handed == [50.0]
 
 
 def test_a_picture_keeps_its_boxes_while_later_ones_arrive(pad_node):
