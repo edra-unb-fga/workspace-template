@@ -908,8 +908,7 @@ TEST_F(DescentTest, AGoToThatRosRefusesEndsTheDescent)
   ASSERT_EQ(asking.tick(), BT::NodeStatus::RUNNING) << asking.why();
   ASSERT_TRUE(refusing.waitForGoals(1));
   refusing.answer(0, false);
-  std::this_thread::sleep_for(200ms);
-  EXPECT_EQ(asking.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(asking.run(), BT::NodeStatus::FAILURE);
   EXPECT_EQ(asking.why(), "DescendToTarget failed: GoTo failed");
 }
 
