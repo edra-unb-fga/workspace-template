@@ -1,6 +1,7 @@
 """Replay an x500 trial using only the Python standard library."""
 
 import argparse
+import bisect
 import itertools
 import json
 import math
@@ -115,6 +116,19 @@ def tilt(row):
     return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
 
 
+def latest(rows, t):
+    return rows[max(0, bisect.bisect_right(rows, t, key=lambda r: r['t']) - 1)]
+
+
+def in_flight(data, rows):
+    """Those at times when PX4 reports that it is not on the ground."""
+    return [r for r in rows if not latest(data['landed'], r['t'])['value']]
+
+
+def usable(estimate):
+    return estimate['valid'] and math.isfinite(estimate['speed']) and math.isfinite(estimate['vz'])
+
+
 def from_line(place, start, end):
     """The distance to the line between the two places."""
     way = [b - a for a, b in zip(start, end, strict=True)]
@@ -221,10 +235,7 @@ def check_streams(data, start, end, estimate_start, check=None):
             raise ValueError(f'missing or interrupted {name}')
     truth = data['truth']
     estimate = data['estimate']
-    if not all(
-        r['valid'] and math.isfinite(r['speed']) and math.isfinite(r['vz'])
-        for r in window(estimate, estimate_start, data.get('land', end))
-    ):
+    if not all(map(usable, window(estimate, estimate_start, data.get('land', end)))):
         raise ValueError('invalid estimate')
     for r in window(truth, start, end):
         if (

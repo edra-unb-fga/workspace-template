@@ -191,6 +191,9 @@ contact, takeoff, pad, foot and home limits as above. Each flight must have
 an arm, airborne evidence, a sustained contact, a landed report and a disarm.
 A repeat, a landing beside a pad, a gap in truth or PX4 state, or failure to
 stay home fails the check. A raised launch pad counts as home.
+So do an impact above 1 m/s downwards or 0.3 m/s sideways (`hard-impact`), a drone on its
+side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), or an invalid estimate in flight
+(`estimate`).
 
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.

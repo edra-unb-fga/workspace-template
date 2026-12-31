@@ -524,3 +524,28 @@ def test_round_trip_sees_a_rest_on_a_box(capsys):
     stand(data, 3, 5, 0.7)
     assert report(data) == 1
     assert 'FAIL first touchdown' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('stream', 'at', 'change', 'reason'),
+    [
+        ('truth', 28, {'v': [0, 0, -1.01]}, 'hard-impact'),
+        ('truth', 28, {'v': [0.31, 0, 0]}, 'hard-impact'),
+        ('truth', 39, {'q': [1, 0, 0, 0]}, 'tipped'),
+        ('status', 25, {'failsafe': True}, 'failsafe'),
+        ('estimate', 12, {'valid': False}, 'estimate'),
+    ],
+)
+def test_many_rejects_a_bad_flight(stream, at, change, reason, capsys):
+    data = several((3, 0), (0, 0))
+    data[stream][at].update(change)
+    assert report(data, many=True) == 1
+    assert f'FAIL {reason}\n' in capsys.readouterr().out
+
+
+def test_many_judges_the_first_impact_and_not_the_one_after_a_bounce(capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'][27].update(p=[3, 0, 0.03], v=[0, 0, -2])
+    data['truth'][28].update(p=[3, 0, 0.2])
+    assert report(data, many=True) == 1
+    assert 'FAIL hard-impact' in capsys.readouterr().out
