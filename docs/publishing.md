@@ -1,6 +1,6 @@
 # Publishing the four platform images
 
-A version tag must point to a commit reachable from `main`, with a successful `ci-gate`,
+A version tag must point to a commit reachable from `main`, with a successful full CI run,
 whose [published guide](published.md) and [repair guide](repairs.md) name that version
 (`v1.2.3-rc1` counts as `v1.2.3`). Wait for a successful
 [release workflow](../.github/workflows/release.yaml) before advertising that version.

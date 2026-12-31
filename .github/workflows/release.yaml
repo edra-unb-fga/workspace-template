@@ -27,7 +27,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME%-rc*}"  # A trial version installs under the name of the final one.
           if ! grep -qxF "version=$version" docs/published.md ||
-            ! grep -qF "git switch -c fix/<name> $version" docs/repairs.md; then
+            ! grep -qxF "git switch -c fix/<name> $version" docs/repairs.md; then
             echo "::error::docs/published.md and docs/repairs.md must name $version. Correct them on main and release from that commit."
             exit 1
           fi
@@ -35,12 +35,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          result="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-gate&filter=all&per_page=100" \
-            --jq '.check_runs | sort_by(.id) | last | .conclusion')"
-          if [[ "$result" != success ]]; then
-            echo "::error::The newest ci-gate on this commit did not succeed, or there is none. Wait for a run still going, or start the full run with: gh workflow run ci.yaml --ref $GITHUB_REF_NAME. When ci-gate is green, rerun the failed jobs of this release, or tag again."
-            exit 1
-          fi
+          # After a documentation change ci-gate succeeds without build-core, so ask for both.
+          for check in build-core ci-gate; do
+            result="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$check&filter=all&per_page=100" \
+              --jq '.check_runs | sort_by(.id) | last | .conclusion')"
+            if [[ "$result" != success ]]; then
+              echo "::error::The newest $check on this commit did not succeed, or did not run. Wait for a run still going, or start the full run with: gh workflow run ci.yaml --ref $GITHUB_REF_NAME. When ci-gate is green, rerun the failed jobs of this release, or tag again."
+              exit 1
+            fi
+          done
 
   arm-flight:
     needs: [static-checks, verify-release-ref]

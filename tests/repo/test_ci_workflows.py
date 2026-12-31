@@ -191,10 +191,19 @@ def test_release_guides_name_one_version():
     assert f'git switch -c fix/<name> {version}\n' in (ROOT / 'docs/repairs.md').read_text()
 
 
-@pytest.mark.parametrize('answer, passes', [('success', True), ('failure', False), ('cancelled', False), ('', False)])
-def test_release_requires_a_successful_gate(tmp_path, answer, passes):
+@pytest.mark.parametrize(
+    'gate, build, passes',
+    [
+        ('success', 'success', True),
+        ('success', 'skipped', False),  # only documentation changed
+        ('failure', 'success', False),
+        ('cancelled', 'success', False),
+        ('', '', False),
+    ],
+)
+def test_release_requires_a_successful_gate(tmp_path, gate, build, passes):
     gh = tmp_path / 'gh'
-    gh.write_text(f'#!/bin/sh\necho "{answer}"\n')
+    gh.write_text(f'#!/bin/sh\ncase "$2" in *check_name=build-core*) echo "{build}" ;; *) echo "{gate}" ;; esac\n')
     gh.chmod(0o755)
     result = _release_gate(tmp_path, 'Require a successful ci-gate on this commit', GITHUB_REF_NAME='v1.2.3')
     assert (result.returncode == 0) is passes
