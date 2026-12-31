@@ -1,0 +1,34 @@
+# The whole chain: a trained model boxes the pads, pad_node places them, the target map and the rough mission land.
+# It needs a model of yours in models/: docs/detections.md, "Boxes from a trained model".
+schema: 2
+name: drawn_pads_detector
+vehicle: x500_down
+arena: drawn_pads
+mission:
+  name: rough
+  package: reference_missions
+  parameters:
+    # Two lanes that pass over both pads. pad_base is seen first and is landed on.
+    max_x_m: 3.0
+    min_y_m: 0.0
+    max_y_m: 3.0
+    stop_early: true
+perception:
+  kind: custom
+  nodes:
+    - package: pad_perception
+      executable: box_node
+      parameters:
+        model: /models/pads.onnx
+    - package: pad_perception
+      executable: pad_node
+      parameters:
+        # The names that the model gives its classes.
+        classes: [ref_pad_base, ref_pad_target]
+        drawings: [ref_pad_base.svg, ref_pad_target.svg]
+        widths_m: [1.5, 1.0]
+        heights_m: [1.0, 1.0]
+target_map:
+  detections: /perception/pads/optical
+evaluation:
+  ground_truth: true

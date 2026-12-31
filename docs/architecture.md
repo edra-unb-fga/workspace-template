@@ -63,7 +63,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations and an example detector; no flight control | Non-critical respawned observer |
-| `pad_perception` | `core` | `platform` | The [exact place of a boxed pad](detections.md#pads-from-their-drawings), from its drawing and real size; no flight control | Python node; runs when a scenario asks |
+| `pad_perception` | `core` | `platform` | [Boxes from a trained model](detections.md#boxes-from-a-trained-model) and the [exact place of a boxed pad](detections.md#pads-from-their-drawings), from its drawing and real size; no flight control | Python nodes; run when a scenario asks |
 | `reference_sim` | `sim` | `template` | Project Gazebo worlds, the `x500_depth_down` and `x500_vision_down` vehicle models and marker model templates | `sim` sidecar only |
 | `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 

@@ -17,3 +17,4 @@ docs/*
 !docs/dependencies.md
 .vscode/
 compose*.yaml
+models

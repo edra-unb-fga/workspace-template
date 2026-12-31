@@ -14,3 +14,5 @@ objects:
     height_m: 0.5
     yaw_rad: -0.8
     drawing: {file: ref_pad_target.svg, size_m: [1.0, 1.0]}
+# The pad that drawn_pads_detector lands on, for tools/round_trip.py.
+landing_pad: pad_base

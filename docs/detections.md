@@ -168,7 +168,8 @@ the 0.4 pixels for the sides of the marker, in `geometry.py`.
 ## Pads from their drawings
 
 `pad_perception` says where a pad lies and which way it faces, from a picture of its drawing and its
-real size. It does not look for pads: another detector gives it a box and a class for each one. It
+real size. It does not look for pads: another detector gives it a box and a class for each one, such as a
+[trained model](#boxes-from-a-trained-model). It
 reports on `/perception/pads/optical` and `body` by the rules above, so the [target map](target-map.md)
 takes it as it is.
 
@@ -220,6 +221,43 @@ the pad is seen well.
 from the box alone. `fit.py` moves each until the edges of the drawing lie on the edges in the picture,
 using colours only inside the pad. `place.py` accepts or rejects the result and states how sure it is.
 To try another way of finding a start, replace `start.first_poses`.
+
+### Boxes from a trained model
+
+`box_node`, also in `pad_perception`, runs a detector that you trained and exported to ONNX, and publishes the
+boxes that `pad_node` reads. [`drawn_pads_detector`](../scenarios/drawn_pads_detector.yaml) flies the whole
+chain: model, `pad_node`, [target map](target-map.md) and landing.
+
+A model is two files in `models/` of your workspace, which `core` sees read-only as `/models`. No model is in
+Git or in the images.
+
+| File | What it holds |
+|---|---|
+| `pads.onnx` | A LibreYOLO26 or LibreYOLO9 detector, exported by LibreYOLO 1.10.0. It names its family, its classes, its input size and where the padding goes, and `box_node` reads them from it |
+| `pads.yaml` | `sha256:` of that file and `confidence:`, the score a box must be above. Choose it on pictures that were not used for training |
+
+There is no command to fetch a model. Put the file where your team can download it, commit `pads.yaml` (it pins
+which model is meant), and download the file beside it:
+
+```bash
+curl -fL -o models/pads.onnx '<address of your file>'
+tools/demo up drawn_pads_detector   # refuses a missing, damaged or unsuitable model
+```
+
+A team workspace keeps `models/*.onnx` in its `.gitignore`, and names its own model's classes in `pad_node`'s
+`classes`: a box of another class is ignored.
+
+| Parameter | Meaning |
+|---|---|
+| `model` | The ONNX file, such as `/models/pads.onnx` |
+| `provider` | Default `CPUExecutionProvider`, the only one in the image. A provider that is missing stops the start; the CPU is never used in its place |
+| `threads` | Default 1. Threads of ONNX Runtime and of OpenCV. A LibreYOLO26n at 320 took 22 ms a picture on one thread of a desktop PC; 2 and 4 threads took 18 and 17 ms and 1.5 and 2.4 times the processor time |
+| `rate_hz` | Default 5. Pictures looked at in a second, by their stamps; always the newest one, the rest are left out. The target map counts a sighting at most every 0.2 s, and a descent wants one younger than 0.5 s |
+| `max_age_s` | Default 0.5, as in the other detectors. A picture that is older is left out: nobody would use its boxes |
+| `boxes_topic` | Default `/perception/pads/boxes` |
+
+On `/diagnostics`, `box_detector` says `observed` or `missing`, `pictures_per_s`, `time_ms` for one picture,
+`provider`, `threads`, `model`, `sha256` and `classes`, with `stale` and `stale_results` for pictures left out as old.
 
 ### Pad uncertainty against truth
 

@@ -81,6 +81,7 @@ DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
+BOX_NODE = ('pad_perception', 'box_node')
 CRITICAL_NODES = {
     ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
@@ -247,6 +248,20 @@ def validate_perception_executables(nodes):
         except (PackageNotFoundError, SubstitutionFailure) as exc:
             reason = ' '.join(str(exc).split())
             raise ScenarioError(f'perception executable unavailable: {package}/{executable}: {reason}') from exc
+
+
+def validate_box_models(nodes):
+    """Open each trained model as box_node will, so a missing or wrong one stops the start."""
+    for node in nodes:
+        if (node['package'], node['executable']) != BOX_NODE:
+            continue
+        from pad_perception.model import Model
+
+        parameters = node.get('parameters', {})
+        try:
+            Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
+        except ValueError as exc:
+            raise ScenarioError(f'perception box_node: {exc}') from exc
 
 
 def validate_launch(launch):
@@ -576,6 +591,7 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
         if preflight:
             validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
+            validate_box_models(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'], resolved['vehicle'])
     except ScenarioError as exc:
