@@ -255,7 +255,7 @@ class FlightNode(Node):
             self.state, self.state_at, self.state_real = state, at, real
             self.state_pub.publish(translate.vehicle_state(state, self._measured(), self.last_jump))
             if goal := self.core.destination():
-                self.goal_pub.publish(translate.final_pose(goal, self._measured()))
+                self.goal_pub.publish(translate.mission_pose(goal, self._measured()))
 
     # ---- from PX4 ----
     def _on_status(self, msg):
