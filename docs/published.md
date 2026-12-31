@@ -12,7 +12,7 @@ file bundle. Create a stopped container to copy it out, using the digest Docker 
 The block stops when `platform` exists already, so that two versions never mix.
 
 ```bash
-version=v0.2.0
+version=v0.2.1
 (
 set -eo pipefail
 if [ -e platform ]; then echo 'The folder platform exists already. See "Upgrade" in the guide.' >&2; exit 1; fi

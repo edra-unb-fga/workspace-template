@@ -8,12 +8,12 @@ copied from the example is repaired in your copy, and in `example_workspace/` fo
 
 Run `pad_demo down` in your workspace; the guide on [published images](published.md) defines that command.
 Fork the repository on GitHub. Then, in the folder that holds your workspace, start from the version you
-use, here v0.2.0:
+use, here v0.2.1:
 
 ```bash
 git clone https://github.com/<you>/workspace-template.git platform-source
 cd platform-source
-git switch -c fix/<name> v0.2.0
+git switch -c fix/<name> v0.2.1
 ```
 
 Make the repair, with a test that fails without it. Still in `platform-source`, build the platform from

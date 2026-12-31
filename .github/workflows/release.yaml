@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,6 +23,24 @@ jobs:
         run: |
           git fetch --no-tags origin main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+      - name: Require the guides to name this version
+        run: |
+          version="${GITHUB_REF_NAME%-rc*}"  # A trial version installs under the name of the final one.
+          if ! grep -qxF "version=$version" docs/published.md ||
+            ! grep -qF "git switch -c fix/<name> $version" docs/repairs.md; then
+            echo "::error::docs/published.md and docs/repairs.md must name $version. Correct them on main and release from that commit."
+            exit 1
+          fi
+      - name: Require a successful ci-gate on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-gate&filter=all&per_page=100" \
+            --jq '.check_runs | sort_by(.id) | last | .conclusion')"
+          if [[ "$result" != success ]]; then
+            echo "::error::The newest ci-gate on this commit did not succeed, or there is none. Start the full run with: gh workflow run ci.yaml --ref $GITHUB_REF_NAME. When ci-gate is green, rerun the failed jobs of this release, or tag again."
+            exit 1
+          fi
 
   arm-flight:
     needs: [static-checks, verify-release-ref]
