@@ -323,8 +323,16 @@ def evaluate_marker_visibility(
         return False, 'steep_incidence'
 
     k_mat = np.asarray(camera_info['k'], dtype=np.float64).reshape(3, 3)
-    projected = (k_mat @ corners_o.T).T
-    uv = projected[:, :2] / projected[:, 2:3]
+    d = np.asarray(camera_info.get('d', ()), dtype=np.float64)
+    fisheye = camera_info.get('distortion_model') == 'equidistant'
+    if len(d) not in ((4,) if fisheye else (0, 4, 5, 8, 12, 14)):
+        return False, 'invalid_camera_info'
+    # Where the lens of this camera puts the corners in the picture, as the detector reads them.
+    if fisheye:
+        uv = cv2.fisheye.distortPoints((corners_o[:, :2] / corners_o[:, 2:3]).reshape(-1, 1, 2), k_mat, d)
+    else:
+        uv = cv2.projectPoints(corners_o, np.zeros(3), np.zeros(3), k_mat, d)[0]
+    uv = uv.reshape(-1, 2)
     if not np.isfinite(uv).all():
         return False, 'nonfinite_projection'
 
@@ -722,7 +730,8 @@ def main():
         t_info = stamp(msg.header)
         if t_info <= 0:
             return
-        camera_infos.append((t_info, int(msg.width), int(msg.height), msg.header.frame_id, tuple(msg.k), tuple(msg.d)))
+        size, lens = (int(msg.width), int(msg.height)), (tuple(msg.k), tuple(msg.d), msg.distortion_model)
+        camera_infos.append((t_info, *size, msg.header.frame_id, *lens))
 
     def flight_state_cb(msg):
         t_state = stamp(msg.header)
@@ -851,6 +860,7 @@ def main():
                 'height': info_match[2],
                 'k': info_match[4],
                 'd': info_match[5],
+                'distortion_model': info_match[6],
             }
             airborne = is_airborne_at(flight_states, t_img)
             # An armed drone says nothing about the ground, so before the liftoff and after the touchdown look at truth.
