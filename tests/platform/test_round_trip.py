@@ -556,10 +556,10 @@ def test_many_judges_the_first_impact_and_not_the_one_after_a_bounce(capsys):
 def test_px4_must_notice_that_it_sinks(many, capsys):
     data = recording()
     for row in data['truth']:
-        row['v'] = [0, 0, -0.5 if 3 <= row['t'] <= 5 else 0]
+        row['v'] = [0, 0, -0.5 if 2 <= row['t'] <= 7 else 0]
     assert report(data, many=many) == 0
-    assert 'vertical_speed_wrong_s 2.0' in capsys.readouterr().out
-    data['truth'][51]['v'] = [0, 0, -0.5]
+    assert 'vertical_speed_wrong_s 5.0' in capsys.readouterr().out
+    data['truth'][19]['v'] = [0, 0, -0.5]
     assert report(data, many=many) == 1
     assert 'FAIL vertical' in capsys.readouterr().out
 

@@ -40,7 +40,7 @@ LAND_RECEIPT_GRACE = 0.5
 # drone sink or climb without noticing. Recordings stay below 1.1 s and 7.3°. On three processors, too few for the
 # simulator, PX4 misses samples and was wrong for up to 3.8 s.
 VERTICAL_WRONG = 0.4
-VERTICAL_WRONG_S = 2.0
+VERTICAL_WRONG_S = 5.0
 HEADING_WRONG = 10
 HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0

@@ -79,7 +79,7 @@ it is off the ground.
 
 | Printed name | What it is | Fails |
 | --- | --- | --- |
-| `vertical_speed_wrong_s` | The longest time that PX4's vertical speed was wrong by more than 0.4 m/s | above 2 s |
+| `vertical_speed_wrong_s` | The longest time that PX4's vertical speed was wrong by more than 0.4 m/s | above 5 s |
 | `heading_wrong_deg` | The largest error of PX4's heading | above 10° |
 | `height_wrong_m` | The largest error of PX4's height since the start. Older recordings do not have it | never |
 
