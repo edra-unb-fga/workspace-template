@@ -26,7 +26,8 @@
         <ScriptCondition name="no pad found" code="!found"/>
         <Sequence>
           <RetryUntilSuccessful num_attempts="2">
-            <SubTree ID="ApproachPad" _autoremap="true"/>
+            <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
+                     watch_s="{watch_s}" land_height_m="{land_height_m}"/>
           </RetryUntilSuccessful>
           <Script code="ready := true"/>
         </Sequence>
@@ -50,27 +51,9 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- A refused descent brakes and climbs straight up before a retry or the way home. -->
+  <!-- Keep the original port names and the first goal 2 m above the remembered surface. -->
   <BehaviorTree ID="ApproachPad">
-    <Sequence>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="2"/>
-      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="{watch_s}"/>
-      <TargetPlace target="{pad}" watch="{landing_watch}"/>
-      <Fallback>
-        <DescendToTarget target="{pad}" continue_watch="{landing_watch}" land_height_m="{land_height_m}"/>
-        <ForceFailure>
-          <Sequence>
-            <ForceSuccess><Hold duration="0.5"/></ForceSuccess>
-            <GoTo frame="body_level" x="0" y="0" z="1.4"/>
-          </Sequence>
-        </ForceFailure>
-      </Fallback>
-    </Sequence>
+    <SubTree ID="ApproachTarget" target="{pad}" watch_s="{watch_s}" land_height_m="{land_height_m}"
+             x="{x}" y="{y}" z="{z}" above="{above}" landing_watch="{landing_watch}"/>
   </BehaviorTree>
 </root>

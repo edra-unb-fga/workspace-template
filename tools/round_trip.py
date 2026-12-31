@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 import flight_report as flight
 from scenario import pad_offset
@@ -16,7 +17,7 @@ CONTACT_S = 0.2
 TAKEOFF_M = 0.5
 
 
-def contacts(truth, pads, ground, feet):
+def contacts(truth, pads, ground, feet, *, merge_hops=False):
     """Keep the *start* of each sustained contact, including contacts outside the target."""
 
     def grounded(row):
@@ -27,11 +28,17 @@ def contacts(truth, pads, ground, feet):
             for pad in pads
         )
 
+    contact = []
     for on_ground, rows in itertools.groupby(truth, grounded):
         if on_ground:
             run = list(rows)
-            if run[-1]['t'] - run[0]['t'] >= CONTACT_S - 1e-9:
-                yield run
+            if contact or run[-1]['t'] - run[0]['t'] >= CONTACT_S - 1e-9:
+                contact.extend(run)
+        elif contact and (not merge_hops or any(r['p'][2] - contact[-1]['p'][2] >= TAKEOFF_M for r in rows)):
+            yield contact
+            contact = []
+    if contact:
+        yield contact
 
 
 def pad_under(place, pads, ground):
@@ -211,9 +218,107 @@ def judge(data):
     return 2 if number == 1 else 0
 
 
-def report(data):
+class Touchdown(NamedTuple):
+    time: float
+    pad: str | None
+    home: bool
+    distance_m: float
+    xy: list[float]
+
+
+def many_landings(data, expected=None):
+    """Identify every sustained contact after launch, independently of the mission's claims."""
+    start, end = data['start'], data['end']
+    truth = flight.window(data['truth'], start, end)
+    status = flight.window(data['status'], start, end)
+    landed = flight.window(data['landed'], start, end)
+    arena, feet = data['arena'], data['feet_m']
+    pads = [p for p in arena['objects'] if 'pad_size_m' in p]
+    origin = truth[0]['p']
+    ground = origin[2] - arena['takeoff']['height_m']
+    home = arena['takeoff'].get('position_enu_m', origin[:2])
+    base = pad_under(origin, pads, ground)
+    runs = list(contacts(truth, pads, ground, feet, merge_hops=True))
+    if not runs or runs[0][0] != truth[0] or status[0]['armed'] or not landed[0]['value']:
+        raise ValueError('missing initial landed and disarmed state')
+
+    errors, hits = [], []
+    for stream, rows in [('truth', truth), ('status', status), ('landed', landed)]:
+        stamps = [start, *(r['t'] for r in rows), end]
+        if any(not 0 <= b - a <= flight.GAPS[stream] + 1e-9 for a, b in itertools.pairwise(stamps)):
+            errors.append(stream + '-gap')
+    edges = [b['t'] for a, b in itertools.pairwise(status) if a['armed'] != b['armed']]
+    if len(edges) != 2 * (len(runs) - 1) or status[-1]['armed']:
+        errors.append('arm-count')
+        if len(edges) // 2 > len(runs) - 1:
+            errors.append('takeoff')  # An arm and disarm without a full rise.
+
+    def site(place):
+        """Which pad this is, if it is home, how far from the middle, and what is wrong with it."""
+        xy, name = place[:2], pad_under(place, pads, ground)
+        pad = next((p for p in pads if p['name'] == name), None)
+        distance = math.dist(xy, home)
+        at_home = name == base and distance <= HOME_M and abs(place[2] - origin[2]) <= CONTACT_M
+        if pad and not at_home:
+            distance = math.dist(xy, pad['position_enu_m'])
+        if pad and ((not at_home and distance > PAD_M) or pad_offset(pad, xy) + feet > pad['pad_size_m'] / 2):
+            return name, at_home, distance, 'edge'
+        return name, at_home, distance, None if pad or at_home else 'off'
+
+    for i, (previous, run) in enumerate(itertools.pairwise(runs)):
+        at, xy = run[0]['t'], run[0]['p'][:2]
+        touches = [site(row['p']) for row in run]
+        name, at_home, distance, fault = touches[0]
+        if fault:
+            errors.append(fault)
+        # A hop or a slide belongs to the same landing only as long as every touch is as good as the first.
+        elif any((pad, at_base, wrong) != (name, at_home, None) for pad, at_base, _, wrong in touches):
+            errors.append('no-home' if at_home else 'left-pad')
+        hits.append(Touchdown(at, None if at_home else name, at_home, distance, xy))
+
+        if len(edges) < 2 * i + 2:
+            continue
+        arm, disarm = edges[2 * i : 2 * i + 2]
+        until = end if run[-1] == truth[-1] else run[-1]['t']
+        if not previous[0]['t'] <= arm < at <= disarm <= until:
+            errors.append('disarm')
+        if not any(arm <= r['t'] < at and r['p'][2] - previous[-1]['p'][2] >= TAKEOFF_M for r in truth):
+            errors.append('takeoff')
+        if not any(not r['value'] and arm <= r['t'] < at for r in landed):
+            errors.append('no-airborne')
+        down = [r['value'] for r in landed if at <= r['t'] <= disarm]
+        if not any(down) or not all(down[down.index(True) :]):
+            errors.append('no-landed')
+
+    names = [hit.pad for hit in hits if hit.pad is not None]
+    if expected is not None and names != list(expected):
+        errors.append('wrong-pad')
+    if len(names) != len(set(names)) or sum(hit.home for hit in hits) > 1:
+        errors.append('repeat')
+    left_after_disarm = edges and any(not r['value'] and r['t'] > edges[-1] for r in landed)
+    if not hits or not hits[-1].home or runs[-1][-1] != truth[-1] or left_after_disarm:
+        errors.append('no-home')
+    return hits, errors
+
+
+def judge_many(data, expected):
+    hits, errors = many_landings(data, expected)
+    for hit in hits:
+        site = 'home' if hit.home else f'pad {hit.pad}' if hit.pad is not None else 'off pad'
+        print(f'Touchdown at {hit.time:.3f} s: {site}, distance {hit.distance_m:.3f} m')
+    for error in errors:
+        print('FAIL', error)
+    if errors:
+        return 1
+    print('PASS landings' if len(hits) > 1 else 'came home safely, no pad visited')
+    return 0 if len(hits) > 1 else 2
+
+
+def report(data, *, many=False, expected=None):
     try:
         json.dumps(data, allow_nan=False)
+        if many:
+            return judge_many(data, expected)
         result = judge(data)
     except KeyError as exc:
         print('FAIL recording: missing', exc.args[0])
@@ -228,7 +333,12 @@ def report(data):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recording', type=Path)
+    parser.add_argument('--many', action='store_true', help='check contacts and disarms for any number of landings')
+    parser.add_argument('--expect', nargs='+', metavar='PAD', help='expected pad names before home, in order')
+    args = parser.parse_args()
+    if args.expect and not args.many:
+        parser.error('--expect needs --many')
     try:
-        raise SystemExit(report(json.loads(parser.parse_args().recording.read_text())))
+        raise SystemExit(report(json.loads(args.recording.read_text()), many=args.many, expected=args.expect))
     except (OSError, ValueError) as exc:
         raise SystemExit(f'FAIL recording: {exc}') from exc

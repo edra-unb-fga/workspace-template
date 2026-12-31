@@ -346,3 +346,137 @@ def test_one_heartbeat_just_before_land_is_not_enough(arm, capsys):
     ]
     assert report(data) == 1
     assert 'heartbeat_gap_s' in capsys.readouterr().out
+
+
+def several(*places):
+    """One second per contact, including a takeoff and a disarm between stops."""
+    data = recording()
+    data.update(start=0, truth=[], landed=[], status=[])
+    for x, y in [(0, 0), *places]:
+        for i in range(20):
+            t = len(data['truth']) / 20
+            airborne = t >= 1 and i < 8
+            on_pad = any(math.dist([x, y], p['position_enu_m']) <= 0.6 for p in data['arena']['objects'])
+            data['truth'].append({'t': t, 'p': [x, y, 3 if airborne else 0.02 if on_pad else 0]})
+            data['status'].append({'t': t, 'armed': t >= 1 and i < 15})
+            data['landed'].append({'t': t, 'value': not airborne})
+    data['end'] = t
+    return data
+
+
+def test_many_landings(capsys):
+    data = several((3, 0), (0, 3), (0, 0))
+    assert report(data, many=True) == 0
+    out = capsys.readouterr().out
+    assert out.index('pad east') < out.index('pad north') < out.index('home')
+    assert report(data, many=True, expected=['north', 'east']) == 1
+    assert 'wrong-pad' in capsys.readouterr().out
+    assert report(from_a_pad(), many=True, expected=['east']) == 0
+    assert report(several((0, 0)), many=True) == 2
+
+
+@pytest.mark.parametrize(
+    ('places', 'reason'),
+    [
+        ([(3, 0), (3, 0), (0, 0)], 'repeat'),
+        ([(3.4, 0), (0, 0)], 'edge'),
+        ([(2, 0), (0, 0)], 'off'),
+        ([(3, 0), (0, 3)], 'no-home'),
+        ([(3, 0), (0.51, 0)], 'no-home'),
+    ],
+)
+def test_bad_contacts(places, reason, capsys):
+    assert report(several(*places), many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+def test_many_needs_evidence(capsys):
+    data = several((3.2, 0), (0, 0))
+    data['feet_m'] = 0.41
+    assert report(data, many=True) == 1
+    assert 'edge' in capsys.readouterr().out
+    data['feet_m'] = 0.2
+    del data['truth'][21:25]
+    assert report(data, many=True) == 1
+    assert 'truth-gap' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    for row in data['landed']:
+        if 1 <= row['t'] < 2:
+            row['value'] = False
+    assert report(data, many=True) == 1
+    assert 'no-landed' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    data['status'][-1]['armed'] = True
+    assert report(data, many=True) == 1
+    assert 'arm-count' in capsys.readouterr().out
+
+
+def test_many_rejects_incomplete_final_evidence(capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'] = data['truth'][:-4]
+    assert report(data, many=True) == 1
+    assert 'truth-gap' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    data['landed'][-2]['value'] = False
+    assert report(data, many=True) == 1
+    assert 'no-home' in capsys.readouterr().out
+
+
+def test_many_requires_a_takeoff_between_contacts(capsys):
+    data = several((3, 0), (0, 0))
+    for r in data['truth']:
+        if 2 <= r['t'] < 2.4:
+            r['p'][2] = 0.5  # Only 0.48 m above the pad
+    assert report(data, many=True) == 1
+    assert 'takeoff' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('index', [8, 33, 35, 53, 55])
+def test_many_merges_ground_jitter_and_hops(index, capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'][index]['p'][2] += 0.02
+    assert report(data, many=True) == 0
+    out = capsys.readouterr().out
+    assert out.count('Touchdown') == 2
+    assert 'Touchdown at 1.400 s: pad east' in out and 'Touchdown at 2.400 s: home' in out
+
+
+@pytest.mark.parametrize(('stop', 'end', 'reason'), [((3, 0), (4.2, 0), 'left-pad'), ((0, 0), (0.6, 0), 'no-home')])
+def test_many_rejects_a_hop_that_ends_beside_the_place(stop, end, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.02
+    for row in down[7:]:
+        row['p'] = [*end, 0]
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('stop', 'touched', 'reason'),
+    [
+        ((3, 0), (4.2, 0, 0), 'left-pad'),
+        ((3, 0), (0, 3, 0.02), 'left-pad'),
+        ((3, 0), (3.35, 0, 0.02), 'left-pad'),
+        ((0, 0), (0.6, 0, 0), 'no-home'),
+    ],
+    ids=['ground', 'other pad', 'rim', 'beside home'],
+)
+def test_many_rejects_a_touch_elsewhere_even_when_it_comes_back(stop, touched, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.2
+    down[7]['p'] = list(touched)
+    down[8]['p'][2] += 0.2
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+def test_many_rejects_a_slide_to_the_rim(capsys):
+    data = several((3, 0), (0, 0))
+    for i, row in enumerate(r for r in data['truth'] if 1.4 <= r['t'] < 2):
+        row['p'][0] += 0.05 * i
+    assert report(data, many=True) == 1
+    assert 'left-pad' in capsys.readouterr().out

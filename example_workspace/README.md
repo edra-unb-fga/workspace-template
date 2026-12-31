@@ -80,7 +80,8 @@ without `--no-follow` it goes on until Ctrl+C.
   ArUco detector and target map. [VisitPad](src/pad_flight/trees/visit.xml) searches
   at 3 m, stops on a confirmed pad, lands there, takes off again and flies home.
   Without a pad it lands at home and reports the missed visit as a failure.
-- `SurveyApproach` follows the pad down on the same landing watch. The straight lens uses
+- The tree calls the platform's `ApproachTarget` from `reference_missions`.
+  It follows the pad down on the same landing watch. The straight lens uses
   `land_height_m: 0.65`. The fisheye loses sight of the pad below about 0.8 m, so its
   scenario uses 0.9 m. The tree accepts heights from 0.6 to 1.25 m. A refusal on the
   way down makes the drone brake, climb and try once more before returning home.
