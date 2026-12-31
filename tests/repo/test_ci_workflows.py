@@ -1,5 +1,6 @@
 import os
 import re
+import signal
 import subprocess
 
 import pytest
@@ -733,21 +734,39 @@ def test_the_workspace_landing_is_recorded_and_judged(tmp_path, broken):
     (flight,) = [step for step in steps if 'pad_visit' in step.get('run', '')]
     for folder in ('tools', 'artifacts', 'example_workspace/artifacts'):
         (tmp_path / folder).mkdir(parents=True)
-    demo, docker = tmp_path / 'tools/demo', tmp_path / 'docker'
-    demo.write_text(
-        '#!/bin/bash\nif [[ "$1" == "$BROKEN" ]]; then exit 42; fi\nif [[ "$1" == mission ]]; then touch flown; fi\n'
-        'if [[ "$1" == record-round-trip ]]; then echo "Ready. Run"; read -r; [[ -e flown ]] || exit 1; '
-        'echo {} > "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json"; fi\n'
-    )
-    docker.write_text(
-        '#!/bin/bash\n[[ "$*" == *"--many --expect pad_hidden" && -s artifacts/flight-round-trip.json ]] '
-        '|| exit 2\nif [[ "$BROKEN" == judge ]]; then exit 1; fi\ntouch judged\n'
-    )
-    for program in (demo, docker):
+    demo, docker, sleep = tmp_path / 'tools/demo', tmp_path / 'docker', tmp_path / 'sleep'
+    demo.write_text("""#!/bin/bash
+if [[ "$1" == record-round-trip ]]; then
+  echo $$ > recorder
+  if [[ "$BROKEN" == "$1" ]]; then exit 42; fi
+  echo 'Ready. Run'
+  read -r
+  echo {} > "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json"
+elif [[ "$1" == mission && "$BROKEN" == mission ]]; then
+  exit 42
+fi
+""")
+    docker.write_text("""#!/bin/bash
+[[ "$*" == *"--many --expect pad_hidden" && -s artifacts/flight-round-trip.json ]] || exit 2
+if [[ "$BROKEN" == judge ]]; then exit 1; fi
+touch judged
+""")
+    sleep.write_text('#!/bin/bash\n')
+    for program in (demo, docker, sleep):
         program.chmod(0o755)
     env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'BROKEN': broken or ''}
     result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path, env=env, timeout=30)
+    recorder = int((tmp_path / 'recorder').read_text())
+    try:
+        os.kill(recorder, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    else:
+        pytest.fail('the recorder was still running')
     assert (result.returncode == 0) == (tmp_path / 'judged').exists() == (broken is None)
+    assert (tmp_path / 'artifacts/flight-round-trip.json').exists() == (broken != 'record-round-trip')
+    if broken == 'mission':
+        assert result.returncode == 42
     assert '- name: pad_hidden\n' in (ROOT / 'scenarios/arenas/hidden_pad.yaml').read_text()
 
 

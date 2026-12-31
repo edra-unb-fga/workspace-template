@@ -252,10 +252,13 @@ jobs:
             kill -0 "$recorder"
             sleep 0.5
           done
-          tools/demo mission
+          failed=0
+          tools/demo mission || failed=$?
+          sleep 3 # PX4 repeats its state twice a second of flight, so one lost message does not matter.
           echo >&3
-          wait "$recorder"
+          wait "$recorder" || failed=$?
           cp "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json" artifacts/
+          if ((failed)); then exit "$failed"; fi
           docker run --rm -v "$PWD/artifacts:/artifacts:ro" --entrypoint bash reference-core:ci \
             /opt/reference/tools/inside.sh python3 /opt/reference/tools/round_trip.py \
             /artifacts/flight-round-trip.json --many --expect pad_hidden
