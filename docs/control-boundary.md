@@ -17,6 +17,32 @@ What the drone does in every situation is the [agreed flight behaviour](flight-b
 | Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies. Without a mission it only says so |
 | `tools/demo mission --cancel`, or Ctrl-C in `tools/demo mission` | Cancels the mission at the mission program | While the mission program runs |
 
+## Before a first hover with a real drone
+
+Nobody has flown this on a real drone yet. The facts below come from PX4 v1.18's source, not from trials. Practise each way to take over with the propellers off, and look for `control: 2` (a pilot) in `flight/state`.
+
+**Settings.** Nothing here writes or checks PX4's settings on a real drone yet ([#147](https://github.com/edra-unb-fga/workspace-template/issues/147)). Set the ones of the [contract](flight-behaviour.md#5-px4-settings-this-depends-on) by hand and read them back. With PX4's defaults, these go wrong:
+
+| Setting | Needed | With PX4's default |
+|---|---|---|
+| `COM_OBL_RC_ACT` | 4, Land | When our node stops, PX4 does not land. It changes to Position mode and follows the sticks. A throttle stick left at the bottom then means "descend" |
+| `NAV_RCL_ACT` | 3, Land | When the radio is lost, PX4 flies home. More than 10 m away it first climbs to 60 m. Our height limit does not count there |
+| `COM_RCL_EXCEPT` | 0 | This is the default. With the bit for Offboard set, PX4 ignores a lost radio during a mission |
+| `COM_FAIL_ACT_T` | 0 s | PX4 waits 5 s before it reacts |
+| `UXRCE_DDS_SYNCT` | 0 | The flight node never becomes ready |
+
+**Radio.** Check that it is connected before each mission. The drone also takes off without one, and PX4 then ignores the missing radio until one connects.
+
+**Mode switch.** PX4 acts only when the switch *changes* its position. Our node selects Offboard by a command, so the switch may still stand on Position from flying by hand, and moving it "to Position" is then impossible. Before a mission, put it on a position that is **not** the mode for taking over.
+
+**Sticks.** They take over too, but only when moved fast: with `MAN_OVERRIDE_SPD` 1, about half the travel in 0.5 s. A slow push does nothing. -1 turns this off.
+
+**Arm switch.** It also acts only on a change, and PX4 refuses to disarm with it in the air.
+
+**Kill switch.** Leave it on **until the drone is reported disarmed**. It stops the motors at once, but PX4 stays armed and in Offboard for 5 s, and no message tells our node. Released within that time, the motors start again and the drone flies back to its goal.
+
+**On the ground.** Choosing a mode does not stop a waiting mission: its next `Takeoff` selects Offboard again. Switch kill on before anybody walks up to the drone. PX4 does not arm with it. To end the mission, use `tools/demo land`.
+
 ## The mission client
 
 The mission program puts the mission ID in front of the result of `/mission/execute`.
