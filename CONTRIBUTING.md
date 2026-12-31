@@ -18,7 +18,7 @@ A maintainer merges changes to flight code and makes releases.
 
 ## Monthly version updates
 
-Dependabot opens up to two pull requests a month: one for the GitHub Actions, one for the Python tools. A maintainer looks at them like at any other change. A Python version is also written in `docker/pins.json` and in [dependencies](docs/dependencies.md). The check says so when they differ: add them to the same pull request. PX4, ROS 2, Gazebo and the base images are not included, because they change together.
+Dependabot opens up to two pull requests a month: one for the GitHub Actions, one for the Python tools. A maintainer looks at them like at any other change. A Python version is also written in other files, such as `docker/pins.json`, `docker/tools/Dockerfile` and [dependencies](docs/dependencies.md). The checks fail until they agree: change them in the same pull request. PX4, ROS 2, Gazebo and the base images are not included, because they change together.
 
 ## Three rules
 
