@@ -105,7 +105,7 @@ A vehicle can have several. The ArUco observer and RViz use the one called `came
 so give that name to the main camera. So does every [detector](detections.md), because the topic constants in
 `camera_tools.topics` exist only for that camera. `tools/demo camera` and `tools/demo verify` check all cameras.
 
-By default a camera stays where the Gazebo model puts it. To move it, give the sensor a
+By default a camera stays where the Gazebo model puts it. [On a drone](first-real-flight.md#the-camera) there is no model, so there every camera needs a `mount`. To move it, give the sensor a
 `mount` relative to `base_link`. For example, on a vehicle based on `x500_down`:
 
 ```yaml

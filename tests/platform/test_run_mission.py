@@ -1126,6 +1126,30 @@ def test_verify_core_enables_observation_unless_declared_ground_only(monkeypatch
     assert run.call_args.kwargs['timeout'] == verify.verify_mission_timeout_s(data['mission']['parameters'], 0.5)
 
 
+@pytest.mark.parametrize('on_drone', [False, True])
+def test_verify_core_waits_for_the_simulators_clock_only_with_a_simulator(monkeypatch, on_drone):
+    import verify
+
+    data = {'vehicle': {'cameras': {}}, 'mission': {'parameters': {'mission_timeout_s': 60}}}
+    if on_drone:
+        data['use_sim_time'] = False
+    actions = SimpleNamespace(stdout='/flight/takeoff\n/flight/go_to\n/flight/hold\n/flight/land\n')
+
+    def run(command, **_):
+        listing = {'action': actions, 'topic': SimpleNamespace(stdout='/rosout\n')}
+        return listing.get(command[1], SimpleNamespace(returncode=0))
+
+    now = iter(range(100))
+    monkeypatch.setattr(verify.subprocess, 'run', run)
+    monkeypatch.setattr(verify.time, 'monotonic', lambda: next(now))
+    monkeypatch.setattr(verify.time, 'sleep', lambda _: None)
+    if on_drone:
+        verify.verify_core(data, 5)
+    else:
+        with pytest.raises(SystemExit, match='unavailable'):
+            verify.verify_core(data, 5)
+
+
 @pytest.mark.parametrize('slow_exit', [False, True])
 def test_verify_core_uses_live_topics_and_reaps_probe_on_mission_timeout(monkeypatch, slow_exit):
     import subprocess

@@ -1212,6 +1212,52 @@ def _resolve(
     return data
 
 
+# From a Gazebo camera, which looks along its x axis, to ROS's optical frame, which looks along z. (w, x, y, z).
+OPTICAL_FROM_SENSOR = (0.5, -0.5, 0.5, -0.5)
+
+
+def quaternion_from_rpy(roll, pitch, yaw):
+    """[x, y, z, w] of SDF's roll, pitch and yaw: about the fixed X, then Y, then Z axis."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
+
+
+def optical_frame_pose(mount):
+    """Where a camera's optical frame sits on base_link, from `mount`. In simulation prepare_sim.py reads the model."""
+    x, y, z, w = quaternion_from_rpy(*map(math.radians, mount['rpy_deg']))
+    ow, ox, oy, oz = OPTICAL_FROM_SENSOR
+    return {
+        'translation': [float(value) for value in mount['position_m']],
+        'rotation_xyzw': [
+            w * ox + x * ow + y * oz - z * oy,
+            w * oy - x * oz + y * ow + z * ox,
+            w * oz + x * oy - y * ox + z * ow,
+            w * ow - x * ox - y * oy - z * oz,
+        ],
+    }
+
+
+def on_drone(data):
+    """The run record for a drone: nobody publishes the simulator's clock, and no model says where a camera sits."""
+    if 'detection_errors' in data:
+        raise ScenarioError('detection_errors: only for the simulator; remove it for a drone')
+    for name, camera in data['vehicle']['cameras'].items():
+        if 'mount' not in camera:
+            raise ScenarioError(
+                f'vehicle: {data["vehicle"]["name"]} does not say where its camera {name} sits. Measure it on the drone '
+                f'and add cameras.{name}.mount with position_m and rpy_deg to the vehicle file (docs/vehicles.md#cameras)'
+            )
+        camera['extrinsics'] = optical_frame_pose(camera['mount'])
+    return data | {'use_sim_time': False, 'max_rtf': 1.0}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('name', nargs='?', default='x500_down')
@@ -1225,6 +1271,7 @@ if __name__ == '__main__':
     parser.add_argument('--shadows', choices=['on', 'off'])
     parser.add_argument('--gui-size', choices=['1280x720', '960x540'])
     parser.add_argument('--no-rviz', action='store_true', default=None)
+    parser.add_argument('--drone', action='store_true', help='for the computer on a drone, without a simulator')
     args = parser.parse_args()
     try:
         data = load_scenario(
@@ -1241,6 +1288,8 @@ if __name__ == '__main__':
             rviz=None if args.no_rviz is None else False,
             preflight=True,
         )
+        if args.drone:
+            data = on_drone(data)
     except ScenarioError as exc:
         parser.exit(2, f'{exc}\n')
     print(json.dumps(data, sort_keys=True))
