@@ -45,7 +45,7 @@ def _camera_constants(files, report):
 
 
 def topics(files, report):
-    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario and RViz field aligned with its camera constant."""
+    """Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario field and our own RViz views aligned with the camera constants. A team's saved .rviz view may name any camera topic."""
     constants = _camera_constants(files, report)
 
     def check(source, field, value, pos):
@@ -89,8 +89,10 @@ def topics(files, report):
                 ):
                     permitted.add(node.value)
         for value, pos in source.strings():
-            if source.name == 'src/reference_bringup/config/camera.rviz' and re.match(r'^/camera(?:/|$)', value):
-                check(source, 'image_topic', value, pos)
+            if source.suffix == '.rviz' and re.match(r'^/camera(?:/|$)', value):
+                # A saved view cannot import a constant. Ours shows the stock camera, a team's whatever it has.
+                if source.name.startswith('src/reference_bringup/'):
+                    check(source, 'image_topic', value, pos)
             elif re.match(r'^/(?:camera(?:/|$)|fmu/)', value) and pos not in permitted:
                 report(
                     source,

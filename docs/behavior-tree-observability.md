@@ -30,7 +30,7 @@ The older [Groot](https://github.com/BehaviorTree/Groot) targets BT.CPP 3.8 and 
 
 | Need | Tool | Current support |
 |---|---|---|
-| Verify image content, optical/body frames, observed marker geometry | RViz | Saved configuration bundled; see [camera](camera.md) |
+| Verify image content, optical/body frames, observed marker geometry | RViz | Saved view bundled; see [RViz](rviz.md) |
 | Find graph, action or QoS problems | ROS CLI | Bundled; see [walkthrough](walkthrough.md) |
 | Replay numerical flight/latency signals | rosbag2, then PlotJuggler | Recording bundled; PlotJuggler is an optional follow-up |
 | Track readiness and perception freshness | `/flight/state`, `/diagnostics` | Bundled messages; diagnostics dashboard optional |

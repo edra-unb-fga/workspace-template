@@ -1033,7 +1033,7 @@ def _resolve(
             known_fields(data['world'], ('package', 'name'), 'world.')
         data['world'], data['world_package'] = resolve_world(world if world is not None else data.get('world'))
     data['rviz_config'] = package_resource(
-        data.get('rviz_config', {'package': 'reference_bringup', 'name': 'camera'}), 'rviz_config'
+        data.get('rviz_config', {'package': 'reference_bringup', 'name': 'mission'}), 'rviz_config'
     )
     chosen = data.get('mission')
     if not isinstance(chosen, dict):

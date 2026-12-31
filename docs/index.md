@@ -23,6 +23,7 @@ tools/demo down
 | Fly and understand one mission | [Walkthrough](walkthrough.md) |
 | Start your own project from published images | [Published images](published.md) |
 | Write a mission | [Missions](mission-framework.md) |
+| Watch a flight or a recording | [RViz](rviz.md) |
 | Change the world or the drone | [Scenarios](scenarios.md), [vehicles](vehicles.md) |
 | Change the platform itself | [Architecture](architecture.md), [builds](building.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |

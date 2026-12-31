@@ -7,7 +7,7 @@ tools/demo gui <arguments> --restart     # replaces a running session; does not 
 tools/demo verify                        # flies, checks landing and camera
 ```
 
-The RViz image panel shows the real camera stream. The 3D panel is drawn relative to the drone, not to the world.
+The RViz image panel shows the real camera stream. The 3D panel shows the world, the drone and [the mission](rviz.md).
 
 | Startup arguments | What to inspect |
 |---|---|
@@ -22,7 +22,7 @@ The RViz image panel shows the real camera stream. The 3D panel is drawn relativ
 | `aruco_inspection` | Marker 7 below the drone, with a second marker that must be ignored |
 | `aruco_poses` | A route over a turned marker 7, seen from several places |
 | `aruco_front_inspection` | Marker 7 in front of the drone, which starts away from the origin |
-| `aruco_absent` | Only the wrong marker. No green square may appear |
+| `aruco_absent` | Only the wrong marker. No square may appear |
 | `landing_flat_pad`, `landing_raised_pad` | An [arena](scenarios.md#arenas) with two pads that carry the same marker; lands on one of them |
 | `round_trip` | A fixed route in the arena with two pads: lands on one, takes off and lands back at the start ([check](verification.md#pad-landing-and-return-home)) |
 | `rough_mission` | Searches for a hidden pad, lands on it, takes off and flies home ([mission](scenarios.md#find-a-pad-and-fly-home)) |
@@ -44,7 +44,7 @@ tools/demo verify
 wait "$aruco_probe_pid"
 ```
 
-RViz shows a green square where the marker is estimated to be. This checks that poses arrive, not how accurate they are; [the camera page](camera.md) covers that.
+RViz shows a square where the detector sees the marker. This checks that poses arrive, not how accurate they are; [the camera page](camera.md) covers that.
 
 ## Earlier review, 2026-10-08
 

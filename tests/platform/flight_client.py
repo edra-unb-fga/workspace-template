@@ -10,6 +10,7 @@ from action_msgs.msg import GoalStatus
 from flight_interfaces.action import GoTo, Hold, Land, Takeoff
 from flight_interfaces.msg import MissionProgress, VehicleState
 from flight_interfaces.srv import BeginMission, EndMission, LandNow
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import (
     GotoSetpoint,
@@ -73,6 +74,7 @@ class FlightClient:
         self.time, self.due_progress = 0.0, 0.0
         self.on_step = None
         self.commands, self.states, self.odometry_log, self.transforms = [], [], [], []
+        self.goal_log = []
         self.flight_node = None
         self.context = rclpy.Context()
         rclpy.init(context=self.context, domain_id=domain)
@@ -91,6 +93,7 @@ class FlightClient:
             node.create_subscription(kind, topic, self._sent, BEST_EFFORT)
         node.create_subscription(VehicleState, 'flight/state', self.states.append, 50)
         node.create_subscription(Odometry, 'flight/odometry', self.odometry_log.append, 50)
+        node.create_subscription(PoseStamped, 'flight/goal', self.goal_log.append, 50)
         node.create_subscription(TFMessage, '/tf', self.transforms.append, 50)
         self.progress = node.create_publisher(MissionProgress, 'flight/mission_progress', 10)
         self.actions = {

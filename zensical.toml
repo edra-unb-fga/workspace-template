@@ -21,6 +21,7 @@ nav = [
     "vehicles.md",
     "detections.md",
     "target-map.md",
+    "rviz.md",
     "behavior-tree-observability.md",
     "troubleshooting.md",
     "repairs.md",

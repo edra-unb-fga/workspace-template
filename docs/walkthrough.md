@@ -45,7 +45,7 @@ tools/demo mission                   # arm, take off, go to one waypoint, hold, 
 tools/demo measure                   # save one snapshot of processor, memory and simulation speed
 ```
 
-The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The center is the body-frame 3D view: TF axes are shown there, and an ArUco scenario adds a green pose marker. The default flight scenario has no perception node, so no green marker is expected. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: run-<uuid> landed and disarmed confirmed` after success, `mission status=5: run-<uuid> mission cancelled; ...` when cancelled, and `Mission failed (run-<uuid>): <reason>` with the cause when a mission fails. A mission slowed by the speed cap takes longer in wall time.
+The camera probe checks transport, calibration, frame ID, and advancing timestamps; it does not prove that the scene has visual detail. In RViz, look at the **Camera image** panel on the left. The center shows the world with the drone, its path, its goal and its state in words; [the RViz page](rviz.md) explains it. With `x500_down`, the marker and ground become visible during takeoff; when landed, the stock camera can be too close to the ground for its 0.1 m near clip and show a uniform background. `mission` prints `mission status=4: run-<uuid> landed and disarmed confirmed` after success, `mission status=5: run-<uuid> mission cancelled; ...` when cancelled, and `Mission failed (run-<uuid>): <reason>` with the cause when a mission fails. A mission slowed by the speed cap takes longer in wall time.
 
 To stop your own mission, press Ctrl-C in its terminal or send SIGTERM to the `tools/demo mission` process. The same works for `tools/demo verify`. Before dispatch, this prevents the flight. During a mission it cancels the whole tree, including any remaining flights. Wait for the final message. The launcher exits with 130 for Ctrl-C or 143 for SIGTERM. A second Ctrl-C keeps waiting. A script's background job (`tools/demo mission &`) ignores Ctrl-C, as shells arrange for every background job: stop it with SIGTERM. Closing the terminal also stops the mission. When you save the output, use `| tee -i mission.log`, because Ctrl-C ends plain `tee` and hides the final message. If landing is unconfirmed, check `/flight/state` before doing anything else. Use `tools/demo mission --cancel` from another terminal only when you intend to cancel whichever mission is active.
 
@@ -80,11 +80,13 @@ The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/i
 ```bash
 timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint --topics \
   /fmu/out/vehicle_status_v4 /fmu/out/vehicle_local_position_v1 \
-  /clock /mission/state /mission/transitions /flight/state \
+  /clock /tf /tf_static /flight/state /flight/odometry /flight/goal \
+  /mission/state /mission/transitions /targets /search/area /search/lanes \
+  /view/markers /view/team /perception/aruco/optical \
   /camera/image_raw /camera/camera_info
 ```
 
-SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`. With images at stock resolution, 70 seconds took 4.3 GiB; the Behavior Tree guide has a state-only example. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
+SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`, or [watch it in RViz](rviz.md#view-a-recording). With images at stock resolution, 70 seconds took 4.3 GiB; the Behavior Tree guide has a state-only example. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
 
 ## 5. Repeat, change, and develop
 

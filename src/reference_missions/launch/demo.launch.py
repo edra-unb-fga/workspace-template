@@ -289,6 +289,9 @@ def _launch_nodes(context):
                 respawn_delay=2.0,
             )
         )
+    # Only for people who watch. Nothing in a flight waits for it. It needs no clock, and /clock would cost it more
+    # processor time than its work.
+    view = Node(package='target_map', executable='mission_view', output='screen', respawn=True, respawn_delay=2.0)
     handlers = [
         RegisterEventHandler(
             OnProcessExit(
@@ -312,4 +315,4 @@ def _launch_nodes(context):
     )
     read_back = OpaqueFunction(function=_ReadBack(context, vehicle['name'], numbers, [mission_runner]).ask)
     at_once = [node for node in critical_nodes.values() if node is not mission_runner]
-    return handlers + at_once + perception_nodes + map_nodes + [read_back]
+    return handlers + at_once + perception_nodes + map_nodes + [view, read_back]

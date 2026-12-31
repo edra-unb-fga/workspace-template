@@ -57,14 +57,14 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `target_interfaces` | `core` | `platform` | Messages of the [target map](target-map.md): the target list and the mark service | C++ interface package |
 | `px4_flight_adapter` | `core` | `platform` | The [flight node](flight-node.md): sole PX4 Offboard owner, flight decisions, frames, heartbeat | See [AGENTS.md](../src/px4_flight_adapter/AGENTS.md) |
 | `mission_executor` | `core` | `platform` | Official BehaviorTree.ROS2 execution server, flight task plugins, base classes for mission nodes, transition logging | C++ executor + gtests |
-| `target_map` | `core` | `platform` | [One entry for each real target](target-map.md), from any detector's sightings; says whether a landing is allowed | Python node; runs when a scenario asks |
+| `target_map` | `core` | `platform` | [One entry for each real target](target-map.md), from any detector's sightings; says whether a landing is allowed. `mission_view` draws targets and state [for RViz](rviz.md) | Python nodes; the map runs when a scenario asks, `mission_view` always |
 | `node_tools` | `core` | `platform` | What every Python node does the same way: [topic settings](#ros-topic-settings), settings fixed at the start, stopping cleanly, asking a service again | Depends on no camera or flight code |
 | `camera_tools` | `core` | `platform` | Shared camera topic constants, `LatestSlot`/freshness helpers, `camera_frames` & `camera_probe`, and what every detector shares | Single source for camera topics and [detections](detections.md) |
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations and an example detector; no flight control | Non-critical respawned observer |
 | `reference_sim` | `sim` | `template` | Project Gazebo worlds, the `x500_depth_down` and `x500_vision_down` vehicle models and marker model templates | `sim` sidecar only |
-| `reference_bringup` | `sim` | `template` | Saved RViz view and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
+| `reference_bringup` | `sim` | `template` | Saved [RViz views](rviz.md) and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 
 This `sim` + `core` container split isolates simulator/PX4/Agent dependencies from the portable multi-arch ROS 2 application runtime on the same machine while preserving all scenario contracts, action/topic boundaries, and independent `core` restarts. See [deployment boundaries](deployment.md) and [roadmap](roadmap.md).
 
@@ -77,10 +77,11 @@ best effort, volatile, depth 5. The simulator has its own [bridge](../tools/brid
 
 | Topic | Publisher | Subscribers |
 | --- | --- | --- |
-| Flight state and odometry | 10 | 10, verification 1, pose and map history 50, tree inputs sensor data |
+| Flight state, odometry and goal | 10 | 10, verification 1, pose and map history 50, tree inputs sensor data |
 | Mission progress | 10 | Keep all at the adapter |
 | Mission state, transitions | 1 transient local, 100 respectively | Mission client reads state at 1 transient local |
 | PX4 commands and telemetry | Commands 10 | Adapter reads telemetry best effort 50, probes sensor data, recorder reads commands at 100 |
 | Images and calibration | Sensor data, calibration 128 | Sensor data, image evaluation best effort 32, calibration probes best available 128 |
+| Search area and lanes | 1 transient local | RViz |
 | Detections, markers, diagnostics and targets | 10, error relay 50 | Probes 10, map 50, tree inputs and relay sensor data |
 | TF and static TF | ROS TF defaults | Pose history 100, static transient local, tree inputs sensor data |

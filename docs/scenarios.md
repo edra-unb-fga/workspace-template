@@ -228,7 +228,7 @@ enables observation-driven flight.
   `.runtime/scenario.json`; project worlds default `world_package` to `reference_sim`,
   stock PX4 `default` sets it to `null`, and a top-level `world_package` key in YAML is
   rejected). `rviz_config: {package, name}` selects `config/<name>.rviz` (defaulting to
-  `reference_bringup/camera`). Both are validated by the `sim` preflight
+  `reference_bringup/mission`, see [RViz](rviz.md)). Both are validated by the `sim` preflight
   (`tools/prepare_sim.py --check`) before restart teardown; external world packages that
   shadow stock PX4 model directories are rejected.
 - `mission: {package, name}` selects `config/<name>.yaml` of an installed package. Its `packages`

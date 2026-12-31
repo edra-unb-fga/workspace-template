@@ -1282,6 +1282,11 @@ class FlightCore:
             return angle
         return self.position.heading if self.heading is None else self.heading
 
+    def destination(self):
+        """Where the running Takeoff or GoTo leads: x, y, z and heading in ``mission``, or None. Only for display."""
+        target = getattr(self.state, 'target', None)
+        return target and (*target, self._heading_to_command())
+
     def _send_feedback(self):
         state, speed = self.state, self._speed()
         if self.goal is None or self.position is None:

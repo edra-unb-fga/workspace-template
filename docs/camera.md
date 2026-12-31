@@ -215,7 +215,7 @@ Gazebo camera rendering may need a usable EGL/OpenGL implementation even when th
 
 ## What should be visible
 
-In the saved RViz configuration, the live feed is the small **Camera image** panel on the left; the center is a 3D view for body/camera TF axes and ArUco pose markers when the perception scenario is active. On the 2026-09-29 Intel desktop run with `/dev/dri` exposed, RViz subscribed to `/camera/image_raw` with matching best-effort QoS. The stock downward camera captured the project marker while PX4 reported about 1 m of altitude:
+In the [RViz view](rviz.md), the live feed is the **Camera image** panel on the left; the center shows the world, the drone and what the detector sees. On the 2026-09-29 Intel desktop run with `/dev/dri` exposed, RViz subscribed to `/camera/image_raw` with matching best-effort QoS. The stock downward camera captured the project marker while PX4 reported about 1 m of altitude:
 
 ![Downward stock camera view of the reference marker at about 1 m altitude](images/down-camera-at-1m.png)
 
@@ -257,10 +257,10 @@ tools/demo down                     # after inspection and confirmed landing
 
 The probe runs in the background while the mission command waits for completion.
 The front fixture looks toward the target while hovering. RViz's left panel shows
-the real image; the center shows TF axes and a green 0.5 m square at the estimated
-body-relative target pose. Expand **Camera and body frames** to inspect the frame
-list. The fixed frame is `base_link`, so this view describes geometry relative to
-the aircraft, not localization in a world map.
+the real image; the center shows TF axes and a 0.5 m square at the estimated
+target pose. Expand **Drone and frames** to inspect the frame list. The picture below
+is the older view `reference_bringup/camera`, whose fixed frame is `base_link`: it shows
+geometry relative to the aircraft, with a green square.
 
 ![Clean-image RViz front camera and body-relative ArUco pose](images/front-rviz-aruco.png)
 
