@@ -15,17 +15,49 @@ HOME_M = 0.5
 CONTACT_M = 0.005
 CONTACT_S = 0.2
 TAKEOFF_M = 0.5
+# Standing on something that is neither ground nor pad: the body neither moves nor tilts. In 307 recordings with 7 h of
+# flight no hover was this calm, and none would be with limits 2.5 times as wide.
+REST_S = 1.5
+REST_M = 0.0003
+REST_DEG = 0.03
+
+
+def resting(truth):
+    """The times at which the drone stood still, whatever it stood on. Rests shorter than REST_S are not found."""
+    still, i = set(), 0
+    turn = math.radians(REST_DEG) / 2
+    while i < len(truth):
+        p, q = truth[i]['p'], truth[i]['q']
+        opposite = [-v for v in q]  # the same attitude
+        j = i + 1
+        while (
+            j < len(truth)
+            and math.dist(p, truth[j]['p']) <= REST_M
+            and min(math.dist(q, truth[j]['q']), math.dist(opposite, truth[j]['q'])) <= turn
+        ):
+            j += 1
+        if truth[j - 1]['t'] - truth[i]['t'] >= REST_S - 1e-9:
+            still.update(r['t'] for r in truth[i:j])
+            i = j
+        else:
+            i += 1
+    return still
 
 
 def contacts(truth, pads, ground, feet, *, merge_hops=False):
     """Keep the *start* of each sustained contact, including contacts outside the target."""
+    still = resting(truth)
 
     def grounded(row):
         x, y, z = row['p']
         height = z - ground
-        return abs(height) <= CONTACT_M or any(
-            abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
-            for pad in pads
+        return (
+            abs(height) <= CONTACT_M
+            or any(
+                abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
+                for pad in pads
+            )
+            or row['t'] in still
         )
 
     contact = []

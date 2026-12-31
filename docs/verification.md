@@ -149,6 +149,8 @@ accidental inputs. It does not sandbox code in the shared container or ROS domai
   height on the ground or a nearby pad. A later hop cannot replace that contact.
   This is a pose-based approximation. A 5 cm band would include the ground under a
   2 cm pad. The flight report still measures impact speed on approach at 5 cm.
+  At any other height, for example on the edge of a pad or on a box, a rest counts
+  as contact when the body moves at most 0.3 mm and tilts at most 0.03° for 1.5 s.
 - **Pad** requires at most 0.3 m horizontal error from the marker centre, the right
   object name, and the whole foot radius inside the rotated square on its top.
   PX4 must report landed and then disarmed during the contact, before another arm

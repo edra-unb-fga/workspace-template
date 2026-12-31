@@ -321,7 +321,7 @@ def test_first_sustained_contact_in_a_gazebo_descent():
     from round_trip import contacts
 
     sample = Path(__file__).parent / 'fixtures/pad_touchdown.jsonl'
-    poses = [json.loads(line) for line in sample.read_text().splitlines()]
+    poses = [{'q': [0, 0, 0, 1], **json.loads(line)} for line in sample.read_text().splitlines()]
     pad = {'position_enu_m': [3.266, -1.978], 'yaw_rad': 1.004, 'height_m': 0.02, 'pad_size_m': 1.2}
     # Model origin at rest is 13 mm below its feet. Keep the first impact, before settling.
     (landing,) = contacts(poses, [pad], ground=-0.013, feet=0.2)
@@ -357,8 +357,9 @@ def several(*places):
             t = len(data['truth']) / 20
             airborne = t >= 1 and i < 8
             on_pad = any(math.dist([x, y], p['position_enu_m']) <= 0.6 for p in data['arena']['objects'])
-            data['truth'].append({'t': t, 'p': [x, y, 3 if airborne else 0.02 if on_pad else 0]})
-            data['status'].append({'t': t, 'armed': t >= 1 and i < 15})
+            height = 3 if airborne else 0.02 if on_pad else 0
+            data['truth'].append({'t': t, 'p': [x, y, height], 'q': [0, 0, 0, 1], 'v': [0, 0, 0]})
+            data['status'].append({'t': t, 'armed': t >= 1 and i < 15, 'failsafe': False})
             data['landed'].append({'t': t, 'value': not airborne})
     data['end'] = t
     return data
@@ -480,3 +481,46 @@ def test_many_rejects_a_slide_to_the_rim(capsys):
         row['p'][0] += 0.05 * i
     assert report(data, many=True) == 1
     assert 'left-pad' in capsys.readouterr().out
+
+
+def stand(data, start, end, height, tilt=0.0, moving=0.0):
+    """Between the times the drone stands at (1.5, 0), or moves there by that many metres a second."""
+    for row in data['truth']:
+        if start <= row['t'] <= end:
+            row['p'] = [1.5 + moving * (row['t'] - start), 0, height]
+            row['q'] = [math.sin(tilt / 2), 0, 0, math.cos(tilt / 2)]
+
+
+def long_flight():
+    """Three seconds more in the air on the way to the pad."""
+    data = several((3, 0), (0, 0))
+    for stream in ('truth', 'status', 'landed'):
+        extra = [data[stream][24] | {'t': 1.2 + i / 20} for i in range(60)]
+        later = [r | {'t': r['t'] + 3} for r in data[stream][24:]]
+        data[stream] = data[stream][:24] + extra + later
+    for i, row in enumerate(data['truth'][24:84]):
+        row['p'] = [1.5, 0.001 * i, 3]
+    data['end'] += 3
+    return data
+
+
+@pytest.mark.parametrize(('height', 'tilt'), [(0.01, 0.05), (0.5, 0)], ids=['pad edge', 'box'])
+def test_many_sees_a_rest_on_something_that_is_no_pad(height, tilt, capsys):
+    data = long_flight()
+    assert report(data, many=True) == 0
+    stand(data, 1.5, 3.5, height, tilt)
+    assert report(data, many=True) == 1
+    assert 'FAIL off' in capsys.readouterr().out
+
+
+def test_the_calmest_recorded_hover_is_no_rest():
+    data = long_flight()
+    stand(data, 1.5, 3.5, 3, moving=0.0006)
+    assert report(data, many=True) == 0
+
+
+def test_round_trip_sees_a_rest_on_a_box(capsys):
+    data = recording()
+    stand(data, 3, 5, 0.7)
+    assert report(data) == 1
+    assert 'FAIL first touchdown' in capsys.readouterr().out
