@@ -57,7 +57,8 @@ def test_downstream_mission_needs_only_its_own_package():
 
 @pytest.mark.parametrize('name', sorted(path.stem for path in (ROOT / 'scenarios').glob('*.yaml')))
 def test_shipped_mission_can_fly(name):
-    scenario.validate_mission(scenario.load_scenario(name)['mission'])
+    data = scenario.load_scenario(name)
+    scenario.validate_mission(data['mission'], data['vehicle'])
 
 
 MISSION_NUMBERS = {'target_map': {'targets': {'default': {'sideways_m': 0.3, 'watch_s': 8.0}}}}

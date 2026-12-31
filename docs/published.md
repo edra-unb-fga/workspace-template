@@ -64,9 +64,8 @@ pad_demo down
 ```
 
 The first `up` checks the mission, scenario and simulator assets without starting a flight.
-It does not apply the flight node's limits, which are only checked in flight: a takeoff below 1 m,
-a point outside the vehicle's allowed space or a speed above its limit pass the check, and the flight
-refuses them. [Flight behaviour](flight-behaviour.md) lists what is refused.
+It checks [fixed takeoff heights](mission-framework.md#what-is-checked-before-takeoff).
+The flight node still checks points and speeds in flight. [Flight behaviour](flight-behaviour.md) lists what is refused.
 Run `pad_demo check` to check the files in your workspace with the platform's tools.
 It works offline. Use `pad_demo check --fix` to apply automatic Python and C/C++
 fixes and review the edits. Its last line is `check: passed` or `check: failed (...)`. The checks skip the platform's detector pattern

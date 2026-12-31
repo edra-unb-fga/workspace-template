@@ -48,18 +48,32 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
+| `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
 
-`TargetPlace` judges again each time it is asked, with the newest news of the drone. A watch number alone gives no permission. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The list knows where the drone was up to 0.15 s ago, so a step that comes down must check the drone's distance itself.
+`TargetPlace` judges again each time it is asked, with the newest news of the drone. A watch number alone gives no permission. It ends by itself when the last sighting is too old or the place is no longer sure enough, whichever comes first, also between two lists. The position on the list can lag behind the drone. Before handing over to `Land`, `DescendToTarget` checks the distance to the pad using the latest mission pose.
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
 
 ## The last metres
 
-The rough mission and the example pad mission ask for `watch="{w}"` when the map allows descent from 2 m. They ask for `continue_watch="{w}"` after the pause and at the last look, before issuing `Land`. The map numbers each watch (`landing_watch` on the target list). With the optional agreement rule, a single recent outlier pauses permission while all other checks still pass. The mission waits up to 1 s for a fresh yes on that watch. It cannot descend on a pause. A reported position jump, even a small one, an unusable map, conflicting sightings, insufficient agreement or an expired permission ends that number. Even if the pad looks good again before the next question, the old number fails.
+The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The map numbers each watch (`landing_watch` on the target list). `DescendToTarget` checks the same watch on every tick. A reported jump, an unusable map, conflicting sightings, too little agreement or expiry ends that number. Even if the pad looks good again before the next tick, the old number fails. Only the minimum range is waived. A new descent cannot begin below `near_m`.
 
-Only the minimum range is waived on the way down. Getting closer than 1 m cannot start a new descent. The map still checks the watch, position, height, uncertainty and maximum range. The trees keep their own age and shift checks. They finish the current move before checking, try the approach once more on refusal, then fly home and land if the second attempt fails. They cannot recall a `Land` already issued.
+```xml
+<TargetPlace target="{pad}" watch="{w}"/>
+<DescendToTarget target="{pad}" continue_watch="{w}" land_height_m="0.65"/>
+<Land/>
+```
+
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+
+The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
+It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.
+
+The drone is low enough at 8 cm above the stop, or after 2 s within 25 cm of it: with a poor height estimate PX4 can hover above its goal. From then on the node keeps correcting towards the pad. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above that height restarts this wait.
+
+Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
 
 ## Search an area
 
