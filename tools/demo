@@ -705,6 +705,7 @@ case "$action" in
       done
     fi
     if [[ -d models ]]; then overlays+=(compose.models.yaml); fi
+    if ((consumer && !local_project)) && [[ -d scenarios/drawings ]]; then overlays+=(compose.drawings.yaml); fi
     REFERENCE_DRI_DIR="${REFERENCE_DRI_DIR:-/dev/dri}"
     REFERENCE_DRM_SYSFS_DIR="${REFERENCE_DRM_SYSFS_DIR:-/sys/class/drm}"
     supported_render_node=''

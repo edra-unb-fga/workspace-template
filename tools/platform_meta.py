@@ -65,6 +65,7 @@ SHIPPED_COMPOSE_ALLOWLIST = frozenset(
         'compose.nvidia.yaml',
         'compose.software.yaml',
         'compose.models.yaml',
+        'compose.drawings.yaml',
     }
 )
 

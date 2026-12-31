@@ -144,6 +144,8 @@ The solid pad is exactly as large as the drawing, so it has no `pad_size_m` and 
 
 - **The file** is an SVG or PNG file in `scenarios/drawings/`, of your workspace or of the platform. A name
   may not exist in both. The platform has `ref_pad_base.svg` (1.5 x 1 m) and `ref_pad_target.svg` (1 x 1 m).
+  With the published images, `tools/demo` mounts your `scenarios/drawings/` read-only into both programs, so a
+  drawing of your own needs no image build.
 - **The size is real.** The drawing fills the pad, so its own shape must match `size_m` within 1 %. An SVG
   file needs a `viewBox`. What is transparent is painted white.
 - **Which way up.** With `yaw_rad: 0` and seen from above, the picture is as in the file: its right side is

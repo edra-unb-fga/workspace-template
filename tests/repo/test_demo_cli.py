@@ -1706,6 +1706,25 @@ def test_consumer_vehicles_are_found_with_and_without_scenarios_of_its_own(consu
     assert env['REFERENCE_SCENARIO_PATH'] == '/opt/reference/scenarios:/workspace/scenarios'
 
 
+def test_consumer_drawings_reach_every_container(consumer):
+    platform, project, run = consumer
+    overlay = str(platform / 'compose.drawings.yaml')
+    _, calls = run('up', '--software')
+    assert overlay not in str(calls)
+    (project / 'scenarios/drawings').mkdir()
+    launched, calls = run('up', '--software', '--restart')
+    assert launched.returncode == 0, launched.stderr
+    # The sim check reads the drawing as the scenario step does, and so do both running containers.
+    check = next(args for args, _ in calls if '--check' in args)
+    started = next(args for args, _ in calls if args[0] == 'compose' and 'up' in args)
+    assert overlay in check and overlay in started
+    launch = json.loads((project / '.runtime/launch.json').read_text())
+    assert 'compose.drawings.yaml' in launch['overlays']
+    later, calls = run('logs', '--no-follow')
+    assert later.returncode == 0, later.stderr
+    assert overlay in next(args for args, _ in calls if 'logs' in args)
+
+
 def test_consumer_clean_rebuild_and_invalidation(consumer):
     _, project, run = consumer
     assert run('dev-build')[0].returncode == 0
