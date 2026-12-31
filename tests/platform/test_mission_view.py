@@ -4,6 +4,7 @@ import math
 import sys
 
 import rclpy
+from builtin_interfaces.msg import Time
 from flight_interfaces.msg import FlightCode, VehicleState
 from target_interfaces.msg import Target, TargetList
 from visualization_msgs.msg import Marker
@@ -29,7 +30,7 @@ def drawn(*targets, now=100):
 
 
 def test_a_target_shows_where_how_sure_and_whether_to_land():
-    markers = drawn(target(), target(4, may_land=True))
+    markers = drawn(target(), target(4, may_land=True, may_land_until=Time(sec=100, nanosec=400_000_000)))
     assert len(markers) == 6
     dot, error, text = (markers[kind, 3] for kind in ('target', 'target error', 'target text'))
     assert (dot.pose.position.x, dot.pose.position.y, dot.pose.position.z) == (1.0, 2.0, 0.5)
@@ -40,7 +41,11 @@ def test_a_target_shows_where_how_sure_and_whether_to_land():
     for marker in markers.values():
         # Drawn where the frame is now, and gone soon after the last message.
         assert marker.header.frame_id == 'mission' and marker.header.stamp.sec == marker.header.stamp.nanosec == 0
-        assert marker.lifetime.sec == 1 and marker.action == Marker.ADD
+        assert marker.frame_locked and marker.action == Marker.ADD
+    assert dot.lifetime.sec == 1
+    assert 0.39 < markers['target', 4].lifetime.nanosec / 1e9 < 0.41  # a yes disappears when it ends
+    ended = drawn(target(may_land=True, may_land_until=Time(sec=90)))['target', 3].lifetime
+    assert ended.sec == 0 and 0 < ended.nanosec < 1e8
 
 
 def test_a_target_fades_with_its_age_but_never_disappears():
@@ -69,6 +74,8 @@ def test_the_state_is_words_above_the_drone():
     marker = view.state_marker(state)
     assert marker.header.frame_id == 'body_level' and marker.text == 'moving: goal 3\nbattery 83% ok'
     calm = marker.color
+    state.detail = 'moving'
+    assert view.state_marker(state).text.startswith('moving\n')
     state.control, state.mission_ending = VehicleState.CONTROL_PILOT, True
     state.phase = VehicleState.PHASE_HANDED_OVER
     state.mission_ending_code = FlightCode.PILOT_TOOK_OVER

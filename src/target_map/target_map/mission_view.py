@@ -40,14 +40,14 @@ def seconds(stamp):
     return stamp.sec + stamp.nanosec / 1e9
 
 
-def marker(frame, space, number, kind, place, size, color, alpha=1.0, text=''):
+def marker(frame, space, number, kind, place, size, color, alpha=1.0, text='', lifetime=LIFETIME_S):
     """Without a time stamp, RViz puts it where the frame is now, and moves it along with the frame."""
     out = Marker(ns=space, id=number, type=kind, action=Marker.ADD, text=text, frame_locked=True)
     out.header.frame_id = frame
     out.pose.position.x, out.pose.position.y, out.pose.position.z = place
     out.scale.x, out.scale.y, out.scale.z = size
     out.color = ColorRGBA(r=color[0], g=color[1], b=color[2], a=alpha)
-    out.lifetime = Duration(seconds=LIFETIME_S).to_msg()
+    out.lifetime = Duration(seconds=lifetime).to_msg()
     return out
 
 
@@ -55,9 +55,12 @@ def target_markers(targets):
     """Each target: a dot, a disc as wide and high as 95 % of its errors, and its number, class, age and permission."""
     out = []
     for target in targets.targets:
+        shown = LIFETIME_S
         p, age = target.place, max(0.0, seconds(targets.header.stamp) - seconds(target.last_seen))
         if target.may_land:
             color, verdict = GREEN, 'may land now'
+            left = seconds(target.may_land_until) - seconds(targets.header.stamp)
+            shown = min(shown, max(0.05, left))  # a yes disappears when it ends. 0 would mean for ever
         elif target.mark in MARKS:
             color, verdict = GREY, MARKS[target.mark]
         else:
@@ -72,7 +75,16 @@ def target_markers(targets):
         ):
             out.append(
                 marker(
-                    targets.header.frame_id, space, target.id, kind, (p.x, p.y, p.z + up), size, color, strength, words
+                    targets.header.frame_id,
+                    space,
+                    target.id,
+                    kind,
+                    (p.x, p.y, p.z + up),
+                    size,
+                    color,
+                    strength,
+                    words,
+                    shown,
                 )
             )
     return out
@@ -82,7 +94,7 @@ def state_text(state):
     """What the drone does, why, and its battery. Only what matters now gets a line."""
     not_ready = '' if state.armed else state.not_ready_reason
     phase = PHASES.get(state.phase, state.phase)
-    lines = [f'{phase}: {state.detail}' if state.detail not in not_ready else phase]
+    lines = [phase if state.detail == phase or state.detail in not_ready else f'{phase}: {state.detail}']
     if state.control in (VehicleState.CONTROL_PILOT, VehicleState.CONTROL_PX4):
         lines.append(f'flown by {CONTROLS[state.control]}')
     if state.mission_ending:

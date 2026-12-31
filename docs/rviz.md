@@ -31,10 +31,11 @@ It runs with every scenario, also without a target map, commands nothing and kee
 
 ## Add something of your own
 
-**Send markers to `/view/team`.** The view already shows that topic, so no file changes. The [example workspace](../example_workspace/src/pad_watch/pad_watch/front_camera.py) does it: its `front_camera` writes beside the drone whether the front camera works. Three things to copy:
+**Send markers to `/view/team`.** The view already shows that topic, so no file changes. The [example workspace](../example_workspace/src/pad_watch/pad_watch/front_camera.py) does it: its `front_camera` writes beside the drone whether the front camera works. Four things to copy:
 
 - a frame such as `base_link` or `mission`, with no time stamp and `frame_locked`, so that it stays in place;
 - a `lifetime` of about 1 s, so that it disappears when your program stops;
+- the default quality of service (reliable), as the view expects;
 - your own `ns`, so that two programs do not replace each other's markers.
 
 **For other displays, keep a view of your own.** Copy [`mission.rviz`](../src/reference_bringup/config/mission.rviz) to `config/<name>.rviz` in a package with `<edra_service>sim</edra_service>` that installs `config`, change it in RViz, save it there, and name it in the scenario:
@@ -57,7 +58,7 @@ timeout --signal=INT 300 ros2 bag record -o /artifacts/flight --topics \
   /camera/image_raw /camera/camera_info
 ```
 
-Images are nearly all of its size: 3.5 minutes took 1.8 GiB with `--camera-resolution 360p`, and full size takes many times more. Leave out the last line for a small file. Then, with no simulator running, in two terminals of a computer or container that has RViz and the `reference_bringup` package:
+Images are nearly all of its size: 3.5 minutes took 1.8 GiB with `--camera-resolution 360p`, and full size takes many times more. For a small file, leave out the last line and the backslash before it. Then, with no simulator running, from the repository's folder, in two terminals of a computer or container that has RViz and the `reference_bringup` package (of our images only `sim`):
 
 ```bash
 ros2 launch reference_bringup inspect.launch.py run_record:=none
