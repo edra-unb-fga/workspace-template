@@ -18,6 +18,9 @@ pad_demo down
 [AGENTS.md](AGENTS.md) is the short version of the rules, for people and coding agents.
 [What to look for](#what-to-look-for) says how a good run ends. No ROS installation on the host is needed.
 
+On GitHub, [the workflow](.github/workflows/checks.yaml) checks, builds, tests and flies this workspace on every
+pull request. See "Checks on GitHub" in the platform's guide.
+
 ## Build and fly from a source checkout instead
 
 For a local build, use a matching checkout on Linux x86-64 with Docker Engine 28+,
