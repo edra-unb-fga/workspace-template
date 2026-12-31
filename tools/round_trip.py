@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 
 import flight_report as flight
-from scenario import pad_offset
+from scenario import pad_margin, pad_sides
 
 PAD_M = 0.3
 HOME_M = 0.5
@@ -23,8 +23,7 @@ def contacts(truth, pads, ground, feet):
         x, y, z = row['p']
         height = z - ground
         return abs(height) <= CONTACT_M or any(
-            abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
-            for pad in pads
+            abs(height - pad['height_m']) <= CONTACT_M and pad_margin(pad, (x, y)) <= feet for pad in pads
         )
 
     for on_ground, rows in itertools.groupby(truth, grounded):
@@ -37,7 +36,7 @@ def contacts(truth, pads, ground, feet):
 def pad_under(place, pads, ground):
     x, y, z = place
     for pad in pads:
-        if pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 and abs(z - ground - pad['height_m']) <= CONTACT_M:
+        if pad_margin(pad, (x, y)) <= 0 and abs(z - ground - pad['height_m']) <= CONTACT_M:
             return pad['name']
     return None
 
@@ -50,15 +49,15 @@ def required(rows, name):
 
 
 def expected_pad(data, pads):
-    """Only a marked pad can be the answer. The detector configuration can exclude distractors."""
+    """Only a marked or drawn pad can be the answer. The detector configuration can exclude distractors."""
     name = data['arena'].get('landing_pad')
     marker = data.get('target_marker', {})
     choices = [
         pad
         for pad in pads
-        if 'marker' in pad
+        if ('marker' in pad or 'drawing' in pad)
         and (name is None or pad['name'] == name)
-        and all(pad['marker'].get(k) == v for k, v in marker.items())
+        and all(pad.get('marker', {}).get(k) == v for k, v in marker.items())
     ]
     if len(choices) != 1:
         raise ValueError(f'right pad: expected one matching marked pad, found {len(choices)}')
@@ -121,7 +120,7 @@ def flights(data, check):
     if initial_status['armed'] or not initial_landed['value']:
         raise ValueError('missing initial landed and disarmed state')
     arena, feet = data['arena'], data['feet_m']
-    pads = [obj for obj in arena['objects'] if 'pad_size_m' in obj]
+    pads = [obj for obj in arena['objects'] if pad_sides(obj)]
     arm = required((s for s in status if s['armed']), 'first arm')['t']
     home = next(r['p'] for r in reversed(truth) if r['t'] <= arm)
     ground = home[2] - arena['takeoff']['height_m']
@@ -155,7 +154,7 @@ def flights(data, check):
         else:
             pad = expected_pad(data, pads)
             check('first touchdown distance_m', math.dist(pad['position_enu_m'], xy), PAD_M)
-            check('feet extent_m', pad_offset(pad, xy) + feet, pad['pad_size_m'] / 2)
+            check('feet beyond the edge_m', pad_margin(pad, xy) + feet, 0.0)
             check('feet top error_m', abs(touch['p'][2] - ground - pad['height_m']), CONTACT_M)
             check('right pad', actual, pad['name'], '==')
 
@@ -188,7 +187,7 @@ def flights(data, check):
             raise ValueError('unexpected rearm and disarm before second takeoff')
         origin = next(r['p'] for r in reversed(run) if r['t'] <= arm)
         stood = run[-1]['p']
-        check('second takeoff feet extent_m', pad_offset(pad, stood[:2]) + feet, pad['pad_size_m'] / 2)
+        check('second takeoff feet beyond the edge_m', pad_margin(pad, stood[:2]) + feet, 0.0)
         check('second takeoff feet top error_m', abs(stood[2] - ground - pad['height_m']), CONTACT_M)
 
 

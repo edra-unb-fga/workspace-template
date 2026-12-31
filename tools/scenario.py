@@ -15,6 +15,7 @@ from pathlib import Path
 
 import yaml
 
+import drawing
 import yamlio
 from px4_settings import LIMITS
 
@@ -770,18 +771,42 @@ def arena_place(item, path, default_height):
         raise ScenarioError(f'{path}yaw_rad: must be an angle in radians')
 
 
-def arena_object(item, path):
+def pad_sides(item):
+    """The width and height of an object's pad in metres, or None for an object without a pad."""
+    if 'drawing' in item:
+        return tuple(item['drawing']['size_m'])
+    return (item['pad_size_m'],) * 2 if 'pad_size_m' in item else None
+
+
+def arena_drawing(item, path, root):
+    """A pad with a drawing is as large as the drawing, so it has no size of its own and no marker."""
+    for field in ('pad_size_m', 'marker'):
+        if field in item:
+            raise ScenarioError(f'{path}{field}: a drawing takes the place of the marker and gives the pad its size')
+    same_fields(item['drawing'], ('file', 'size_m'), f'{path}drawing.')
+    size = item['drawing']['size_m']
+    if not finite_numbers(size, 2) or min(size) <= 0:
+        raise ScenarioError(f'{path}drawing.size_m: must be [width, height] in metres')
+    try:
+        drawing.find(item['drawing']['file'], root)
+    except ValueError as exc:
+        raise ScenarioError(f'{path}drawing.file: {exc}') from exc
+
+
+def arena_object(item, path, root):
     if not isinstance(item, dict):
         raise ScenarioError(f'{path[:-1]}: must be a mapping')
-    known_fields(item, ('name', 'position_enu_m', 'height_m', 'yaw_rad', 'pad_size_m', 'marker'), path)
+    known_fields(item, ('name', 'position_enu_m', 'height_m', 'yaw_rad', 'pad_size_m', 'marker', 'drawing'), path)
     identifier(item.get('name'), f'{path}name')
-    is_pad = 'pad_size_m' in item
+    if 'drawing' in item:
+        arena_drawing(item, path, root)
+    is_pad = 'pad_size_m' in item or 'drawing' in item
     if not is_pad and 'marker' not in item:
-        raise ScenarioError(f'{path}marker: an object needs a marker, a pad_size_m or both')
+        raise ScenarioError(f'{path}marker: an object needs a marker, a pad_size_m or both, or a drawing')
     arena_place(item, path, DEFAULT_PAD_HEIGHT_M if is_pad else PAINTED_MARKER_HEIGHT_M)
     if item['height_m'] == 0:
         raise ScenarioError(f'{path}height_m: must be above 0; leave it out for an object on the ground')
-    if is_pad and (not finite_numbers([item['pad_size_m']], 1) or item['pad_size_m'] <= 0):
+    if 'pad_size_m' in item and (not finite_numbers([item['pad_size_m']], 1) or item['pad_size_m'] <= 0):
         raise ScenarioError(f'{path}pad_size_m: must be a length above 0')
     if 'marker' not in item:
         return
@@ -802,7 +827,7 @@ def arena_object(item, path):
         )
 
 
-def _check_arena(name, arena):
+def _check_arena(name, arena, root):
     if not isinstance(arena, dict):
         raise ScenarioError('must be a mapping')
     known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects', 'landing_pad'))
@@ -819,37 +844,49 @@ def _check_arena(name, arena):
         raise ScenarioError('objects: must be a list')
     names = set()
     for index, item in enumerate(objects):
-        arena_object(item, f'objects[{index}].')
+        arena_object(item, f'objects[{index}].', root)
         if item['name'] in names:
             raise ScenarioError(f'objects[{index}].name: {item["name"]} is used twice')
         names.add(item['name'])
     if 'landing_pad' in arena and not any(
-        item['name'] == arena['landing_pad'] and 'marker' in item and 'pad_size_m' in item for item in objects
+        item['name'] == arena['landing_pad'] and (('marker' in item and 'pad_size_m' in item) or 'drawing' in item)
+        for item in objects
     ):
-        raise ScenarioError('landing_pad: expected a pad with a marker')
+        raise ScenarioError('landing_pad: expected a pad with a marker or a drawing')
 
 
-def pad_offset(pad, position):
-    """How far a position is from the centre of a pad, along the pad's sides."""
+def pad_frame(pad, position):
+    """How far a position is from the centre of a pad, along its width and along its height."""
     east, north = (a - b for a, b in zip(position, pad['position_enu_m'], strict=True))
     cos, sin = math.cos(pad['yaw_rad']), math.sin(pad['yaw_rad'])
-    return max(abs(east * cos + north * sin), abs(north * cos - east * sin))
+    return abs(east * cos + north * sin), abs(north * cos - east * sin)
+
+
+def pad_margin(pad, position):
+    """How far a position is beyond the edge of a pad. Below 0 on the pad."""
+    return max(away - side / 2 for away, side in zip(pad_frame(pad, position), pad_sides(pad), strict=True))
 
 
 def pads_overlap(one, other):
-    # Two squares are apart when a line along a side of either one separates them. Touching is fine.
+    # Two rectangles are apart when a line along a side of either one separates them. Touching is fine.
     turn = one['yaw_rad'] - other['yaw_rad']
-    spread = abs(math.cos(turn)) + abs(math.sin(turn))
-    return all(
-        pad_offset(a, b['position_enu_m']) < (a['pad_size_m'] + b['pad_size_m'] * spread) / 2 - 1e-9
-        for a, b in ((one, other), (other, one))
-    )
+    cos, sin = abs(math.cos(turn)), abs(math.sin(turn))
+
+    def may_overlap(a, b):
+        width, height = pad_sides(b)
+        reach = (width * cos + height * sin) / 2, (width * sin + height * cos) / 2
+        return all(
+            away < side / 2 + far - 1e-9
+            for away, side, far in zip(pad_frame(a, b['position_enu_m']), pad_sides(a), reach, strict=True)
+        )
+
+    return may_overlap(one, other) and may_overlap(other, one)
 
 
 def check_objects(objects, flat_ground):
     pads = []
     for index, item in enumerate(objects):
-        if 'pad_size_m' not in item:
+        if pad_sides(item) is None:
             if flat_ground and item['height_m'] > PAINTED_MARKER_HEIGHT_M:
                 raise ScenarioError(
                     f'objects[{index}].height_m: a marker without a pad would float here; '
@@ -867,9 +904,9 @@ def check_takeoff(takeoff, objects, flat_ground, shape):
     height = takeoff['height_m']
     held = height == 0 or not flat_ground
     for item in objects:
-        if 'pad_size_m' not in item:
+        if pad_sides(item) is None:
             continue
-        beyond_edge = pad_offset(item, takeoff['position_enu_m']) - item['pad_size_m'] / 2
+        beyond_edge = pad_margin(item, takeoff['position_enu_m'])
         on_top = beyond_edge <= -shape['feet_m']
         if height < item['height_m'] and beyond_edge < shape['radius_m']:
             advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
@@ -896,7 +933,7 @@ def load_arena(name, root, shape):
     label = file_label(path)
     arena = read_yaml(path, label)
     try:
-        _check_arena(name, arena)
+        _check_arena(name, arena, root)
         arena['world'], arena['world_package'] = resolve_world(arena.get('world'), ARENA_WORLDS)
         # Only an external world can have ground or buildings that hold something higher up.
         flat_ground = arena['world_package'] in (None, 'reference_sim')

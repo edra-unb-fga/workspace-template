@@ -17,9 +17,10 @@ import yaml
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from gz.math import Pose3d, Quaterniond
 
+import drawing
 import px4_settings
 import yamlio
-from scenario import PAPER_SCALE
+from scenario import PAPER_SCALE, pad_sides
 
 # SDFormat looks up experimental:params by prefix, which ElementTree would rewrite as ns0 when moving a sensor.
 ET.register_namespace('experimental', 'http://sdformat.org/schemas/experimental')
@@ -435,8 +436,17 @@ def marker_paper(marker):
     return paper
 
 
-def add_model(world, models, name, marker, pose, *, include_name=None, pad=None):
-    """Add a generated model: a marker, a solid pad `(size, height)` whose top is the model's origin, or both."""
+# Fine enough for a camera 0.6 m away, and no side longer than what every graphics driver takes as a texture.
+DRAWING_PIXELS_PER_M = 1000
+DRAWING_PIXELS_MAX = 2048
+
+
+def add_model(world, models, name, marker, pose, *, include_name=None, pad=None, art=None):
+    """Add a generated model: a marker or a drawing, a solid pad `(width, depth, height)`, or both.
+
+    The model's origin is the top of its pad. The width lies along the model's x, and the top of a
+    drawing or marker looks along its y.
+    """
     target = models / name
     shutil.copytree(
         Path(get_package_share_directory('reference_sim')) / 'gz/models/reference_marker', target, dirs_exist_ok=True
@@ -446,21 +456,24 @@ def add_model(world, models, name, marker, pose, *, include_name=None, pad=None)
     model.set('name', name)
     link = model.find('link')
     visual = link.find('visual')
-    if marker is None:
+    if marker is None and art is None:
         link.remove(visual)
     else:
-        size = marker['size_m'] * PAPER_SCALE
-        visual.find('.//plane/size').text = f'{size} {size}'
+        if marker is None:
+            paper, sides = art, pad[:2]
+        else:
+            paper, sides = marker_paper(marker), (marker['size_m'] * PAPER_SCALE,) * 2
+        visual.find('.//plane/size').text = f'{sides[0]} {sides[1]}'
         # Ogre texture resources can alias identical basenames across model paths.
         texture = f'{name}.png'
         visual.find('.//albedo_map').text = f'model://{name}/materials/textures/{texture}'
-        cv2.imwrite(str(target / 'materials/textures' / texture), marker_paper(marker))
+        cv2.imwrite(str(target / 'materials/textures' / texture), paper)
     if pad is not None:
-        size, height = pad
-        if marker is not None:
+        width, depth, height = pad
+        if marker is not None or art is not None:
             ET.SubElement(visual, 'pose').text = '0 0 0.001 0 0 0'  # Drawn just above the pad, not inside its surface.
         body = (
-            f'<pose>0 0 {-height / 2} 0 0 0</pose><geometry><box><size>{size} {size} {height}</size></box></geometry>'
+            f'<pose>0 0 {-height / 2} 0 0 0</pose><geometry><box><size>{width} {depth} {height}</size></box></geometry>'
         )
         color = '<material><ambient>0.25 0.3 0.4 1</ambient><diffuse>0.25 0.3 0.4 1</diffuse></material>'
         link.append(ET.fromstring(f'<collision name="pad_collision">{body}</collision>'))
@@ -483,6 +496,13 @@ def add_arena(world, models, arena, vehicle):
                 f'scenarios/arenas/{arena["name"]}.yaml: objects[{index}].name: '
                 f'{item["name"]} is reserved or already in the world'
             )
+        sides, art = pad_sides(item), None
+        if 'drawing' in item:
+            scale = min(DRAWING_PIXELS_PER_M, DRAWING_PIXELS_MAX / max(sides))
+            try:
+                art = drawing.picture(drawing.find(item['drawing']['file']), sides, scale)
+            except ValueError as exc:
+                raise ValueError(f'scenarios/arenas/{arena["name"]}.yaml: objects[{index}].drawing: {exc}') from exc
         add_model(
             world,
             models,
@@ -490,7 +510,8 @@ def add_arena(world, models, arena, vehicle):
             item.get('marker'),
             [*item['position_enu_m'], item['height_m'], 0, 0, item['yaw_rad']],
             include_name=item['name'],
-            pad=(item['pad_size_m'], item['height_m']) if 'pad_size_m' in item else None,
+            pad=(*sides, item['height_m']) if sides else None,
+            art=art,
         )
 
 

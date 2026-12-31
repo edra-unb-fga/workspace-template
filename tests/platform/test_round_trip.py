@@ -346,3 +346,13 @@ def test_one_heartbeat_just_before_land_is_not_enough(arm, capsys):
     ]
     assert report(data) == 1
     assert 'heartbeat_gap_s' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('pad', 'result'), [((3.25, 0), 0), ((3, 0.15), 1)])
+def test_a_drawn_pad_is_judged_by_its_own_sides(capsys, pad, result):
+    data = recording(pad=pad)
+    drawn = data['arena']['objects'][0]
+    del drawn['marker'], drawn['pad_size_m']
+    drawn['drawing'] = {'file': 'ref_pad_base.svg', 'size_m': [1.5, 0.6]}
+    assert report(data) == result
+    assert ('FAIL feet beyond the edge_m' in capsys.readouterr().out) == bool(result)
