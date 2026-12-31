@@ -216,6 +216,15 @@ side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), an invalid
 (`estimate`), and an [estimate that is far from the truth](#px4s-estimate-against-the-truth)
 (`vertical-speed`, `heading`).
 
+What the check still does not see:
+
+- a touch of less than 0.2 s on the ground or a pad, and of less than 1.5 s on anything else
+- a drone that slides, rocks or is dragged on something that is neither ground nor pad
+- a collision in the air that the drone survives
+- speed, tilt and the route in flight, who commanded the drone, and whether the mission told the truth
+- how exactly PX4 knows its position sideways. Simulated GPS is steadier than a real one, so
+  coming home by position alone is much harder outside the simulator
+
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.
 Exit code 0 means at least one pad and a return home, 1 means a failure, and
