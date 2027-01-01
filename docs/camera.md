@@ -61,7 +61,7 @@ tools/demo down
 ```
 
 `/perception/aruco/optical` and `/perception/aruco/body` contain the markers it sees, by the
-[rules for detections](detections.md). `/perception/aruco/markers` supplies RViz geometry;
+[rules for detections](detections.md).
 `/diagnostics` reports observed, missing, stale, mismatched calibration or rejected poses, and
 lists the last processed image’s visible marker IDs, including distractors.
 
@@ -258,18 +258,7 @@ tools/demo down                     # after inspection and confirmed landing
 The probe runs in the background while the mission command waits for completion.
 The front fixture looks toward the target while hovering. RViz's left panel shows
 the real image; the center shows TF axes and a 0.5 m square at the estimated
-target pose. Expand **Drone and frames** to inspect the frame list. The picture below
-is the older view `reference_bringup/camera`, whose fixed frame is `base_link`: it shows
-geometry relative to the aircraft, with a green square.
-
-![Clean-image RViz front camera and body-relative ArUco pose](images/front-rviz-aruco.png)
-
-This 2026-10-01 clean Intel GUI check also received actual airborne MarkerArray
-messages and optical/body observations, then confirmed landing. The saved
-MarkerArray configuration uses the `Topic` property; the previous `Marker Topic`
-key left the display unsubscribed even while pose messages arrived. The view
-focus includes the body and ground target. Image/pose transport tests alone had
-not exposed this display configuration bug.
+target pose. Expand **Drone and frames** to inspect the frame list.
 
 
 See [verification](verification.md) for the camera checks and the [roadmap](roadmap.md) for the planned trained pad detector.
