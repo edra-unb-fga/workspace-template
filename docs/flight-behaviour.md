@@ -289,7 +289,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 |---|---|---|
 | `COM_OBL_RC_ACT` | 4, Land | The adapter's silence must end in a landing |
 | `COM_OF_LOSS_T` | 1 s | How soon that happens |
-| `COM_LOW_BAT_ACT` | 2, Land | At critical level PX4 lands. PX4's simulator default is 3, which returns home and needs a global position |
+| `COM_LOW_BAT_ACT` | 2, Land | At critical level PX4 lands. PX4's simulator default is 3, which returns home and needs a global position. On a real drone the default is 0, which only warns |
 | `COM_FAIL_ACT_T` | 0 s, when nobody supervises | PX4's default waits 5 s in Hold before it lands, even if it was already landing. Measured with Hold available: 12 s until disarmed instead of 7 s |
 | `COM_DISARM_LAND` | 2 s | Disarms after a landing |
 | `COM_DISARM_PRFLT` | 10 s | Disarms if the drone is armed but never leaves the ground |
