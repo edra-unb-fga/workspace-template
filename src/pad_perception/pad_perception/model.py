@@ -1,9 +1,9 @@
-"""A trained box detector as an ONNX file, run with ONNX Runtime. No ROS here.
+"""A trained LibreYOLO26 box detector as an ONNX file, run with ONNX Runtime. No ROS here.
 
 A model is `<name>.onnx` and beside it `<name>.yaml` with `sha256` (of the ONNX file) and `confidence`.
-The ONNX file says the rest itself: family, class names, input size and where the padding goes.
+The ONNX file says the rest itself: family, class names and input size.
 Pictures are prepared and boxes read as LibreYOLO 1.10.0 does it (MIT; its LibreYOLO26 code Apache-2.0):
-preprocess/ and BaseBackend._parse_yolo9 and _parse_libreyolo26.
+preprocess/ and BaseBackend._parse_libreyolo26.
 """
 
 import hashlib
@@ -23,6 +23,7 @@ sys.path.append(os.path.join(os.environ.get('REFERENCE_PLATFORM_ROOT', '/opt/ref
 import yamlio
 
 CPU = 'CPUExecutionProvider'
+FAMILY = 'libreyolo26'  # The one family of models that is read.
 THREADS = 1
 OVERLAP = 0.45  # Of two boxes of one class that overlap more than this, the better one stays.
 FILL = (114, 114, 114)  # The grey around the picture in the model's square.
@@ -84,7 +85,8 @@ class Model:
             raise ValueError(f'model: {self.name} does not suit box_node: {exc}') from exc
 
     def _read_metadata(self, told):
-        self.family = told['model_family']
+        if told['model_family'] != FAMILY:
+            raise ValueError(f'model_family {told["model_family"]!r}; box_node reads {FAMILY} only')
         names = json.loads(told['names'])
         self.names = [str(names[key]) for key in sorted(names, key=int)]
         if not names or sorted(map(int, names)) != list(range(len(names))) or told.get('task', 'detect') != 'detect':
@@ -96,26 +98,15 @@ class Model:
             raise ValueError(f'its input must be float32 [1, 3, height, width], not {taken.type} {shape}')
         self.height, self.width = shape[2:]
         batch = all(len(found) == 3 and found[0] == 1 for found in shapes)  # one picture, two more axes
-        if self.family == 'libreyolo26':
-            self.pad = 'center'
-            fits = batch and len(shapes) == 2 and shapes[0][2] == 4 and shapes[1][1:] == [shapes[0][1], classes]
-        elif self.family == 'yolo9':
-            self.pad = told.get('letterbox_pad', 'topleft')
-            fits = batch and len(shapes) == 1 and shapes[0][1] == 4 + classes and self.pad in ('topleft', 'center')
-        else:
-            raise ValueError(f'model_family {self.family!r}; box_node reads libreyolo26 and yolo9')
-        if not fits:
-            raise ValueError(f'outputs {shapes} are not those of {self.family} with {classes} classes')
+        if not (batch and len(shapes) == 2 and shapes[0][2] == 4 and shapes[1][1:] == [shapes[0][1], classes]):
+            raise ValueError(f'outputs {shapes} are not those of {FAMILY} with {classes} classes')
 
     def prepare(self, bgr):
         """The model's input for this picture, and (scale, left, top): where the picture lies in it."""
         height, width = bgr.shape[:2]
         scale = min(self.height / height, self.width / width)
-        whole = round if self.family == 'libreyolo26' else int
-        new_width, new_height = max(1, whole(width * scale)), max(1, whole(height * scale))
+        new_width, new_height = max(1, round(width * scale)), max(1, round(height * scale))
         left, top = (self.width - new_width) // 2, (self.height - new_height) // 2
-        if self.pad == 'topleft':
-            left = top = 0
         small = cv2.resize(bgr, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
         below, right = self.height - new_height - top, self.width - new_width - left
         square = cv2.copyMakeBorder(small, top, below, left, right, cv2.BORDER_CONSTANT, value=FILL)
@@ -124,11 +115,7 @@ class Model:
     def boxes(self, bgr):
         """[(class name, score, (left, top, right, bottom))] in the picture, from the outer edge of its first pixel."""
         blob, (scale, left, top) = self.prepare(bgr)
-        outputs = self.session.run(None, {self.input: blob})
-        if self.family == 'libreyolo26':
-            found, scores = outputs[0][0], outputs[1][0]
-        else:
-            found, scores = outputs[0][0][:4].T, outputs[0][0][4:].T
+        found, scores = (output[0] for output in self.session.run(None, {self.input: blob}))
         found = (found - np.float32([left, top, left, top])) / np.float32(scale)
         height, width = bgr.shape[:2]
         clipped = found.clip(0, np.float32([width, height, width, height]))
@@ -137,8 +124,7 @@ class Model:
         rows, classes = rows[inside], classes[inside]
         if not len(rows):
             return []
-        # LibreYOLO26 compares the boxes before they are cut at the border, YOLO9 after.
-        compared = (found if self.family == 'libreyolo26' else clipped)[rows].astype(float)
+        compared = found[rows].astype(float)  # As LibreYOLO26: before the cut at the border.
         compared[:, 2:] -= compared[:, :2]  # OpenCV takes left, top, width, height.
         best = scores[rows, classes]
         kept = cv2.dnn.NMSBoxesBatched(compared, best, classes.astype(np.int32), 0.0, OVERLAP)

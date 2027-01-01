@@ -1,4 +1,4 @@
-"""The trained detector's node: its model files, the two output forms, and what it publishes.
+"""The trained detector's node: its model files, the boxes it reads from them, and what it publishes.
 
 The tiny models give constant boxes, made with data/make_tiny_models.py.
 """
@@ -26,17 +26,16 @@ sys.path.insert(0, str(edra_pytest.repo_root() / 'src/pad_perception'))
 from pad_perception.box_node import BoxNode, main
 from pad_perception.model import Model
 
-FAMILIES = ('libreyolo26', 'yolo9')
 DATA = Path(__file__).parent / 'data'
 NAMES = '{"0": "ref_pad_target", "1": "ref_pad_base"}'
 PICTURE = np.zeros((360, 640, 3), np.uint8)
 TARGET, CUT_BASE, LOW_BASE = (100, 50, 200, 150), (500, 0, 600, 60), (0, 300, 80, 360)
 
 
-def place_model(folder, family='libreyolo26', confidence=0.5, checksum=None):
+def place_model(folder, name='libreyolo26', confidence=0.5, checksum=None):
     """A copy of a tiny model with its description, as a team would put them in `models/`."""
-    path = folder / f'{family}.onnx'
-    shutil.copy(DATA / f'tiny_{family}.onnx', path)
+    path = folder / f'{name}.onnx'
+    shutil.copy(DATA / f'tiny_{name}.onnx', path)
     checksum = checksum or hashlib.sha256(path.read_bytes()).hexdigest()
     path.with_suffix('.yaml').write_text(f'sha256: {checksum}\nconfidence: {confidence}\n')
     return path
@@ -46,30 +45,30 @@ def rounded(boxes):
     return [(name, round(score, 2), tuple(round(v) for v in box)) for name, score, box in boxes]
 
 
-@pytest.mark.parametrize('family', FAMILIES)
-def test_each_output_form_gives_boxes_in_the_camera_picture(tmp_path, family):
-    found = rounded(Model(str(place_model(tmp_path, family))).boxes(PICTURE))
-    # Cut at the border, only the best of two alike, nothing unsure or wholly outside the picture.
-    wanted = [('ref_pad_target', 0.9, TARGET), ('ref_pad_base', 0.85, CUT_BASE), ('ref_pad_base', 0.7, LOW_BASE)]
-    if family == 'libreyolo26':  # As LibreYOLO: this family tells these two apart before the cut.
-        wanted.insert(2, ('ref_pad_base', 0.75, CUT_BASE))
-    assert found == wanted
+def test_a_model_gives_boxes_in_the_camera_picture(tmp_path):
+    found = rounded(Model(str(place_model(tmp_path))).boxes(PICTURE))
+    # Cut at the border, only the best of two alike, nothing unsure or wholly outside the picture. As LibreYOLO,
+    # the two that are alike only after the cut are both kept.
+    assert found == [
+        ('ref_pad_target', 0.9, TARGET),
+        ('ref_pad_base', 0.85, CUT_BASE),
+        ('ref_pad_base', 0.75, CUT_BASE),
+        ('ref_pad_base', 0.7, LOW_BASE),
+    ]
 
 
-@pytest.mark.parametrize('family', FAMILIES)
-def test_a_box_can_carry_two_classes(tmp_path, family):
-    found = rounded(Model(str(place_model(tmp_path, family, confidence=0.25))).boxes(PICTURE))
+def test_a_box_can_carry_two_classes(tmp_path):
+    found = rounded(Model(str(place_model(tmp_path, confidence=0.25))).boxes(PICTURE))
     assert [name for name, score, box in found if box == (300, 100, 400, 200)] == ['ref_pad_target', 'ref_pad_base']
 
 
-@pytest.mark.parametrize(('family', 'top', 'rows'), [('libreyolo26', 69, 181), ('yolo9', 0, 180)])
-def test_the_picture_lies_in_the_models_square_as_libreyolo_puts_it(tmp_path, family, top, rows):
+def test_the_picture_lies_in_the_models_square_as_libreyolo_puts_it(tmp_path):
     red = np.zeros((241, 427, 3), np.uint8)
     red[..., 2] = 255  # OpenCV's order; the model takes red first.
-    blob, (scale, left, above) = Model(str(place_model(tmp_path, family))).prepare(red)
-    assert blob.shape == (1, 3, 320, 320) and (left, above) == (0, top) and scale == pytest.approx(320 / 427)
+    blob, (scale, left, above) = Model(str(place_model(tmp_path))).prepare(red)
+    assert blob.shape == (1, 3, 320, 320) and (left, above) == (0, 69) and scale == pytest.approx(320 / 427)
     wanted = np.full((3, 320, 320), 114 / 255, np.float32)
-    wanted[:, top : top + rows] = np.array([1.0, 0.0, 0.0])[:, None, None]
+    wanted[:, 69 : 69 + 181] = np.array([1.0, 0.0, 0.0])[:, None, None]
     assert np.allclose(blob[0], wanted, atol=1e-6)
 
 
@@ -102,7 +101,7 @@ def test_a_missing_or_damaged_or_unsuitable_model_stops_and_says_what_to_do(tmp_
     original = path.read_bytes()
     for data, words in (
         (b'not a model', 'cannot load'),
-        (original.replace(b'libreyolo26', b'libreyolo99'), 'libreyolo99'),
+        (original.replace(b'libreyolo26', b'libreyolo99'), "'libreyolo99'; box_node reads libreyolo26 only"),
     ):
         path.write_bytes(data)
         path.with_suffix('.yaml').write_text(f'sha256: {hashlib.sha256(data).hexdigest()}\nconfidence: 0.5\n')
@@ -135,23 +134,22 @@ def test_a_model_for_another_number_type_is_refused_at_load(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ('family', 'shapes', 'names'),
+    ('shapes', 'names'),
     [
-        ('yolo9', [[1, 6, 8, 8]], NAMES),
-        ('yolo9', [[2, 6, 7]], NAMES),
-        ('libreyolo26', [[1, 10, 4], [1, 5, 2]], NAMES),
-        ('libreyolo26', [[2, 7, 4], [2, 7, 2]], NAMES),
-        ('libreyolo26', [[1, 7, 4, 1], [1, 7, 2]], NAMES),
-        ('libreyolo26', [[1, 7, 4], [1, 7, 0]], '{}'),
+        ([[1, 10, 4], [1, 5, 2]], NAMES),
+        ([[2, 7, 4], [2, 7, 2]], NAMES),
+        ([[1, 7, 4, 1], [1, 7, 2]], NAMES),
+        ([[1, 6, 2100]], NAMES),  # One output, as other detectors have.
+        ([[1, 7, 4], [1, 7, 0]], '{}'),
     ],
 )
-def test_outputs_that_would_fail_in_flight_are_refused_at_load(tmp_path, family, shapes, names):
+def test_outputs_that_would_fail_in_flight_are_refused_at_load(tmp_path, shapes, names):
     model = Model(str(place_model(tmp_path)))
     taken = Mock(shape=[1, 3, 320, 320], type='tensor(float)')
     taken.name = 'images'
     model.session = Mock(get_inputs=lambda: [taken], get_outputs=lambda: [Mock(shape=shape) for shape in shapes])
     with pytest.raises(ValueError, match=r'outputs|classes'):
-        model._read_metadata({'model_family': family, 'names': names})
+        model._read_metadata({'model_family': 'libreyolo26', 'names': names})
 
 
 def test_a_pad_class_that_no_model_knows_stops_the_start(tmp_path):

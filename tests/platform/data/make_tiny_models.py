@@ -1,10 +1,10 @@
-"""Makes the tiny ONNX files of test_box_node.py: constant boxes in the two output forms of a detector, and one
-that wants float16 pictures, which box_node does not give.
+"""Makes the tiny ONNX files of test_box_node.py: constant boxes as a LibreYOLO26 model gives them, and the same
+in a model that wants float16 pictures, which box_node does not give.
 
 Needs the `onnx` package, which the images do not have: `pip install onnx`, then run this file.
 
 The boxes are meant for a camera picture of 640x360 and a model input of 320x320. Below they are written in
-picture pixels and moved into the model's input as the family places the picture there.
+picture pixels and moved into the model's input as the picture is placed there.
 """
 
 from pathlib import Path
@@ -25,33 +25,27 @@ BOXES = [
 ]
 
 
-def make(family, top, name=None, number=TensorProto.FLOAT):
-    """`top` is how far down the input the picture begins: scale 0.5, so 180 of 320 rows are picture."""
-    canvas = np.float32([box for box, *_ in BOXES]) * 0.5 + np.float32([0, top, 0, top])
+def make(name, number=TensorProto.FLOAT):
+    # Scale 0.5, so 180 of the input's 320 rows are picture, from row 70 on.
+    canvas = np.float32([box for box, *_ in BOXES]) * 0.5 + np.float32([0, 70, 0, 70])
     scores = np.float32([scores for _, *scores in BOXES])
-    metadata = {'model_family': family, 'names': NAMES, 'task': 'detect'}
-    if family == 'libreyolo26':
-        outputs = {'boxes': canvas[None], 'scores': scores[None]}
-    else:
-        outputs = {'output': np.concatenate([canvas, scores], axis=1).T[None]}
-        metadata['letterbox_pad'] = 'topleft'
+    outputs = {'boxes': canvas[None], 'scores': scores[None]}
     graph = helper.make_graph(
         [
             helper.make_node('Constant', [], [name], value=numpy_helper.from_array(value))
             for name, value in outputs.items()
         ],
-        f'tiny_{family}',
+        f'tiny_{name}',
         [helper.make_tensor_value_info('images', number, [1, 3, 320, 320])],
         [helper.make_tensor_value_info(name, TensorProto.FLOAT, value.shape) for name, value in outputs.items()],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid('', 13)])
     model.ir_version = 7
-    helper.set_model_props(model, metadata)
+    helper.set_model_props(model, {'model_family': 'libreyolo26', 'names': NAMES, 'task': 'detect'})
     checker.check_model(model)
-    save(model, Path(__file__).with_name(f'tiny_{name or family}.onnx'))
+    save(model, Path(__file__).with_name(f'tiny_{name}.onnx'))
 
 
 if __name__ == '__main__':
-    make('libreyolo26', top=70)
-    make('yolo9', top=0)
-    make('libreyolo26', top=70, name='fp16', number=TensorProto.FLOAT16)
+    make('libreyolo26')
+    make('fp16', number=TensorProto.FLOAT16)

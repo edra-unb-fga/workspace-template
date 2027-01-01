@@ -235,7 +235,7 @@ Git or in the images.
 
 | File | What it holds |
 |---|---|
-| `pads.onnx` | A LibreYOLO26 or LibreYOLO9 detector, exported by LibreYOLO 1.10.0. It names its family, its classes, its input size and where the padding goes, and `box_node` reads them from it |
+| `pads.onnx` | A LibreYOLO26 detector, exported by LibreYOLO 1.10.0; no other family is read. It names its family, its classes and its input size, and `box_node` reads them from it |
 | `pads.yaml` | `sha256:` of that file and `confidence:`, the score a box must be above. Choose it on pictures that were not used for training |
 
 There is no command to fetch a model. Put the file where your team can download it, commit `pads.yaml` (it pins
