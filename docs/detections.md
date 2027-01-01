@@ -220,6 +220,8 @@ the pad is seen well.
 from the box alone. `fit.py` moves each until the edges of the drawing lie on the edges in the picture,
 using colours only inside the pad. `place.py` accepts or rejects the result and states how sure it is.
 To try another way of finding a start, replace `start.first_poses`.
+A pad's place from the picture before is tried first: on simulated descents at 5 pictures a second this saved
+35 to 47 % of the median time a picture, with 1 and 4 threads, and found the same places.
 
 ### Pad uncertainty against truth
 
