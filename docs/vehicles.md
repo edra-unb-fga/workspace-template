@@ -62,8 +62,9 @@ A number can be given in three places, and none may go beyond the one before:
    to the vehicle's `max_tolerance_m`. Its `settle_time` and `timeout` have no limit.
 
 `limits`, `braking`, `allowed_space` and `flight` go to the flight node. The mission program gets
-`flight.adapter_silence_s`, `flight.min_takeoff_height_m` and both height limits from `allowed_space`
-for its [check before takeoff](mission-framework.md#what-is-checked-before-takeoff).
+`flight.adapter_silence_s`, and for its [check before takeoff](mission-framework.md#what-is-checked-before-takeoff)
+`flight.min_takeoff_height_m` and both height limits from `allowed_space`. Its flight steps also follow
+`low_height_m` and `low_speed_m_s`.
 [`vehicles/x500.yaml`](../vehicles/x500.yaml) lists every entry of `flight` with a short
 explanation. The most useful ones:
 
@@ -105,7 +106,7 @@ A vehicle can have several. The ArUco observer and RViz use the one called `came
 so give that name to the main camera. So does every [detector](detections.md), because the topic constants in
 `camera_tools.topics` exist only for that camera. `tools/demo camera` and `tools/demo verify` check all cameras.
 
-By default a camera stays where the Gazebo model puts it. To move it, give the sensor a
+By default a camera stays where the Gazebo model puts it. [On a drone](first-real-flight.md#the-camera) there is no model, so there every camera needs a `mount`. To move it, give the sensor a
 `mount` relative to `base_link`. For example, on a vehicle based on `x500_down`:
 
 ```yaml
@@ -171,7 +172,7 @@ gimbal is refused, because its position is read once.
 A [separate workspace](building.md#a-separate-workspace-on-a-local-build) puts the file into its own `vehicles/` folder, beside
 `scenarios/`, and the model into one of its packages under `gz/models/`, with
 `model: {package: my_robots, name: my_drone}`. The platform's vehicles stay available there. A name
-that both have is refused, and so is a package model with the name of one of PX4's.
+that both have is refused, unless the two files are the same, and so is a package model with the name of one of PX4's.
 
 A drone of another size also needs its own `shape`.
 

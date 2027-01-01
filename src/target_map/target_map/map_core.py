@@ -90,6 +90,7 @@ class Target:
     view: float  # the part of the error that averaging cannot remove
     view_z: float
     t: float  # the newest image that showed it
+    camera_above: float = 0.0  # m, how far above it the camera was at image_t. PX4's height cancels out
     seen: deque = field(default_factory=deque)  # times of the images of the last seconds that showed it
     above: deque = field(default_factory=deque)  # (time, did it show it?) since the drone arrived above it
     landing_watch: int = 0
@@ -170,7 +171,7 @@ class TargetMap:
             for e in self.targets:
                 e.t = max(0.0, e.t - back)
                 e.disputed -= back
-                e.image_t = -math.inf
+                e.image_t, e.camera_above = -math.inf, 0.0
                 e.seen.clear()  # looks from before the step would hold up those after it
         unproven = back > 0 or now < self.heard or stamp != drone.stamp  # any clock that went back, or is wrong
         self.stamp, self.heard = stamp or self.stamp, now
@@ -226,7 +227,7 @@ class TargetMap:
         self.classes.update(s.cls for s in sightings)
         clear = [s for s in sightings if math.hypot(s.noise, s.view) <= self.kind(s.cls).sighting_max_m]
         # The nearest first: two things in one image are never the same target.
-        clear.sort(key=lambda s: min((self._apart(e, s) for e in self.targets if e.cls == s.cls), default=0.0))
+        clear.sort(key=lambda s: self._nearest(s)[:2])
         # End the old watch before recording the first sighting after a gap.
         for e in self.targets:
             if e.above and img.t - e.above[-1][0] > self.kind(e.cls).watch_gap_s:
@@ -268,14 +269,8 @@ class TargetMap:
         )  # fmt: skip
 
     def _add(self, s, img, rate):
-        near = [
-            (not e.confirmed, d, e.id, e)
-            for e in self.targets
-            if e.cls == s.cls and (d := self._apart(e, s)) <= self._gate(e)
-        ]
-        if near:
-            e = min(near)[-1]
-        else:
+        near = e = self._nearest(s)[-1]
+        if not near:
             self.count += 1
             e = Target(
                 self.count, s.cls, s.x, s.y, s.z, s.noise**2 + s.view**2, s.noise_z**2 + s.view_z**2, s.view,
@@ -284,6 +279,8 @@ class TargetMap:
             self.targets.append(e)
         kind = self.kind(e.cls)
         duplicate, e.image_t = e.image_t == img.t, img.t
+        if not duplicate:  # also when it is not believed: then PX4's height may be what is wrong
+            e.camera_above = img.at[2] - s.z
         if kind.watch_rule == 'agreement':
             self._record(e, s, img, kind, duplicate)
         elif near and not duplicate and self._contradicts(e, s, img.t, kind.watch_s):
@@ -299,6 +296,15 @@ class TargetMap:
         e.t = img.t
         e.confirmed = e.confirmed or self._looks(e, img.t) >= kind.confirm_looks
         return e
+
+    def _nearest(self, s):
+        """(not confirmed, distance, id, the target it belongs to). Confirmed ones first, None if it is a new one."""
+        near = (
+            (not e.confirmed, d, e.id, e)
+            for e in self.targets
+            if e.cls == s.cls and (d := self._apart(e, s)) <= self._gate(e)
+        )
+        return min(near, default=(True, math.inf, 0, None))
 
     def _believable(self, e, s, t):
         """A single sighting outside the 95 % errors of both never moves a confirmed place. A later one must agree."""

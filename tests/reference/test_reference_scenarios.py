@@ -39,6 +39,7 @@ def test_stock_scenarios(name):
     [
         ('mission_route', 'Route'),
         ('mission_hover', 'Hover'),
+        ('first_hover', 'FirstHover'),
         ('mission_multi_flight', 'MultiFlight'),
     ],
 )

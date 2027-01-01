@@ -171,6 +171,8 @@ public:
     if (!std::isfinite(adapter_silence_s_) || adapter_silence_s_ <= 0.0) {
       throw std::invalid_argument("adapter_silence_s must be finite and above 0");
     }
+    low_.height = node->declare_parameter<double>("low_height", low_.height);
+    low_.speed = node->declare_parameter<double>("low_speed", low_.speed);
 
     loadTypedParameters<double>(
       node, "mission_double_keys", "mission_double_values", double_values_);
@@ -371,7 +373,7 @@ protected:
     stopped_ = false;
     ending_.reset();
     completed_ticks_ = 0;
-    flight_ = std::make_shared<FlightMission>(id_);
+    flight_ = std::make_shared<FlightMission>(id_, low_);
     FlightMission::share(flight_, *globalBlackboard());
     mission_time_.restart();
     publish("accepted", "creating the tree");
@@ -865,6 +867,7 @@ private:
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_parameters_;
   double deadline_s_{300.0}, recovery_s_{65.0}, finish_rpc_timeout_s_{3.0}, ready_wait_s_{4.5};
   double adapter_silence_s_{3.0};
+  mission_executor::LowFlight low_;
   std::vector<std::pair<std::string, double>> double_values_;
   std::vector<std::pair<std::string, std::string>> string_values_;
   std::vector<std::pair<std::string, bool>> bool_values_;

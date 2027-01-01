@@ -183,6 +183,9 @@ protected:
     reportFailure(config(), UID(), reason, false);
   }
 
+  /// For nodes that ask more than once: the tree starts the node, and nothing was asked yet.
+  virtual void onBegin() {}
+
   /// The mission's clock, for the stamp of a message.
   rclcpp::Time now() const { return lockNode(params_)->now(); }
 
@@ -211,9 +214,8 @@ protected:
       return fail(Failure::kInvalidInput);
     }
     connect(server);
-    asked_ = false;
-    timer_.restart();
-    return onRunning();
+    onBegin();
+    return askAgain();
   }
 
   BT::NodeStatus onRunning() final
@@ -238,6 +240,14 @@ protected:
   }
 
   void onHalted() final { forget(); }
+
+  BT::NodeStatus askAgain()
+  {
+    forget();
+    asked_ = false;
+    timer_.restart();
+    return onRunning();
+  }
 
   bool answerExpired() { return expired(params_.server_timeout); }
 
@@ -328,6 +338,8 @@ protected:
   virtual bool setGoal(Goal & goal) = 0;
   /// The server finished the goal. Decides whether that is a success.
   virtual BT::NodeStatus onResult(const Result &) { return BT::NodeStatus::SUCCESS; }
+  /// Asked first when a goal ended. True: this is not the end yet, send what setGoal() fills in next.
+  virtual bool goesOn(const Result &) { return false; }
   /// The newest feedback since the last tick.
   virtual void onFeedback(const Feedback &) {}
 
@@ -418,6 +430,9 @@ private:
     }
     if (!result) {
       return BT::NodeStatus::RUNNING;
+    }
+    if (goesOn(*result->result)) {
+      return this->askAgain();
     }
     onEnd(*result->result);
     const auto message = detail::messageOf(*result->result, 0);

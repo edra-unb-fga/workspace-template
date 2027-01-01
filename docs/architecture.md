@@ -31,7 +31,7 @@ The C++ mission runner uses the official [BehaviorTree.ROS2](https://behaviortre
 for action, service and condition nodes.
 `reference_missions` supplies XML trees and configuration; the executor has no PX4 message
 dependency. Select the mission before startup with `--mission waypoint`, `route`, `hover`,
-`multi_flight`, `rough` or `targets`, then invoke `tools/demo mission`. Only the selected tree is admitted.
+`multi_flight`, `rough`, `targets` or `several_pads`, then invoke `tools/demo mission`. Only the selected tree is admitted.
 Mission state and node transitions appear on `/mission/state` and `/mission/transitions`.
 The pinned upstream wrapper has a small tracked lifecycle patch for exceptions and
 repeated action execution; see [dependencies](dependencies.md).
