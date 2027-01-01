@@ -127,6 +127,17 @@ def test_after_a_clock_went_back_no_distance_is_known_until_the_next_image():
     assert m.find(1).camera_above == pytest.approx(3.0)
 
 
+def test_a_suspicion_beside_a_target_does_not_let_a_farther_sighting_go_first():
+    m = begin()
+    t = watch(m, 1.1, (0, 0), seconds=2)
+    see(m, t + 0.1, (1.05, 0))
+    assert [e.confirmed for e in m.targets] == [True, False]
+    state(m, t + 0.2)
+    near, far = (core.Detection('A', p, (SEEN, 0.0, SEEN), SEEN) for p in ((0.3, 0, 1.0), (0.98, 0, -2.0)))
+    m.image(core.Image(t + 0.2, (0, 0, 2), (far, near)))
+    assert m.find(1).camera_above == pytest.approx(1.0)
+
+
 def test_two_things_in_one_image_are_never_the_same_target():
     m = begin()
     see(m, 1.1, (0, 0))
