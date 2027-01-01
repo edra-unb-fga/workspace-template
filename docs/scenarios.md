@@ -88,6 +88,9 @@ Any other failure ends the mission.
 
 It succeeds with exactly as many landings as `target_count` (3) and the drone home. Otherwise it comes home and
 fails. A skipped entry alone is no failure, because it may have been a false sighting. The log says why it was skipped.
+It counts landings and cannot tell whether two of them were on the same pad: set `apart_m` to the real smallest
+distance between pads, which makes that unlikely. If the map fails in the air, the drone flies home too, and the log
+has the reason.
 The area is in [its settings](../src/reference_missions/config/several_pads.yaml).
 
 ## Arenas
