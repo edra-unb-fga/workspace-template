@@ -5,12 +5,14 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <behaviortree_ros2/plugins.hpp>
@@ -852,6 +854,176 @@ TEST(ExampleTest, Airborne)
     EXPECT_EQ(tree.tickExactlyOnce() == BT::NodeStatus::SUCCESS, airborne)
       << phase << " " << ground;
   }
+}
+
+// ---- A goal to the side that is refused near the ground ----
+
+namespace
+{
+
+// The adapter's answer, with PX4's place of the drone.
+GoTo::Result at(double z, uint16_t code = Code::OK, double x = 3)
+{
+  auto result = ending<GoTo>(code, code == Code::OK ? "" : "climb first");
+  result.final_pose.header.frame_id = "mission";
+  result.final_pose.pose.position.x = x;
+  result.final_pose.pose.position.y = -2;
+  result.final_pose.pose.position.z = z;
+  return result;
+}
+std::string travel(const std::string & more)
+{
+  return R"(<GoTo action_name="/mock/go_to" code="{@code}" )" + more + "/>";
+}
+const std::string kAcross = R"(frame="mission" x="9" y="0" z="2")";
+
+}  // namespace
+
+TEST(ClimbFirstTest, LowDroneClimbsStraightUpAndThenGoes)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(travel(kAcross + R"( max_horizontal_speed="3" max_vertical_speed="0.5")"));
+  LogCapture log;
+  for (size_t i = 0; i < 6; i += 3) {  // the second time shows that nothing is left of the first
+    ASSERT_TRUE(sent(mission, server, i + 1));
+    server.finish(i, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+    ASSERT_TRUE(sent(mission, server, i + 2));
+    const auto climb = server.goal(i + 1);
+    EXPECT_EQ(climb.target.header.frame_id, "mission");
+    EXPECT_DOUBLE_EQ(climb.target.point.x, 3);
+    EXPECT_DOUBLE_EQ(climb.target.point.y, -2);
+    EXPECT_DOUBLE_EQ(climb.target.point.z, 1.4);
+    EXPECT_EQ(climb.heading_mode, GoTo::Goal::HEADING_KEEP);
+    EXPECT_FLOAT_EQ(climb.max_vertical_speed, 0.5f);
+    EXPECT_EQ(climb.sequence, i + 2);
+    server.finish(i + 1, server.kSucceeded, at(1.35));
+    ASSERT_TRUE(sent(mission, server, i + 3));
+    const auto again = server.goal(i + 2);
+    EXPECT_DOUBLE_EQ(again.target.point.x, 9);
+    EXPECT_DOUBLE_EQ(again.target.point.z, 2);
+    EXPECT_FLOAT_EQ(again.max_horizontal_speed, 3.0f);
+    EXPECT_EQ(again.sequence, i + 3);
+    server.finish(i + 2, server.kSucceeded, at(2, Code::OK, 9));
+    EXPECT_EQ(mission.run(), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(mission.code(), Code::OK);
+  }
+  EXPECT_FALSE(mission.flight->cause) << mission.flight->cause->text;
+  EXPECT_EQ(mission.flight->cancelled_through, 0u);
+  EXPECT_TRUE(log.contains("climbs to 1.4 m first, because the goal was refused: climb first"))
+    << log.all();
+}
+
+TEST(ClimbFirstTest, ItClimbsOnlyOnce)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(travel(kAcross));
+  ASSERT_TRUE(sent(mission, server, 1));
+  server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+  ASSERT_TRUE(sent(mission, server, 2));
+  server.finish(1, server.kSucceeded, at(1.3));
+  ASSERT_TRUE(sent(mission, server, 3));
+  server.finish(2, server.kAborted, at(0.9, Code::OUTSIDE_LIMITS));
+  EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(mission.code(), Code::OUTSIDE_LIMITS);
+  EXPECT_EQ(server.goals(), 3u);
+}
+
+TEST(ClimbFirstTest, AGoalFromTheDroneKeepsItsHeight)
+{
+  // From 0.6 m, 1 m up means 1.6 m. After the climb to 1.4 m that is only 0.2 m up.
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(travel(R"(frame="body_level" x="5" y="0" z="1")"));
+  ASSERT_TRUE(sent(mission, server, 1));
+  server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+  ASSERT_TRUE(sent(mission, server, 2));
+  server.finish(1, server.kSucceeded, at(1.4));
+  ASSERT_TRUE(sent(mission, server, 3));
+  EXPECT_EQ(server.goal(2).target.header.frame_id, "body_level");
+  EXPECT_DOUBLE_EQ(server.goal(2).target.point.x, 5);
+  EXPECT_NEAR(server.goal(2).target.point.z, 0.2, 1e-9);
+}
+
+TEST(ClimbFirstTest, NoClimbWhereItWouldNotHelpOrNobodyAskedForIt)
+{
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  auto elsewhere = at(0.6, Code::OUTSIDE_LIMITS);
+  elsewhere.final_pose.header.frame_id = "";
+  struct Case
+  {
+    const char * why;
+    std::string goal;
+    GoTo::Result answer;
+    double max_height{20};
+  };
+  const std::vector<Case> cases = {
+    {"on the ground", kAcross, at(0, Code::WRONG_PHASE)},
+    {"a pilot took over", kAcross, at(0.6, Code::PILOT_TOOK_OVER)},
+    {"PX4 lands", kAcross, at(0.6, Code::PX4_FAILSAFE)},
+    {"the tree replaced it", kAcross, at(0.6, Code::REPLACED)},
+    {"it took too long", kAcross, at(0.6, Code::TIMEOUT)},
+    {"high enough: another limit", kAcross, at(1.1, Code::OUTSIDE_LIMITS)},
+    {"the goal itself is low", R"(frame="mission" x="9" y="0" z="0.8")",
+     at(0.6, Code::OUTSIDE_LIMITS)},
+    {"low from the drone", R"(frame="body_level" x="5" y="0" z="0")",
+     at(0.6, Code::OUTSIDE_LIMITS)},
+    {"no room above", kAcross, at(0.6, Code::OUTSIDE_LIMITS), 1.1},
+    {"place not known", kAcross, at(nan, Code::OUTSIDE_LIMITS)},
+    {"no place at all", kAcross, elsewhere}};
+  for (const auto & one : cases) {
+    SCOPED_TRACE(one.why);
+    StandInServer<GoTo> server("/mock/go_to", true, true);
+    Mission mission(travel(one.goal));
+    mission.flight->max_height = one.max_height;
+    ASSERT_TRUE(sent(mission, server, 1));
+    server.finish(0, server.kAborted, one.answer);
+    EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(mission.code(), one.answer.code);
+    EXPECT_EQ(server.goals(), 1u);
+  }
+}
+
+TEST(ClimbFirstTest, TheClimbStaysInsideTheMissionsHeights)
+{
+  for (const auto & [min, max, expected] :
+       std::vector<std::tuple<double, double, double>>{{0.3, 1.25, 1.25}, {1.8, 5, 1.8}}) {
+    StandInServer<GoTo> server("/mock/go_to", true, true);
+    Mission mission(travel(kAcross));
+    mission.flight->min_height = min;
+    mission.flight->max_height = max;
+    ASSERT_TRUE(sent(mission, server, 1));
+    server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+    ASSERT_TRUE(sent(mission, server, 2));
+    EXPECT_DOUBLE_EQ(server.goal(1).target.point.z, expected);
+  }
+}
+
+TEST(ClimbFirstTest, WhatEndsTheClimbEndsTheNode)
+{
+  for (const int code : {Code::PILOT_TOOK_OVER, Code::WRONG_PHASE, Code::REPLACED}) {
+    StandInServer<GoTo> server("/mock/go_to", true, true);
+    Mission mission(travel(kAcross));
+    ASSERT_TRUE(sent(mission, server, 1));
+    server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+    ASSERT_TRUE(sent(mission, server, 2));
+    server.finish(1, server.kAborted, at(0.8, code));
+    EXPECT_EQ(mission.run(), BT::NodeStatus::FAILURE);
+    EXPECT_EQ(mission.code(), code);
+    EXPECT_EQ(server.goals(), 2u);
+  }
+}
+
+TEST(ClimbFirstTest, StoppedClimbIsCancelledAndForgotten)
+{
+  StandInServer<GoTo> server("/mock/go_to", true, true);
+  Mission mission(travel(kAcross));
+  ASSERT_TRUE(sent(mission, server, 1));
+  server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
+  ASSERT_TRUE(sent(mission, server, 2));
+  mission.halt();
+  EXPECT_TRUE(eventually([&] { return server.cancelRequested(1); }));
+  EXPECT_EQ(mission.flight->cancelled_through, 2u);
+  ASSERT_TRUE(sent(mission, server, 3));
+  EXPECT_DOUBLE_EQ(server.goal(2).target.point.x, 9);
 }
 
 TEST(FlightNodeTest, NoAnswerHasNoCode)
