@@ -680,6 +680,11 @@ TEST_F(KeepAboveTest, WhenTheClimbGainsLessThanPx4SaysItAimsHigher)
   EXPECT_NEAR(go.goal(2).target.point.z, 3.2 + 0.9, 1e-5);
   arrive();  // PX4 is content, the camera is not
   ASSERT_TRUE(goals(4));
+  world.change([](auto & s) { s.z = 2.5; });  // PX4's height drops, and nothing holds the goal down
+  settle();
+  arrive();
+  ASSERT_TRUE(goals(5)) << tree.why();
+  EXPECT_NEAR(go.goal(4).target.point.z, 2.5 + 0.9, 1e-5);
 }
 
 TEST_F(KeepAboveTest, NoFlightBeginsUntilAnImageShowsThatTheDroneIsHighEnough)

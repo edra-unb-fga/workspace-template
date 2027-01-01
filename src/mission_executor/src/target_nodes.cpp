@@ -696,7 +696,7 @@ private:
       const double z = std::min(
         std::max({here->z + back_to - distance_, kClear, mission_->min_height.value_or(0)}),
         mission_->max_height);
-      if (!climbs && z < (climbed_ ? goal_z_ : here->z) + 0.1) {
+      if (!climbs && z >= mission_->max_height && z < (climbed_ ? goal_z_ : here->z) + 0.1) {
         return fail("max_height leaves no room to climb");
       }
       // The drone gains less than PX4 says: aim higher now, not when PX4 believes to be there.
