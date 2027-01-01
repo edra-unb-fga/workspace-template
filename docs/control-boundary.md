@@ -21,16 +21,7 @@ What the drone does in every situation is the [agreed flight behaviour](flight-b
 
 Nobody has flown this on a real drone yet. The facts below come from PX4 v1.18's source, not from trials. Practise each way to take over with the propellers off, and look at `flight/state`: the mode switch and the sticks show `control: 2` (a pilot). The kill switch never does. With it, `armed: false` and `control: 0` come after about 5 s, and `mission_ending_code: 300` says that a pilot ended the mission. When the mission is released, `last_mission_code` keeps the 300.
 
-**Settings.** Nothing here writes or checks PX4's settings on a real drone yet ([#147](https://github.com/edra-unb-fga/workspace-template/issues/147)). Set the ones of the [contract](flight-behaviour.md#5-px4-settings-this-depends-on) by hand and read them back. With PX4's defaults, these go wrong:
-
-| Setting | Needed | With PX4's default |
-|---|---|---|
-| `COM_OBL_RC_ACT` | 4, Land | When our node stops, PX4 does not land. It changes to Position mode and follows the sticks. A throttle stick left at the bottom then means "descend" |
-| `NAV_RCL_ACT` | 3, Land | When the radio is lost, PX4 flies home. More than 10 m away it first climbs to 30 m. Our height limit does not count there |
-| `COM_RCL_EXCEPT` | 0 | This is the default. With the bit for Offboard set, PX4 ignores a lost radio during a mission |
-| `COM_LOW_BAT_ACT` | 2, Land | At a critical battery PX4 only warns |
-| `COM_FAIL_ACT_T` | 0 s | PX4 waits 5 s before it reacts |
-| `UXRCE_DDS_SYNCT` | 0 | The flight node never becomes ready |
+**Settings.** Nothing here writes or checks PX4's settings on a real drone yet ([#147](https://github.com/edra-unb-fga/workspace-template/issues/147)). Set the ones of the [contract](flight-behaviour.md#5-px4-settings-this-depends-on) by hand and read them back. That table also says what goes wrong with PX4's defaults.
 
 **Radio.** Check that it is connected before each mission. The drone also takes off without one, and PX4 then ignores the missing radio until one connects.
 
