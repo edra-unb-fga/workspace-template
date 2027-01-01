@@ -6,7 +6,7 @@
       <ScriptCondition name="target_count must be at least 1" code="target_count &gt;= 1"/>
       <BeginMission/>
       <TargetMapUsable/>
-      <Script code="done := false; landed := 0; skipped := 0"/>
+      <Script code="done := false; landed := 0"/>
       <Takeoff height="{takeoff_m}"/>
       <SearchArea min_x="{min_x_m}" max_x="{max_x_m}" min_y="{min_y_m}" max_y="{max_y_m}"
                   spacing="{lane_spacing_m}" x="{lane_x}" y="{lane_y}">
@@ -38,7 +38,6 @@
               </Sequence>
               <Sequence>
                 <MarkTarget target="{pad}" mark="skipped"/>
-                <Script code="skipped := skipped + 1"/>
                 <!-- PX4's height may be wrong too, so gain some before flying sideways. -->
                 <GoTo frame="body_level" x="0" y="0" z="1"/>
               </Sequence>
@@ -50,8 +49,8 @@
       <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
       <Hold duration="2"/>
       <Land/>
-      <!-- Home and safe is not the same as a finished job, so the result says so. -->
-      <ScriptCondition name="no pad was skipped" code="skipped == 0"/>
+      <!-- Home and safe is not the same as a finished job, so the result says so.
+           A skipped entry alone is no failure: it may have been a false sighting. -->
       <ScriptCondition name="landed on target_count pads" code="landed == target_count"/>
     </Sequence>
   </BehaviorTree>

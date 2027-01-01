@@ -86,8 +86,8 @@ searches the whole area, lands once on each pad on the map, takes off again and 
 told apart by their place. A pad whose approach fails twice is marked skipped and the next one follows.
 Any other failure ends the mission.
 
-It succeeds only with no pad skipped, as many landings as `target_count` (3) and the drone home. Otherwise it
-comes home, fails, and the last condition not met says which of the two it was. The log says why a pad was skipped.
+It succeeds with exactly as many landings as `target_count` (3) and the drone home. Otherwise it comes home and
+fails. A skipped entry alone is no failure, because it may have been a false sighting. The log says why it was skipped.
 The area is in [its settings](../src/reference_missions/config/several_pads.yaml).
 
 ## Arenas
