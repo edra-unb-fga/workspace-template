@@ -1,4 +1,4 @@
-PyYAML==6.0.3
-pytest==9.0.2
+PyYAML==6.0.5
+pytest==9.2.0
 # colcon-core 0.21.x requires setuptools < 80.
 setuptools==79.0.1
