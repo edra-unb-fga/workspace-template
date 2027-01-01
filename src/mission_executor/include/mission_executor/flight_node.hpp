@@ -146,6 +146,7 @@ struct FlightMission
   Begin begin{Begin::kNotSent};
   /// Metres above the start, from the accepted BeginMission.
   std::optional<double> min_height;
+  double max_height{std::numeric_limits<double>::infinity()};
   /// m/s, from the accepted BeginMission. For nodes that choose a speed themselves.
   double max_horizontal_speed{std::numeric_limits<double>::infinity()};
   double max_vertical_speed{std::numeric_limits<double>::infinity()};  ///< the lower of up and down

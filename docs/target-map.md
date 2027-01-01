@@ -48,7 +48,7 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
-| `KeepAboveTarget` | when its child does. Stops the child and fails if [the camera comes too close](#approach-a-target) above the target | in `target`, `min_m`; out `low_m`: how high the camera was then, or 0 |
+| `KeepAboveTarget` | when its first child, the flight, does. Stops it, climbs with the second child and fails if [the camera comes too close](#approach-a-target) above the target | in `target`, `min_m`, `back_to_m`; out `x`, `y`, `z`: where the second child, a `GoTo` in `mission`, climbs to |
 | `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
@@ -84,13 +84,24 @@ not depend on PX4's height: how far the camera was above the target in each imag
 (`camera_above_m` and `camera_above_time` on the list). PX4's height can be wrong by a
 metre, and a drone can then sink onto the pad while every number looks right. The map
 then often believes none of the sightings, so this distance also comes from
-[sightings that move nothing](#when-may-a-landing-begin). If two images in a row show the
-camera less than 1.2 m above the target, the tree stops the goal, climbs straight up by
-what is missing to 2 m, and fails. An approach that begins lower than that is not
-stopped on its way up. Without a fresh image of the target there is no guard, and it
-looks at this one target only, not at others or the ground. It needs two images before
-the target leaves the view, in one flight at about 0.9 m. With 3 or 4 images a second it
-can miss a height that goes wrong by 1 m/s or more. With 10 it almost always stops in time.
+[sightings that move nothing](#when-may-a-landing-begin).
+
+- **Too low:** two images in a row show the camera less than 1.2 m above the target. The
+  tree stops the flight, climbs straight up to 2 m by the camera, and the approach fails.
+- **An approach that begins too low** climbs first and then goes on.
+- **Only an image proves the climb.** If the images show less gain than PX4 reports, the
+  climb aims higher, for up to 15 s. Without an image from high enough, the approach fails,
+  and within 30 s the next one to this target climbs before it flies.
+- **The climb stays inside the mission's limits.** At `max_height` it cannot help. The
+  approach then fails at once, and the reason names both.
+- **Too low by PX4's own height:** if the approach fails for any reason before the descent
+  while PX4 believes to be below 1.2 m, it climbs to 1.4 m before it returns. Below 1 m the
+  adapter would refuse every goal to the side, also the one home.
+
+Without a fresh image of the target there is no guard, and it looks at this one target only,
+not at others or the ground. It needs two images before the target leaves the view, in one
+flight at about 0.9 m. With 3 or 4 images a second it can miss a height that goes wrong by
+1 m/s or more. With 10 it almost always stops in time.
 
 For an independent
 height check, pass both `expected_z="{surface_z}"` in the mission frame and
@@ -102,7 +113,7 @@ disabling the check. Map the attributes explicitly.
 
 Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
-mismatch returns failure without a climb. If the camera came too close, see above. If `DescendToTarget` fails, the
+mismatch returns failure without a climb, unless one of the two heights above is too low. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working

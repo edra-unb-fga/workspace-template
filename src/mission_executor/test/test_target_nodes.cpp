@@ -592,27 +592,47 @@ protected:
     }
     return status;
   }
-  double low() { return tree.board->get<double>("low"); }
+  /// Ticks until so many goals have been sent.
+  bool goals(size_t count)
+  {
+    return eventually([&] {
+      tree.tick();
+      return go.goals() >= count;
+    });
+  }
+  /// PX4 says that the newest goal is reached.
+  void arrive()
+  {
+    go.finish(go.goals() - 1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  }
 
   World world;
   StandInServer<GoTo> go{"flight/go_to", true, true};
-  Tree tree{R"(<KeepAboveTarget target="1" min_m="1.2" low_m="{@low}">
-                 <GoTo frame="mission" x="3" y="2" z="2.5"/></KeepAboveTarget>)"};
+  Tree tree{R"(<KeepAboveTarget target="1" min_m="1.2" back_to_m="2" x="{@bx}" y="{@by}" z="{@bz}">
+                 <GoTo frame="mission" x="3" y="2" z="2.5"/>
+                 <GoTo frame="mission" x="{@bx}" y="{@by}" z="{@bz}"/></KeepAboveTarget>)"};
 };
 
-TEST_F(KeepAboveTest, TwoImagesFromTooCloseStopTheFlightAndSayWhy)
+TEST_F(KeepAboveTest, TwoImagesFromTooCloseClimbBackAndTheAttemptFails)
 {
+  world.change([](auto & s) { s.x = 2, s.y = 1; });
   ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING) << tree.why();
   ASSERT_TRUE(go.waitForGoals(1));
-  EXPECT_EQ(low(), 0);
   camera(1.1);
-  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
-  EXPECT_NEAR(low(), 1.1, 1e-6);
-  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(2));
   EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
-  camera(2.0);  // the next attempt begins afresh
-  EXPECT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING) << tree.why();
-  EXPECT_EQ(low(), 0);
+  EXPECT_EQ(go.goal(1).target.header.frame_id, "mission");
+  EXPECT_EQ(go.goal(1).target.point.x, 2);
+  EXPECT_EQ(go.goal(1).target.point.y, 1);
+  EXPECT_NEAR(go.goal(1).target.point.z, 2.5 + 0.9, 1e-5);
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);  // the climb goes on to its end
+  arrive();
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.why().find("No image"), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3));  // the next attempt begins afresh, with its flight
+  EXPECT_EQ(go.goal(2).target.point.z, 2.5);
 }
 
 TEST_F(KeepAboveTest, OneOddImageIsNotEnoughHoweverOftenTheListRepeatsIt)
@@ -623,7 +643,10 @@ TEST_F(KeepAboveTest, OneOddImageIsNotEnoughHoweverOftenTheListRepeatsIt)
   camera(2.0);
   EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
   camera(0.8, 1);
+  EXPECT_EQ(tickFor(1200ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(0.8, 1);  // not in a row: more than a second lies between
   EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
 }
 
 TEST_F(KeepAboveTest, ImagesThatTheMapDoesNotBelieveCountToo)
@@ -632,19 +655,122 @@ TEST_F(KeepAboveTest, ImagesThatTheMapDoesNotBelieveCountToo)
   world.change([](auto & s) { s.believed_ago = 3; });
   camera(0.8, 1);
   EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
   camera(1.1);
-  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
-  EXPECT_NEAR(low(), 1.1, 1e-6);
+  EXPECT_TRUE(goals(2));
 }
 
-TEST_F(KeepAboveTest, AnApproachThatBeginsLowMayClimb)
+TEST_F(KeepAboveTest, AnApproachThatBeginsLowClimbsFirstAndThenFlies)
 {
   camera(0.7);
-  EXPECT_EQ(tickFor(600ms), BT::NodeStatus::RUNNING) << tree.why();
-  camera(1.3);
-  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  settle();
+  ASSERT_TRUE(goals(1));
+  EXPECT_NEAR(go.goal(0).target.point.z, 2.5 + 1.3, 1e-5);
+  camera(2.0);
+  arrive();
+  ASSERT_TRUE(goals(2)) << tree.why();
+  EXPECT_EQ(go.goal(1).target.point.z, 2.5);
+}
+
+TEST_F(KeepAboveTest, WhenTheClimbGainsLessThanPx4SaysItAimsHigher)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  world.change([](auto & s) { s.z = 3.2; });  // PX4 sees 0.7 m gained, the camera nothing
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 3.2 + 0.9, 1e-5);
+  arrive();  // PX4 is content, the camera is not
+  ASSERT_TRUE(goals(4));
+}
+
+TEST_F(KeepAboveTest, NoFlightBeginsUntilAnImageShowsThatTheDroneIsHighEnough)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
   camera(1.0);
+  ASSERT_TRUE(goals(2));
+  camera(1.0, 0);  // from here on no image shows the target
+  arrive();
+  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.0 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("No image shows that the climb helped"), std::string::npos)
+    << tree.why();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 2.5 + 1.0, 1e-5);  // the next attempt climbs, too
+  camera(2.0);
+  arrive();
+  ASSERT_TRUE(goals(4)) << tree.why();
+  EXPECT_EQ(go.goal(3).target.point.z, 2.5);
+}
+
+TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
+{
+  tree.mission->max_height = 3.0;
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  EXPECT_EQ(go.goal(1).target.point.z, 3.0);
+  tree.halt();
+  // Below low_height the adapter refuses a goal while the drone brakes.
+  world.change([](auto & s) { s.z = 0.1; });
+  settle();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 1.4, 1e-6);
+  tree.halt();
+  world.change([](auto & s) { s.z = 2.95; });
+  settle();
   EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("max_height leaves no room"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 3u);
+}
+
+TEST_F(KeepAboveTest, ARefusedClimbIsAskedAgainAndBothReasonsStayVisible)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::OUTSIDE_LIMITS));
+  ASSERT_TRUE(goals(3));
+  camera(1.1, 0);
+  arrive();
+  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+}
+
+TEST_F(KeepAboveTest, APilotWhoTakesOverDuringTheClimbEndsIt)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::PILOT_TOOK_OVER));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(go.goals(), 2u);
+  EXPECT_EQ(tree.mission->cause->code, mission_executor::FlightCode::PILOT_TOOK_OVER);
+}
+
+// PX4's height can also be too low. Below 1 m the adapter refuses every goal to the side.
+TEST_F(KeepAboveTest, AFlightThatFailsLowInPx4sHeightClimbsBeforeItSaysSo)
+{
+  world.change([](auto & s) { s.x = 2, s.z = 0.9; });
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  auto refused = ending<GoTo>(mission_executor::FlightCode::OUTSIDE_LIMITS);
+  refused.message = "the first reason";
+  go.finish(0, go.kAborted, refused);
+  ASSERT_TRUE(goals(2));
+  EXPECT_EQ(go.goal(1).target.point.x, 2);
+  EXPECT_NEAR(go.goal(1).target.point.z, 1.4, 1e-6);
+  EXPECT_EQ(tickFor(200ms), BT::NodeStatus::RUNNING);
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::TIMEOUT));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("the first reason"), std::string::npos) << tree.why();
+  world.change([](auto & s) { s.z = 1.4; });  // high enough: nothing to climb
+  settle();
+  ASSERT_TRUE(goals(3));
+  go.finish(2, go.kAborted, refused);
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(go.goals(), 3u);
 }
 
 TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
@@ -654,7 +780,7 @@ TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
   EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
   world.change([](auto & s) {
     s.list.targets.front().camera_above_m = 0.8;
-    s.seen_ago = 0.6;
+    s.seen_ago = 1.2;
   });
   EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
   world.change([](auto & s) {
@@ -662,6 +788,7 @@ TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
     s.list.mission_id = "another";
   });
   EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
 }
 
 TEST_F(KeepAboveTest, TheAnswerOfTheFlightIsPassedOn)
@@ -716,17 +843,27 @@ TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
   }
 }
 
-TEST(ApproachPadTest, TooCloseByCameraClimbsBackToTheWatchHeightAndFails)
+// A small drone in a closed loop. PX4 flies its own height to each goal at up to 1 m/s, and the true
+// height falls behind it by the error that was recorded in a flight that sank onto a pad.
+TEST(ApproachPadTest, WithARecordedErrorOfTheVerticalSpeedItNeverSinksOntoThePad)
 {
+  constexpr double kError[] = {0.43, 0.49, 0.64, 0.71, 0.95, 0.93, 0.79,
+                               0.82, 0.68, 0.45, 0.30, 0.16, 0.0};  // m/s, second by second
   Workspace workspace;
   workspace.plugin("mission_executor", TARGET_PLUGIN);
   World world;
   StandInServer<GoTo> go{"flight/go_to", true, true};
-  const auto camera = [&world](float above) {
-    world.change([above](auto & s) { s.list.targets.front().camera_above_m = above; });
+  StandInServer<Hold> hold{"flight/hold", true, true};
+  double believed = 2.5, camera = 2.0;  // the pad is at 0.5 m
+  const auto show = [&] {
+    world.change([&](auto & s) {
+      s.x = 3, s.y = 2, s.z = believed;
+      s.list.targets.front().camera_above_m = std::max(0.01, camera);
+      s.images = camera > 0.5 ? -1 : 0;  // from lower down the pad is not in view
+    });
   };
-  camera(3.0);
-  auto node = std::make_shared<rclcpp::Node>("too_close");
+  show();
+  auto node = std::make_shared<rclcpp::Node>("wrong_height");
   BT::BehaviorTreeFactory factory;
   mission_executor::MissionLoader loader(
     {"reference_missions"}, "ApproachTarget", factory, BT::RosNodeParams(node));
@@ -742,29 +879,62 @@ TEST(ApproachPadTest, TooCloseByCameraClimbsBackToTheWatchHeightAndFails)
   auto tree = factory.createTree("ApproachTarget", board);
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
-  auto status = BT::NodeStatus::RUNNING;
-  const auto until = [&](const std::function<bool()> & done) {
-    return eventually([&] {
-      executor.spin_some();
-      status = tree.tickExactlyOnce();
-      return done();
-    });
-  };
-  ASSERT_TRUE(until([&] { return go.goals() == 1; }));
-  const auto start = std::chrono::steady_clock::now();
-  ASSERT_TRUE(until([&] { return std::chrono::steady_clock::now() - start > 300ms; }));
-  camera(1.1);
-  ASSERT_TRUE(until([&] { return go.goals() == 2; }));
-  EXPECT_EQ(go.goal(1).target.header.frame_id, "body_level");
-  EXPECT_EQ(go.goal(1).target.point.x, 0);
-  EXPECT_NEAR(go.goal(1).target.point.z, 0.9, 1e-6);
-  EXPECT_EQ(mission->cancelled_through, go.goal(0).sequence);
-  EXPECT_EQ(status, BT::NodeStatus::RUNNING);
-  go.finish(1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
-  ASSERT_TRUE(until([&] { return status != BT::NodeStatus::RUNNING; }));
-  EXPECT_EQ(status, BT::NodeStatus::FAILURE);
-  EXPECT_NE(mission->cause->text.find("above target 1"), std::string::npos) << mission->cause->text;
-  EXPECT_EQ(go.goals(), 2u);
+  settle();
+
+  using Clock = std::chrono::steady_clock;
+  const auto begin = Clock::now();
+  auto before = begin;
+  size_t goals = 0, holds = 0;
+  double there = -1, held = 0, lowest = camera, down_while_low = 0;
+  int attempts = 1;
+  for (double t = 0; t < 16;) {
+    const auto now = Clock::now();
+    const double dt = std::chrono::duration<double>(now - before).count();
+    before = now;
+    t = std::chrono::duration<double>(now - begin).count();
+    if (go.goals() > goals) {
+      goals = go.goals();
+      there = -1;
+    }
+    double step = 0;
+    if (goals && mission->cancelled_through < go.goal(goals - 1).sequence && there < 0.5) {
+      const double wanted = go.goal(goals - 1).target.point.z;
+      step = std::clamp(wanted - believed, -dt, dt);
+      down_while_low += camera < 1.15 && step < 0 ? -step : 0;
+      there = std::abs(wanted - believed) < 0.05 ? std::max(0.0, there) + dt : -1;
+      if (there >= 0.5) {
+        go.finish(goals - 1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+      }
+    }
+    if (hold.goals() > holds) {
+      holds = hold.goals();
+      held = t + hold.goal(holds - 1).duration;
+    } else if (holds && t >= held) {
+      hold.finish(holds - 1, hold.kSucceeded, ending<Hold>(mission_executor::FlightCode::OK));
+      held = 1e9;
+    }
+    const auto second = std::min(static_cast<size_t>(t), std::size(kError) - 1);
+    believed += step;
+    camera += step - kError[second] * dt;
+    lowest = std::min(lowest, camera);
+    if (camera <= 0.2) {
+      break;  // on the pad
+    }
+    show();
+    executor.spin_some();
+    if (tree.tickExactlyOnce() == BT::NodeStatus::FAILURE) {
+      ++attempts;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  std::printf(
+    "lowest %.2f m, at the end %.2f m, %d attempts, %.2f m of descent while too low\n", lowest,
+    camera, attempts, down_while_low);
+  // PX4's height never recovers here, so each attempt sinks until two images stop it.
+  EXPECT_GT(lowest, 0.9);
+  EXPECT_LT(down_while_low, 0.2);
+  EXPECT_GT(attempts, 1);
+  tree.haltTree();
 }
 
 class DescentTest : public ::testing::Test

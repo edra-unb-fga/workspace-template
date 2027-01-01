@@ -86,6 +86,7 @@ public:
       const auto lower = [](double & kept, double limit) {
         kept = limit > 0 ? std::min(kept, limit) : kept;  // 0: the server did not say
       };
+      lower(mission().max_height, limits.max_height);
       lower(mission().max_horizontal_speed, limits.max_horizontal_speed);
       lower(mission().max_vertical_speed, limits.max_climb_speed);
       lower(mission().max_vertical_speed, limits.max_descent_speed);
