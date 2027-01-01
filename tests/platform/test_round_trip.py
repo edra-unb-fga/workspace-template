@@ -321,7 +321,7 @@ def test_first_sustained_contact_in_a_gazebo_descent():
     from round_trip import contacts
 
     sample = Path(__file__).parent / 'fixtures/pad_touchdown.jsonl'
-    poses = [json.loads(line) for line in sample.read_text().splitlines()]
+    poses = [{'q': [0, 0, 0, 1], **json.loads(line)} for line in sample.read_text().splitlines()]
     pad = {'position_enu_m': [3.266, -1.978], 'yaw_rad': 1.004, 'height_m': 0.02, 'pad_size_m': 1.2}
     # Model origin at rest is 13 mm below its feet. Keep the first impact, before settling.
     (landing,) = contacts(poses, [pad], ground=-0.013, feet=0.2)
@@ -356,3 +356,275 @@ def test_a_drawn_pad_is_judged_by_its_own_sides(capsys, pad, result):
     drawn['drawing'] = {'file': 'ref_pad_base.svg', 'size_m': [1.5, 0.6]}
     assert report(data) == result
     assert ('FAIL feet beyond the edge_m' in capsys.readouterr().out) == bool(result)
+
+
+def several(*places):
+    """One second per contact, including a takeoff and a disarm between stops."""
+    data = recording()
+    data.update(start=0, truth=[], landed=[], status=[])
+    for x, y in [(0, 0), *places]:
+        for i in range(20):
+            t = len(data['truth']) / 20
+            airborne = t >= 1 and i < 8
+            on_pad = any(math.dist([x, y], p['position_enu_m']) <= 0.6 for p in data['arena']['objects'])
+            height = 3 if airborne else 0.02 if on_pad else 0
+            data['truth'].append({'t': t, 'p': [x, y, height], 'q': [0, 0, 0, 1], 'v': [0, 0, 0]})
+            data['status'].append({'t': t, 'armed': t >= 1 and i < 15, 'failsafe': False})
+            data['landed'].append({'t': t, 'value': not airborne})
+    data['end'] = t
+    return data
+
+
+def test_many_landings(capsys):
+    data = several((3, 0), (0, 3), (0, 0))
+    assert report(data, many=True) == 0
+    out = capsys.readouterr().out
+    assert out.index('pad east') < out.index('pad north') < out.index('home')
+    assert report(data, many=True, expected=['north', 'east']) == 1
+    assert 'wrong-pad' in capsys.readouterr().out
+    assert report(from_a_pad(), many=True, expected=['east']) == 0
+    assert report(several((0, 0)), many=True) == 2
+
+
+@pytest.mark.parametrize(
+    ('places', 'reason'),
+    [
+        ([(3, 0), (3, 0), (0, 0)], 'repeat'),
+        ([(3.4, 0), (0, 0)], 'edge'),
+        ([(2, 0), (0, 0)], 'off'),
+        ([(3, 0), (0, 3)], 'no-home'),
+        ([(3, 0), (0.51, 0)], 'no-home'),
+    ],
+)
+def test_bad_contacts(places, reason, capsys):
+    assert report(several(*places), many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+def test_many_needs_evidence(capsys):
+    data = several((3.2, 0), (0, 0))
+    data['feet_m'] = 0.41
+    assert report(data, many=True) == 1
+    assert 'edge' in capsys.readouterr().out
+    data['feet_m'] = 0.2
+    del data['truth'][21:25]
+    assert report(data, many=True) == 1
+    assert 'truth-gap' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    for row in data['landed']:
+        if 1 <= row['t'] < 2:
+            row['value'] = False
+    assert report(data, many=True) == 1
+    assert 'no-landed' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    data['status'][-1]['armed'] = True
+    assert report(data, many=True) == 1
+    assert 'arm-count' in capsys.readouterr().out
+
+
+def test_many_rejects_incomplete_final_evidence(capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'] = data['truth'][:-4]
+    assert report(data, many=True) == 1
+    assert 'truth-gap' in capsys.readouterr().out
+    data = several((3, 0), (0, 0))
+    data['landed'][-2]['value'] = False
+    assert report(data, many=True) == 1
+    assert 'no-home' in capsys.readouterr().out
+
+
+def test_many_requires_a_takeoff_between_contacts(capsys):
+    data = several((3, 0), (0, 0))
+    for r in data['truth']:
+        if 2 <= r['t'] < 2.4:
+            r['p'][2] = 0.5  # Only 0.48 m above the pad
+    assert report(data, many=True) == 1
+    assert 'takeoff' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('index', [8, 33, 35, 53, 55])
+def test_many_merges_ground_jitter_and_hops(index, capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'][index]['p'][2] += 0.02
+    assert report(data, many=True) == 0
+    out = capsys.readouterr().out
+    assert out.count('Touchdown') == 2
+    assert 'Touchdown at 1.400 s: pad east' in out and 'Touchdown at 2.400 s: home' in out
+
+
+@pytest.mark.parametrize(('stop', 'end', 'reason'), [((3, 0), (4.2, 0), 'left-pad'), ((0, 0), (0.6, 0), 'no-home')])
+def test_many_rejects_a_hop_that_ends_beside_the_place(stop, end, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.02
+    for row in down[7:]:
+        row['p'] = [*end, 0]
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('stop', 'touched', 'reason'),
+    [
+        ((3, 0), (4.2, 0, 0), 'left-pad'),
+        ((3, 0), (0, 3, 0.02), 'left-pad'),
+        ((3, 0), (3.35, 0, 0.02), 'left-pad'),
+        ((0, 0), (0.6, 0, 0), 'no-home'),
+    ],
+    ids=['ground', 'other pad', 'rim', 'beside home'],
+)
+def test_many_rejects_a_touch_elsewhere_even_when_it_comes_back(stop, touched, reason, capsys):
+    data = several((3, 0), (0, 0))
+    after = 2 if stop == (3, 0) else 3
+    down = [r for r in data['truth'] if after - 0.6 <= r['t'] < after]
+    down[6]['p'][2] += 0.2
+    down[7]['p'] = list(touched)
+    down[8]['p'][2] += 0.2
+    assert report(data, many=True) == 1
+    assert reason in capsys.readouterr().out
+
+
+def test_many_rejects_a_slide_to_the_rim(capsys):
+    data = several((3, 0), (0, 0))
+    for i, row in enumerate(r for r in data['truth'] if 1.4 <= r['t'] < 2):
+        row['p'][0] += 0.05 * i
+    assert report(data, many=True) == 1
+    assert 'left-pad' in capsys.readouterr().out
+
+
+def stand(data, start, end, height, tilt=0.0, moving=0.0, rocking=0.0):
+    """Between the times the drone stands at (1.5, 0), or moves there by that many metres a second, or rocks."""
+    for i, row in enumerate(data['truth']):
+        if start <= row['t'] <= end:
+            row['p'] = [1.5 + moving * (row['t'] - start), 0, height]
+            half, sign = (tilt + rocking * (i % 2)) / 2, (-1) ** i  # q and -q are the same attitude
+            row['q'] = [sign * math.sin(half), 0, 0, sign * math.cos(half)]
+
+
+def long_flight():
+    """Three seconds more in the air on the way to the pad."""
+    data = several((3, 0), (0, 0))
+    for stream in ('truth', 'status', 'landed'):
+        extra = [data[stream][24] | {'t': 1.2 + i / 20} for i in range(60)]
+        later = [r | {'t': r['t'] + 3} for r in data[stream][24:]]
+        data[stream] = data[stream][:24] + extra + later
+    for i, row in enumerate(data['truth'][24:84]):
+        row['p'] = [1.5, 0.001 * i, 3]
+    data['end'] += 3
+    return data
+
+
+@pytest.mark.parametrize(('height', 'tilt'), [(0.01, 0.05), (0.5, 0)], ids=['pad edge', 'box'])
+def test_many_sees_a_rest_on_something_that_is_no_pad(height, tilt, capsys):
+    data = long_flight()
+    assert report(data, many=True) == 0
+    stand(data, 1.5, 3.5, height, tilt)
+    assert report(data, many=True) == 1
+    assert 'FAIL off' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('hover', [{'moving': 0.0006}, {'rocking': math.radians(0.1)}])
+def test_a_calm_hover_is_no_rest(hover):
+    data = long_flight()
+    stand(data, 1.5, 3.5, 3, **hover)
+    assert report(data, many=True) == 0
+
+
+def test_round_trip_sees_a_rest_on_a_box(capsys):
+    data = recording()
+    stand(data, 3, 5, 0.7)
+    assert report(data) == 1
+    assert 'FAIL first touchdown' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ('stream', 'at', 'change', 'reason'),
+    [
+        ('truth', 28, {'v': [0, 0, -1.01]}, 'hard-impact'),
+        ('truth', 28, {'v': [0.31, 0, 0]}, 'hard-impact'),
+        ('truth', 39, {'q': [1, 0, 0, 0]}, 'tipped'),
+        ('status', 25, {'failsafe': True}, 'failsafe'),
+        ('estimate', 12, {'valid': False}, 'estimate'),
+        ('estimate', 12, {'heading': 11}, 'heading'),
+    ],
+)
+def test_many_rejects_a_bad_flight(stream, at, change, reason, capsys):
+    data = several((3, 0), (0, 0))
+    data[stream][at].update(change)
+    assert report(data, many=True) == 1
+    assert f'FAIL {reason}\n' in capsys.readouterr().out
+
+
+def test_many_judges_the_first_impact_and_not_the_one_after_a_bounce(capsys):
+    data = several((3, 0), (0, 0))
+    data['truth'][27].update(p=[3, 0, 0.03], v=[0, 0, -2])
+    data['truth'][28].update(p=[3, 0, 0.2])
+    assert report(data, many=True) == 1
+    assert 'FAIL hard-impact' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(('impact', 'code'), [([0, 0, -0.9], 0), ([3, 0, -6], 1)])
+def test_many_judges_the_impact_on_a_raised_pad_after_a_low_flight(impact, code, capsys):
+    data = from_a_pad()
+    for i, row in enumerate(data['truth'][90:]):
+        row['p'][2] = min(
+            row['p'][2], 1.18 + 0.001 * (i % 2)
+        )  # 0.93 m above the pad it leaves, 0.45 m above the one it lands on
+    data['truth'][160]['v'] = impact
+    assert report(data, many=True) == code
+    assert ('FAIL hard-impact' in capsys.readouterr().out) == bool(code)
+
+
+def test_many_ignores_the_speed_beside_a_raised_pad_before_the_landing(capsys):
+    data = several((3, 0), (0, 0))
+    data['arena']['objects'][0]['height_m'] = 1.5
+    for row in data['truth']:
+        if row['p'] == [3, 0, 0.02]:
+            row['p'] = [3, 0, 1.5]
+    data['truth'][26].update(p=[1.5, 0, 1.54], v=[0.5, 0, 0])
+    data['truth'][27].update(p=[3, 0, 1.6])
+    assert report(data, many=True) == 0
+    data['truth'][28].update(v=[0.5, 0, 0])
+    assert report(data, many=True) == 1
+    assert 'FAIL hard-impact' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('many', [False, True])
+def test_the_time_on_the_ground_is_no_time_of_wrong_vertical_speed(many, capsys):
+    data = recording()
+    for i in (72, 105):  # the last one in the air of the first flight, and the first one of the second
+        assert not data['landed'][i]['value']
+        data['estimate'][i]['vz'] = 0.5
+    assert report(data, many=many) == 0
+    assert 'vertical_speed_wrong_s 0.0000' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('many', [False, True])
+def test_px4_must_notice_that_it_sinks(many, capsys):
+    data = recording()
+    for row in data['truth']:
+        row['v'] = [0, 0, -0.5 if 2 <= row['t'] <= 7 else 0]
+    assert report(data, many=many) == 0
+    assert 'vertical_speed_wrong_s 5.0' in capsys.readouterr().out
+    data['truth'][19]['v'] = [0, 0, -0.5]
+    assert report(data, many=many) == 1
+    assert 'FAIL vertical' in capsys.readouterr().out
+
+
+def test_height_error_is_reported_from_the_start(capsys):
+    data = recording()
+    for true, row in zip(data['truth'], data['estimate'], strict=True):
+        row['p'] = [*true['p'][:2], true['p'][2] - 7 + (0.4 if 3 < row['t'] < 4 else 0)]
+    assert report(data) == 0
+    assert report(data, many=True) == 0
+    assert capsys.readouterr().out.count('height_wrong_m 0.4000') == 2
+
+
+def test_heading_is_compared_with_the_truth(capsys):
+    data = recording()
+    turned = math.radians(11)
+    for row in data['truth']:
+        row['q'] = [0, 0, math.sin(turned / 2), math.cos(turned / 2)]
+    assert report(data) == 1
+    assert 'FAIL heading_wrong_deg 11.0' in capsys.readouterr().out

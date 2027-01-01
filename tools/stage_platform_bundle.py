@@ -90,7 +90,7 @@ def _stage_example(repo: Path, platform_dir: Path) -> None:
     example = Path('example_workspace')
     for name in ('.gitignore', 'AGENTS.md', 'LICENSE', 'README.md'):
         _copy_regular_file(repo, example / name, platform_dir / example / name)
-    for name in ('scenarios', 'src', 'tests', 'vehicles'):
+    for name in ('.github', 'scenarios', 'src', 'tests', 'vehicles'):
         source = repo / example / name
         if not source.is_dir() or source.is_symlink():
             raise ValueError(f'Missing or symlinked example directory: {source}')

@@ -1,0 +1,70 @@
+name: Checks
+
+# Checks this workspace with the platform release that .edra-platform pins: style,
+# build, tests and one flight with software rendering. Allow 10 to 15 minutes a run.
+# Logs of a run that failed are under "Artifacts" on its page.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SCENARIO: pad_visit # The scenario the flight uses.
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the platform this workspace is pinned to
+        run: |
+          if [[ ! -f .edra-platform ]]; then
+            echo '::error::.edra-platform is missing. Copy the workspace as the guide on published images shows, and commit that file.'
+            exit 1
+          fi
+          docker pull "$(< .edra-platform)"
+          container="$(docker create "$(< .edra-platform)" unused)"
+          docker cp "$container:/platform" ../platform
+          docker rm "$container"
+          cp .edra-platform ../platform/.image-ref
+          python3 -c 'import json, subprocess
+          for image in json.load(open("../platform/platform.json"))["images"].values():
+              subprocess.run(["docker", "pull", "--quiet", image["ref"]], check=True)'
+      - name: Check the files
+        run: ../platform/launcher/edra check
+      - name: Build
+        run: |
+          ../platform/launcher/edra deps
+          ../platform/launcher/edra dev-build
+      - name: Test
+        run: ../platform/launcher/edra test
+      - name: Fly
+        run: |
+          ../platform/launcher/edra up "$SCENARIO" --software --shadows off
+          ../platform/launcher/edra camera
+          ../platform/launcher/edra mission
+      - name: Collect the logs
+        if: failure() || cancelled()
+        run: |
+          mkdir -p artifacts
+          if [[ -x ../platform/launcher/edra ]]; then ../platform/launcher/edra logs --no-follow --no-color > artifacts/container.log; fi
+      - name: Stop the simulator
+        if: always()
+        run: |
+          if [[ -x ../platform/launcher/edra ]]; then ../platform/launcher/edra down; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() || cancelled()
+        with:
+          name: logs
+          path: artifacts/
+          if-no-files-found: ignore

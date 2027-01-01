@@ -1,6 +1,7 @@
 """Replay an x500 trial using only the Python standard library."""
 
 import argparse
+import bisect
 import itertools
 import json
 import math
@@ -35,6 +36,12 @@ TAKEOFF_HEIGHT_M = 1.0
 VERTICAL_BRAKE_M = 1.5  # Loose until braking in a climb or descent has been measured.
 BRAKE_HEADING = 6
 LAND_RECEIPT_GRACE = 0.5
+# PX4's estimate against the simulator's truth, in flight. An error in vertical speed that lasts means that PX4 lets the
+# drone sink or climb without noticing. Recordings stay below 1.1 s and 7.3°. On three processors, too few for the
+# simulator, PX4 misses samples and was wrong for up to 3.8 s.
+VERTICAL_WRONG = 0.4
+VERTICAL_WRONG_S = 5.0
+HEADING_WRONG = 10
 HEARTBEAT = 0.05  # Two topics may arrive in the other order, but not more than one heartbeat apart.
 HEARTBEAT_GAP = 1.0
 TRUTH_GAP = 0.1
@@ -113,6 +120,54 @@ def was_speeding_up(estimate, at):
 
 def tilt(row):
     return math.degrees(2 * math.asin(min(1, math.hypot(*row['q'][:2]))))
+
+
+def true_heading(row):
+    x, y, z, w = row['q']
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+
+def latest(rows, t):
+    return rows[max(0, bisect.bisect_right(rows, t, key=lambda r: r['t']) - 1)]
+
+
+def flying(data, row):
+    """Whether PX4 reports at that time that it is not on the ground."""
+    return not latest(data['landed'], row['t'])['value']
+
+
+def usable(estimate):
+    return estimate['valid'] and math.isfinite(estimate['speed']) and math.isfinite(estimate['vz'])
+
+
+def check_estimate(data, start, end, check):
+    """How far PX4's own idea of height, vertical speed and heading was from the truth. Returns the height error since
+    the start, which has no limit: PX4 may correct its height in flight."""
+    truth = data['truth']
+    rows, longest, since = [], 0.0, None
+    for r in window(data['estimate'], start, end):
+        if not flying(data, r):
+            since = None
+            continue
+        rows.append(r)
+        if abs(r['vz'] - latest(truth, r['t'])['v'][2]) <= VERTICAL_WRONG:
+            since = None
+        else:
+            since = r['t'] if since is None else since
+            longest = max(longest, r['t'] - since)
+    if not rows:
+        raise ValueError('no estimate in flight')
+    check('vertical_speed_wrong_s', longest, VERTICAL_WRONG_S)
+    turned = max(abs(math.remainder(r['heading'] - true_heading(latest(truth, r['t'])), 360)) for r in rows)
+    check('heading_wrong_deg', turned, HEADING_WRONG)
+    if not all('p' in r for r in rows):  # An older recording
+        return {}
+
+    def height_error(r):
+        return r['p'][2] - latest(truth, r['t'])['p'][2]
+
+    before = height_error(latest(data['estimate'], start))
+    return {'height_wrong_m': max(abs(height_error(r) - before) for r in rows)}
 
 
 def from_line(place, start, end):
@@ -221,10 +276,7 @@ def check_streams(data, start, end, estimate_start, check=None):
             raise ValueError(f'missing or interrupted {name}')
     truth = data['truth']
     estimate = data['estimate']
-    if not all(
-        r['valid'] and math.isfinite(r['speed']) and math.isfinite(r['vz'])
-        for r in window(estimate, estimate_start, data.get('land', end))
-    ):
+    if not all(map(usable, window(estimate, estimate_start, data.get('land', end)))):
         raise ValueError('invalid estimate')
     for r in window(truth, start, end):
         if (
@@ -319,6 +371,7 @@ def judge(data):
     if not start < go < cut < end:
         raise ValueError('invalid trial')
     check_streams(data, start, end, go)
+    metrics.update(check_estimate(data, start, end, check))
     truth = data['truth']
     estimate = data['estimate']
     origin = next(r['p'] for r in reversed(truth) if r['t'] <= start)

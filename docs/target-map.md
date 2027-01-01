@@ -56,6 +56,45 @@ Mark a target that was landed on before the next takeoff. A position jump during
 
 The list is also the topic `targets` (`target_interfaces/TargetList`), at least five times a second, and the service is `targets/mark`. Other packages need only `target_interfaces`.
 
+## Approach a target
+
+[ApproachTarget](../src/reference_missions/trees/approach.xml) is a subtree in
+`reference_missions`. In another package, add `packages: [reference_missions]` to
+the mission file and an execution dependency on that package. Call it while airborne
+with a usable map and a target ID from `NextTarget`.
+
+```xml
+<Sequence>
+  <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}"
+           watch_s="{watch_s}" land_height_m="{land_height_m}"/>
+  <Land/>
+</Sequence>
+```
+
+The first goal is 2 m above the remembered surface. A positive `operating_m`
+in the mission frame sets a floor for that goal. It defaults to zero.
+Choose a clear route to it. After 2 s the tree reads the map again, centres 2 m above the new
+place and holds for `watch_s`. This duration does not change the map's watch
+requirements. Only a fresh permission can start the descent. For an independent
+height check, pass both `expected_z="{surface_z}"` in the mission frame and
+`height_gate_m="{tolerance_m}"` as attributes of the `SubTree` call. The absolute
+error must be strictly smaller than the gate. A zero or negative gate disables
+the check. Both attributes default to zero. A `Script` setting these names in
+the caller and `_autoremap` alone can leave the defaults in effect, silently
+disabling the check. Map the attributes explicitly.
+
+Success means the same watch allowed descent to the handoff described below.
+`Land` belongs to the caller. A failed travel leg, refused watch or height
+mismatch returns failure without a climb. If `DescendToTarget` fails, the
+subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
+(default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
+The caller chooses whether to retry. Use explicit mappings to keep the working
+coordinates and watch private to this call.
+
+`ApproachPad` in `rough.xml` is the older step of v0.2.0, kept as it was for missions
+that call it. It needs `last_look_m`, `max_sighting_age_s` and `max_shift_m`, and uses
+no landing watch. New missions use `ApproachTarget`.
+
 ## The last metres
 
 The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The map numbers each watch (`landing_watch` on the target list). `DescendToTarget` checks the same watch on every tick. A reported jump, an unusable map, conflicting sightings, too little agreement or expiry ends that number. Even if the pad looks good again before the next tick, the old number fails. Only the minimum range is waived. A new descent cannot begin below `near_m`.
@@ -73,7 +112,7 @@ It follows each new estimate of the pad, down or up. If it would be more than 1.
 
 The drone is low enough at 8 cm above the stop, or after 2 s within 25 cm of it: with a poor height estimate PX4 can hover above its goal. From then on the node keeps correcting towards the pad. It allows up to 2 s to get within 10 cm sideways of the estimated center and slow to at most 0.25 m/s sideways in the level map frame. It needs a fresh permitted sighting, position and odometry at most 0.25 s old, and a valid attitude to rotate body velocity into the map frame. A pause or a rise above that height restarts this wait.
 
-Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
+Put `Land` immediately after success. It replaces the last goal and cannot be recalled. Wind can still push the drone sideways after handoff. On descent failure the pad missions brake, climb straight up even if braking times out, and try once more before going home.
 
 ## Search an area
 
@@ -101,6 +140,8 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 ## When may a landing begin
 
 All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is strictly higher than the pad and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
+
+**One sighting far away moves nothing.** If it lies outside the 95 % errors of both, a confirmed place stays where it is and counts as not seen. A second one, at least 0.2 s later, must agree with the first, sideways and in height, before the place follows. A position jump, a takeoff or a clock that goes back starts this again.
 
 **By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch. Only the sighting nearest to the place counts in each image: a second one beside it is ignored, so that frequent false sightings do not stop every landing. A contradicting sighting must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
 

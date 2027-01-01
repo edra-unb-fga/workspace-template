@@ -1,0 +1,35 @@
+<root BTCPP_format="4">
+  <!-- An approach hands over to Land. It never commits to landing itself. -->
+  <BehaviorTree ID="ApproachTarget">
+    <Sequence>
+      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="travel_z := operating_m &lt;= 0 || z + 2 &gt; operating_m ? z + 2 : operating_m"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{travel_z}" tolerance="0.15" name="Over target"/>
+      <Hold duration="2"/>
+      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+      <Hold duration="{watch_s}"/>
+      <TargetPlace target="{target}" watch="{landing_watch}" z="{seen_z}"/>
+      <ScriptCondition name="target height consistent"
+                       code="height_gate_m &lt;= 0 || (seen_z - expected_z &lt; height_gate_m &amp;&amp; expected_z - seen_z &lt; height_gate_m)"/>
+      <Fallback>
+        <DescendToTarget target="{target}" continue_watch="{landing_watch}" land_height_m="{land_height_m}"/>
+        <ForceFailure>
+          <Sequence>
+            <ForceSuccess><Hold duration="0.5"/></ForceSuccess>
+            <GoTo frame="body_level" x="0" y="0" z="{climb_m}"/>
+          </Sequence>
+        </ForceFailure>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+  <TreeNodesModel>
+    <SubTree ID="ApproachTarget">
+      <input_port name="operating_m" default="0"/>
+      <input_port name="height_gate_m" default="0"/>
+      <input_port name="expected_z" default="0"/>
+      <input_port name="climb_m" default="1.4"/>
+    </SubTree>
+  </TreeNodesModel>
+</root>

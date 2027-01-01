@@ -125,7 +125,8 @@ eligible iff all five conditions hold:
 1. All 4 corners lie in front of the camera at stand-off depth `z >= 0.4 m`.
 2. Marker normal faces the camera within `<= 60` degrees incidence.
 3. All 4 projected corners fall inside `[0, width] x [0, height]` with an explicit margin of
-   `max(12 px, 4% of min(width, height))`.
+   `max(12 px, 4% of min(width, height))`. They are projected with the lens of `CameraInfo`
+   (distortion coefficients, or a fisheye), as the detector reads them.
 4. Minimum projected marker edge length is `>= 24 px` (resolvable at 360p).
 5. The vehicle is airborne at `t_img`: `/flight/state` says that it is armed and not known to be
    on the ground, and ground truth is at least 5 cm above where it last stood.

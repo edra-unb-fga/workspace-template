@@ -1,4 +1,5 @@
 tree: VisitPad
+packages: [reference_missions]
 parameters:
   takeoff_m: 3.0
   min_x_m: 0.0

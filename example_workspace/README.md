@@ -18,6 +18,9 @@ pad_demo down
 [AGENTS.md](AGENTS.md) is the short version of the rules, for people and coding agents.
 [What to look for](#what-to-look-for) says how a good run ends. No ROS installation on the host is needed.
 
+On GitHub, [the workflow](.github/workflows/checks.yaml) checks, builds, tests and flies this workspace on every
+pull request. See "Checks on GitHub" in the platform's guide.
+
 ## Build and fly from a source checkout instead
 
 For a local build, use a matching checkout on Linux x86-64 with Docker Engine 28+,
@@ -80,7 +83,8 @@ without `--no-follow` it goes on until Ctrl+C.
   ArUco detector and target map. [VisitPad](src/pad_flight/trees/visit.xml) searches
   at 3 m, stops on a confirmed pad, lands there, takes off again and flies home.
   Without a pad it lands at home and reports the missed visit as a failure.
-- `SurveyApproach` follows the pad down on the same landing watch. The straight lens uses
+- The tree calls the platform's `ApproachTarget` from `reference_missions`.
+  It follows the pad down on the same landing watch. The straight lens uses
   `land_height_m: 0.65`. The fisheye loses sight of the pad below about 0.8 m, so its
   scenario uses 0.9 m. The tree accepts heights from 0.6 to 1.25 m. A refusal on the
   way down makes the drone brake, climb and try once more before returning home.
