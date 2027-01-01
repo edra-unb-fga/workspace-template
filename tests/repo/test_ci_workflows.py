@@ -1,5 +1,6 @@
 import os
 import re
+import signal
 import subprocess
 
 import pytest
@@ -146,11 +147,68 @@ def test_release_ancestry_and_matrix_gates():
         assert _needs(jobs[name]) == {'static-checks', 'verify-release-ref'}
     assert jobs['test-arm64']['steps'][0]['name'] == 'Require a native ARM64 runner'
     verify = jobs['verify-release-ref']
+    assert verify['permissions'] == {'contents': 'read', 'checks': 'read'}
+    for name in ('ci', 'matrix'):
+        assert _workflow(name)['permissions'] == {'contents': 'read'}
     assert verify['steps'][0]['with']['fetch-depth'] == 0
     runs = _runs(verify)
     assert runs.index('git fetch --no-tags origin main:refs/remotes/origin/main') < runs.index(
         'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main'
     )
+
+
+def _release_gate(tmp_path, name, **env):
+    (step,) = [step for step in _workflow('release')['jobs']['verify-release-ref']['steps'] if step.get('name') == name]
+    return subprocess.run(
+        ['/bin/bash', '-e', '-c', step['run']],
+        cwd=tmp_path,
+        env={'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'GITHUB_REPOSITORY': 'o/p', 'GITHUB_SHA': 'a' * 40} | env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    'tag, published, repairs, passes',
+    [
+        ('v1.2.3', 'v1.2.3', 'v1.2.3', True),
+        ('v1.2.3-rc1', 'v1.2.3', 'v1.2.3', True),
+        ('v1.2.3', 'v1.2.2', 'v1.2.3', False),
+        ('v1.2.3', 'v1.2.3', 'v1.2.2', False),
+    ],
+)
+def test_release_requires_the_guides_to_name_the_tag(tmp_path, tag, published, repairs, passes):
+    (tmp_path / 'docs').mkdir()
+    (tmp_path / 'docs/published.md').write_text(f'version={published}\n')
+    (tmp_path / 'docs/repairs.md').write_text(f'git switch -c fix/<name> {repairs}\n')
+    result = _release_gate(tmp_path, 'Require the guides to name this version', GITHUB_REF_NAME=tag)
+    assert (result.returncode == 0) is passes
+    assert passes or 'must name v1.2.3' in result.stdout
+
+
+def test_release_guides_name_one_version():
+    version = re.search(r'^version=(v\d+\.\d+\.\d+)$', (ROOT / 'docs/published.md').read_text(), re.M)[1]
+    assert f'git switch -c fix/<name> {version}\n' in (ROOT / 'docs/repairs.md').read_text()
+
+
+@pytest.mark.parametrize(
+    'gate, build, passes',
+    [
+        ('success', 'success', True),
+        ('success', 'skipped', False),  # only documentation changed
+        ('failure', 'success', False),
+        ('cancelled', 'success', False),
+        ('', '', False),
+    ],
+)
+def test_release_requires_a_successful_gate(tmp_path, gate, build, passes):
+    gh = tmp_path / 'gh'
+    gh.write_text(f'#!/bin/sh\ncase "$2" in *check_name=build-core*) echo "{build}" ;; *) echo "{gate}" ;; esac\n')
+    gh.chmod(0o755)
+    result = _release_gate(tmp_path, 'Require a successful ci-gate on this commit', GITHUB_REF_NAME='v1.2.3')
+    assert (result.returncode == 0) is passes
+    assert passes or 'gh workflow run ci.yaml --ref v1.2.3' in result.stdout
 
 
 def _path_filter_matches(filters, path):
@@ -725,6 +783,48 @@ def test_desktop_flight_failure_stops_the_step(tmp_path, job, scenario, check):
     demo.chmod(0o755)
     result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path)
     assert result.returncode == 42
+
+
+@pytest.mark.parametrize('broken', [None, 'record-round-trip', 'mission', 'judge'])
+def test_the_workspace_landing_is_recorded_and_judged(tmp_path, broken):
+    steps = _workflow('ci')['jobs']['workspace']['steps']
+    (flight,) = [step for step in steps if 'pad_visit' in step.get('run', '')]
+    for folder in ('tools', 'artifacts', 'example_workspace/artifacts'):
+        (tmp_path / folder).mkdir(parents=True)
+    demo, docker, sleep = tmp_path / 'tools/demo', tmp_path / 'docker', tmp_path / 'sleep'
+    demo.write_text("""#!/bin/bash
+if [[ "$1" == record-round-trip ]]; then
+  echo $$ > recorder
+  if [[ "$BROKEN" == "$1" ]]; then exit 42; fi
+  echo 'Ready. Run'
+  read -r
+  echo {} > "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json"
+elif [[ "$1" == mission && "$BROKEN" == mission ]]; then
+  exit 42
+fi
+""")
+    docker.write_text("""#!/bin/bash
+[[ "$*" == *"--many --expect pad_hidden" && -s artifacts/flight-round-trip.json ]] || exit 2
+if [[ "$BROKEN" == judge ]]; then exit 1; fi
+touch judged
+""")
+    sleep.write_text('#!/bin/bash\n')
+    for program in (demo, docker, sleep):
+        program.chmod(0o755)
+    env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'BROKEN': broken or ''}
+    result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path, env=env, timeout=30)
+    recorder = int((tmp_path / 'recorder').read_text())
+    try:
+        os.kill(recorder, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    else:
+        pytest.fail('the recorder was still running')
+    assert (result.returncode == 0) == (tmp_path / 'judged').exists() == (broken is None)
+    assert (tmp_path / 'artifacts/flight-round-trip.json').exists() == (broken != 'record-round-trip')
+    if broken == 'mission':
+        assert result.returncode == 42
+    assert '- name: pad_hidden\n' in (ROOT / 'scenarios/arenas/hidden_pad.yaml').read_text()
 
 
 def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):

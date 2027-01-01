@@ -551,8 +551,8 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
 using flight_interfaces::action::GoTo;
 using flight_interfaces::action::Hold;
 
-// Existing callers supplied only pad, watch_s and land_height_m. Unrelated mission
-// parameters must neither shadow defaults nor change the first flight goal.
+// A v0.2.0 mission calls ApproachPad with the settings of that release. It must pass the check
+// before flight and send the same first goal.
 TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
 {
   Workspace workspace;
@@ -562,39 +562,34 @@ TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
     R"(<root BTCPP_format="4"><BehaviorTree ID="Old"><SubTree ID="ApproachPad" _autoremap="true"/></BehaviorTree></root>)");
   World world;
   StandInServer<GoTo> go{"flight/go_to", true, true};
-  for (bool extra : {false, true}) {
-    SCOPED_TRACE(extra);
-    auto node = std::make_shared<rclcpp::Node>("legacy_approach");
-    BT::BehaviorTreeFactory factory;
-    mission_executor::MissionLoader loader(
-      {"team", "reference_missions"}, "Old", factory, BT::RosNodeParams(node));
-    loader.registerTrees(factory);
-    auto parameters = [extra](BT::Blackboard & board) {
-      board.set("pad", 1);
-      board.set("watch_s", 7.0);
-      board.set("land_height_m", 0.65);
-      board.set("takeoff_m", 2.0);
-      if (extra) {
-        board.set("travel_m", 8.0);
-        board.set("climb_m", 5.0);
-      }
-    };
-    ASSERT_NO_THROW(loader.check(factory, parameters));
-    auto global = BT::Blackboard::create();
-    FlightMission::share(std::make_shared<FlightMission>("test"), *global);
-    auto tree = factory.createTree("Old", BT::Blackboard::create(global));
-    parameters(*tree.rootBlackboard());
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(node);
-    const auto count = go.goals();
-    ASSERT_TRUE(eventually([&] {
-      executor.spin_some();
-      tree.tickExactlyOnce();
-      return go.goals() > count;
-    }));
-    EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
-    tree.haltTree();
-  }
+  auto node = std::make_shared<rclcpp::Node>("legacy_approach");
+  BT::BehaviorTreeFactory factory;
+  mission_executor::MissionLoader loader(
+    {"team", "reference_missions"}, "Old", factory, BT::RosNodeParams(node));
+  loader.registerTrees(factory);
+  auto parameters = [](BT::Blackboard & board) {
+    board.set("pad", 1);
+    board.set("takeoff_m", 3.0);
+    board.set("watch_s", 7.0);
+    board.set("last_look_m", 1.0);
+    board.set("max_sighting_age_s", 1.0);
+    board.set("max_shift_m", 0.15);
+  };
+  ASSERT_NO_THROW(loader.check(factory, parameters));
+  auto global = BT::Blackboard::create();
+  FlightMission::share(std::make_shared<FlightMission>("test"), *global);
+  auto tree = factory.createTree("Old", BT::Blackboard::create(global));
+  parameters(*tree.rootBlackboard());
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  const auto count = go.goals();
+  ASSERT_TRUE(eventually([&] {
+    executor.spin_some();
+    tree.tickExactlyOnce();
+    return go.goals() > count;
+  }));
+  EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
+  tree.haltTree();
 }
 
 class DescentTest : public ::testing::Test

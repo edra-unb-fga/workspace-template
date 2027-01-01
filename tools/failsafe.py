@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated SITL test: pause the heartbeat owner and observe PX4 exit Offboard."""
 
+import math
 import os
 import signal
 import sys
@@ -29,6 +30,8 @@ from px4_flight_adapter.topics import (
 from run_mission import cancel_goal_by_uuid, released_by
 
 CLEANUP_TIMEOUT_S = 20.0
+# PX4 is set to wait 1 s for the next heartbeat (COM_OF_LOSS_T). Until it reacts, the drone follows its last command.
+REACTION_S = 2.0
 
 
 def adapter_pid():
@@ -94,7 +97,8 @@ def cleanup(node, pid, goal_uuid, mission_id, adapter_state, success):
 
 
 def run_test(node):
-    state = {'nav': None, 'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
+    state = {'nav': None, 'nav_since': 0.0, 'px4_time': 0.0}
+    state |= {'ready': False, 'position': False, 'armed': False, 'disarmed': False, 'landed': False}
     adapter_state = {'msg': None, 'at': 0.0}
     node.create_subscription(
         VehicleState, '/flight/state', lambda msg: adapter_state.update(msg=msg, at=time.monotonic()), FLIGHT
@@ -104,6 +108,7 @@ def run_test(node):
         VEHICLE_STATUS_TOPIC,
         lambda msg: state.update(
             nav=msg.nav_state,
+            nav_since=msg.nav_state_timestamp / 1e6,
             ready=msg.pre_flight_checks_pass,
             armed=msg.arming_state == VehicleStatus.ARMING_STATE_ARMED,
             disarmed=msg.arming_state == VehicleStatus.ARMING_STATE_DISARMED,
@@ -113,7 +118,7 @@ def run_test(node):
     node.create_subscription(
         VehicleLocalPosition,
         VEHICLE_LOCAL_POSITION_TOPIC,
-        lambda msg: state.update(position=msg.xy_valid and msg.z_valid),
+        lambda msg: state.update(position=msg.xy_valid and msg.z_valid, px4_time=msg.timestamp / 1e6),
         SENSOR,
     )
     node.create_subscription(
@@ -183,11 +188,15 @@ def run_test(node):
             raise SystemExit('PX4 was not airborne in Offboard before interruption')
         pid = adapter_pid()
         os.kill(pid, signal.SIGSTOP)
+        # Both times are PX4's own. A message that was late makes the reaction look longer, never shorter.
+        stopped = state['px4_time']
         exited = spin_until(node, lambda: state['nav'] != VehicleStatus.NAVIGATION_STATE_OFFBOARD, 30)
         nav_on_loss = state['nav']
+        reaction = state['nav_since'] - stopped if exited else math.inf
+        print(f'PX4 left Offboard {reaction:.2f} s after the adapter stopped, limit {REACTION_S} s', flush=True)
         auto_land = nav_on_loss == VehicleStatus.NAVIGATION_STATE_AUTO_LAND
         landed = exited and spin_until(node, lambda: state['landed'] and state['disarmed'], 90)
-        success = bool(auto_land and landed)
+        success = bool(auto_land and landed and 0 < reaction <= REACTION_S)
     finally:
         if may_have_begun or pid is not None or goal_uuid is not None:
             try:

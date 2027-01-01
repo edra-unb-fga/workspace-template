@@ -73,8 +73,7 @@ with a usable map and a target ID from `NextTarget`.
 
 The first goal is 2 m above the remembered surface. A positive `operating_m`
 in the mission frame sets a floor for that goal. It defaults to zero.
-The existing `ApproachPad` call still flies 2 m above the surface. Choose a clear
-route to it. After 2 s the tree reads the map again, centres 2 m above the new
+Choose a clear route to it. After 2 s the tree reads the map again, centres 2 m above the new
 place and holds for `watch_s`. This duration does not change the map's watch
 requirements. Only a fresh permission can start the descent. For an independent
 height check, pass both `expected_z="{surface_z}"` in the mission frame and
@@ -91,6 +90,10 @@ subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
+
+`ApproachPad` in `rough.xml` is the older step of v0.2.0, kept as it was for missions
+that call it. It needs `last_look_m`, `max_sighting_age_s` and `max_shift_m`, and uses
+no landing watch. New missions use `ApproachTarget`.
 
 ## The last metres
 
@@ -138,6 +141,8 @@ Good enough to fly there, and no more. In the simulator the drone's own position
 ## When may a landing begin
 
 All of this: the target was watched from above for about 5 s; it was seen in enough of those images, the last one at most 1 s ago; 95 % of errors are within 0.15 m sideways and in height; the drone is strictly higher than the pad and within the detector's reliable range, in the air, not landing, and knows its position; the target is not visited and cannot be taken for a visited one.
+
+**One sighting far away moves nothing.** If it lies outside the 95 % errors of both, a confirmed place stays where it is and counts as not seen. A second one, at least 0.2 s later, must agree with the first, sideways and in height, before the place follows. A position jump, a takeoff or a clock that goes back starts this again.
 
 **By default (`watch_rule: strict`)** a single sighting that contradicts the place restarts the watch. Only the sighting nearest to the place counts in each image: a second one beside it is ignored, so that frequent false sightings do not stop every landing. A contradicting sighting must lie farther away than both 95 % errors together plus the drift over a watch. At 2 m this can take about 0.33 m sideways or 0.24 m in height.
 

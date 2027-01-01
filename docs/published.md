@@ -12,7 +12,7 @@ file bundle. Create a stopped container to copy it out, using the digest Docker 
 The block stops when `platform` exists already, so that two versions never mix.
 
 ```bash
-version=v0.2.0
+version=v0.2.1
 (
 set -eo pipefail
 if [ -e platform ]; then echo 'The folder platform exists already. See "Upgrade" in the guide.' >&2; exit 1; fi
@@ -147,7 +147,11 @@ platform libraries are never upgraded, so a package that needs newer ones does n
 
 ## Upgrade to a new version
 
-Finish the flight first. In your workspace, with `pad_demo` defined as above:
+Finish the flight first. The old version's images stay on disk unless you remove them, which only works before `platform`
+is gone: after `pad_demo down`, remove any `edra-workspace-*` images that `deps` made, then run
+`python3 -c 'import json; print(*[i["ref"] for i in json.load(open("../platform/platform.json"))["images"].values()])' | xargs docker image rm`.
+
+Then, in your workspace, with `pad_demo` defined as above:
 
 ```bash
 pad_demo down && cd .. && rm -rf platform
