@@ -91,7 +91,8 @@ then often believes none of the sightings, so this distance also comes from
 - **An approach that begins too low** climbs first and then goes on.
 - **Only an image proves the climb.** If the images show less gain than PX4 reports, the
   climb aims higher, for up to 15 s. Without an image from high enough, the approach fails,
-  and within 30 s the next one to this target climbs before it flies.
+  and the next one to this target climbs before it flies, if it begins within 30 s of the
+  last image. Once proven, the climb counts until two newer images say "too low" again.
 - **The climb stays inside the mission's limits.** At `max_height` it cannot help. The
   approach then fails at once, and the reason names both.
 - **Too low by PX4's own height:** if the approach fails for any reason before the descent

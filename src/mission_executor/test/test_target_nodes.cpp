@@ -703,6 +703,23 @@ TEST_F(KeepAboveTest, NoFlightBeginsUntilAnImageShowsThatTheDroneIsHighEnough)
   EXPECT_EQ(go.goal(3).target.point.z, 2.5);
 }
 
+// GoTo settles for a second at its end. The target may be out of view by then.
+TEST_F(KeepAboveTest, AClimbThatAnImageProvedCountsWhenTheTargetThenLeavesTheView)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(2.0, 0);
+  EXPECT_EQ(tickFor(1200ms), BT::NodeStatus::RUNNING);
+  arrive();
+  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(tree.why().find("No image"), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3)) << tree.why();
+  EXPECT_EQ(go.goal(2).target.point.z, 2.5);  // the next attempt flies
+}
+
 TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
 {
   tree.mission->max_height = 3.0;
