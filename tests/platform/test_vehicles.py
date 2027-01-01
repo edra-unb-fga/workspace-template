@@ -178,6 +178,9 @@ def test_a_workspace_adds_vehicles_to_the_platforms(load, monkeypatch, tmp_path)
     assert scenario.load_vehicle('mine') == vehicle
     with pytest.raises(scenario.ScenarioError, match='Duplicate vehicle name'):
         load({'based_on': 'x500'}, name='x500_front')
+    # The same file twice is no contradiction.
+    (tmp_path / 'vehicles/x500_front.yaml').write_bytes((ROOT / 'vehicles/x500_front.yaml').read_bytes())
+    assert scenario.load_vehicle('mine') == vehicle
 
 
 def test_two_scenario_folders_may_share_their_vehicles(load, tmp_path, monkeypatch):

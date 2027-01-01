@@ -539,7 +539,8 @@ def _find_file(name, root, kind='scenario'):
     files = {}
     for directory in dict.fromkeys((item / folder).resolve() for item in directories):
         for path in sorted(directory.glob('*.yaml')):
-            if path.stem in files:
+            # A drone gets its vehicles/ as a folder, and the image may have the same files.
+            if path.stem in files and (kind != 'vehicle' or path.read_bytes() != files[path.stem].read_bytes()):
                 raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
             files[path.stem] = path
     if name not in files:

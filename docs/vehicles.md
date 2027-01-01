@@ -172,7 +172,7 @@ gimbal is refused, because its position is read once.
 A [separate workspace](building.md#a-separate-workspace-on-a-local-build) puts the file into its own `vehicles/` folder, beside
 `scenarios/`, and the model into one of its packages under `gz/models/`, with
 `model: {package: my_robots, name: my_drone}`. The platform's vehicles stay available there. A name
-that both have is refused, and so is a package model with the name of one of PX4's.
+that both have is refused, unless the two files are the same, and so is a package model with the name of one of PX4's.
 
 A drone of another size also needs its own `shape`.
 
