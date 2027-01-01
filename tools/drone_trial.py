@@ -3,7 +3,8 @@
 
 First run `tools/demo up first_hover --max-rtf 1.1`. This takes PX4 away from the simulator's own ROS side and joins
 it to drone/compose.yaml by a cable of 921600 baud: no simulator clock, no simulator files. It says nothing about
-real hardware, a real serial port or a camera. Afterwards run `tools/demo down`.
+real hardware, a real serial port or a camera. The 1.1 lets a slow simulator catch up with `core`, which goes by the
+computer's clock here. Afterwards run `tools/demo down`.
 """
 
 import argparse

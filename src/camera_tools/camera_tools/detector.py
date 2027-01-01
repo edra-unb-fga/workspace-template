@@ -12,6 +12,7 @@ from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.duration import Duration
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Header
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection3DArray
 
@@ -60,13 +61,9 @@ def calibration_for(image, infos):
 
 def _lens(info):
     """All a CameraInfo says except when it was sent."""
-    roi = info.roi
-    return (
-        info.distortion_model,
-        *(tuple(values) for values in (info.d, info.k, info.r, info.p)),
-        (info.binning_x, info.binning_y),
-        (roi.x_offset, roi.y_offset, roi.width, roi.height, roi.do_rectify),
-    )
+    lens = copy.copy(info)
+    lens.header = Header()
+    return lens
 
 
 @dataclass(frozen=True)

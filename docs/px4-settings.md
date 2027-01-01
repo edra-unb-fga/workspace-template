@@ -48,9 +48,7 @@ other value is refused.
 
 ## On a real drone
 
-`tools/px4_settings.py file <vehicle>` prints the same settings, without those for simulation only, as a file for
-QGroundControl. It adds the port and speed of the ROS link and how fast a stick must move to take over. It leaves out
-what belongs to the frame: calibration, motors and controller gains. A person loads the file and compares it; no
+`tools/px4_settings.py file <vehicle>` prints these settings as a file for QGroundControl. A person loads it; no
 program writes to the drone. See [first flight of a real drone](first-real-flight.md#px4s-settings).
 
 ## Change a value
