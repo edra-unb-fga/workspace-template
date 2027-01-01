@@ -18,12 +18,17 @@ def read_packages(images, services):
     extras = {}
     for service in services:
         chosen = [package for package in found if package.service == service]
-        if chosen and (names := _rosdep(images[service]['ref'], chosen, [package.name for package in found])):
+        if chosen and (names := _rosdep(images, service, chosen, [package.name for package in found])):
             extras[service] = names
     return extras
 
 
-def _rosdep(base, chosen, own):
+def pull_again(images):
+    return 'get the images again with: ' + ' && '.join(f'docker pull {image["ref"]}' for image in images.values())
+
+
+def _rosdep(images, service, chosen, own):
+    base = images[service]['ref']
     # The container gets the package.xml files and nothing else of the workspace.
     files = [f'{Path.cwd() / package.path}/package.xml:/deps/{package.name}/package.xml:ro' for package in chosen]
     mounts = [argument for file in files for argument in ('-v', file)]
@@ -33,6 +38,8 @@ def _rosdep(base, chosen, own):
     command += ['--ignore-src', '--skip-keys', ' '.join(own)]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode:
+        if 'No such image' in result.stderr:
+            raise ValueError(f'The {service} image of this platform is not here; {pull_again(images)}')
         unknown = re.findall(r'^(\S+): Cannot locate rosdep definition for \[(.*)\]', result.stderr, re.MULTILINE)
         reasons = [f'package {package}: rosdep does not know {name!r}' for package, name in unknown]
         raise ValueError('; '.join(reasons) + '. Fix package.xml.' if reasons else f'rosdep failed: {result.stderr}')

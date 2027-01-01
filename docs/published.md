@@ -12,7 +12,7 @@ file bundle. Create a stopped container to copy it out, using the digest Docker 
 The block stops when `platform` exists already, so that two versions never mix.
 
 ```bash
-version=v0.2.0
+version=v0.2.1
 (
 set -eo pipefail
 if [ -e platform ]; then echo 'The folder platform exists already. See "Upgrade" in the guide.' >&2; exit 1; fi
@@ -90,6 +90,41 @@ The README in the copy explains the pad visit and how to edit it.
 
 Keep `.edra-platform` with your project. A different platform digest stops startup.
 
+## Checks on GitHub
+
+The example brings [a workflow](../example_workspace/.github/workflows/checks.yaml) for GitHub Actions.
+Put your workspace in a repository of its own, with `.edra-platform`, and push:
+
+```bash
+git init -b main && git add -A && git commit -m 'Start the workspace'
+git remote add origin https://github.com/<you>/<repository>.git
+git push -u origin main
+```
+
+It runs on pull requests and on pushes to `main`. It downloads the platform that `.edra-platform`
+pins, checks your files, installs what `package.xml` names, builds, runs `tests/` and flies `pad_visit`
+with software rendering. Expect 10 to 15 minutes. To fly another scenario, change `SCENARIO` in the file.
+A run that failed keeps its logs under "Artifacts".
+
+A workspace without the file gets it from a newer platform. Upgrade first, then, in the workspace:
+
+```bash
+mkdir -p .github/workflows && cp ../platform/example_workspace/.github/workflows/checks.yaml .github/workflows/
+```
+
+Found a bug in the platform? [Bring the repair back](repairs.md).
+
+## Save a camera picture
+
+While the simulator runs, open `pad_demo shell core` and enter this line:
+
+```bash
+python3 -c 'import cv2, rclpy; from cv_bridge import CvBridge; from rclpy.wait_for_message import wait_for_message; from sensor_msgs.msg import Image; from rclpy.qos import qos_profile_sensor_data as qos; rclpy.init(); ok, image = wait_for_message(Image, rclpy.create_node("save_picture"), "/camera/image_raw", qos_profile=qos, time_to_wait=30); print(ok and cv2.imwrite("/artifacts/camera.png", CvBridge().imgmsg_to_cv2(image, "bgr8")))'
+```
+
+`True` means that `artifacts/camera.png` in your workspace has the picture. For the front camera of
+`pad_visit`, read `/front/image_raw` instead. On the ground the downward camera can show only one colour.
+
 ## Add a package that needs a system library
 
 A ROS package names what it needs in its `package.xml`, by
@@ -112,7 +147,11 @@ platform libraries are never upgraded, so a package that needs newer ones does n
 
 ## Upgrade to a new version
 
-Finish the flight first. In your workspace, with `pad_demo` defined as above:
+Finish the flight first. The old version's images stay on disk unless you remove them, which only works before `platform`
+is gone: after `pad_demo down`, remove any `edra-workspace-*` images that `deps` made, then run
+`python3 -c 'import json; print(*[i["ref"] for i in json.load(open("../platform/platform.json"))["images"].values()])' | xargs docker image rm`.
+
+Then, in your workspace, with `pad_demo` defined as above:
 
 ```bash
 pad_demo down && cd .. && rm -rf platform

@@ -283,7 +283,7 @@ def test_a_sighting_between_a_target_and_a_suspicion_belongs_to_the_target():
     m, t = ready()
     see(m, t + 0.1, (1.2, 0))  # seen once
     see(m, t + 0.2, (0.8, 0))
-    assert m.find(1).t == t + 0.2
+    assert m.find(2).t == t + 0.1 and m.find(1).far
 
 
 # ---- too close to a visited one
@@ -1119,3 +1119,119 @@ def test_watch_rule_defaults_to_strict_and_only_agreement_forgives_one_error():
     assert m.permission(e, t + 0.1)[2] == 0
     t = watch(m, t + 0.2, (0, 0), seconds=0.5)
     assert m.judge(1, t)[0] == core.NOT_WATCHED
+
+
+def test_the_agreement_rule_for_one_class_leaves_the_others_strict():
+    given = settings.parse({'targets': {'B': {'watch_rule': 'agreement'}}})
+    assert given.default.watch_rule == 'strict' and given.kind('B').watch_rule == 'agreement'
+    assert settings.warnings(given) == [
+        'target_map.targets.B.watch_rule allows isolated wrong sightings without restarting the watch'
+    ]
+    for cls, forgiven in (('A', False), ('B', True)):
+        m = begin(m=core.TargetMap(given))
+        t = watch(m, 1.1, (0, 0), cls=cls)
+        for x in (0.4, 0, 0):  # one wrong sighting, then two good looks
+            t += 0.2
+            state(m, t)
+            see(m, t, (x, 0), cls=cls)
+        assert (m.judge(1, t)[0] == core.OK) == forgiven, cls
+
+
+def test_a_clock_set_back_leaves_no_sighting_behind_for_the_agreement_rule():
+    m = begin(watch_rule='agreement')
+    state(m, 500.0)
+    t = watch(m, 500.1, (0, 0))
+    assert m.judge(1, t)[0] == core.OK
+    state(m, t - 400)
+    assert m.judge(1, t - 400)[0] == core.NOT_WATCHED
+    later = watch(m, t - 399.9, (0, 0))
+    assert m.judge(1, later)[0] == core.OK, why(m, 1, later)
+
+
+def test_only_a_smooth_track_gets_the_drift_allowance():
+    def follow(step):
+        """The place drifts by 5 cm a second. One sighting in the middle of the watch is `step` m off."""
+        m = begin(watch_rule='agreement')
+        for i in range(61):
+            t = 1.1 + i / 10
+            state(m, t)
+            x = 0.05 * i / 10
+            see(m, t, (x + (step if i == 40 else 0), 0), at=(x, 0, 2))
+        return m.judge(1, t)
+
+    assert follow(0.0)[0] == core.OK
+    code, reason = follow(0.25)
+    assert code == core.NOT_WATCHED and 'agree with the present place for only' in reason
+
+
+@pytest.mark.parametrize('rate', [3, 4, 10])
+def test_one_sighting_outside_both_errors_moves_nothing_and_a_second_must_agree(rate):
+    def look(*xs):
+        m = begin(apart_m=40.0)
+        watch(m, 1.1, (0, 0))
+        t = watch(m, 66.1, at=(5, 0, 3), seconds=1)
+        for x in xs:
+            t += 1 / rate
+            state(m, t)
+            see(m, t, (x, 0), at=(5, 0, 3))
+        return m.find(1)
+
+    alone = look(10)
+    assert (alone.x, alone.t) == (0, 7.1)  # neither its place nor its last sighting
+    assert look(10, 2, 10, 2).x == 0  # they do not agree with each other
+    assert look(10, 0, 10, 0).x == 0  # a good one in between ends it
+    assert look(*[10] * (1 + math.ceil(0.2 * rate))).x > 0.5  # the second, at least 0.2 s later
+
+
+def test_a_second_opinion_agrees_in_height_too_and_comes_from_the_same_time():
+    def look(m, t, z):
+        assert m.image(core.Image(t, (0, 0, 3), (core.Detection('A', (0, 0, z), (0.0009, 0, 0.0009), 0.0009),)))
+        return m.find(1).z
+
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    assert look(m, t + 0.2, 5) == look(m, t + 0.4, -5) == 0  # 10 m apart in height
+    state(m, t + 0.5, epoch=1)  # PX4 moves its position
+    t += 0.6 + core.AFTER_JUMP
+    assert look(m, t, -5) == 0  # what came before the jump does not count
+    state(m, t - 50, epoch=1)  # the clock goes back
+    assert look(m, t - 49.5, -5) == look(m, t - 49.4, -5) == 0
+    assert look(m, t - 49.2, -5) < -1  # and it does not wait for the old time to return
+
+
+def test_only_the_nearest_thing_in_an_image_is_an_opinion():
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    seen = [core.Detection('A', place, (0.0009, 0, 0.0009), 0.0009) for place in ((0, 0, 5), (0.1, 0, 0))]
+    assert m.image(core.Image(t + 0.1, (0, 0, 3), tuple(seen)))
+    assert m.find(1).t == t and m.find(1).far  # the second one neither counts nor ends the doubt
+
+
+def test_an_image_with_the_time_of_one_before_a_clock_step_counts():
+    m = begin(watch_rule='agreement')
+    t = watch(m, 1.1, (0, 0))
+    state(m, t - 3)  # the clock goes back
+    state(m, t)
+    see(m, t, (0, 0))
+    assert m.find(1).seen[-1] == t
+
+
+def test_sightings_that_wander_away_never_agree():
+    m = begin(apart_m=40.0)
+    watch(m, 1.1, (0, 0))
+    t = watch(m, 66.1, at=(10, 0, 3), seconds=1)
+    for i in range(6):  # each near the one before, but not near the first
+        t += 0.1
+        state(m, t)
+        see(m, t, (10 + 0.15 * i, 0), at=(10, 0, 3))
+    assert m.find(1).x == 0
+
+
+def test_two_sightings_0_1_s_apart_are_not_a_second_opinion():
+    m = begin()
+    t = watch(m, 1.1, (0, 0))
+    for _ in range(2):
+        t += 0.1
+        state(m, t)
+        see(m, t, (0.9, 0))
+    assert m.find(1).x == 0

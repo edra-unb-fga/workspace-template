@@ -42,7 +42,6 @@ def test_docs_only_allowlist_and_non_pr_events(git_repo):
         '.github/ISSUE_TEMPLATE/bug.yaml',
         '.github/pull_request_template.md',
         '.github/WORKFLOW.md',
-        'LICENSE',
         '.vscode/settings.json',
         '.git-blame-ignore-revs',
         'zensical.toml',
@@ -60,6 +59,7 @@ def test_docs_only_allowlist_and_non_pr_events(git_repo):
         '.github/workflows/README.md',
         '.github/actions/a/action.yaml',
         'tools/demo',
+        'LICENSE',  # The images contain it.
     ],
 )
 def test_protected_paths_force_docker_even_with_docs(git_repo, path):

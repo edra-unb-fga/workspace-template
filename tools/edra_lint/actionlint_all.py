@@ -9,7 +9,9 @@ import yamlio
 
 
 def main():
-    workflows = sorted(Path('.github/workflows').glob('*.yaml'))
+    # The example's workflow runs in a team's repository, so nothing else here would check it.
+    folders = ('.github/workflows', 'example_workspace/.github/workflows')
+    workflows = [path for folder in folders for path in sorted(Path(folder).glob('*.yaml'))]
     if workflows:
         subprocess.run(['actionlint', *workflows], check=True)
     for path in sorted(Path('.github/actions').glob('*/action.yaml')):
