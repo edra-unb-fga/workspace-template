@@ -25,10 +25,19 @@
       <Fallback>
         <ScriptCondition name="no pad found" code="!found"/>
         <Sequence>
-          <RetryUntilSuccessful num_attempts="2">
-            <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
-                     watch_s="{watch_s}" land_height_m="{land_height_m}"/>
-          </RetryUntilSuccessful>
+          <Fallback>
+            <RetryUntilSuccessful num_attempts="2">
+              <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
+                       watch_s="{watch_s}" land_height_m="{land_height_m}"/>
+            </RetryUntilSuccessful>
+            <!-- If the position has moved by more than half of apart_m, the map lists the same pad as another target. -->
+            <Sequence>
+              <MarkTarget target="{pad}" mark="skipped"/>
+              <NextTarget target="{pad}"/>
+              <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
+                       watch_s="{watch_s}" land_height_m="{land_height_m}"/>
+            </Sequence>
+          </Fallback>
           <Script code="ready := true"/>
         </Sequence>
         <GoTo frame="mission" x="{x}" y="{y}" z="{takeoff_m}"/>

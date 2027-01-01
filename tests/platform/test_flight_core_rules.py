@@ -257,11 +257,53 @@ def test_what_keeps_a_drone_from_being_prepared(spoil, word):
     assert (r.code(), r.phase) == (Code.NOT_READY, Phase.WAITING)
 
 
-def test_px4s_mode_on_the_ground_does_not_matter():
-    r = Rig().to(Phase.WAITING)
-    for mode in (OFFBOARD, POSITION_MODE, LAND, 4):
-        r.give(r.status(nav=mode, selected_mode=mode))
-        assert r.phase == Phase.WAITING
+# ---- a pilot who chooses a mode on the ground ----
+@pytest.mark.parametrize('mode', [POSITION_MODE, LAND, 4])
+@pytest.mark.parametrize('when', ['before the first flight', 'between two flights', 'after Offboard', 'after arm'])
+def test_a_mode_chosen_on_the_ground_ends_the_mission(when, mode):
+    r = Rig()
+    r.px4._mode(3)
+    r.to(Phase.WAITING)
+    if when == 'between two flights':
+        r.takeoff()
+        r.run(30.0, until=lambda: r.code() == Code.OK)
+        r.land()
+        r.run(60.0, until=lambda: r.phase == Phase.WAITING)
+    elif when != 'before the first flight':
+        r.takeoff()
+        r.run(5.0, until=lambda: r.px4.nav == OFFBOARD and (when == 'after Offboard' or r.sent(ft.Arm)))
+        r.px4.answers_commands = False  # an arm command of ours stays on its way
+    goal, since = r.last, r.mark()
+    r.px4._mode(mode)
+    r.run(8.0)
+    assert r.phase == Phase.IDLE and r.core.last_mission == ('m1', Code.PILOT_TOOK_OVER)
+    assert not r.sent(since=since + 2)  # at most what left before the news arrived
+    if when.startswith('after'):
+        assert r.code(goal) == Code.PILOT_TOOK_OVER
+    r.takeoff()
+    assert r.code() == Code.WRONG_MISSION
+
+
+def test_a_switch_that_never_moves_and_px4s_own_changes_do_not_end_a_mission():
+    r = Rig()
+    r.px4._mode(POSITION_MODE)
+    r.to(Phase.WAITING)
+    for _ in range(2):
+        r.takeoff()
+        r.run(30.0, until=lambda: r.code() == Code.OK)
+        r.land()
+        r.run(60.0, until=lambda: r.phase == Phase.WAITING)
+        r.give(r.status(nav=LAND, failsafe=True))  # only the selected mode is the pilot's
+        r.give(r.status())
+        r.run(3.0)
+        assert r.phase == Phase.WAITING and r.core.status.selected_mode == OFFBOARD
+
+
+def test_a_mode_chosen_without_a_mission_means_nothing():
+    r = Rig().to(Phase.IDLE)
+    r.px4._mode(POSITION_MODE)
+    r.run(1.0)
+    assert r.phase == Phase.IDLE and not r.reports('warning') and r.begin().accepted
 
 
 # ---- preparing ----

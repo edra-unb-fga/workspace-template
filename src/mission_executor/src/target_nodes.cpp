@@ -574,15 +574,12 @@ private:
 /// Flies the first child, and climbs with the second one whenever the camera is too close above the
 /// target. PX4's height may be what is wrong, so only an image can show that the drone is high enough.
 /// Before that no flight begins or goes on, also not in the next attempt.
-/// A flight that fails low in PX4's own height climbs too: from there no goal leads sideways.
 class KeepAboveTarget : public BT::ControlNode
 {
   using Status = BT::NodeStatus;
-  static constexpr double kClimbFor = 15;  // s, in which another climb may begin
   static constexpr double kRemember = 30;  // s after the last image, if it was from too low
-  /// m above the start, by PX4's height. Under low_height, usually 1 m, the adapter refuses goals to
-  /// the side, and lower ones while the drone brakes. A climb may end a little below its goal.
-  static constexpr double kLow = 1.2, kClear = 1.4;
+  // m above the start. Under low_height, usually 1 m, the adapter refuses goals while the drone brakes.
+  static constexpr double kClear = 1.4;
 
 public:
   KeepAboveTarget(
@@ -619,25 +616,17 @@ public:
       throw BT::RuntimeError(
         name(), ": needs a flight and a climb, a target, and back_to_m above min_m above 0");
     }
-    if (leaving_) {
-      return leave();
-    }
     const double now = clock_->now().seconds();
     if (status() == Status::IDLE) {
-      flew_ = climbing_ = false;
       setStatus(Status::RUNNING);
-      if (target_ == *target && low_images_ >= 2 && now - seconds(seen_) < kRemember) {
-        beginClimb(now);
-      } else {
-        low_images_ = 0;
-      }
+      flew_ = climbed_ = false;
+      since_ = now;
+      climbing_ = target_ == *target && low_images_ >= 2 && now - seen_ < kRemember;
+      low_images_ = climbing_ ? low_images_ : 0;
       target_ = *target;
     }
     const bool looked = look(now, *least);
-    if (climbing_) {
-      return climb(now, *back_to, looked);
-    }
-    if (low_images_ >= 2) {
+    if (!climbing_ && low_images_ >= 2) {
       char text[128];
       std::snprintf(
         text, sizeof(text),
@@ -646,7 +635,10 @@ public:
       why_ = text;
       RCLCPP_WARN(logger_, "%s: %s", name().c_str(), text);
       haltChild(0);
-      beginClimb(now);
+      climbing_ = true;
+      since_ = now;
+    }
+    if (climbing_) {
       return climb(now, *back_to, looked);
     }
     if (!flew_ && low_images_ == 1) {
@@ -654,132 +646,65 @@ public:
     }
     flew_ = true;
     const auto result = children_nodes_[0]->executeTick();
-    if (result == Status::RUNNING) {
-      return result;
+    if (result != Status::RUNNING) {
+      resetChildren();
     }
-    resetChildren();
-    const auto here = pose_.recent(clock_->now(), 0.5);
-    const auto & cause = mission_->cause;
-    const double z = inside(kClear);
-    if (
-      result == Status::SUCCESS || !here || here->z >= kLow || z < here->z + 0.1 ||
-      (cause && FlightMission::isOver(cause->code))) {
-      return result;
-    }
-    aim(*here, z);
-    leaving_ = true;
-    kept_ = cause;
-    return leave();
-  }
-
-  void halt() override
-  {
-    leaving_ = false;
-    ControlNode::halt();
+    return result;
   }
 
 private:
-  /// The flight has failed. Climb, and then fail with its reason, however the climb ends.
-  Status leave()
-  {
-    if (children_nodes_[1]->executeTick() == Status::RUNNING) {
-      return Status::RUNNING;
-    }
-    resetChildren();
-    leaving_ = false;
-    if (kept_ && !(mission_->cause && FlightMission::isOver(mission_->cause->code))) {
-      mission_->cause = kept_;
-    }
-    return Status::FAILURE;
-  }
-
-  void aim(const geometry_msgs::msg::Vector3 & here, double z)
-  {
-    setOutput("x", here.x);
-    setOutput("y", here.y);
-    setOutput("z", goal_z_ = z);
-  }
-
-  double inside(double z) const
-  {
-    return std::min(std::max({z, kClear, mission_->min_height.value_or(0)}), mission_->max_height);
-  }
-
-  static double seconds(int64_t stamp) { return rclcpp::Time(stamp).seconds(); }
-
   /// Counts the images in a row from too close. Each counts once, and an old one says nothing.
   /// Two mean too low, until an image shows otherwise. One alone is forgotten after a second.
   /// True if there is a new one.
   bool look(double now, double least)
   {
-    if (low_images_ < 2 && now - seconds(seen_) > kMaxAge) {
+    if (low_images_ < 2 && now - seen_ > kMaxAge) {
       low_images_ = 0;
     }
     const auto sample = list_.get();
     const auto & list = sample.message;
-    if (!list || !sample.recent(kMaxAge) || list->mission_id != mission_->id) {
+    const bool usable = list && sample.recent(kMaxAge) && list->mission_id == mission_->id;
+    const auto * target = usable ? findTarget(*list, target_) : nullptr;
+    const double seen = target ? rclcpp::Time(target->camera_above_time).seconds() : 0;
+    if (
+      !target || !(target->camera_above_m > 0) || seen == seen_ || now - seen > kMaxAge ||
+      now - seen < -kAhead) {
       return false;
     }
-    const auto * target = findTarget(*list, target_);
-    if (!target || !(target->camera_above_m > 0)) {
-      return false;
-    }
-    const auto seen = rclcpp::Time(target->camera_above_time);
-    const double age = now - seen.seconds();
-    if (seen.nanoseconds() == seen_ || age > kMaxAge || age < -kAhead) {
-      return false;
-    }
-    seen_ = seen.nanoseconds();
+    seen_ = seen;
     distance_ = target->camera_above_m;
     low_images_ = distance_ >= least ? 0 : low_images_ + 1;
     return true;
-  }
-
-  void beginClimb(double now)
-  {
-    climbing_ = true;
-    climb_since_ = now;
-    ended_.reset();
-    refused_.clear();
   }
 
   Status climb(double now, double back_to, bool looked)
   {
     auto & go = *children_nodes_[1];
     const bool climbs = go.status() == Status::RUNNING;
-    if (!climbs) {
-      if (low_images_ < 2 && (ended_ || !flew_)) {
-        climbing_ = false;
-        return flew_ ? fail() : Status::RUNNING;
-      }
-      if (ended_) {
-        const double pause = now - *ended_;
-        const bool again =
-          (seconds(seen_) > *ended_ || !refused_.empty()) && now - climb_since_ < kClimbFor;
-        if (!again || pause < 0.3) {
-          return pause < kMaxAge ? Status::RUNNING : fail();
-        }
-      }
+    if (!climbs && low_images_ < 2 && (climbed_ || !flew_)) {
+      climbing_ = false;
+      return flew_ ? fail() : Status::RUNNING;
     }
-    if (!climbs || (looked && now - climb_since_ < kClimbFor)) {
-      const auto here = pose_.recent(clock_->now(), 0.5);
-      if (here) {
-        const double z = inside(here->z + back_to - distance_);
-        if (!climbs && z < here->z + 0.1) {
-          refused_ = "max_height leaves no room to climb";
-          return fail();
-        }
-        // The drone gains less than PX4 says: aim higher now, not when PX4 believes to be there.
-        if (climbs && z > goal_z_ + 0.3) {
-          haltChild(1);
-        }
-        if (go.status() != Status::RUNNING) {
-          aim(*here, z);
-        }
-      } else if (!climbs) {
-        refused_ = "no recent position for the climb";
-        ended_ = now;
-        return Status::RUNNING;
+    if (!climbs && climbed_ && seen_ <= since_) {
+      return now - since_ < kMaxAge ? Status::RUNNING : fail();  // Wait for an image from up here.
+    }
+    const auto here = pose_.recent(clock_->now(), 0.5);
+    if (!climbs && !here) {
+      return now - since_ < kMaxAge ? Status::RUNNING : fail("no recent position for the climb");
+    }
+    if (here && (!climbs || looked)) {
+      const double z = std::min(
+        std::max({here->z + back_to - distance_, kClear, mission_->min_height.value_or(0)}),
+        mission_->max_height);
+      if (!climbs && z < (climbed_ ? goal_z_ : here->z) + 0.1) {
+        return fail("max_height leaves no room to climb");
+      }
+      // The drone gains less than PX4 says: aim higher now, not when PX4 believes to be there.
+      if (!climbs || z > goal_z_ + 0.3) {
+        haltChild(1);
+        setOutput("x", here->x);
+        setOutput("y", here->y);
+        setOutput("z", goal_z_ = z);
       }
     }
     const auto result = go.executeTick();
@@ -787,24 +712,21 @@ private:
       return result;
     }
     haltChild(1);
-    ended_ = now;
-    refused_.clear();
     if (result != Status::SUCCESS) {
       const auto & cause = mission_->cause;
-      if (cause && FlightMission::isOver(cause->code)) {
-        return Status::FAILURE;
-      }
-      refused_ = cause ? cause->text : "the climb failed";
+      const bool over = cause && FlightMission::isOver(cause->code);
+      return over ? Status::FAILURE : fail(cause ? cause->text : "the climb failed");
     }
+    climbed_ = true;
+    since_ = now;
     return Status::RUNNING;
   }
 
-  Status fail()
+  Status fail(const std::string & refused = "")
   {
     auto text = name() + " failed: " + why_;
     if (low_images_ >= 2) {
-      text += " No image shows that the climb helped";
-      text += refused_.empty() ? "" : ": " + refused_;
+      text += " No image shows that the climb helped" + (refused.empty() ? "" : ": " + refused);
     }
     RCLCPP_WARN(logger_, "%s", text.c_str());
     resetChildren();
@@ -818,13 +740,10 @@ private:
   Newest<TargetList> list_;
   MissionPose pose_;
   int target_{0}, low_images_{0};
-  int64_t seen_{0};
-  double distance_{0};  // m, of the camera above the target in the newest image
-  bool flew_{false}, climbing_{false}, leaving_{false};
-  std::optional<FlightMission::Cause> kept_;  // why the flight failed, while leaving_
-  double climb_since_{0}, goal_z_{0};
-  std::optional<double> ended_;  // when the last climb ended
-  std::string why_, refused_;    // why the drone had to climb, and why it could not
+  double seen_{0}, distance_{0};  // the newest image: when, and m of the camera above the target
+  bool flew_{false}, climbing_{false}, climbed_{false};
+  double since_{0}, goal_z_{0};  // when the climb was asked for or ended, and how high it goes
+  std::string why_;              // why the drone had to climb
 };
 
 // Each new goal replaces its predecessor. A cancellation between the two would brake the drone.

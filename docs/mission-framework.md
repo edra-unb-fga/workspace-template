@@ -84,6 +84,13 @@ refusal leaves the old goal running. Approach within 1 m sideways above the pad 
 leg allow about 1.4 m height (the default low height plus arrival tolerance). A goal at 1 m can
 finish just below it. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
 
+The other way round you need nothing: **`GoTo` climbs first by itself.** If the drone is below 1 m by PX4's height, the
+adapter refuses a goal to the side. `GoTo` then flies straight up to 1.4 m, sends your goal once more, and writes both in
+the log. This also helps when PX4's height is wrong: the drone may be 2 m up while PX4 says 0.6 m, and without the climb
+it could not fly home. `GoTo` does not climb when your goal itself ends below 1 m or uses `body_level`, when `max_height`
+leaves no room, on the ground, or when a pilot or PX4 has taken over. If your goal also breaks another limit, for example
+too far away, the drone climbs and then reports that limit. A node of your own that sends `GoTo` goals does not climb.
+
 `heading_mode` is `keep` (the default), `angle` with `heading` in radians, `face_point` with
 `face_x`, `face_y` and `face_frame`, or `face_path`. The drone does not turn north by itself. A
 mission with a front camera asks for it, as `hover` and `waypoint` do. In your own C++ node set both

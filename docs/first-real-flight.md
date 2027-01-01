@@ -139,7 +139,7 @@ Practise each way to take over with the propellers off, and look at `/flight/sta
 
 **Kill switch.** Leave it on **until the drone is reported disarmed**. It stops the motors at once, but PX4 stays armed and in Offboard [for 5 s](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/commander/Commander.cpp#L2491-L2495), and no message tells our node. Released within that time, the motors start again and the drone flies back to its goal.
 
-**On the ground.** Choosing a mode does not stop a waiting mission: its next `Takeoff` selects Offboard again. Switch kill on before anybody walks up to the drone. PX4 [does not arm](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/commander/HealthAndArmingChecks/checks/manualControlCheck.cpp#L61) with it. To end the mission, use "land now".
+**On the ground.** Moving the mode switch ends the mission, also between two of its flights. The drone then stays on the ground until somebody starts a mission again. Before anybody walks up to the drone, still switch kill on. PX4 [does not arm](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/commander/HealthAndArmingChecks/checks/manualControlCheck.cpp#L61) with it. Without a radio, use "land now".
 
 ## Order of tests
 

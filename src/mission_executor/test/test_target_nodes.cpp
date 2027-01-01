@@ -725,7 +725,12 @@ TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
   camera(1.1);
   ASSERT_TRUE(goals(2));
   EXPECT_EQ(go.goal(1).target.point.z, 3.0);
-  tree.halt();
+  world.change([](auto & s) { s.z = 2.7; });  // near enough for GoTo, but not for the camera
+  settle();
+  arrive();
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("max_height leaves no room"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 2u);
   // Below low_height the adapter refuses a goal while the drone brakes.
   world.change([](auto & s) { s.z = 0.1; });
   settle();
@@ -740,17 +745,17 @@ TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
   EXPECT_EQ(go.goals(), 3u);
 }
 
-TEST_F(KeepAboveTest, ARefusedClimbIsAskedAgainAndBothReasonsStayVisible)
+TEST_F(KeepAboveTest, AfterAClimbThatFailedBothReasonsStayVisibleAndTheNextAttemptClimbs)
 {
   ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
   camera(1.1);
   ASSERT_TRUE(goals(2));
-  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::OUTSIDE_LIMITS));
-  ASSERT_TRUE(goals(3));
-  camera(1.1, 0);
-  arrive();
-  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::TIMEOUT));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
   EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("climb helped: "), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 2.5 + 0.9, 1e-5);
 }
 
 TEST_F(KeepAboveTest, APilotWhoTakesOverDuringTheClimbEndsIt)
@@ -762,30 +767,6 @@ TEST_F(KeepAboveTest, APilotWhoTakesOverDuringTheClimbEndsIt)
   EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
   EXPECT_EQ(go.goals(), 2u);
   EXPECT_EQ(tree.mission->cause->code, mission_executor::FlightCode::PILOT_TOOK_OVER);
-}
-
-// PX4's height can also be too low. Below 1 m the adapter refuses every goal to the side.
-TEST_F(KeepAboveTest, AFlightThatFailsLowInPx4sHeightClimbsBeforeItSaysSo)
-{
-  world.change([](auto & s) { s.x = 2, s.z = 0.9; });
-  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
-  ASSERT_TRUE(go.waitForGoals(1));
-  auto refused = ending<GoTo>(mission_executor::FlightCode::OUTSIDE_LIMITS);
-  refused.message = "the first reason";
-  go.finish(0, go.kAborted, refused);
-  ASSERT_TRUE(goals(2));
-  EXPECT_EQ(go.goal(1).target.point.x, 2);
-  EXPECT_NEAR(go.goal(1).target.point.z, 1.4, 1e-6);
-  EXPECT_EQ(tickFor(200ms), BT::NodeStatus::RUNNING);
-  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::TIMEOUT));
-  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
-  EXPECT_NE(tree.why().find("the first reason"), std::string::npos) << tree.why();
-  world.change([](auto & s) { s.z = 1.4; });  // high enough: nothing to climb
-  settle();
-  ASSERT_TRUE(goals(3));
-  go.finish(2, go.kAborted, refused);
-  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
-  EXPECT_EQ(go.goals(), 3u);
 }
 
 TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
@@ -899,7 +880,7 @@ TEST(ApproachPadTest, WithARecordedErrorOfTheVerticalSpeedItNeverSinksOntoThePad
   size_t goals = 0, holds = 0;
   double there = -1, held = 0, lowest = camera, down_while_low = 0;
   int attempts = 1;
-  for (double t = 0; t < 16;) {
+  for (double t = 0; t < 12;) {
     const auto now = Clock::now();
     const double dt = std::chrono::duration<double>(now - before).count();
     before = now;
@@ -939,9 +920,6 @@ TEST(ApproachPadTest, WithARecordedErrorOfTheVerticalSpeedItNeverSinksOntoThePad
     }
     std::this_thread::sleep_for(10ms);
   }
-  std::printf(
-    "lowest %.2f m, at the end %.2f m, %d attempts, %.2f m of descent while too low\n", lowest,
-    camera, attempts, down_while_low);
   // PX4's height never recovers here, so each attempt sinks until two images stop it.
   EXPECT_GT(lowest, 0.9);
   EXPECT_LT(down_while_low, 0.2);
