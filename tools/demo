@@ -157,7 +157,9 @@ def resolve():
         except subprocess.CalledProcessError as exc:
             if service in extras:
                 raise ValueError(f'Missing {service} packages. Run deps, then dev-build --clean.') from exc
-            raise
+            import workspace_images
+            again = workspace_images.pull_again(bundle['images']) if manifest_path else 'Build it: tools/demo build'
+            raise ValueError(f'Cannot read the {service} image {ref}. If Docker does not have it: {again}') from exc
         labels = image['Config'].get('Labels') or {}
         if service in extras and labels.get(workspace_images.LABEL) != recipe:
             raise ValueError(f'Unexpected {service} image. Run deps, then dev-build --clean.')
@@ -1194,12 +1196,14 @@ PY
     # that mount a build carry these labels, so a plain up does not block a rebuild.
     # Checked under the startup lock, independent of the Compose project name.
     for label in reference.workspace reference.local_platform; do
-      live=$(docker ps --format '{{.Label "com.docker.compose.oneoff"}}' --filter "label=$label=$PROJECT_ROOT") || exit 2
-      if grep -qx False <<< "$live"; then
+      live=$(docker ps --format '{{.Label "com.docker.compose.oneoff"}} {{.Names}}' --filter "label=$label=$PROJECT_ROOT") || exit 2
+      if grep -q '^False ' <<< "$live"; then
         echo 'Cannot rebuild a workspace in use. Land and run down in the running project first.' >&2
         exit 2
       elif [[ -n "$live" ]]; then
-        echo 'Cannot rebuild: a test or build is using this workspace. Wait for it to end.' >&2
+        names=$(cut -d' ' -f2 <<< "$live" | paste -sd' ')
+        echo "Cannot rebuild: a test or build is using this workspace, in $names. Wait for it to end." >&2
+        echo "If its command was killed, remove the container: docker rm -f $names" >&2
         exit 2
       fi
     done

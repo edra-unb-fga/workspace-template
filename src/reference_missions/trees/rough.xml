@@ -51,9 +51,29 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- Keep the original port names and the first goal 2 m above the remembered surface. -->
+  <!-- Go above the pad, correct once, watch it, ask whether a landing may begin, and check twice before landing. After each
+       step the pad must have been seen a moment ago, and after the last it must still be where the drone went. -->
   <BehaviorTree ID="ApproachPad">
-    <SubTree ID="ApproachTarget" target="{pad}" watch_s="{watch_s}" land_height_m="{land_height_m}"
-             x="{x}" y="{y}" z="{z}" above="{above}" landing_watch="{landing_watch}"/>
+    <Sequence>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+      <Hold duration="2"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + 2"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+      <Hold duration="{watch_s}"/>
+      <TargetPlace target="{pad}" x="{x}" y="{y}" z="{z}"/>
+      <Script code="above := z + (last_look_m &gt; 1.2 ? last_look_m : 1.2)"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <Hold duration="1"/>
+      <TargetPlace target="{pad}" remembered="true" x="{x}" y="{y}" z="{z}" age="{age}"/>
+      <ScriptCondition name="fresh sighting after the pause" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
+      <Script code="above := z + last_look_m"/>
+      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.1"/>
+      <TargetPlace target="{pad}" remembered="true" x="{new_x}" y="{new_y}" age="{age}"/>
+      <ScriptCondition name="fresh sighting at the last look" code="age &gt;= -0.25 &amp;&amp; age &lt;= max_sighting_age_s"/>
+      <ScriptCondition name="pad still below" code="(new_x - x) * (new_x - x) + (new_y - y) * (new_y - y) &lt;= max_shift_m * max_shift_m"/>
+    </Sequence>
   </BehaviorTree>
 </root>

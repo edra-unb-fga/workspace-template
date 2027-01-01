@@ -3,7 +3,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The example workspace has a workflow of its own, with the same versions as ours.
+    directories: [/, /example_workspace/.github/workflows]
     schedule: {interval: monthly}
     groups:
       actions: {patterns: ['*']}

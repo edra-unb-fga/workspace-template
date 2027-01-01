@@ -15,17 +15,49 @@ HOME_M = 0.5
 CONTACT_M = 0.005
 CONTACT_S = 0.2
 TAKEOFF_M = 0.5
+# Standing on something that is neither ground nor pad: the body neither moves nor tilts. In 307 recordings with 7 h of
+# flight no hover was this calm, and none would be with limits 2.5 times as wide.
+REST_S = 1.5
+REST_M = 0.0003
+REST_DEG = 0.03
+
+
+def resting(truth):
+    """The times at which the drone stood still, whatever it stood on. Rests shorter than REST_S are not found."""
+    still, i = set(), 0
+    turn = math.radians(REST_DEG) / 2
+    while i < len(truth):
+        p, q = truth[i]['p'], truth[i]['q']
+        opposite = [-v for v in q]  # the same attitude
+        j = i + 1
+        while (
+            j < len(truth)
+            and math.dist(p, truth[j]['p']) <= REST_M
+            and min(math.dist(q, truth[j]['q']), math.dist(opposite, truth[j]['q'])) <= turn
+        ):
+            j += 1
+        if truth[j - 1]['t'] - truth[i]['t'] >= REST_S - 1e-9:
+            still.update(r['t'] for r in truth[i:j])
+            i = j
+        else:
+            i += 1
+    return still
 
 
 def contacts(truth, pads, ground, feet, *, merge_hops=False):
     """Keep the *start* of each sustained contact, including contacts outside the target."""
+    still = resting(truth)
 
     def grounded(row):
         x, y, z = row['p']
         height = z - ground
-        return abs(height) <= CONTACT_M or any(
-            abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
-            for pad in pads
+        return (
+            abs(height) <= CONTACT_M
+            or any(
+                abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
+                for pad in pads
+            )
+            or row['t'] in still
         )
 
     contact = []
@@ -199,6 +231,11 @@ def flights(data, check):
         check('second takeoff feet top error_m', abs(stood[2] - ground - pad['height_m']), CONTACT_M)
 
 
+def show(metrics):
+    for name, value in metrics.items():
+        print(name, f'{value:.4f}')
+
+
 def judge(data):
     failed = False
 
@@ -211,6 +248,7 @@ def judge(data):
         print('PASS' if ok else 'FAIL', name, f'{value:.4f}' if isinstance(value, float) else value, op, limit)
 
     flight.check_streams(data, data['start'], data['end'], data['start'], check)
+    show(flight.check_estimate(data, data['start'], data['end'], check))
     for number, start, end, takeoff, touchdown, home in flights(data, check):
         check_flight(data, number, start, end, takeoff, touchdown, home, check)
     if failed:
@@ -224,6 +262,15 @@ class Touchdown(NamedTuple):
     home: bool
     distance_m: float
     xy: list[float]
+
+
+MANY_ERRORS = {
+    'touchdown_down_m_s': 'hard-impact',
+    'touchdown_side_m_s': 'hard-impact',
+    'final_tilt_deg': 'tipped',
+    'vertical_speed_wrong_s': 'vertical-speed',
+    'heading_wrong_deg': 'heading',
+}
 
 
 def many_landings(data, expected=None):
@@ -243,10 +290,23 @@ def many_landings(data, expected=None):
         raise ValueError('missing initial landed and disarmed state')
 
     errors, hits = [], []
-    for stream, rows in [('truth', truth), ('status', status), ('landed', landed)]:
+    estimate = flight.window(data['estimate'], start, end)
+    for stream, rows in [('truth', truth), ('status', status), ('landed', landed), ('estimate', estimate)]:
         stamps = [start, *(r['t'] for r in rows), end]
         if any(not 0 <= b - a <= flight.GAPS[stream] + 1e-9 for a, b in itertools.pairwise(stamps)):
             errors.append(stream + '-gap')
+    if any(r['failsafe'] for r in status):
+        errors.append('failsafe')
+
+    def check(name, value, limit):
+        if not value <= limit:
+            errors.append(MANY_ERRORS[name])
+
+    in_flight = [r for r in estimate if flight.flying(data, r)]
+    if not in_flight or not all(map(flight.usable, in_flight)):
+        errors.append('estimate')
+    else:
+        flight.check_estimate(data, start, end, check)
     edges = [b['t'] for a, b in itertools.pairwise(status) if a['armed'] != b['armed']]
     if len(edges) != 2 * (len(runs) - 1) or status[-1]['armed']:
         errors.append('arm-count')
@@ -265,6 +325,17 @@ def many_landings(data, expected=None):
             return name, at_home, distance, 'edge'
         return name, at_home, distance, None if pad or at_home else 'off'
 
+    def approach(way, height, name):
+        """When the drone last could not touch the place: half a metre above it, or beside a pad that is higher than the
+        ground. Every impact after that counts, so a bounce cannot hide the first one."""
+        pad = next((p for p in pads if p['name'] == name and p['height_m'] > flight.TOUCHDOWN_BAND_M), None)
+        away = [
+            r['t']
+            for r in way
+            if r['p'][2] - height >= TAKEOFF_M or (pad and pad_offset(pad, r['p'][:2]) > pad['pad_size_m'] / 2 + feet)
+        ]
+        return away[-1] if away else max(way, key=lambda r: r['p'][2])['t']
+
     for i, (previous, run) in enumerate(itertools.pairwise(runs)):
         at, xy = run[0]['t'], run[0]['p'][:2]
         touches = [site(row['p']) for row in run]
@@ -274,6 +345,9 @@ def many_landings(data, expected=None):
         # A hop or a slide belongs to the same landing only as long as every touch is as good as the first.
         elif any((pad, at_base, wrong) != (name, at_home, None) for pad, at_base, _, wrong in touches):
             errors.append('no-home' if at_home else 'left-pad')
+        whole = [r for r in truth if r['t'] <= run[-1]['t']]
+        above = approach([r for r in truth if previous[-1]['t'] < r['t'] < at], run[0]['p'][2], name)
+        flight.check_landing(data, whole, math.inf, above, run[0]['p'][2], check)
         hits.append(Touchdown(at, None if at_home else name, at_home, distance, xy))
 
         if len(edges) < 2 * i + 2:
@@ -306,6 +380,12 @@ def judge_many(data, expected):
     for hit in hits:
         site = 'home' if hit.home else f'pad {hit.pad}' if hit.pad is not None else 'off pad'
         print(f'Touchdown at {hit.time:.3f} s: {site}, distance {hit.distance_m:.3f} m')
+    if 'estimate' not in errors:
+        found = {}
+        height = flight.check_estimate(
+            data, data['start'], data['end'], lambda name, value, _: found.update({name: value})
+        )
+        show(found | height)
     for error in errors:
         print('FAIL', error)
     if errors:
