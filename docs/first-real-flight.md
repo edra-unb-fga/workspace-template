@@ -28,8 +28,8 @@ The speed is 921600 baud on both sides. The messages fill 62 % of that.
 Do this **before the pilot tests anything**, or the tests are made with other settings than the flights.
 
 1. **Set up the drone:** frame, sensors, radio, motors, battery. Our file changes none of it.
-2. **Write the limits of your frame into your vehicle file.** Our file sets how hard PX4 may accelerate and tilt, and **four of these also count when the pilot flies by hand** in Position or Altitude mode: [`MPC_ACC_HOR`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/flight_mode_manager/tasks/Utility/StickAccelerationXY.cpp#L98), [`MPC_ACC_UP_MAX`, `MPC_ACC_DOWN_MAX`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/flight_mode_manager/tasks/ManualAltitudeSmoothVel/FlightTaskManualAltitudeSmoothVel.cpp#L96-L99) and [`MPC_TILTMAX_AIR`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/mc_pos_control/multicopter_position_control_limits_params.yaml#L48). The values of the `x500` are PX4's defaults. If your frame came with gentler ones, [`my_drone.yaml`](../drone/vehicles/my_drone.yaml) shows what to write. New limits need [braking numbers](vehicles.md#braking-numbers), measured in simulation.
-3. **Print the file,** in the folder `drone/`. Any computer with the `core` image can do it, so the Pi need not be ready:
+2. **Write the limits of your frame into your vehicle file.** There is one file for the simulator and the drone: move the example [`drone/my_drone.yaml`](../drone/my_drone.yaml) into the folder `vehicles/` of your workspace or checkout and change it there. PX4's settings file sets how hard PX4 may accelerate and tilt, and **four of these also count when the pilot flies by hand** in Position or Altitude mode: [`MPC_ACC_HOR`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/flight_mode_manager/tasks/Utility/StickAccelerationXY.cpp#L98), [`MPC_ACC_UP_MAX`, `MPC_ACC_DOWN_MAX`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/flight_mode_manager/tasks/ManualAltitudeSmoothVel/FlightTaskManualAltitudeSmoothVel.cpp#L96-L99) and [`MPC_TILTMAX_AIR`](https://github.com/PX4/PX4-Autopilot/blob/v1.18.0/src/modules/mc_pos_control/multicopter_position_control_limits_params.yaml#L48). The values of the `x500` are PX4's defaults. If your frame came with gentler ones, the example shows what to write. New limits need [braking numbers](vehicles.md#braking-numbers), measured in simulation.
+3. **Print the file,** in the folder `drone/`, which must be beside `vehicles/`. Any computer with the `core` image can do it, so the Pi need not be ready:
 
 ```bash
 docker compose run --rm --no-deps -T --entrypoint tools/inside.sh core \
@@ -57,14 +57,14 @@ Nothing on the drone writes or checks these settings, so do step 4 again before 
 
 ## Start the drone's computer
 
-Copy the folder [`drone/`](../drone) to the Pi. Beside `compose.yaml`, write your choices into a file `.env`; every line has a default and may be left out:
+Copy the folder [`drone/`](../drone) and your folder `vehicles/` to the Pi, side by side, and copy `vehicles/` again after each change. If you build the `core` image from a checkout that has your vehicle file, build it again too: `core` does not start when the image has another version of the file. Beside `compose.yaml`, write your choices into a file `.env`; every line has a default and may be left out:
 
 ```bash
 REFERENCE_CORE_IMAGE=reference-core:local  # see below
 PX4_DEVICE=/dev/ttyAMA0
 PX4_BAUD=921600
 DRONE_SCENARIO=first_hover   # which mission is ready to be started
-DRONE_VEHICLE=my_drone       # drone/vehicles/my_drone.yaml; without it, the vehicle of the scenario
+DRONE_VEHICLE=my_drone       # vehicles/my_drone.yaml; without it, the vehicle of the scenario
 COMPOSE_PROFILES=camera      # without this line, no camera
 ```
 
@@ -113,7 +113,7 @@ Do the second line before the next `docker compose up -d` or `down`, which may d
 [`drone/camera.yaml`](../drone/camera.yaml) has its settings, for [camera_ros](https://github.com/christianrauch/camera_ros). The [ROS package](https://github.com/ros2-gbp/libcamera-release) contains the parts for a Pi 5 and its usual cameras, but the driver's guide [warns](https://github.com/christianrauch/camera_ros#readme) that it may not support every Raspberry Pi camera. So try yours first.
 
 1. **Calibrate** at exactly the size in `camera.yaml`, with ROS's [camera_calibration](https://docs.ros.org/en/lyrical/p/camera_calibration/), and save the result as `drone/calibration.yaml`. Its window needs the pictures, which do not leave the Pi: [record](#watch-a-flight) `/camera/image_raw` while you move the chessboard, and play it on your computer. Without the file the driver sends zeros, and every detector refuses the pictures. Lock the focus: a calibration holds for one focus.
-2. **Measure where the lens sits** and write it into your vehicle file, as [`drone/vehicles/my_drone.yaml`](../drone/vehicles/my_drone.yaml) shows. Without this `mount`, `core` stops and says so.
+2. **Measure where the lens sits** and write it into your vehicle file, as [the example](../drone/my_drone.yaml) shows. Without this `mount`, `core` stops and says so.
 3. **Look at what arrives:**
 
    ```bash

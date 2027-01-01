@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 import yamlio
-from px4_settings import LIMITS
+from px4_settings import LIMITS, VISION_ON_A_DRONE
 
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
@@ -539,7 +539,8 @@ def _find_file(name, root, kind='scenario'):
     files = {}
     for directory in dict.fromkeys((item / folder).resolve() for item in directories):
         for path in sorted(directory.glob('*.yaml')):
-            if path.stem in files:
+            # A drone gets its vehicles/ as a folder, and the image may have the same files.
+            if path.stem in files and (kind != 'vehicle' or path.read_bytes() != files[path.stem].read_bytes()):
                 raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
             files[path.stem] = path
     if name not in files:
@@ -1248,6 +1249,8 @@ def on_drone(data):
     """The run record for a drone: nobody publishes the simulator's clock, and no model says where a camera sits."""
     if 'detection_errors' in data:
         raise ScenarioError('detection_errors: only for the simulator; remove it for a drone')
+    if data['vehicle']['localization'] == 'vision':
+        raise ScenarioError(VISION_ON_A_DRONE)
     for name, camera in data['vehicle']['cameras'].items():
         if 'mount' not in camera:
             raise ScenarioError(

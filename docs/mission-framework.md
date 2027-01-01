@@ -82,7 +82,7 @@ Before descending below 1 m after travel, send `Hold` and wait for the drone to 
 sending the low `GoTo`. A timed `Hold` succeeds only when the drone was slow for the whole time. A
 refusal leaves the old goal running. Approach within 1 m sideways above the pad first. For a long
 leg allow about 1.4 m height (the default low height plus arrival tolerance). A goal at 1 m can
-finish just below it. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
+finish just below it. Here and below, 1 m is the vehicle's `low_height_m`, as in the x500, and 1.4 m is 0.4 m more. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
 
 The other way round you need nothing: **`GoTo` climbs first by itself.** If the drone is below 1 m by PX4's height, the
 adapter refuses a goal to the side. `GoTo` then flies straight up to 1.4 m, sends your goal once more, and writes both in
@@ -288,8 +288,9 @@ This works the same way in another workspace that is built on top of the platfor
 and `tools/demo gui` run it before they start the simulator, with the parameters of the standard
 launch file, and the runner repeats it when it starts. A launch file of your own must give the
 runner `mission_packages`: the mission's own package first, then those in `packages`.
-Also pass `px4_flight_adapter.vehicle.mission_parameters(vehicle)` to the runner, since without
-these limits it skips the vehicle height check and the flight node still refuses unsafe goals.
+Also pass `px4_flight_adapter.vehicle.mission_parameters(vehicle)` to the runner. Without these limits
+it skips the vehicle height check, its steps use the x500's `low_height_m` and `low_speed_m_s`, and the
+flight node still refuses unsafe goals.
 
 A mission is refused, with the file and mostly the line, if:
 

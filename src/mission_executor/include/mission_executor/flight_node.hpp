@@ -40,6 +40,14 @@ inline std::string describeCode(int code)
   }
 }
 
+/// The vehicle's rules near the ground. Below this height the adapter refuses a goal to the side, and a goal
+/// that ends there while the drone is faster than this.
+struct LowFlight
+{
+  double height{1.0}, speed{0.5};                ///< m above the start, and m/s sideways
+  double clear() const { return height + 0.4; }  ///< a climb to here ends above `height`
+};
+
 /// One mission, as the mission program and its nodes know it. The program makes a new one for
 /// each mission. Only the thread that ticks the tree uses it.
 struct FlightMission
@@ -55,7 +63,10 @@ struct FlightMission
     bool condition{false};
   };
 
-  explicit FlightMission(std::string mission_id) : id(std::move(mission_id)) {}
+  explicit FlightMission(std::string mission_id, LowFlight vehicle = {})
+  : id(std::move(mission_id)), low(vehicle)
+  {
+  }
 
   /// Nodes that are created from now on, with this blackboard or a child of it, belong to the mission.
   static void share(const std::shared_ptr<FlightMission> & mission, BT::Blackboard & board)
@@ -143,6 +154,7 @@ struct FlightMission
   }
 
   const std::string id;
+  const LowFlight low;
   Begin begin{Begin::kNotSent};
   /// Metres above the start, from the accepted BeginMission.
   std::optional<double> min_height;

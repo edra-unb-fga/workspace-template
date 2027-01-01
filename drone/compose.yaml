@@ -41,11 +41,12 @@ services:
     image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
     volumes:
       - .:/drone:ro
+      - ../vehicles:/own/vehicles:ro # the folder that the simulator reads, too
     environment:
       <<: *ros
       EDRA_DRONE_SCENARIO: ${DRONE_SCENARIO:-first_hover}
       EDRA_DRONE_VEHICLE: ${DRONE_VEHICLE:-}
-      REFERENCE_SCENARIO_PATH: /opt/reference/scenarios:/drone/scenarios
+      REFERENCE_SCENARIO_PATH: /opt/reference/scenarios:/drone/scenarios:/own/scenarios # vehicles/ is found beside them
 
 networks:
   drone:

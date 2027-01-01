@@ -1,4 +1,5 @@
-# An example of a drone with a camera that looks down. Measure your own and change the numbers.
+# An example of a drone with a camera that looks down. Move this file into the folder vehicles/ of your workspace, where
+# the simulator finds it too. Measure your own drone and change the numbers.
 schema: 1
 name: my_drone
 based_on: x500_down

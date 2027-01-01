@@ -223,7 +223,7 @@ jobs:
           # core goes by the computer's own clock here. At 1.0 a slow moment of the simulator is never made up for, and
           # PX4's data would look older and older.
           tools/demo up first_hover --max-rtf 1.1
-          python3 tools/drone_trial.py
+          python3 tools/drone_trial.py --cut 2
           tools/demo down
       - name: Logs and cleanup
         if: always()

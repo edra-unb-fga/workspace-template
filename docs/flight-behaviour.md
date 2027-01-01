@@ -226,7 +226,7 @@ If the request was lost, PX4 lands about 1 s later by its Offboard-loss failsafe
 
 PX4 sometimes corrects its own estimate in one step and reports by how much. The drone did not move; the numbers did.
 
-- The origins of `mission` and `takeoff`, the current target, the stopping point and the point to face move by that amount. **They never turn**, not even when the heading is corrected. TF carries the change, so positions stored in `mission` stay correct.
+- The origins of `mission` and `takeoff`, the current target, the stopping point and the point to face move by that amount. **They never turn**, not even when the heading is corrected. TF carries the change, so a jump does not make positions stored in `mission` any worse. A drift from before the jump stays in them.
 - After a heading correction, *keep* holds the direction the drone is really facing. *Angle*, *face a point* and *face the path* aim again with the better heading.
 - **If a report was missed**, the counter has grown by more than one and the exact amount is unknown. The map can no longer be trusted, so the drone brakes, lands and ends the mission. This should be very rare, because PX4 sends 50 positions a second.
 - **PX4 smooths goals internally and does not correct that part itself**, so shifting the goal alone still pulls the drone along by about a third of the jump. The adapter therefore makes PX4 start again from the new numbers:

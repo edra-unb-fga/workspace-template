@@ -90,7 +90,9 @@ def mission_parameters(vehicle):
     """What the mission program needs to know about the vehicle."""
     numbers = flight_parameters(vehicle)
     return {name: float(vehicle['flight'][name]) for name in MISSION_PROGRAM} | {
-        'takeoff_limits': [numbers['min_takeoff_height'], numbers['min_height'], numbers['max_height']]
+        'takeoff_limits': [numbers['min_takeoff_height'], numbers['min_height'], numbers['max_height']],
+        'low_height': numbers['low_height'],
+        'low_speed': numbers['low_speed'],
     }
 
 

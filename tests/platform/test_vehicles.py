@@ -178,6 +178,9 @@ def test_a_workspace_adds_vehicles_to_the_platforms(load, monkeypatch, tmp_path)
     assert scenario.load_vehicle('mine') == vehicle
     with pytest.raises(scenario.ScenarioError, match='Duplicate vehicle name'):
         load({'based_on': 'x500'}, name='x500_front')
+    # The same file twice is no contradiction.
+    (tmp_path / 'vehicles/x500_front.yaml').write_bytes((ROOT / 'vehicles/x500_front.yaml').read_bytes())
+    assert scenario.load_vehicle('mine') == vehicle
 
 
 def test_two_scenario_folders_may_share_their_vehicles(load, tmp_path, monkeypatch):
@@ -231,7 +234,11 @@ def test_the_defaults_of_the_programs_are_those_of_the_x500():
     assert mission_parameters(X500) == {
         'adapter_silence_s': float(silence),
         'takeoff_limits': [numbers.min_takeoff_height, numbers.min_height, numbers.max_height],
+        'low_height': numbers.low_height,
+        'low_speed': numbers.low_speed,
     }
+    nodes = (ROOT / 'src/mission_executor/include/mission_executor/flight_node.hpp').read_text()
+    assert f'height{{{numbers.low_height}}}, speed{{{numbers.low_speed}}};' in nodes
 
 
 def received(vehicle):
@@ -260,7 +267,7 @@ def test_every_number_of_a_vehicle_arrives(block, name):
     assert all(before[who].keys() == after[who].keys() for who in before)
     if name == 'adapter_silence_s':
         expected = {'mission program'}
-    elif name in ('min_takeoff_height_m', 'min_height_m', 'max_height_m'):
+    elif name in ('min_takeoff_height_m', 'min_height_m', 'max_height_m', 'low_height_m', 'low_speed_m_s'):
         expected = {'flight node', 'mission program'}
     elif block == 'limits':
         expected = {'PX4', 'flight node'} if name in FOR_BOTH else {'PX4'}

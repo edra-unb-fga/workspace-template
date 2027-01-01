@@ -121,8 +121,7 @@ public:
 /// fly, so the climb is an ordinary goal: on the ground or after a takeover it refuses that as well.
 class GoToNode : public FlightNode<flight_interfaces::action::GoTo>
 {
-  /// m above the start, by PX4's height: the vehicles' low_height, and the climb. It ends above 1 m.
-  static constexpr double kLow = 1.0, kClear = 1.4, kClimbTolerance = 0.2;
+  static constexpr double kClimbTolerance = 0.2;  ///< m, so the climb ends above low_height
 
 public:
   using FlightNode::FlightNode;
@@ -197,10 +196,13 @@ private:
   {
     const auto & pose = result.final_pose;
     const auto & here = pose.pose.position;  // NaN if the adapter does not know it
+    const auto & low = mission().low;
     climb_ = here;
-    climb_.z = std::min(std::max(kClear, mission().min_height.value_or(0)), mission().max_height);
+    climb_.z =
+      std::min(std::max(low.clear(), mission().min_height.value_or(0)), mission().max_height);
     return result.code == FlightCode::OUTSIDE_LIMITS && pose.header.frame_id == "mission" &&
-           fixed_ && here.z < kLow && height_ >= kLow && climb_.z >= kLow + kClimbTolerance;
+           fixed_ && here.z < low.height && height_ >= low.height &&
+           climb_.z >= low.height + kClimbTolerance;
   }
 
   bool setHeading(Goal & goal)
