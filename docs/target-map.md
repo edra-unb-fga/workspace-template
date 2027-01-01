@@ -89,14 +89,11 @@ then often believes none of the sightings, so this distance also comes from
   tree stops the flight, climbs straight up to 2 m by the camera, and the approach fails.
 - **An approach that begins too low** climbs first and then goes on.
 - **Only an image proves the climb.** If the images show less gain than PX4 reports, the
-  climb aims higher, for up to 15 s. Without an image from high enough, the approach fails,
+  climb aims higher. If it fails, or no image from high enough follows, the approach fails,
   and the next one to this target climbs before it flies, if it begins within 30 s of the
   last image. Once proven, the climb counts until two newer images say "too low" again.
 - **The climb stays inside the mission's limits.** At `max_height` it cannot help. The
   approach then fails at once, and the reason names both.
-- **Too low by PX4's own height:** if the approach fails for any reason before the descent
-  while PX4 believes to be below 1.2 m, it climbs to 1.4 m before it returns. Below 1 m the
-  adapter would refuse every goal to the side, also the one home.
 
 Without a fresh image of the target there is no guard, and it looks at this one target only,
 not at others or the ground. It needs two images before the target leaves the view, in one
@@ -113,7 +110,7 @@ disabling the check. Map the attributes explicitly.
 
 Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
-mismatch returns failure without a climb, unless one of the two heights above is too low. If `DescendToTarget` fails, the
+mismatch returns failure without a climb, unless the camera was too close. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working

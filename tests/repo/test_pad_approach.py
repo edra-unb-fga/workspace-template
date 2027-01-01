@@ -41,7 +41,6 @@ def test_approach_target():
     assert guard.tag == 'KeepAboveTarget' and guard.get('target') == '{target}'
     assert 1 < float(guard.get('min_m')) < 1.4  # above the detector's near_m, below what good approaches reached
     flight, climb_back = guard
-    # The last checks are inside too, so that a refusal low in PX4's height climbs first.
     first, clearance, travel, look, updated, above, correct, watch, start, height = flight
     # The guard says where the climb goes: to the 2 m of the watch, inside the limits.
     assert guard.get('back_to_m') == '2'
