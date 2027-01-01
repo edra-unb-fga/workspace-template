@@ -147,11 +147,68 @@ def test_release_ancestry_and_matrix_gates():
         assert _needs(jobs[name]) == {'static-checks', 'verify-release-ref'}
     assert jobs['test-arm64']['steps'][0]['name'] == 'Require a native ARM64 runner'
     verify = jobs['verify-release-ref']
+    assert verify['permissions'] == {'contents': 'read', 'checks': 'read'}
+    for name in ('ci', 'matrix'):
+        assert _workflow(name)['permissions'] == {'contents': 'read'}
     assert verify['steps'][0]['with']['fetch-depth'] == 0
     runs = _runs(verify)
     assert runs.index('git fetch --no-tags origin main:refs/remotes/origin/main') < runs.index(
         'git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main'
     )
+
+
+def _release_gate(tmp_path, name, **env):
+    (step,) = [step for step in _workflow('release')['jobs']['verify-release-ref']['steps'] if step.get('name') == name]
+    return subprocess.run(
+        ['/bin/bash', '-e', '-c', step['run']],
+        cwd=tmp_path,
+        env={'PATH': f'{tmp_path}:{os.environ["PATH"]}', 'GITHUB_REPOSITORY': 'o/p', 'GITHUB_SHA': 'a' * 40} | env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    'tag, published, repairs, passes',
+    [
+        ('v1.2.3', 'v1.2.3', 'v1.2.3', True),
+        ('v1.2.3-rc1', 'v1.2.3', 'v1.2.3', True),
+        ('v1.2.3', 'v1.2.2', 'v1.2.3', False),
+        ('v1.2.3', 'v1.2.3', 'v1.2.2', False),
+    ],
+)
+def test_release_requires_the_guides_to_name_the_tag(tmp_path, tag, published, repairs, passes):
+    (tmp_path / 'docs').mkdir()
+    (tmp_path / 'docs/published.md').write_text(f'version={published}\n')
+    (tmp_path / 'docs/repairs.md').write_text(f'git switch -c fix/<name> {repairs}\n')
+    result = _release_gate(tmp_path, 'Require the guides to name this version', GITHUB_REF_NAME=tag)
+    assert (result.returncode == 0) is passes
+    assert passes or 'must name v1.2.3' in result.stdout
+
+
+def test_release_guides_name_one_version():
+    version = re.search(r'^version=(v\d+\.\d+\.\d+)$', (ROOT / 'docs/published.md').read_text(), re.M)[1]
+    assert f'git switch -c fix/<name> {version}\n' in (ROOT / 'docs/repairs.md').read_text()
+
+
+@pytest.mark.parametrize(
+    'gate, build, passes',
+    [
+        ('success', 'success', True),
+        ('success', 'skipped', False),  # only documentation changed
+        ('failure', 'success', False),
+        ('cancelled', 'success', False),
+        ('', '', False),
+    ],
+)
+def test_release_requires_a_successful_gate(tmp_path, gate, build, passes):
+    gh = tmp_path / 'gh'
+    gh.write_text(f'#!/bin/sh\ncase "$2" in *check_name=build-core*) echo "{build}" ;; *) echo "{gate}" ;; esac\n')
+    gh.chmod(0o755)
+    result = _release_gate(tmp_path, 'Require a successful ci-gate on this commit', GITHUB_REF_NAME='v1.2.3')
+    assert (result.returncode == 0) is passes
+    assert passes or 'gh workflow run ci.yaml --ref v1.2.3' in result.stdout
 
 
 def _path_filter_matches(filters, path):
