@@ -2,6 +2,8 @@
 
 PX4 writes its own ULog files (`*.ulg`) under `artifacts/px4-logs-*/` while flying.
 Each simulator start reserves a fresh directory and keeps the previous nine runs.
+PX4 begins a new file at every takeoff. It deletes the earlier files of the same run only
+when less than 1 GiB of the disk is free.
 If the mount is unwritable, PX4 uses temporary storage and the logs disappear on shutdown.
 
 ## Flight behaviour report
@@ -68,6 +70,24 @@ above the one that the trial asks for: 1.4 m/s when it is cancelled, otherwise
 cancelled is twice as long with the same slope, so that the speed can become steady. The report checks the direction
 at cancel in those two cases.
 Landing in response to cancellation fails.
+
+### PX4's estimate against the truth
+
+This report and both checks of a [pad landing](#pad-landing-and-return-home) compare what PX4
+believed in flight with the simulator's position. They use the times when PX4 reports that
+it is off the ground.
+
+| Printed name | What it is | Fails |
+| --- | --- | --- |
+| `vertical_speed_wrong_s` | The longest time that PX4's vertical speed was wrong by more than 0.4 m/s | above 5 s |
+| `heading_wrong_deg` | The largest error of PX4's heading | above 10° |
+| `height_wrong_m` | The largest error of PX4's height since the start. Older recordings do not have it | never |
+
+A drone whose vertical speed is wrong for long sinks or climbs without noticing. In more than
+300 recordings the time was at most 1.1 s, except in one flight that sank onto a pad (11.5 s) and
+when the simulator had only three or four processors (up to 3.8 s). There PX4 misses samples of
+its sensors, so repeat such a flight on a faster computer before you look for a fault. The
+heading was wrong by up to 7.3°.
 
 ### Proposed report tolerances pending approval
 
@@ -149,6 +169,8 @@ accidental inputs. It does not sandbox code in the shared container or ROS domai
   height on the ground or a nearby pad. A later hop cannot replace that contact.
   This is a pose-based approximation. A 5 cm band would include the ground under a
   2 cm pad. The flight report still measures impact speed on approach at 5 cm.
+  At any other height, for example on the edge of a pad or on a box, a rest counts
+  as contact when the body moves at most 0.3 mm and tilts at most 0.03° for 1.5 s.
 - **Pad** requires at most 0.3 m horizontal error from the marker centre, the right
   object name, and the whole foot radius inside the rotated square on its top.
   PX4 must report landed and then disarmed during the contact, before another arm
@@ -189,11 +211,25 @@ contact, takeoff, pad, foot and home limits as above. Each flight must have
 an arm, airborne evidence, a sustained contact, a landed report and a disarm.
 A repeat, a landing beside a pad, a gap in truth or PX4 state, or failure to
 stay home fails the check. A raised launch pad counts as home.
+So do an impact above 1 m/s downwards or 0.3 m/s sideways (`hard-impact`), a drone on its
+side or back after a landing (`tipped`), a PX4 failsafe (`failsafe`), an invalid estimate in flight
+(`estimate`), and an [estimate that is far from the truth](#px4s-estimate-against-the-truth)
+(`vertical-speed`, `heading`).
+
+What the check still does not see:
+
+- a touch of less than 0.2 s on the ground or a pad, and of less than 1.5 s on anything else
+- a drone that slides, rocks or is dragged on something that is neither ground nor pad
+- a collision in the air that the drone survives
+- speed, tilt and the route in flight, who commanded the drone, and whether the mission told the truth
+- how exactly PX4 knows its position sideways. Simulated GPS is steadier than a real one, so
+  coming home by position alone is much harder outside the simulator
 
 Use `--expect` followed by the exact sequence of pad names, excluding home,
 to check for wrong or missing visits. Otherwise any distinct pads are accepted.
 Exit code 0 means at least one pad and a return home, 1 means a failure, and
-2 means only a return home. The default two-flight report remains the check
+2 means only a return home. CI judges the pad landing of the `workspace` job this way.
+The default two-flight report remains the check
 for commands, motion and localization.
 
 For analysis, `round_trip.many_landings(data, expected=None)` returns the
@@ -277,7 +313,7 @@ four-vehicle matrix retains stock resolution.
 
 ### Loss of the flight adapter
 
-`tools/demo failsafe` pauses the adapter in flight on purpose and checks that PX4 lands the drone by itself. Give it a fresh session, and start no mission beside it:
+`tools/demo failsafe` pauses the adapter in flight on purpose and checks that PX4 lands the drone by itself. It prints how long PX4 took to leave Offboard, from PX4's own time stamps, and fails above 2 s. PX4 is set to wait 1 s. The test does not judge where or how hard the drone lands. Give it a fresh session, and start no mission beside it:
 
 ```bash
 tools/demo up x500

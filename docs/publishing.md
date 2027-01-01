@@ -1,6 +1,8 @@
 # Publishing the four platform images
 
-A version tag must point to a commit reachable from `main`. Wait for a successful
+A version tag must point to a commit reachable from `main`, with a successful full CI run,
+whose [published guide](published.md) and [repair guide](repairs.md) name that version
+(`v1.2.3-rc1` counts as `v1.2.3`). Wait for a successful
 [release workflow](../.github/workflows/release.yaml) before advertising that version.
 
 The native jobs test each architecture. The `publish` job uses temporary
@@ -22,6 +24,8 @@ For a stopped promotion, rerun only `promote`: it gets the same references from
 the earlier `publish` job, even if the artifact has expired. This works while
 GitHub still allows a re-run of that run.
 A full rebuild can produce different binaries even for the same commit.
+
+If `publish` stops with `core ABI package mismatch`, one architecture was built from an older cache: run `gh cache delete --all`, then **Re-run all jobs**.
 
 The registry updates one tag at a time. Promotion checks all four destinations
 before writing, skips matching tags and publishes the platform last. A conflict

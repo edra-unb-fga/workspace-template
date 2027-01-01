@@ -74,8 +74,7 @@ with a usable map and a target ID from `NextTarget`.
 
 The first goal is 2 m above the remembered surface. A positive `operating_m`
 in the mission frame sets a floor for that goal. It defaults to zero.
-The existing `ApproachPad` call still flies 2 m above the surface. Choose a clear
-route to it. After 2 s the tree reads the map again, centres 2 m above the new
+Choose a clear route to it. After 2 s the tree reads the map again, centres 2 m above the new
 place and holds for `watch_s`. This duration does not change the map's watch
 requirements. Only a fresh permission can start the descent.
 
@@ -119,6 +118,10 @@ subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
+
+`ApproachPad` in `rough.xml` is the older step of v0.2.0, kept as it was for missions
+that call it. It needs `last_look_m`, `max_sighting_age_s` and `max_shift_m`, and uses
+no landing watch. New missions use `ApproachTarget`.
 
 ## The last metres
 

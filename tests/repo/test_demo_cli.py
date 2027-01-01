@@ -1503,6 +1503,8 @@ if args[0] == 'build':
     Path(service + '.recipe').write_text(sys.stdin.read())
     Path(tag).write_text(args[args.index('--label') + 1])
     sys.exit(int(env.get('BUILD_RC', 0)))
+if env.get('GONE') and ('rosdep' in args or args[:2] == ['image', 'inspect']):
+    sys.exit('Error response from daemon: No such image')
 if args[0] == 'run' and 'rosdep' in args:
     # Stands in for rosdep: the images lack only these names.
     for source, target in (a.split(':')[:2] for a in args if a.endswith('/package.xml:ro')):
@@ -1532,7 +1534,7 @@ elif args[0] == 'ps' and '--format' in args:
     # The running containers that carry one label, and whether each is a one-off test or build.
     key, _, value = args[-1].removeprefix('label=').partition('=')
     if json.loads(env.get('LIVE_LABELS', '{}')).get(key) == value:
-        print(env.get('ONEOFF', 'False'))
+        print(env.get('ONEOFF', 'False'), 'workspace-container')
 elif 'ps' in args and '--services' in args:
     print('core')
     print('sim')
@@ -1639,6 +1641,17 @@ def test_workspace_packages_refuse_what_apt_cannot_give(consumer, need, env, mes
     _write_pkg_stub(project, 'src/radio', 'radio', 'core', need)
     bad, _ = run('deps', **env)
     assert bad.returncode == 2 and message in bad.stderr
+
+
+@pytest.mark.parametrize('package', [True, False])
+def test_missing_platform_images_say_how_to_get_them_back(consumer, package):
+    _, project, run = consumer
+    if package:  # rosdep needs the image before anything inspects it.
+        _write_pkg_stub(project, 'src/radio', 'radio', 'core')
+    result, _ = run('up', GONE='1')
+    assert result.returncode == 2
+    for service in ('core', 'sim', 'tools'):
+        assert f'docker pull ghcr.io/org/{service}@{os.environ["BUNDLE_DIGEST"]}' in result.stderr
 
 
 def test_consumer_release_guard_and_platform_boundary(consumer):
@@ -2669,6 +2682,7 @@ def test_rebuild_during_a_test_does_not_ask_to_land(consumer):
     live = json.dumps({'reference.workspace': str(project)})
     result, calls = run('dev-build', LIVE_LABELS=live, ONEOFF='True')
     assert result.returncode == 2 and 'test' in result.stderr and 'land' not in result.stderr.lower()
+    assert 'docker rm -f workspace-container' in result.stderr
     assert not any('colcon' in args for args, _ in calls)
 
 
