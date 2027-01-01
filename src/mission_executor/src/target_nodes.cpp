@@ -580,6 +580,7 @@ class KeepAboveTarget : public BT::ControlNode
   static constexpr double kRemember = 30;  // s after the last image, if it was from too low
   // m above the start. Under low_height, usually 1 m, the adapter refuses goals while the drone brakes.
   static constexpr double kClear = 1.4;
+  static constexpr int kClimbs = 3;  // in one attempt
 
 public:
   KeepAboveTarget(
@@ -619,7 +620,8 @@ public:
     const double now = clock_->now().seconds();
     if (status() == Status::IDLE) {
       setStatus(Status::RUNNING);
-      flew_ = climbed_ = false;
+      flew_ = false;
+      climbed_ = 0;
       since_ = now;
       climbing_ = target_ == *target && low_images_ >= 2 && now - seen_ < kRemember;
       low_images_ = climbing_ ? low_images_ : 0;
@@ -696,6 +698,9 @@ private:
       const double z = std::min(
         std::max({here->z + back_to - distance_, kClear, mission_->min_height.value_or(0)}),
         mission_->max_height);
+      if (!climbs && climbed_ == kClimbs) {
+        return fail("it climbed 3 times");
+      }
       if (!climbs && z >= mission_->max_height && z < (climbed_ ? goal_z_ : here->z) + 0.1) {
         return fail("max_height leaves no room to climb");
       }
@@ -717,7 +722,7 @@ private:
       const bool over = cause && FlightMission::isOver(cause->code);
       return over ? Status::FAILURE : fail(cause ? cause->text : "the climb failed");
     }
-    climbed_ = true;
+    ++climbed_;
     since_ = now;
     return Status::RUNNING;
   }
@@ -741,7 +746,8 @@ private:
   MissionPose pose_;
   int target_{0}, low_images_{0};
   double seen_{0}, distance_{0};  // the newest image: when, and m of the camera above the target
-  bool flew_{false}, climbing_{false}, climbed_{false};
+  bool flew_{false}, climbing_{false};
+  int climbed_{0};               // climbs that ended well
   double since_{0}, goal_z_{0};  // when the climb was asked for or ended, and how high it goes
   std::string why_;              // why the drone had to climb
 };
