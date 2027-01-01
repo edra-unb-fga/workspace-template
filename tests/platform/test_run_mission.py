@@ -590,7 +590,15 @@ def test_failsafe_end_verifies_release_and_deadline(monkeypatch, evidence):
 
 
 @pytest.mark.parametrize(
-    'landing', ['by PX4', 'after a long time in Offboard', 'another mode', 'never', 'but the mission is not released']
+    'landing',
+    [
+        'by PX4',
+        'after 2.5 s in Offboard',
+        'after a long time in Offboard',
+        'another mode',
+        'never',
+        'but the mission is not released',
+    ],
 )
 def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, capsys, landing):
     """The whole test, with a drone that flies and an adapter that is stopped."""
@@ -602,6 +610,9 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
     state = _safe_msg('')
     stopped_at = [None]
 
+    def px4_stamp():
+        return round((now[0] + 500) * 1e6)  # PX4 has a clock of its own
+
     def spin_once(_node, timeout_sec):
         now[0] += timeout_sec
         flying = px4['arming_state'] == status.ARMING_STATE_ARMED
@@ -609,13 +620,16 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
             topics['/flight/state'](state)
         else:
             frozen = now[0] - stopped_at[0]
-            if frozen > (31 if landing == 'after a long time in Offboard' else 1):
+            late = {'after 2.5 s in Offboard': 2.5, 'after a long time in Offboard': 31}
+            if frozen > late.get(landing, 1) and px4['nav_state'] == status.NAVIGATION_STATE_OFFBOARD:
+                px4['nav_state_timestamp'] = px4_stamp()
                 other = status.NAVIGATION_STATE_AUTO_RTL
                 px4['nav_state'] = other if landing == 'another mode' else status.NAVIGATION_STATE_AUTO_LAND
             if frozen > 40 and landing != 'never':
                 px4['arming_state'] = status.ARMING_STATE_DISARMED
         topics[failsafe.VEHICLE_STATUS_TOPIC](status(pre_flight_checks_pass=True, **px4))
-        topics[failsafe.VEHICLE_LOCAL_POSITION_TOPIC](failsafe.VehicleLocalPosition(xy_valid=True, z_valid=True))
+        position = failsafe.VehicleLocalPosition(timestamp=px4_stamp(), xy_valid=True, z_valid=True)
+        topics[failsafe.VEHICLE_LOCAL_POSITION_TOPIC](position)
         topics[failsafe.VEHICLE_LAND_DETECTED_TOPIC](failsafe.VehicleLandDetected(landed=not flying))
 
     def takeoff(goal, goal_uuid):
@@ -653,7 +667,11 @@ def test_failsafe_asks_whether_px4_lands_without_the_heartbeat(monkeypatch, caps
     alive = node.create_publisher.return_value.publish.call_args.args[0]
     assert period <= 0.5 and alive.completed_ticks and alive.header.stamp.sec == 7
     assert alive.mission_id == sent[0].mission_id
-    assert f'adapter_released={released}' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f'adapter_released={released}' in out
+    took = float(out.split('left Offboard ')[1].split()[0])
+    expected = {'after 2.5 s in Offboard': 2.5, 'after a long time in Offboard': math.inf}.get(landing, 1)
+    assert took == pytest.approx(expected, abs=0.11)
 
 
 def test_uuid_result_service_uses_assigned_goal_id():
