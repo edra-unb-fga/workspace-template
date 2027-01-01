@@ -340,7 +340,7 @@ def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     assert startup.ready, startup.output
     assert 'PX4 has all 22 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 20 and 'ready too early' not in startup.events
+    assert startup.events.count('read') >= 2 * 22 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
