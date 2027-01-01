@@ -108,6 +108,10 @@ SIMULATION = (
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
+VISION_ON_A_DRONE = (
+    "localization: vision is the simulator's exact position, which a real drone does not have. Write localization: gps "
+    'into the vehicle file (docs/localization.md)'
+)
 SIMULATION_VISION = (
     KEEP_LOGS,
     # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
@@ -379,7 +383,10 @@ def main(argv=None):
         import scenario  # it needs LIMITS from here
 
         try:
-            print(settings_file(scenario.load_vehicle(args.source)), end='')
+            vehicle = scenario.load_vehicle(args.source)
+            if vehicle['localization'] == 'vision':
+                raise scenario.ScenarioError(VISION_ON_A_DRONE)
+            print(settings_file(vehicle), end='')
         except scenario.ScenarioError as exc:
             parser.exit(2, f'{exc}\n')
         return

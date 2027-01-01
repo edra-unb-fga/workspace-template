@@ -115,8 +115,8 @@ def test_every_setting_has_the_type_that_px4_gives_it():
     assert settings == {name: types.get(name) for name in settings}
 
 
-@pytest.mark.parametrize('name', ['x500', 'x500_vision'])
-def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(name, capsys):
+def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(capsys):
+    name = 'x500_down'
     px4_settings.main(['file', name])
     lines = capsys.readouterr().out.splitlines()
     first = lines.index('# Vehicle-Id Component-Id Name Value Type') + 1
@@ -136,10 +136,14 @@ def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(name, cap
     assert not [k for k in loaded if k.startswith(('SIM_', 'SENS_', 'MC_', 'CA_', 'BAT', 'MPC_THR_', 'MPC_XY_VEL_'))]
 
 
-def test_a_file_for_an_unknown_vehicle_is_refused(capsys):
-    with pytest.raises(SystemExit) as stopped:
-        px4_settings.main(['file', 'nowhere'])
-    assert stopped.value.code == 2 and capsys.readouterr().out == ''
+def test_a_file_for_an_unknown_vehicle_or_the_simulators_own_position_is_refused(capsys):
+    for name, why in (('nowhere', 'Unknown vehicle'), ('x500_vision', 'Write localization: gps')):
+        with pytest.raises(SystemExit) as stopped:
+            px4_settings.main(['file', name])
+        said = capsys.readouterr()
+        assert stopped.value.code == 2 and said.out == '' and why in said.err
+    with pytest.raises(scenario.ScenarioError, match='Write localization: gps'):
+        scenario.on_drone({'vehicle': scenario.load_vehicle('x500_vision')})
 
 
 def test_x500_vision_translates_to_vision_without_gps_settings():
