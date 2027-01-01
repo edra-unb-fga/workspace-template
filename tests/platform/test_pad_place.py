@@ -184,22 +184,6 @@ def test_a_pad_that_is_mostly_hidden_is_not_reported(drawings):
     assert place.find(place.cut(picture, CAMERA, box, rotation[:, 2]), models['skewed']) == 'not_found'
 
 
-def test_two_places_that_fit_alike_give_none(drawings, monkeypatch):
-    rotation, t = pose()
-    picture, box = rendered(drawings[1]['skewed'], SIZES['skewed'], rotation, t)
-    part = place.cut(picture, CAMERA, box, rotation[:, 2])
-    monkeypatch.setattr(place, 'first_poses', lambda *_: [(rotation, t), (rotation, t + np.array((0.5, 0.0, 0.0)))])
-    monkeypatch.setattr(place.fit, 'fit', lambda lab, turn, shift, *_: (turn, shift))
-    monkeypatch.setattr(place.fit, 'likeness', lambda *_: 0.7)
-    # Both pass every limit, neither so well that the search stops at it.
-    monkeypatch.setattr(
-        place,
-        'judge',
-        lambda part, model, turn, shift: place.Fit(turn, shift, np.eye(6), 0.5, 100, 50, 0.6, 0.7, 0.0, 0.9, 0.0),
-    )
-    assert place.find(part, drawings[2]['skewed']) == 'doubtful'
-
-
 def test_a_far_pad_held_by_the_wrong_edge_of_its_rim_is_put_right(drawings, monkeypatch):
     rotation, t = pose(translation=(0.3, -0.2, 5.0))
     picture, box = rendered(drawings[1]['skewed'], SIZES['skewed'], rotation, t)

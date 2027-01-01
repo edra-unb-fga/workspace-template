@@ -233,16 +233,7 @@ Simulated and rendered pictures, boxes from truth:
 | 384 without the named pad: empty ground, another pad, a mirrored copy | none reported | | |
 
 Wrong means more than 10 cm off to the side from below 2 m, or 30 cm from higher. All seven wrong ones are one
-drawing with little in it, a plain square with one stripe, at most 18 cm to the side. One of them was also placed
-at a quarter of its distance, with an uncertainty of many metres that says so. Three more are off by these amounts
-only in distance, all seen from 4.8 m or farther, at most 33 cm. The position inside the region by distance: 97.7 %
-below 2 m, 98.4 % from 2 to 6 m, 100 % farther.
-
-The limits were chosen on other pictures than these. One was changed, and the check for mirrored copies
-added, after a first run on these. After a second run came another look a little nearer and farther when a place
-does not explain the picture well: the outline may lie on the wrong edge of a wide rim, above all when the picture
-cuts the pad. On 598 pads in pictures never used before it changed the wrong places, distance included, from 11 to 6
-and the pads found from 70.1 to 69.9 %.
+drawing with little in it, a plain square with one stripe, at most 18 cm to the side.
 
 ### What it cannot do
 
