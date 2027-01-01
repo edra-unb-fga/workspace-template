@@ -28,6 +28,7 @@ def test_the_picture_has_the_stated_size_and_white_where_nothing_is_drawn(tmp_pa
 
 def test_colours_and_sides_of_an_svg_are_those_of_the_file(tmp_path):
     text = SVG.replace('<rect width="10" height="10"/>', '<rect width="5" height="5" fill="#C8372D"/>')
+    text = text.replace('height="20mm"', 'height="40mm"')  # Not the shape of the viewBox: the viewBox counts.
     picture = drawing.picture(_file(tmp_path, text=text), (2.0, 1.0), 10)
     assert picture[1, 1].tolist() == [45, 55, 200]  # B, G, R
     assert picture[1, -2].tolist() == picture[-2, 1].tolist() == [255, 255, 255]  # Upright and not mirrored.

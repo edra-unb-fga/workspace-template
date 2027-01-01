@@ -78,7 +78,7 @@ PX4's `mono_cam` sensor rename from `imager` to `camera`.
 Ubuntu 26.04 and ROS 2 Lyrical natively ship compatible NumPy 2 ABI packages:
 `python3-opencv` (`4.10.0+dfsg-7ubuntu5`, including `cv2.aruco`), `python3-numpy`
 (`1:2.3.5+ds-3ubuntu1`, yielding identical `numpy 2.3.5` across both `amd64` and `arm64` `--target core` containers, while `--target sim` installs PX4's Python requirements alongside `numpy >= 2.3.5,<3`),
-and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). Both images also install `librsvg2-2`, which draws
+and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). Both images also install `librsvg2-bin`, which draws
 the SVG [pad drawings](scenarios.md#pads-with-a-drawing). The legacy Jazzy OpenCV 5
 and `cv_bridge` source rebuild scripts and patches have been removed.
 
