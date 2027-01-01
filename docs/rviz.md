@@ -22,7 +22,7 @@ Every program publishes what it knows itself, in a standard message. So RViz and
 
 A detection is a grey box at the place, in the size and with the turn that the detector reports, while it sees the object. One without a known orientation is drawn only if the detector gives the [turn of its outline](detections.md#rules-for-detections). Otherwise RViz refuses it and marks the display red; a target made from it is still drawn.
 
-**To see whether a detection lies on the real object,** add RViz's own `Camera` display: **Add**, **By topic**, `/camera/image_raw`, **Camera**, and untick **Drone and frames** under its **Visibility**. It draws the scene over the picture. The view keeps the plain image, because `Camera` stays blank without `/camera/camera_info` or a known position.
+**To see whether a detection lies on the real object,** add RViz's own `Camera` display: **Add**, **By topic**, `/camera/image_raw`, **Camera**, and under its **Visibility** untick what would cover the picture: **Drone and frames**, **Flown path** and **Goal**. It draws the scene over the picture. The view keeps the plain image, because `Camera` stays blank without `/camera/camera_info` or a known position.
 
 `mission_view` turns the topics `targets` and `flight/state`, which RViz cannot draw, into markers:
 

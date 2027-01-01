@@ -6,6 +6,7 @@ import signal
 import sys
 import time
 
+import numpy as np
 import pytest
 import rclpy
 from flight_interfaces.msg import VehicleState
@@ -20,8 +21,10 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 
 import edra_pytest
 
+sys.path.insert(0, str(edra_pytest.repo_root() / 'src/camera_tools'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/px4_flight_adapter'))
 sys.path.insert(0, str(edra_pytest.repo_root() / 'src/target_map'))
+from camera_tools.detections import make_detection
 from node_tools.runtime import run
 from px4_flight_adapter.flight_messages import level, time_msg, transform
 from target_map import map_core
@@ -189,6 +192,18 @@ def test_a_sighting_is_turned_into_the_mission_with_its_spread():
     assert one.place == pytest.approx(PLACE)
     assert one.side == pytest.approx((0.0001, 0.0, 0.0009), abs=1e-12)
     assert one.up == pytest.approx(0.0025)
+
+
+def test_the_turn_of_an_outline_changes_nothing_in_the_map():
+    """It is there for RViz. What the map reads must be the same with and without it."""
+    turn = transform('camera', 5.0, DRONE, level(0.7)).transform
+    plain, outlined = (
+        Detection3DArray(
+            detections=[make_detection('pad', 0.7, [1.0, 2.0, 3.0], np.diag([0.01, 0.04, 0.09]), outline=outline)]
+        )
+        for outline in (None, (0.0, 0.0, 0.6, 0.8))
+    )
+    assert image(plain, turn).detections and image(plain, turn) == image(outlined, turn)
 
 
 def test_a_target_is_listed_watched_and_marked(flight):
