@@ -41,7 +41,8 @@ services:
     image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
     volumes:
       - .:/drone:ro
-      - ../vehicles:/own/vehicles:ro # the folder that the simulator reads, too
+      # The folder that the simulator reads, too. Without it core does not start, instead of Docker making an empty one.
+      - {type: bind, source: ../vehicles, target: /own/vehicles, read_only: true, bind: {create_host_path: false}}
     environment:
       <<: *ros
       EDRA_DRONE_SCENARIO: ${DRONE_SCENARIO:-first_hover}

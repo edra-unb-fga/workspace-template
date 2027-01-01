@@ -918,7 +918,8 @@ private:
       goal.target.point.z = std::max(stop, here->z - 0.35);
       const auto & low = mission_->low;
       goal.max_horizontal_speed = std::min(
-        goal.target.point.z < low.height ? low.speed : 1.5, mission_->max_horizontal_speed);
+        goal.target.point.z < low.height ? std::min(low.speed, 1.5) : 1.5,
+        mission_->max_horizontal_speed);
       goal.max_vertical_speed = std::min(0.45, mission_->max_vertical_speed);
       goal.tolerance = 0.10;
       send(goal);

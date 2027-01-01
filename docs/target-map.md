@@ -112,7 +112,7 @@ Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
 mismatch returns failure without a climb, unless the camera was too close. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
-(default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
+(default 1.4 m; give more for a vehicle whose `low_height_m` is above 1 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
 

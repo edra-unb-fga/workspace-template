@@ -1044,9 +1044,15 @@ TEST_F(DescentTest, NeverAsksForMoreSpeedThanTheMissionMayFly)
 
 TEST_F(DescentTest, FollowsTheVehiclesRulesNearTheGround)
 {
-  for (const auto & [low, asks] : std::vector<std::pair<double, float>>{{1.0, 1.5f}, {2.5, 0.3f}}) {
+  struct Case
+  {
+    double height, speed;
+    float asks;
+  };
+  for (const auto & [low, speed, asks] :
+       {Case{1.0, 0.3, 1.5f}, Case{2.5, 0.3, 0.3f}, Case{2.5, 3.0, 1.5f}}) {
     Tree tree{
-      R"(<DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/>)", {low, 0.3}};
+      R"(<DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/>)", {low, speed}};
     tree.mission->min_height = 0.5;
     const auto sent = go.goals();
     ASSERT_TRUE(eventually([&] {
