@@ -74,7 +74,9 @@ Start RViz first. The recording brings its own `/clock`; one from a real drone h
 
 ## RViz on another computer
 
-On a real drone RViz runs on a laptop in the same ROS network (same `ROS_DOMAIN_ID`), with no run record and no simulated clock:
+For a real drone, record on its computer and look at the [recording](#view-a-recording) afterwards. ROS has no password: everybody in an open ROS network can command the drone, so its messages should not leave its computer.
+
+In a closed network with nobody else in it, RViz can also run on another computer with the same `ROS_DOMAIN_ID`, with no run record and no simulated clock:
 
 ```bash
 ros2 launch reference_bringup inspect.launch.py use_sim_time:=false run_record:=none
