@@ -89,6 +89,7 @@ flight_node.FlightCore.step = busy
 
 
 def test_the_timer_tells_a_late_tick_from_one_in_time(world):
+    world.simulated, world.speed = False, 1.0  # the simulated clock stands still whenever this test is slow
     world.start(before=BUSY)
     world.progress.publish(MissionProgress(mission_id='nobody', completed_ticks=900))
     world.run(6.0)
