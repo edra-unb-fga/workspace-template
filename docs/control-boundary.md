@@ -26,7 +26,7 @@ Nobody has flown this on a real drone yet. The facts below come from PX4 v1.18's
 | Setting | Needed | With PX4's default |
 |---|---|---|
 | `COM_OBL_RC_ACT` | 4, Land | When our node stops, PX4 does not land. It changes to Position mode and follows the sticks. A throttle stick left at the bottom then means "descend" |
-| `NAV_RCL_ACT` | 3, Land | When the radio is lost, PX4 flies home. More than 10 m away it first climbs to 60 m. Our height limit does not count there |
+| `NAV_RCL_ACT` | 3, Land | When the radio is lost, PX4 flies home. More than 10 m away it first climbs to 30 m. Our height limit does not count there |
 | `COM_RCL_EXCEPT` | 0 | This is the default. With the bit for Offboard set, PX4 ignores a lost radio during a mission |
 | `COM_LOW_BAT_ACT` | 2, Land | At a critical battery PX4 only warns |
 | `COM_FAIL_ACT_T` | 0 s | PX4 waits 5 s before it reacts |

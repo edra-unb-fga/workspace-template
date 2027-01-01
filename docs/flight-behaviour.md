@@ -294,7 +294,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 | `COM_DISARM_LAND` | 2 s | Disarms after a landing |
 | `COM_DISARM_PRFLT` | 10 s | Disarms if the drone is armed but never leaves the ground |
 | `COM_ARM_WO_GPS` | 1 | Arming without GPS |
-| `NAV_RCL_ACT` | 3, Land | Losing the radio lands. PX4's default flies home and may climb to 60 m. Without a radio at arming, as in simulation, PX4 ignores this |
+| `NAV_RCL_ACT` | 3, Land | Losing the radio lands. PX4's default flies home and may climb to 30 m. Without a radio at arming, as in simulation, PX4 ignores this |
 | `COM_RCL_EXCEPT` | 0 | No mode ignores a lost radio, Offboard included |
 | `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
 | `UXRCE_DDS_SYNCT` | 0 | PX4 stamps its messages with its own clock, the time since it started. All limits count in that clock, see "Time" in section 7. PX4's default, 1, mixes in the wall clock of our computer. With it, the node never becomes ready and names this setting |
