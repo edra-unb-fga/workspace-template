@@ -170,5 +170,7 @@ Airframe 1100 [writes settings](https://github.com/PX4/PX4-Autopilot/blob/v1.18.
 
 - **Indoors without GPS** the flight node stays "not ready" in step 3. That is right.
 - **A flow or distance sensor** is only recorded in steps 0 to 4 (`EKF2_OF_CTRL` and `EKF2_RNG_CTRL` 0). Compare it with GPS and a tape measure, then switch it on by itself and repeat step 4.
+  **Never let a distance sensor correct the height with PX4's defaults:** over uneven ground the drone follows the
+  ground without noticing. [Issue #20](https://github.com/edra-unb-fga/workspace-template/issues/20) has the setting that worked in simulation.
 - **`first_hover`** cannot ask for more than 1 m/s, 3 m from the start or 3 m of height. That is [not a fence](flight-behaviour.md#limits): it does not stop a drone that the wind pushes away. The pilot does.
 - **Missions for steps 5 to 7** go into `drone/scenarios/` when they use what the `core` image has. A package of your own must be built into an image for the Pi first. That was not tried.
