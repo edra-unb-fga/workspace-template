@@ -9,7 +9,7 @@ ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp ros-lyrical-sensor-msgs \
+    git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp ros-lyrical-sensor-msgs librsvg2-bin \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
     cd /opt/reference/src/px4_msgs && git checkout df266a085bee25557883dd387efcaee2d837f39c && \
@@ -22,8 +22,10 @@ RUN bash /tmp/reference-build/application-dependencies.sh && \
     bash /tmp/reference-build/bt-source.sh /opt/reference/vendor/BehaviorTree.ROS2 && \
     source /opt/ros/lyrical/setup.bash && cd /opt/reference && \
     colcon build --base-paths vendor/BehaviorTree.ROS2 --build-base vendor-build --install-base vendor-install --event-handlers console_direct+
-COPY docker/requirements.txt docker/constraints.txt docker/check-bt-version.sh /opt/reference/docker/
+COPY docker/requirements.txt docker/requirements-core.txt docker/constraints.txt docker/check-bt-version.sh /opt/reference/docker/
+# Without PIP_IGNORE_INSTALLED for the second file: ONNX Runtime takes the distribution's NumPy, not one of its own.
 RUN PIP_IGNORE_INSTALLED=1 python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements.txt -c /opt/reference/docker/constraints.txt && \
+    python3 -m pip install --break-system-packages --no-cache-dir -r /opt/reference/docker/requirements-core.txt -c /opt/reference/docker/constraints.txt && \
     bash /opt/reference/docker/check-bt-version.sh
 
 FROM core-base AS core
@@ -38,9 +40,10 @@ COPY src/reference_missions /opt/reference/src/reference_missions
 COPY src/node_tools /opt/reference/src/node_tools
 COPY src/camera_tools /opt/reference/src/camera_tools
 COPY src/aruco_perception /opt/reference/src/aruco_perception
+COPY src/pad_perception /opt/reference/src/pad_perception
 COPY src/target_map /opt/reference/src/target_map
 RUN source /opt/ros/lyrical/setup.bash && source /opt/reference/install/setup.bash && source /opt/reference/vendor-install/setup.bash && cd /opt/reference && \
-    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions node_tools camera_tools aruco_perception target_map --symlink-install --event-handlers console_direct+
+    colcon build --base-paths src --packages-select px4_flight_adapter reference_missions node_tools camera_tools aruco_perception pad_perception target_map --symlink-install --event-handlers console_direct+
 COPY scenarios /opt/reference/scenarios
 COPY vehicles /opt/reference/vehicles
 COPY profiles /opt/reference/profiles
@@ -52,7 +55,7 @@ COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
 COPY tools/detection_errors.py /opt/reference/tools/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/drawing.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
@@ -71,7 +74,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates gnupg python3-pip python3-colcon-common-extensions \
     ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins ros-lyrical-rosbag2 ros-lyrical-sensor-msgs \
-    python3-opencv python3-numpy libasio-dev libtinyxml2-dev procps && rm -rf /var/lib/apt/lists/*
+    python3-opencv python3-numpy librsvg2-bin libasio-dev libtinyxml2-dev procps && rm -rf /var/lib/apt/lists/*
 
 FROM sim-base AS sim-px4
 # PX4's ubuntu.sh still defaults to Gazebo Harmonic, so skip its sim tools and install OSRF Gazebo Jetty explicitly.
@@ -146,7 +149,7 @@ COPY tests/reference/test_reference_assets.py /opt/reference/tests/reference/
 COPY LICENSE /opt/reference/LICENSE
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/env.sh docker/entrypoint-sim.sh /opt/reference/docker/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py tools/drawing.py /opt/reference/tools/
 COPY tools/bin /opt/reference/tools/bin
 RUN chmod +x /opt/reference/docker/entrypoint-sim.sh /opt/reference/tools/inside.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 ENV EDRA_SERVICE=sim

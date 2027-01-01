@@ -46,6 +46,11 @@ vision aiding.
 `supervisor` names who can take over from the mission. Only `nobody` exists so far, and any
 other value is refused.
 
+## On a real drone
+
+`tools/px4_settings.py file <vehicle>` prints these settings as a file for QGroundControl. A person loads it; no
+program writes to the drone. See [first flight of a real drone](first-real-flight.md#px4s-settings).
+
 ## Change a value
 
 1. Edit the vehicle's file. A missing, misspelled or zero value is refused, by name, before a

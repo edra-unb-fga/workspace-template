@@ -3,7 +3,7 @@
 Two Docker Compose services run on the same host over an isolated internal Docker bridge network (`N2` / `sim_bus` with `ipc: private`, `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, and `FASTDDS_BUILTIN_TRANSPORTS=UDPv4`):
 
 - **`sim` (`reference-sim:local`, `amd64`, [`docker/entrypoint-sim.sh`](../docker/entrypoint-sim.sh)):** Hosts Gazebo Jetty, PX4 v1.18.0 SITL built from its pinned release commit, Micro XRCE-DDS Agent 2.4.x (isolated in `/opt/microxrce-install` with bundled FastDDS 2.14.8), `ros_gz_bridge` (`/clock`, selected camera streams, and optional evaluation ground-truth pose), `reference_sim`, `reference_bringup`, and RViz2 when GUI mode is active. PX4's built-in client connects to the local Agent on UDP 8888 inside `sim`, while the Agent speaks DDS across `sim_bus` (PX4's startup script takes the domain from `ROS_DOMAIN_ID`).
-- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `node_tools`, `camera_tools`, `aruco_perception`, `target_interfaces`, `target_map`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
+- **`core` (`reference-core:local`, multi-arch `amd64`/`arm64`, [`docker/entrypoint-core.sh`](../docker/entrypoint-core.sh)):** Starts after `sim` becomes healthy and hosts only the pure ROS 2 Lyrical application graph (`flight_interfaces`, `px4_flight_adapter`, `mission_executor`, `reference_missions`, `downstream_example`, `node_tools`, `camera_tools`, `aruco_perception`, `pad_perception`, `target_interfaces`, `target_map`), with zero PX4, Gazebo, RViz, or Agent binaries installed. The mission itself remains an explicit action request (`tools/demo mission`).
 
 Gazebo `/clock` is bridged to ROS, the flight adapter and mission use `use_sim_time`, and PX4 XRCE-DDS time synchronization is disabled. Gazebo is then the common simulation clock even when the host runs far below real time, as described in the [PX4 ROS 2 time guide](https://docs.px4.io/main/en/ros2/user_guide). If the clock stops for 10 s, the flight node ends the mission.
 
@@ -11,7 +11,7 @@ Gazebo `/clock` is bridged to ROS, the flight adapter and mission use `use_sim_t
 flowchart LR
   subgraph core["core container (reference-core:local)"]
     B[BehaviorTree.CPP mission] -->|Takeoff / GoTo / Hold / Land actions| A[Python flight adapter]
-    C[camera_tools / aruco_perception]
+    C[camera_tools / aruco_perception / pad_perception]
   end
   subgraph sim["sim sidecar (reference-sim:local)"]
     X[XRCE-DDS Agent] <--> P[PX4 SITL]
@@ -31,7 +31,7 @@ The C++ mission runner uses the official [BehaviorTree.ROS2](https://behaviortre
 for action, service and condition nodes.
 `reference_missions` supplies XML trees and configuration; the executor has no PX4 message
 dependency. Select the mission before startup with `--mission waypoint`, `route`, `hover`,
-`multi_flight`, `rough` or `targets`, then invoke `tools/demo mission`. Only the selected tree is admitted.
+`multi_flight`, `rough`, `targets` or `several_pads`, then invoke `tools/demo mission`. Only the selected tree is admitted.
 Mission state and node transitions appear on `/mission/state` and `/mission/transitions`.
 The pinned upstream wrapper has a small tracked lifecycle patch for exceptions and
 repeated action execution; see [dependencies](dependencies.md).
@@ -63,6 +63,7 @@ Every package under `src/` declares `<export><edra_service>` (`core`, `sim`, or 
 | `reference_missions` | `core` | `template` | Selectable BT XML trees, scenario launch (`demo.launch.py`) | `ament_cmake` in late core layer |
 | `downstream_example` | `core` | `template` | Copyable mission resources and package-local C++ BT plugin | Example extension package |
 | `aruco_perception` | `core` | `template` | Calibrated optical/body ArUco fiducial observations and an example detector; no flight control | Non-critical respawned observer |
+| `pad_perception` | `core` | `platform` | [Boxes from a trained model](detections.md#boxes-from-a-trained-model) and the [exact place of a boxed pad](detections.md#pads-from-their-drawings), from its drawing and real size; no flight control | Python nodes; run when a scenario asks |
 | `reference_sim` | `sim` | `template` | Project Gazebo worlds, the `x500_depth_down` and `x500_vision_down` vehicle models and marker model templates | `sim` sidecar only |
 | `reference_bringup` | `sim` | `template` | Saved [RViz views](rviz.md) and inspection launch (`inspect.launch.py`) | `sim` sidecar only |
 

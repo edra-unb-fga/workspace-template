@@ -25,6 +25,7 @@ nav = [
     "behavior-tree-observability.md",
     "troubleshooting.md",
     "repairs.md",
+    "first-real-flight.md",
   ] },
   { "Work on the platform" = [
     "building.md",

@@ -139,9 +139,10 @@ def test_pin_manifest_matches_dockerfiles_scripts_requirements_and_docs():
     minors = re.findall(r'`(\d+\.\d+\.)\*`', docs)
     assert set(minors) == {f'4.{i}.' for i in range(100) if re.match(bt['allowed_minor_regex'], f'4.{i}.')}
 
-    assert set(pins['python']) == {'requirements', 'constraints'}
+    assert set(pins['python']) == {'requirements', 'constraints', 'requirements-core'}
     for filename, versions in pins['python'].items():
-        expected = [name + ('==' if filename == 'requirements' else '') + version for name, version in versions.items()]
+        equals = '==' if filename.startswith('requirements') else ''
+        expected = [name + equals + version for name, version in versions.items()]
         lines = (docker / f'{filename}.txt').read_text().splitlines()
         assert sorted(line for line in lines if line and not line.startswith('#')) == sorted(expected)
         assert all(f'`{entry}`' in docs for entry in expected)

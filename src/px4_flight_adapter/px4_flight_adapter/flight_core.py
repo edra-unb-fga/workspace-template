@@ -301,6 +301,7 @@ class FlightCore:
         self.refusal = None  # PX4's, during the step that brings it
         self.last_status = None  # also across a clock that ran backwards
         self.stepped_in = False  # somebody else armed or disarmed, during the step that shows it
+        self.mode_chosen = False  # somebody chose a mode of a disarmed drone, during the step that shows it
         self.now = self.real_when_moved = self.real = None
         # Kinds of messages that last came from the future, so they were dropped: since when, and the last time.
         self.early = {}
@@ -327,7 +328,7 @@ class FlightCore:
             raise ValueError(f'a clock must be finite: {clock}')  # every limit would pass
         if sum(isinstance(item, FROM_PX4) for item in inputs) > 1:
             raise ValueError('give each message from PX4 a step of its own')
-        self.out, self.jump, self.refusal, self.stepped_in = [], None, None, False
+        self.out, self.jump, self.refusal, self.stepped_in, self.mode_chosen = [], None, None, False, False
         self._watch_clock(clock)
         self._watch_link()
         new_position = False
@@ -438,6 +439,10 @@ class FlightCore:
         our_end = new.disarm_reason in (Why.LANDING, Why.UNUSED) or (we_disarmed and new.disarm_reason in COMMANDS)
         explained = isinstance(flight, Asked | Ours) and new.arm_reason in COMMANDS and our_end
         self.stepped_in = changed and not new.armed and not explained
+        # While disarmed, PX4 never changes the selected mode by itself. As it disarms, it goes back to the last one
+        # that allows arming: ours after a flight of ours. Land can be our own command that came after the disarming.
+        chosen = new.selected_mode not in (old.selected_mode, Nav.OFFBOARD, Nav.LAND)
+        self.mode_chosen = chosen and not new.armed and new.boot == old.boot
 
     def _see_owner(self, status):
         """The one place that reads from PX4 whose flight this is. See Nobody, Asked, Ours and Over."""
@@ -445,7 +450,7 @@ class FlightCore:
         if isinstance(flight, Ours):
             if not (status.armed and by_command and status.armed_since == flight.armed_since):
                 self.flight = Over()
-        elif isinstance(flight, Asked) and (status.armed or self.stepped_in):
+        elif isinstance(flight, Asked) and (status.armed or self.stepped_in or self.mode_chosen):
             if self.stepped_in or not by_command or status.selected_mode != Nav.OFFBOARD:
                 # INTERPRETED: our command may still be on its way, whatever that other flight does from here on.
                 flight.others = True
@@ -629,6 +634,8 @@ class FlightCore:
             return None
         if self.stepped_in:
             return self._who('somebody else armed or disarmed', s.arm_reason, s.disarm_reason)
+        if self.mode_chosen and self.mission:
+            return Code.PILOT_TOOK_OVER, f'somebody chose mode {s.selected_mode} on the ground'
         if not s.armed:
             # After a flight of ours, unless it ended as it should. Before one, "disarmed" is normal, or old news.
             ended_well = s.disarm_reason in (Why.LANDING, Why.UNUSED)

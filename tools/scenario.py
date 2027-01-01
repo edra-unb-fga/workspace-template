@@ -15,8 +15,9 @@ from pathlib import Path
 
 import yaml
 
+import drawing
 import yamlio
-from px4_settings import LIMITS
+from px4_settings import LIMITS, VISION_ON_A_DRONE
 
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
@@ -80,6 +81,9 @@ DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
+BOX_NODE = ('pad_perception', 'box_node')
+PAD_NODE = ('pad_perception', 'pad_node')
+PAD_BOXES_TOPIC = '/perception/pads/boxes'
 CRITICAL_NODES = {
     ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
@@ -246,6 +250,35 @@ def validate_perception_executables(nodes):
         except (PackageNotFoundError, SubstitutionFailure) as exc:
             reason = ' '.join(str(exc).split())
             raise ScenarioError(f'perception executable unavailable: {package}/{executable}: {reason}') from exc
+
+
+def validate_box_models(nodes):
+    """Open each trained model as box_node will, so a missing or wrong one stops the start.
+
+    A pad_node that reads these boxes must look for classes that a model names, or it would find nothing in flight.
+    """
+    known = {}  # boxes topic -> the classes of the models that publish there, in their order
+    for node in nodes:
+        if (node['package'], node['executable']) != BOX_NODE:
+            continue
+        from pad_perception.model import Model
+
+        parameters = node.get('parameters', {})
+        try:
+            model = Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
+        except ValueError as exc:
+            raise ScenarioError(f'perception box_node: {exc}') from exc
+        known.setdefault(parameters.get('boxes_topic', PAD_BOXES_TOPIC), {}).update(dict.fromkeys(model.names))
+    for node in nodes:
+        if (node['package'], node['executable']) != PAD_NODE:
+            continue
+        parameters = node.get('parameters', {})
+        names = known.get(parameters.get('boxes_topic', PAD_BOXES_TOPIC))
+        if names and (unknown := [str(c) for c in parameters.get('classes', []) if c not in names]):
+            raise ScenarioError(
+                f'perception pad_node: the model on its boxes topic has no class {", ".join(unknown)}; '
+                f'it has {", ".join(names)}'
+            )
 
 
 def validate_launch(launch):
@@ -539,7 +572,8 @@ def _find_file(name, root, kind='scenario'):
     files = {}
     for directory in dict.fromkeys((item / folder).resolve() for item in directories):
         for path in sorted(directory.glob('*.yaml')):
-            if path.stem in files:
+            # A drone gets its vehicles/ as a folder, and the image may have the same files.
+            if path.stem in files and (kind != 'vehicle' or path.read_bytes() != files[path.stem].read_bytes()):
                 raise ScenarioError(f'Duplicate {kind} name {path.stem!r}: {files[path.stem]} and {path}')
             files[path.stem] = path
     if name not in files:
@@ -575,6 +609,7 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
         if preflight:
             validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
+            validate_box_models(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'], resolved['vehicle'])
     except ScenarioError as exc:
@@ -770,18 +805,42 @@ def arena_place(item, path, default_height):
         raise ScenarioError(f'{path}yaw_rad: must be an angle in radians')
 
 
-def arena_object(item, path):
+def pad_sides(item):
+    """The width and height of an object's pad in metres, or None for an object without a pad."""
+    if 'drawing' in item:
+        return tuple(item['drawing']['size_m'])
+    return (item['pad_size_m'],) * 2 if 'pad_size_m' in item else None
+
+
+def arena_drawing(item, path, root):
+    """A pad with a drawing is as large as the drawing, so it has no size of its own and no marker."""
+    for field in ('pad_size_m', 'marker'):
+        if field in item:
+            raise ScenarioError(f'{path}{field}: a drawing takes the place of the marker and gives the pad its size')
+    same_fields(item['drawing'], ('file', 'size_m'), f'{path}drawing.')
+    size = item['drawing']['size_m']
+    if not finite_numbers(size, 2) or min(size) <= 0:
+        raise ScenarioError(f'{path}drawing.size_m: must be [width, height] in metres')
+    try:
+        drawing.find(item['drawing']['file'], root)
+    except ValueError as exc:
+        raise ScenarioError(f'{path}drawing.file: {exc}') from exc
+
+
+def arena_object(item, path, root):
     if not isinstance(item, dict):
         raise ScenarioError(f'{path[:-1]}: must be a mapping')
-    known_fields(item, ('name', 'position_enu_m', 'height_m', 'yaw_rad', 'pad_size_m', 'marker'), path)
+    known_fields(item, ('name', 'position_enu_m', 'height_m', 'yaw_rad', 'pad_size_m', 'marker', 'drawing'), path)
     identifier(item.get('name'), f'{path}name')
-    is_pad = 'pad_size_m' in item
+    if 'drawing' in item:
+        arena_drawing(item, path, root)
+    is_pad = 'pad_size_m' in item or 'drawing' in item
     if not is_pad and 'marker' not in item:
-        raise ScenarioError(f'{path}marker: an object needs a marker, a pad_size_m or both')
+        raise ScenarioError(f'{path}marker: an object needs a marker, a pad_size_m or both, or a drawing')
     arena_place(item, path, DEFAULT_PAD_HEIGHT_M if is_pad else PAINTED_MARKER_HEIGHT_M)
     if item['height_m'] == 0:
         raise ScenarioError(f'{path}height_m: must be above 0; leave it out for an object on the ground')
-    if is_pad and (not finite_numbers([item['pad_size_m']], 1) or item['pad_size_m'] <= 0):
+    if 'pad_size_m' in item and (not finite_numbers([item['pad_size_m']], 1) or item['pad_size_m'] <= 0):
         raise ScenarioError(f'{path}pad_size_m: must be a length above 0')
     if 'marker' not in item:
         return
@@ -802,7 +861,7 @@ def arena_object(item, path):
         )
 
 
-def _check_arena(name, arena):
+def _check_arena(name, arena, root):
     if not isinstance(arena, dict):
         raise ScenarioError('must be a mapping')
     known_fields(arena, ('schema', 'name', 'world', 'takeoff', 'objects', 'landing_pad'))
@@ -819,37 +878,49 @@ def _check_arena(name, arena):
         raise ScenarioError('objects: must be a list')
     names = set()
     for index, item in enumerate(objects):
-        arena_object(item, f'objects[{index}].')
+        arena_object(item, f'objects[{index}].', root)
         if item['name'] in names:
             raise ScenarioError(f'objects[{index}].name: {item["name"]} is used twice')
         names.add(item['name'])
     if 'landing_pad' in arena and not any(
-        item['name'] == arena['landing_pad'] and 'marker' in item and 'pad_size_m' in item for item in objects
+        item['name'] == arena['landing_pad'] and (('marker' in item and 'pad_size_m' in item) or 'drawing' in item)
+        for item in objects
     ):
-        raise ScenarioError('landing_pad: expected a pad with a marker')
+        raise ScenarioError('landing_pad: expected a pad with a marker or a drawing')
 
 
-def pad_offset(pad, position):
-    """How far a position is from the centre of a pad, along the pad's sides."""
+def pad_frame(pad, position):
+    """How far a position is from the centre of a pad, along its width and along its height."""
     east, north = (a - b for a, b in zip(position, pad['position_enu_m'], strict=True))
     cos, sin = math.cos(pad['yaw_rad']), math.sin(pad['yaw_rad'])
-    return max(abs(east * cos + north * sin), abs(north * cos - east * sin))
+    return abs(east * cos + north * sin), abs(north * cos - east * sin)
+
+
+def pad_margin(pad, position):
+    """How far a position is beyond the edge of a pad. Below 0 on the pad."""
+    return max(away - side / 2 for away, side in zip(pad_frame(pad, position), pad_sides(pad), strict=True))
 
 
 def pads_overlap(one, other):
-    # Two squares are apart when a line along a side of either one separates them. Touching is fine.
+    # Two rectangles are apart when a line along a side of either one separates them. Touching is fine.
     turn = one['yaw_rad'] - other['yaw_rad']
-    spread = abs(math.cos(turn)) + abs(math.sin(turn))
-    return all(
-        pad_offset(a, b['position_enu_m']) < (a['pad_size_m'] + b['pad_size_m'] * spread) / 2 - 1e-9
-        for a, b in ((one, other), (other, one))
-    )
+    cos, sin = abs(math.cos(turn)), abs(math.sin(turn))
+
+    def may_overlap(a, b):
+        width, height = pad_sides(b)
+        reach = (width * cos + height * sin) / 2, (width * sin + height * cos) / 2
+        return all(
+            away < side / 2 + far - 1e-9
+            for away, side, far in zip(pad_frame(a, b['position_enu_m']), pad_sides(a), reach, strict=True)
+        )
+
+    return may_overlap(one, other) and may_overlap(other, one)
 
 
 def check_objects(objects, flat_ground):
     pads = []
     for index, item in enumerate(objects):
-        if 'pad_size_m' not in item:
+        if pad_sides(item) is None:
             if flat_ground and item['height_m'] > PAINTED_MARKER_HEIGHT_M:
                 raise ScenarioError(
                     f'objects[{index}].height_m: a marker without a pad would float here; '
@@ -867,9 +938,9 @@ def check_takeoff(takeoff, objects, flat_ground, shape):
     height = takeoff['height_m']
     held = height == 0 or not flat_ground
     for item in objects:
-        if 'pad_size_m' not in item:
+        if pad_sides(item) is None:
             continue
-        beyond_edge = pad_offset(item, takeoff['position_enu_m']) - item['pad_size_m'] / 2
+        beyond_edge = pad_margin(item, takeoff['position_enu_m'])
         on_top = beyond_edge <= -shape['feet_m']
         if height < item['height_m'] and beyond_edge < shape['radius_m']:
             advice = f'use {item["height_m"]:g} to start on it' if on_top else 'move the takeoff point away'
@@ -896,7 +967,7 @@ def load_arena(name, root, shape):
     label = file_label(path)
     arena = read_yaml(path, label)
     try:
-        _check_arena(name, arena)
+        _check_arena(name, arena, root)
         arena['world'], arena['world_package'] = resolve_world(arena.get('world'), ARENA_WORLDS)
         # Only an external world can have ground or buildings that hold something higher up.
         flat_ground = arena['world_package'] in (None, 'reference_sim')
@@ -1212,6 +1283,54 @@ def _resolve(
     return data
 
 
+# From a Gazebo camera, which looks along its x axis, to ROS's optical frame, which looks along z. (w, x, y, z).
+OPTICAL_FROM_SENSOR = (0.5, -0.5, 0.5, -0.5)
+
+
+def quaternion_from_rpy(roll, pitch, yaw):
+    """[x, y, z, w] of SDF's roll, pitch and yaw: about the fixed X, then Y, then Z axis."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
+
+
+def optical_frame_pose(mount):
+    """Where a camera's optical frame sits on base_link, from `mount`. In simulation prepare_sim.py reads the model."""
+    x, y, z, w = quaternion_from_rpy(*map(math.radians, mount['rpy_deg']))
+    ow, ox, oy, oz = OPTICAL_FROM_SENSOR
+    return {
+        'translation': [float(value) for value in mount['position_m']],
+        'rotation_xyzw': [
+            w * ox + x * ow + y * oz - z * oy,
+            w * oy - x * oz + y * ow + z * ox,
+            w * oz + x * oy - y * ox + z * ow,
+            w * ow - x * ox - y * oy - z * oz,
+        ],
+    }
+
+
+def on_drone(data):
+    """The run record for a drone: nobody publishes the simulator's clock, and no model says where a camera sits."""
+    if 'detection_errors' in data:
+        raise ScenarioError('detection_errors: only for the simulator; remove it for a drone')
+    if data['vehicle']['localization'] == 'vision':
+        raise ScenarioError(VISION_ON_A_DRONE)
+    for name, camera in data['vehicle']['cameras'].items():
+        if 'mount' not in camera:
+            raise ScenarioError(
+                f'vehicle: {data["vehicle"]["name"]} does not say where its camera {name} sits. Measure it on the drone '
+                f'and add cameras.{name}.mount with position_m and rpy_deg to the vehicle file (docs/vehicles.md#cameras)'
+            )
+        camera['extrinsics'] = optical_frame_pose(camera['mount'])
+    return data | {'use_sim_time': False, 'max_rtf': 1.0}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('name', nargs='?', default='x500_down')
@@ -1225,6 +1344,7 @@ if __name__ == '__main__':
     parser.add_argument('--shadows', choices=['on', 'off'])
     parser.add_argument('--gui-size', choices=['1280x720', '960x540'])
     parser.add_argument('--no-rviz', action='store_true', default=None)
+    parser.add_argument('--drone', action='store_true', help='for the computer on a drone, without a simulator')
     args = parser.parse_args()
     try:
         data = load_scenario(
@@ -1241,6 +1361,8 @@ if __name__ == '__main__':
             rviz=None if args.no_rviz is None else False,
             preflight=True,
         )
+        if args.drone:
+            data = on_drone(data)
     except ScenarioError as exc:
         parser.exit(2, f'{exc}\n')
     print(json.dumps(data, sort_keys=True))

@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import math
 
 import pytest
 import yaml
@@ -294,3 +295,81 @@ def test_judge_distinguishes_pads_with_the_same_marker(resolve):
 @pytest.mark.parametrize('name', ['missing', 'bare', 'painted'])
 def test_expected_landing_needs_a_marked_pad(resolve, name):
     assert 'landing_pad: expected a pad with a marker' in _error(resolve, ARENA | {'landing_pad': name})
+
+
+DRAWN = {'name': 'art', 'position_enu_m': [5, 5], 'drawing': {'file': 'wide.svg', 'size_m': [2.0, 0.5]}}
+
+
+@pytest.fixture
+def drawn(resolve, tmp_path):
+    (tmp_path / 'drawings').mkdir()
+    (tmp_path / 'drawings/wide.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 1"/>')
+
+    def run(*objects, **fields):
+        return resolve(ARENA | {'objects': list(objects)} | fields)
+
+    return run
+
+
+def test_a_pad_may_carry_a_drawing(drawn):
+    item = drawn(DRAWN, landing_pad='art')['arena']['objects'][0]
+    assert item['drawing'] == {'file': 'wide.svg', 'size_m': [2.0, 0.5]}
+    assert item['height_m'] == 0.02 and 'pad_size_m' not in item and 'marker' not in item
+
+
+@pytest.mark.parametrize(
+    'patch,message',
+    [
+        ({'marker': {'id': 7}}, 'marker: a drawing takes the place of the marker'),
+        ({'pad_size_m': 2.0}, 'pad_size_m: a drawing takes the place of the marker and gives the pad its size'),
+        ({'drawing': 'wide.svg'}, 'drawing must be a mapping'),
+        ({'drawing': {'file': 'wide.svg'}}, 'drawing.size_m: missing'),
+        ({'drawing': {'file': 'wide.svg', 'size_m': 2.0}}, 'drawing.size_m: must be [width, height] in metres'),
+        ({'drawing': {'file': 'wide.svg', 'size_m': [2.0, 0]}}, 'drawing.size_m: must be [width, height]'),
+        ({'drawing': {'file': 'gone.svg', 'size_m': [1, 1]}}, 'drawing.file: no drawing gone.svg'),
+        ({'drawing': {'file': 'a/wide.svg', 'size_m': [1, 1]}}, "drawing.file: 'a/wide.svg' is not the name"),
+    ],
+)
+def test_wrong_drawing_names_the_field(drawn, patch, message):
+    with pytest.raises(scenario.ScenarioError) as failure:
+        drawn(DRAWN | patch)
+    assert f'objects[0].{message}' in str(failure.value)
+
+
+# The pad is 2 m by 0.5 m: a square of 1 m beside its long side may come to 0.25 m, beside its short side only to 1 m.
+@pytest.mark.parametrize(
+    'east,north,yaw,overlap',
+    [
+        (0, 0.74, 0, True),
+        (0, 0.75, 0, False),
+        (1.49, 0, 0, True),
+        (1.5, 0, 0, False),
+        (0.74, 0, math.pi / 2, True),
+        (0.75, 0, math.pi / 2, False),
+    ],
+)
+def test_a_drawn_pad_overlaps_by_its_own_sides(drawn, east, north, yaw, overlap):
+    square = {'name': 'other', 'position_enu_m': [5 + east, 5 + north], 'pad_size_m': 1.0}
+    for objects in ([DRAWN | {'yaw_rad': yaw}, square], [square, DRAWN | {'yaw_rad': yaw}]):
+        if overlap:
+            with pytest.raises(scenario.ScenarioError, match='overlaps'):
+                drawn(*objects)
+        else:
+            drawn(*objects)
+
+
+@pytest.mark.parametrize(
+    'position,error',
+    [
+        ([5.75, 5.0], None),  # On the long side of the pad.
+        ([5.0, 5.75], 'nothing holds the drone'),  # As far across its short side.
+    ],
+)
+def test_takeoff_from_a_drawn_pad_counts_its_sides(drawn, position, error):
+    pad = DRAWN | {'height_m': 0.5, 'drawing': {'file': 'wide.svg', 'size_m': [2.0, 0.5]}}
+    takeoff = {'position_enu_m': position, 'height_m': 0.5}
+    if error:
+        with pytest.raises(scenario.ScenarioError, match=error):
+            drawn(pad, takeoff=takeoff)
+    else:
+        assert drawn(pad, takeoff=takeoff)['spawn_pose_enu'][2] == 0.5

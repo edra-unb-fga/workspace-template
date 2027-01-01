@@ -30,7 +30,7 @@ Verify each upstream archive against the release checksums before updating the
 manifest. ShellCheck's GPL and source notice are in `/opt/edra-tools/LICENSES/`.
 Changes to this record trigger Docker CI because the core image copies it.
 
-The multi-stage [Dockerfile](../docker/Dockerfile) builds two isolated targets from the pinned ROS base: `--target core` (multi-architecture `amd64` + `arm64`, containing only `px4_msgs`, `BehaviorTree.ROS2`, and the 9 ROS application packages with zero `/opt/px4`, Gazebo, RViz, `MicroXRCEAgent`, `reference_sim`, or `reference_bringup`) and `--target sim` (published for `amd64` only; the [ARM flight workflow](verification.md#flights-on-arm) also builds it on `arm64` to test, containing PX4 SITL, Micro XRCE-DDS Agent, Gazebo Jetty, `ros_gz_bridge`, `rviz2`, `reference_sim`, and `reference_bringup`). It verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digests with a successful demonstration. The `--target core` stage runs [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records both `core` and `sim` GHCR `RepoDigests` after passing the full matrix, native ARM64 `core` checks, and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
+The multi-stage [Dockerfile](../docker/Dockerfile) builds two isolated targets from the pinned ROS base: `--target core` (multi-architecture `amd64` + `arm64`, containing only `px4_msgs`, `BehaviorTree.ROS2`, and the 11 ROS application packages with zero `/opt/px4`, Gazebo, RViz, `MicroXRCEAgent`, `reference_sim`, or `reference_bringup`) and `--target sim` (published for `amd64` only; the [ARM flight workflow](verification.md#flights-on-arm) also builds it on `arm64` to test, containing PX4 SITL, Micro XRCE-DDS Agent, Gazebo Jetty, `ros_gz_bridge`, `rviz2`, `reference_sim`, and `reference_bringup`). It verifies the PX4, Micro XRCE-DDS Agent (plus superbuild Fast-CDR/Fast-DDS/foonathan dependency tags), and `px4_msgs` checkout SHAs. Other Git checkouts also use full SHAs. PX4's setup script, OSRF Gazebo Jetty apt packages, and ROS apt packages still resolve transitive versions during a rebuild; retain the built image digests with a successful demonstration. The `--target core` stage runs [check-bt-version.sh](../docker/check-bt-version.sh) during the application build so `ros-lyrical-behaviortree-cpp` is verified to match the qualified `4.10.*` or `4.11.*` minor series (`4.11.1` in current Lyrical apt builds) rather than drifting silently across breaking major/minor bumps. Release CI records both `core` and `sim` GHCR `RepoDigests` after passing the full matrix, native ARM64 `core` checks, and Offboard-loss test. An apt snapshot remains a future reproducibility improvement; an old source checkout alone cannot reproduce every transitive binary version.
 
 `docker/patches/bt-lifecycle.patch` ensures the executor calls its completion hook after
 exceptions, exposes `stopAndJoin()` to cancel/join `TreeExecutionServer`'s worker thread
@@ -78,7 +78,8 @@ PX4's `mono_cam` sensor rename from `imager` to `camera`.
 Ubuntu 26.04 and ROS 2 Lyrical natively ship compatible NumPy 2 ABI packages:
 `python3-opencv` (`4.10.0+dfsg-7ubuntu5`, including `cv2.aruco`), `python3-numpy`
 (`1:2.3.5+ds-3ubuntu1`, yielding identical `numpy 2.3.5` across both `amd64` and `arm64` `--target core` containers, while `--target sim` installs PX4's Python requirements alongside `numpy >= 2.3.5,<3`),
-and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). The legacy Jazzy OpenCV 5
+and binary `ros-lyrical-cv-bridge` (`4.1.0-3resolute.*`). Both images also install `librsvg2-bin`, which draws
+the SVG [pad drawings](scenarios.md#pads-with-a-drawing). The legacy Jazzy OpenCV 5
 and `cv_bridge` source rebuild scripts and patches have been removed.
 
 Color (`rgb8`/`bgr8`), compressed PNG, floating-point depth (`32FC1`), and `cv2.aruco`
@@ -87,6 +88,14 @@ image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility 
 `ai-edge-litert==2.5.0` and `ncnn==1.0.20261020` (both package imports and actual tensor inference) alongside distro OpenCV 4.10 and
 `ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for
 synthetic reference-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
+
+## ONNX Runtime in `core`
+
+Only `core` installs [docker/requirements-core.txt](../docker/requirements-core.txt), for
+[trained detectors](detections.md#boxes-from-a-trained-model): `onnxruntime==1.32.0` with `flatbuffers==26.12.11`
+and `protobuf==7.37.1`, about 82 MB installed. It is installed without `PIP_IGNORE_INSTALLED`, so it uses the
+distribution's NumPy. Both architectures have a `cp314` wheel of this version. The package has the CPU provider
+only; another provider needs another image. LibreYOLO, Ultralytics and PyTorch are not in the image.
 
 ## Gazebo vendor isolation
 

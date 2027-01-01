@@ -1,0 +1,19 @@
+schema: 2
+name: several_pads
+vehicle: x500_down
+arena: three_pads
+mission:
+  name: several_pads
+  package: reference_missions
+perception:
+  kind: aruco
+  dictionary: DICT_4X4_50
+  target_id: 7
+  marker_size_m: 0.5
+# The pads here are more than 5 m apart. The larger apart_m, the more position drift the map bears before
+# a visited pad looks like a new one.
+target_map:
+  targets:
+    default: {apart_m: 5}
+evaluation:
+  ground_truth: true

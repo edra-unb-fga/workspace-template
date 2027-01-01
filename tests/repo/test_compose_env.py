@@ -85,6 +85,9 @@ def test_compose_n2_split_and_overlay_contract():
         assert upstream[service]['environment']['REFERENCE_PLATFORM_ROOT'] == '/workspace'
     models = yamlio.load_unique((ROOT / 'compose.models.yaml').read_text())['services']
     assert models == {'core': {'volumes': ['./models:/models:ro']}}
+    drawings = yamlio.load_unique((ROOT / 'compose.drawings.yaml').read_text())['services']
+    mount = './scenarios/drawings:/workspace/scenarios/drawings:ro'
+    assert drawings == {'sim': {'volumes': [mount]}, 'core': {'volumes': [mount]}}
     for script in ('tools/inside.sh', 'docker/entrypoint-core.sh', 'docker/entrypoint-sim.sh'):
         assert 'source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"' in (ROOT / script).read_text()
 
@@ -102,7 +105,7 @@ def test_scenario_preflight_uses_sourced_environment():
 def test_packages_discovery_and_cli(tmp_path):
     grouped = packages.by_service(ROOT)
     assert [pkg.name for pkg in grouped['sim']] == ['reference_bringup', 'reference_sim']
-    assert len(grouped['core']) == 10
+    assert len(grouped['core']) == 11
     assert grouped['core-vision'] == []
 
     sample = tmp_path / 'sample'
@@ -340,6 +343,41 @@ def test_entrypoints_require_release(runtime_env, tmp_path, service):
     (tmp_path / 'reference/platform-meta.json').write_text(json.dumps(meta))
     skew = runtime_env(script, **expected)
     assert skew.returncode == 2 and 'R1' in skew.stderr and 'R2' in skew.stderr
+
+
+@pytest.mark.parametrize('drone', [{}, {'EDRA_DRONE_SCENARIO': 'hover', 'EDRA_DRONE_VEHICLE': 'mine'}])
+def test_core_starts_as_before_unless_it_is_told_to_be_on_a_drone(runtime_env, tmp_path, drone):
+    launch = {'launch': {'package': 'pkg', 'file': 'a.launch.py'}}
+    record = tmp_path / 'record/scenario.json'
+    if not drone:
+        record.parent.mkdir()
+        record.write_text(json.dumps(launch))
+    (tmp_path / 'reference/tools').unlink()
+    (tmp_path / 'reference/tools').mkdir()
+    for tool in ('platform_meta.py', 'yamlio.py'):
+        (tmp_path / 'reference/tools' / tool).symlink_to(ROOT / 'tools' / tool)
+    (tmp_path / 'reference/tools/scenario.py').write_text(
+        f'import json, sys\nprint(json.dumps({launch} | {{"use_sim_time": False, "asked": sys.argv[1:]}}))\n'
+    )
+    programs = tmp_path / 'programs'
+    programs.mkdir()
+    (programs / 'ros2').write_text('#!/bin/sh\necho "ros2 $*"\n')
+    (programs / 'ros2').chmod(0o755)
+    entrypoint = tmp_path / 'entrypoint.sh'
+    text = (ROOT / 'docker/entrypoint-core.sh').read_text()
+    entrypoint.write_text(text.replace('/run/reference', str(record.parent)).replace('/opt/', f'{tmp_path}/'))
+    result = subprocess.run(
+        ['bash', entrypoint],
+        capture_output=True,
+        text=True,
+        env={'PATH': f'{programs}:{os.environ["PATH"]}', 'HOME': str(tmp_path / 'home')} | drone,
+    )
+    assert result.returncode == 0, result.stderr
+    expected = 'ros2 launch pkg a.launch.py'
+    if drone:
+        expected += ' use_sim_time:=false'
+        assert json.loads(record.read_text())['asked'] == ['hover', '--drone', '--vehicle', 'mine']
+    assert result.stdout.splitlines()[-1] == expected
 
 
 def test_sim_checks_px4_digest_without_expected_release(runtime_env, tmp_path):

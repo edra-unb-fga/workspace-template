@@ -1,0 +1,54 @@
+# The computer on a drone: the link to PX4, the camera and the application. docs/first-real-flight.md explains it.
+# These start by themselves after power-on. A mission never does.
+name: edra-drone
+
+x-program: &program
+  init: true
+  ipc: private
+  restart: unless-stopped
+  networks: [drone]
+
+x-ros: &ros
+  # The link is on domain 0, which is PX4's default (UXRCE_DDS_DOM_ID).
+  ROS_DOMAIN_ID: '0'
+  ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+  FASTDDS_BUILTIN_TRANSPORTS: UDPv4?sockets_size=4MB
+
+services:
+  link:
+    <<: *program
+    image: edra-drone-link
+    build: {context: ., target: link}
+    command: [serial, -D, /dev/ttyPX4, -b, '${PX4_BAUD:-921600}']
+    devices: ['${PX4_DEVICE:-/dev/ttyAMA0}:/dev/ttyPX4']
+    environment: *ros
+
+  camera: # only with COMPOSE_PROFILES=camera
+    <<: *program
+    profiles: [camera]
+    image: edra-drone-camera
+    build: {context: ., target: camera}
+    command: [ros2, run, camera_ros, camera_node, --ros-args, --params-file, /drone/camera.yaml]
+    # libcamera looks for the camera among many devices, whose names differ from one computer to the next.
+    privileged: true
+    volumes:
+      - .:/drone:ro
+      - /run/udev:/run/udev:ro
+    environment: *ros
+
+  core:
+    <<: *program
+    image: ${REFERENCE_CORE_IMAGE:-reference-core:local}
+    volumes:
+      - .:/drone:ro
+      # The folder that the simulator reads, too. Without it core does not start, instead of Docker making an empty one.
+      - {type: bind, source: ../vehicles, target: /own/vehicles, read_only: true, bind: {create_host_path: false}}
+    environment:
+      <<: *ros
+      EDRA_DRONE_SCENARIO: ${DRONE_SCENARIO:-first_hover}
+      EDRA_DRONE_VEHICLE: ${DRONE_VEHICLE:-}
+      REFERENCE_SCENARIO_PATH: /opt/reference/scenarios:/drone/scenarios:/own/scenarios # vehicles/ is found beside them
+
+networks:
+  drone:
+    internal: true

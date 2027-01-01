@@ -3,3 +3,5 @@ artifacts/
 build-*/
 install-*/
 log-*/
+# Trained models are downloaded, never committed. Their .yaml description may be.
+/models/**/*.onnx

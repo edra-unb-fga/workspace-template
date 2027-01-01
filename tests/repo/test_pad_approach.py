@@ -26,9 +26,29 @@ def test_descent(package, mission):
     assert approach.get('target') == '{pad}' and approach.get('operating_m') == '{takeoff_m}'
     assert approach.get('watch_s') == '{watch_s}' and approach.get('land_height_m') == '{land_height_m}'
     assert approach.get('x') == '{x}' and approach.get('y') == '{y}'
+    # A pad that is seen too far from its place is another target for the map: go there, as the first time.
+    skip, other, climb, again = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/../Sequence')
+    assert (skip.tag, skip.get('target'), skip.get('mark')) == ('MarkTarget', '{pad}', 'skipped')
+    assert (other.tag, other.attrib) == ('NextTarget', {'target': '{pad}'}) and again.attrib == approach.attrib
+    assert climb.attrib == {'frame': 'body_level', 'x': '0', 'y': '0', 'z': '1'}  # no use of PX4's height
     if mission == 'visit':
         assert 'reference_missions' in config['packages']
     assert trees.find('.//DescendToTarget') is None
+
+
+def test_several_pads_forgives_only_the_approach():
+    tree = ET.parse(ROOT / 'src/reference_missions/trees/several_pads.xml')
+    assert tree.find('.//ForceSuccess') is None and tree.find('.//AlwaysSuccess') is None
+    approach, landed, skipped = tree.find('.//IfThenElse')
+    assert approach.get('num_attempts') == '2' and approach[0].get('ID') == 'ApproachTarget'
+    assert [step.tag for step in landed] == ['Land', 'Script', 'MarkTarget', 'Takeoff']
+    assert [step.tag for step in skipped] == ['MarkTarget', 'GoTo']
+    assert skipped[0].get('mark') == 'skipped'
+    assert skipped[1].attrib == {'frame': 'body_level', 'x': '0', 'y': '0', 'z': '1'}
+    # A failed step ends the loop as the end of the list does. Only `done` tells them apart.
+    loop, done = tree.find('.//Repeat/..')
+    assert loop.get('num_cycles') == '-1' and done.get('code') == 'done'
+    assert tree.find('./BehaviorTree/Sequence')[-1].get('code') == 'landed == target_count'
 
 
 def test_approach_target():
@@ -37,7 +57,15 @@ def test_approach_target():
     assert approach.find('.//Land') is None
     steps = approach.find('Sequence')
     assert steps is not None
-    first, clearance, travel, look, updated, above, correct, watch, start, height, fallback = steps
+    guard, fallback = steps
+    assert guard.tag == 'KeepAboveTarget' and guard.get('target') == '{target}'
+    assert 1 < float(guard.get('min_m')) < 1.4  # above the detector's near_m, below what good approaches reached
+    flight, climb_back = guard
+    first, clearance, travel, look, updated, above, correct, watch, start, height = flight
+    # The guard says where the climb goes: to the 2 m of the watch, inside the limits.
+    assert guard.get('back_to_m') == '2'
+    assert (climb_back.tag, climb_back.get('frame')) == ('GoTo', 'mission')
+    assert all(climb_back.get(axis) == guard.get(axis) == f'{{back_{axis}}}' for axis in 'xyz')
     assert fallback.tag == 'Fallback'
     descent, recovery = fallback
     for place in first, updated:

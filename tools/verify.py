@@ -50,7 +50,7 @@ def verify_core(data, deadline, token=None):
     cameras = data['vehicle']['cameras']
     probes = []
     required_actions = {'/flight/takeoff', '/flight/go_to', '/flight/hold', '/flight/land'}
-    required_topics = {'/clock'}
+    required_topics = {'/clock'} if data.get('use_sim_time', True) else set()
     for camera in cameras.values():
         required_topics.update(value for field, value in camera.items() if field.endswith('_topic'))
     while time.monotonic() < deadline:

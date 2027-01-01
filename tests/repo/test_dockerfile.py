@@ -10,6 +10,7 @@ import pytest
 import edra_pytest
 import packages
 import platform_meta
+import yamlio
 
 pytestmark = pytest.mark.repo
 
@@ -234,6 +235,7 @@ def test_dockerfile_split_stages_isolation_and_package_coverage():
         'node_tools',
         'camera_tools',
         'aruco_perception',
+        'pad_perception',
         'target_map',
     }
     core_layer_names = [pkg for _, layer in core_layers for pkg in layer]
@@ -630,3 +632,24 @@ def test_licenses_travel_with_edra_code():
         assert 'COPY LICENSE /opt/reference/LICENSE' in stages[name]
     assert 'COPY LICENSE /opt/edra-tools/LICENSE' in _logical_instructions(ROOT / 'docker/tools/Dockerfile')
     assert (ROOT / 'example_workspace/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
+
+
+def test_the_drones_images_use_the_same_base_and_agent_as_the_platforms():
+    platform, drone = (ROOT / name for name in ('docker/Dockerfile', 'drone/Dockerfile'))
+
+    def agent(path):
+        [found] = [line for line in _logical_instructions(path) if 'Micro-XRCE-DDS-Agent.git' in line]
+        return found
+
+    assert agent(drone) == agent(platform)
+    bases = {line.split()[1] for line in _logical_instructions(drone) if line.startswith('FROM ')}
+    assert bases == {_pins()['base_image']}
+
+
+def test_the_drone_starts_everything_but_a_mission():
+    services = yamlio.load_unique((ROOT / 'drone/compose.yaml').read_text())['services']
+    assert set(services) == {'link', 'camera', 'core'}
+    assert all(service['restart'] == 'unless-stopped' for service in services.values())
+    # The image's own entrypoint starts the application, which waits for a person's command.
+    assert not {'command', 'entrypoint'} & set(services['core'])
+    assert 'EDRA_DRONE_SCENARIO' in services['core']['environment']

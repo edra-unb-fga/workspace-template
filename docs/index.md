@@ -25,5 +25,6 @@ tools/demo down
 | Write a mission | [Missions](mission-framework.md) |
 | Watch a flight or a recording | [RViz](rviz.md) |
 | Change the world or the drone | [Scenarios](scenarios.md), [vehicles](vehicles.md) |
+| Fly a real drone | [First flight of a real drone](first-real-flight.md) |
 | Change the platform itself | [Architecture](architecture.md), [builds](building.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |

@@ -1,0 +1,8 @@
+# A workspace's own pad drawings. The published images carry only the platform's.
+services:
+  sim:
+    volumes:
+      - ./scenarios/drawings:/workspace/scenarios/drawings:ro
+  core:
+    volumes:
+      - ./scenarios/drawings:/workspace/scenarios/drawings:ro

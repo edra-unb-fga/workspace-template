@@ -16,6 +16,7 @@ from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_client import stop
 from flight_interfaces.msg import MissionProgress, MissionState, VehicleState
 from flight_interfaces.srv import LandNow
+from px4_msgs.msg import VehicleStatus
 from rclpy.action import ActionClient
 
 import edra_pytest
@@ -232,6 +233,22 @@ def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program)
     running.start_mission()
     running.ends(GoalStatus.STATUS_SUCCEEDED)
     assert math.dist(world.place[:2], start[:2]) == pytest.approx(3.0, abs=0.5)
+
+
+@pytest.mark.flight
+def test_a_low_drone_climbs_before_it_travels_but_never_from_the_ground(world, program):
+    on_the_ground = go_to(0, 0, 2, more='code="{code}"')
+    running = program(
+        f'<Sequence>{BEGIN}<Takeoff height="1"/>{go_to(0, 0, 0.6)}{go_to(4, 0, 2)}{LAND}'
+        f'<Fallback>{on_the_ground}<ScriptCondition code="code == 103"/></Fallback></Sequence>'  # WRONG_PHASE
+    )
+    start, way = tuple(world.place), []
+    world.on_step = lambda: way.append((world.place[0] - start[0], world.place[2] - start[2]))
+    running.start_mission()
+    running.ends(GoalStatus.STATUS_SUCCEEDED)
+    assert min(up for east, up in way if 0.3 < east < 3) > 1.0
+    assert abs(way[-1][0] - 4) < 0.5
+    assert world.landed and not world.armed
 
 
 @pytest.mark.flight
@@ -505,6 +522,20 @@ def test_land_now_ends_a_mission_that_does_not_look(world, program):
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'a visitor on the field' in message and '(code 306)' in message
     assert message.endswith('landed and disarmed confirmed')
+
+
+@pytest.mark.flight
+def test_a_pilot_who_chooses_a_mode_on_the_ground_ends_the_mission(world, program):
+    world.pilot_takes()  # before the mission, so it ends nothing: a switch that already stands there
+    running = program(f'<Sequence>{BEGIN}{(TAKEOFF + LAND) * 2}<Wait seconds="600"/></Sequence>')
+    running.start_mission('HOVERING')
+    world.run(120, until=lambda: world.state.last_sequence == 4 and world.phase('WAITING')())
+    world.run(3.0)
+    assert world.phase('WAITING')() and world.nav == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    world.pilot_takes()
+    message = running.ends(GoalStatus.STATUS_ABORTED)
+    assert '(code 300)' in message and world.state.last_mission_code == ft.Code.PILOT_TOOK_OVER
+    assert not world.armed
 
 
 def demo_land(world):

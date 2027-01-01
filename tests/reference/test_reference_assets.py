@@ -392,6 +392,18 @@ def test_arena_objects_carry_their_own_marker(tmp_path):
     assert ET.parse(tmp_path / 'models/arena_bare/model.sdf').find('.//plane') is None
 
 
+def test_a_drawn_pad_is_as_large_as_its_drawing_and_carries_it(tmp_path):
+    drawn = {'file': 'ref_pad_base.svg', 'size_m': [1.5, 1.0]}
+    _module('prepare_sim').prepare(_arena_scenario(_arena_object('art', 3, 0, 0.4, 0, drawing=drawn)), tmp_path)
+    model = ET.parse(tmp_path / 'models/arena_art/model.sdf')
+    assert model.findtext('.//plane/size') == '1.5 1.0'
+    assert {box.findtext('size') for box in model.iter('box')} == {'1.5 1.0 0.4'}
+    picture = cv2.imread(str(tmp_path / 'models/arena_art/materials/textures/arena_art.png'))
+    assert picture.shape == (1000, 1500, 3)
+    # The border is green and the middle orange, in the order B, G, R.
+    assert picture[10, 10].tolist() == [69, 93, 11] and picture[500, 750].tolist() == [32, 145, 242]
+
+
 def test_arena_objects_stand_where_listed_and_pads_hold_a_load(tmp_path):
     """Gazebo's own poses, and a dropped box that has to come to rest on each pad."""
     world = _module('prepare_sim').prepare(_arena_scenario(*ARENA_OBJECTS), tmp_path)
