@@ -666,7 +666,7 @@ def test_ci_workflow_parallel_desktop_jobs_and_cache_contract():
     assert 'aruco_absent-container.log' in aruco_runs
     assert '--output /artifacts/aruco-absent-evaluation.json' in aruco_runs
     assert aruco_runs.count('evaluate-aruco --seconds 60') == 2
-    assert aruco_runs.count('tools/demo mission') == 2
+    assert aruco_runs.count('tools/demo mission') == 3  # two evaluations and the several-pads flight
     assert aruco_runs.count('wait "$evaluation_pid"') == 2
     inspection_idx = aruco_runs.index('aruco_inspection --camera-resolution 360p')
     absent_idx = aruco_runs.index('aruco_absent --camera-resolution 360p')
@@ -786,11 +786,18 @@ def test_desktop_flight_failure_stops_the_step(tmp_path, job, scenario, check):
 
 
 @pytest.mark.parametrize('broken', [None, 'record-round-trip', 'mission', 'judge'])
-def test_the_workspace_landing_is_recorded_and_judged(tmp_path, broken):
-    steps = _workflow('ci')['jobs']['workspace']['steps']
-    (flight,) = [step for step in steps if 'pad_visit' in step.get('run', '')]
-    for folder in ('tools', 'artifacts', 'example_workspace/artifacts'):
-        (tmp_path / folder).mkdir(parents=True)
+@pytest.mark.parametrize(
+    ('job', 'scenario', 'folder', 'expected'),
+    [
+        ('workspace', 'pad_visit', 'example_workspace/', 'pad_hidden'),
+        ('desktop-aruco', 'several_pads', '', 'pad_east pad_north pad_south_west'),
+    ],
+)
+def test_a_landing_is_recorded_and_judged(tmp_path, broken, job, scenario, folder, expected):
+    steps = _workflow('ci')['jobs'][job]['steps']
+    (flight,) = [step for step in steps if scenario in step.get('run', '')]
+    for name in ('tools', 'artifacts', f'{folder}artifacts'):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
     demo, docker, sleep = tmp_path / 'tools/demo', tmp_path / 'docker', tmp_path / 'sleep'
     demo.write_text("""#!/bin/bash
 if [[ "$1" == record-round-trip ]]; then
@@ -798,20 +805,25 @@ if [[ "$1" == record-round-trip ]]; then
   if [[ "$BROKEN" == "$1" ]]; then exit 42; fi
   echo 'Ready. Run'
   read -r
-  echo {} > "$EDRA_PROJECT_ROOT/artifacts/flight-round-trip.json"
+  echo {} > "${EDRA_PROJECT_ROOT:-.}/artifacts/flight-round-trip.json"
 elif [[ "$1" == mission && "$BROKEN" == mission ]]; then
   exit 42
 fi
 """)
     docker.write_text("""#!/bin/bash
-[[ "$*" == *"--many --expect pad_hidden" && -s artifacts/flight-round-trip.json ]] || exit 2
+[[ "$*" == *"--many --expect $EXPECTED" && -s artifacts/flight-round-trip.json ]] || exit 2
 if [[ "$BROKEN" == judge ]]; then exit 1; fi
 touch judged
 """)
     sleep.write_text('#!/bin/bash\n')
     for program in (demo, docker, sleep):
         program.chmod(0o755)
-    env = {'PATH': f'{tmp_path}:/usr/bin:/bin', 'RUNNER_TEMP': str(tmp_path), 'BROKEN': broken or ''}
+    env = {
+        'PATH': f'{tmp_path}:/usr/bin:/bin',
+        'RUNNER_TEMP': str(tmp_path),
+        'BROKEN': broken or '',
+        'EXPECTED': expected,
+    }
     result = subprocess.run(['/bin/bash', '-e', '-c', flight['run']], cwd=tmp_path, env=env, timeout=30)
     recorder = int((tmp_path / 'recorder').read_text())
     try:
@@ -824,7 +836,9 @@ touch judged
     assert (tmp_path / 'artifacts/flight-round-trip.json').exists() == (broken != 'record-round-trip')
     if broken == 'mission':
         assert result.returncode == 42
-    assert '- name: pad_hidden\n' in (ROOT / 'scenarios/arenas/hidden_pad.yaml').read_text()
+    arena = 'hidden_pad' if job == 'workspace' else 'three_pads'
+    pads = (ROOT / f'scenarios/arenas/{arena}.yaml').read_text()
+    assert all(f'- name: {name}\n' in pads for name in expected.split())
 
 
 def test_test_jobs_load_both_images_and_stop_on_a_bad_archive(tmp_path):

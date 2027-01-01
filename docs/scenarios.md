@@ -35,6 +35,7 @@ flight time. From 2 m that is at least 12 s at any speed.
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
 | `target_map_errors` | `x500_down` | as `target_map`, with [deliberate detection errors](detections.md#deliberate-errors-in-simulation) |
 | `rough_mission` | `x500_down` | downward RGB, one flat pad in `hidden_pad`, two flights |
+| `several_pads` | `x500_down` | downward RGB, [lands once on each pad](#land-on-several-pads) in `three_pads` |
 
 ### Find a pad and fly home
 
@@ -77,6 +78,17 @@ anything that fails once the landing on the pad has begun, such as the second ta
 to the search height that does not succeed.
 
 The mark alone cannot prove where it touched down.
+
+### Land on several pads
+
+`tools/demo up several_pads`, then `tools/demo mission`. The [tree](../src/reference_missions/trees/several_pads.xml)
+searches the whole area, lands once on each pad on the map, takes off again and flies home. Identical pads are
+told apart by their place. A pad whose approach fails twice is marked skipped and the next one follows.
+Any other failure ends the mission.
+
+It succeeds only with no pad skipped, as many landings as `target_count` (3) and the drone home. Otherwise it
+comes home, fails, and the last condition not met says which of the two it was. The log says why a pad was skipped.
+The area is in [its settings](../src/reference_missions/config/several_pads.yaml).
 
 ## Arenas
 
