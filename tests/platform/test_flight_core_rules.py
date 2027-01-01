@@ -258,7 +258,7 @@ def test_what_keeps_a_drone_from_being_prepared(spoil, word):
 
 
 # ---- a pilot who chooses a mode on the ground ----
-@pytest.mark.parametrize('mode', [POSITION_MODE, LAND, 4])
+@pytest.mark.parametrize('mode', [POSITION_MODE, 4])
 @pytest.mark.parametrize('when', ['before the first flight', 'between two flights', 'after Offboard', 'after arm'])
 def test_a_mode_chosen_on_the_ground_ends_the_mission(when, mode):
     r = Rig()
@@ -297,6 +297,9 @@ def test_a_switch_that_never_moves_and_px4s_own_changes_do_not_end_a_mission():
         r.give(r.status())
         r.run(3.0)
         assert r.phase == Phase.WAITING and r.core.status.selected_mode == OFFBOARD
+        r.px4._mode(LAND)  # our own command, which came after the disarming
+        r.run(3.0)
+        assert r.phase == Phase.WAITING and r.core.status.selected_mode == LAND
 
 
 def test_a_mode_chosen_without_a_mission_means_nothing():

@@ -440,8 +440,8 @@ class FlightCore:
         explained = isinstance(flight, Asked | Ours) and new.arm_reason in COMMANDS and our_end
         self.stepped_in = changed and not new.armed and not explained
         # While disarmed, PX4 never changes the selected mode by itself. As it disarms, it goes back to the last one
-        # that allows arming: ours after a flight of ours.
-        chosen = new.selected_mode not in (old.selected_mode, Nav.OFFBOARD)
+        # that allows arming: ours after a flight of ours. Land can be our own command that came after the disarming.
+        chosen = new.selected_mode not in (old.selected_mode, Nav.OFFBOARD, Nav.LAND)
         self.mode_chosen = chosen and not new.armed and new.boot == old.boot
 
     def _see_owner(self, status):
