@@ -1240,6 +1240,31 @@ def test_one_sighting_outside_both_errors_moves_nothing_and_a_second_must_agree(
     assert look(*[10] * (1 + math.ceil(0.2 * rate))).x > 0.5  # the second, at least 0.2 s later
 
 
+@pytest.mark.parametrize('side,up', [(0.8, 0), (1.2, 0), (0, 1.2), (0, -1.2)])
+def test_when_pad_and_position_disagree_the_watch_ends_and_the_pad_can_be_watched_again(side, up):
+    """In height and up to half of apart_m sideways the place follows. Farther away it is another target."""
+
+    def look(t, above):
+        state(m, t)
+        m.image(core.Image(t, above, (core.Detection('A', (side, 0, up), (SEEN, 0, SEEN), SEEN),)))
+        m.drone_at(above)
+
+    m, t = ready()
+    watch_before = m.permission(m.find(1), t)[2]
+    assert watch_before
+    for i in range(1, 51):  # the rest of the watch, from where the drone hovers
+        look(t + i / 10, (0, 0, 2))
+        number = m.permission(m.find(1), t + i / 10)[2]
+        assert number != watch_before or i <= 11
+    there = m.targets[-1]
+    assert (there.id, there.confirmed) == (2 if side > 1 else 1, True)
+    assert math.dist(there.place, (side, 0, up)) < 0.1
+    for i in range(51, 121):  # the next approach
+        look(t + i / 10, (*there.place[:2], 2 + up))
+    assert m.judge(there.id, t + 12)[0] == core.OK, why(m, there.id, t + 12)
+    assert side < 1 or m.judge(1, t + 12)[0] == core.NOT_WATCHED
+
+
 def test_a_second_opinion_agrees_in_height_too_and_comes_from_the_same_time():
     def look(m, t, z):
         assert m.image(core.Image(t, (0, 0, 3), (core.Detection('A', (0, 0, z), (0.0009, 0, 0.0009), 0.0009),)))

@@ -116,6 +116,20 @@ subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
 
+**When the pad and the drone's position disagree,** the drone goes up, looks again and
+approaches afresh. This takes no step of its own:
+
+- **It stops.** The watch ends, so a descent brakes and climbs by `climb_m`, and a descent that has not begun is refused.
+- **It climbs and looks again.** The next attempt begins at `operating_m`, 3 m in both pad missions, and looks for 2 s.
+- **In height, and up to half of `apart_m` sideways** (1 m), the place follows within about 4 s.
+- **Farther away the map lists the pad as another target**, and the old place is not seen any more. After two failed
+  attempts both pad missions mark it `skipped` and approach the nearest other target once. In an arena with several pads
+  this can be another pad.
+- **If there is none, the pad counts as lost:** they fly home, and the mission fails. Your own mission needs the same
+  steps, see `rough.xml`.
+
+`KeepAboveTarget` looks at the old number until the mission changes it, so it does not guard against a pad that far off.
+
 `ApproachPad` in `rough.xml` is the older step of v0.2.0, kept as it was for missions
 that call it. It needs `last_look_m`, `max_sighting_age_s` and `max_shift_m`, and uses
 no landing watch. New missions use `ApproachTarget`.

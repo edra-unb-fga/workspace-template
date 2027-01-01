@@ -26,6 +26,10 @@ def test_descent(package, mission):
     assert approach.get('target') == '{pad}' and approach.get('operating_m') == '{takeoff_m}'
     assert approach.get('watch_s') == '{watch_s}' and approach.get('land_height_m') == '{land_height_m}'
     assert approach.get('x') == '{x}' and approach.get('y') == '{y}'
+    # A pad that is seen too far from its place is another target for the map: go there, as the first time.
+    skip, other, again = sequence.find('.//RetryUntilSuccessful[@num_attempts="2"]/../Sequence')
+    assert (skip.tag, skip.get('target'), skip.get('mark')) == ('MarkTarget', '{pad}', 'skipped')
+    assert (other.tag, other.attrib) == ('NextTarget', {'target': '{pad}'}) and again.attrib == approach.attrib
     if mission == 'visit':
         assert 'reference_missions' in config['packages']
     assert trees.find('.//DescendToTarget') is None
