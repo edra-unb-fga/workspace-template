@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fly the start files of a drone's computer (drone/) against the simulator, over a simulated serial cable.
 
-First run `tools/demo up first_hover`. This takes PX4 away from the simulator's own ROS side and joins it to
-drone/compose.yaml by a cable of 921600 baud: no simulator clock, no simulator files. It says nothing about real
-hardware, a real serial port or a camera. Afterwards run `tools/demo down`.
+First run `tools/demo up first_hover --max-rtf 1.1`. This takes PX4 away from the simulator's own ROS side and joins
+it to drone/compose.yaml by a cable of 921600 baud: no simulator clock, no simulator files. It says nothing about
+real hardware, a real serial port or a camera. Afterwards run `tools/demo down`.
 """
 
 import argparse
@@ -77,7 +77,7 @@ class Simulator:
         filters = [part for label in labels for part in ('--filter', f'label=com.docker.compose.{label}')]
         found = run(['docker', 'ps', '-q', *filters], capture_output=True).stdout.split()
         if len(found) != 1:
-            raise SystemExit(f'no running {service} of {self.project}; run tools/demo up first_hover first')
+            raise SystemExit(f'no running {service} of {self.project}; first run tools/demo up as in --help')
         return found[0]
 
     def px4(self, module, *args):
@@ -137,7 +137,7 @@ class Drone:
         override = Path(self.folder.name) / 'cable.yaml'
         # JSON is YAML, except that a tag must not have quotes.
         override.write_text(json.dumps({'services': {'link': link}}).replace('"!reset []"', '!reset []'))
-        self.compose = ['docker', 'compose', '-p', f'{simulator.project}-drone']
+        self.compose = ['docker', 'compose', '-p', f'{simulator.project}-drone', '--env-file', '/dev/null']
         self.compose += ['-f', str(ROOT / 'drone/compose.yaml'), '-f', str(override)]
         self.build = build
 
