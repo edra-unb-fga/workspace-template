@@ -50,7 +50,9 @@ jobs:
         run: ../platform/launcher/edra test
       - name: Fly
         run: |
-          ../platform/launcher/edra up "$SCENARIO" --software --shadows off
+          # GitHub gives private repositories two processors, which simulate slowly. A quarter of real speed
+          # also gives the mission four times as long to finish.
+          ../platform/launcher/edra up "$SCENARIO" --software --shadows off --max-rtf 0.25
           ../platform/launcher/edra camera
           ../platform/launcher/edra mission
       - name: Collect the logs
