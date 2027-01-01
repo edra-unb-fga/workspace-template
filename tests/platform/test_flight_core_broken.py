@@ -44,6 +44,16 @@ BROKEN = {
         'return Stop(self._stopping_point(), self.now)',
         rules.test_wind_can_delay_a_landing_but_not_prevent_it,
     ),
+    'a mode chosen on the ground is ignored': (
+        'self.mode_chosen = chosen and not new.armed',
+        'self.mode_chosen = False',
+        partial(rules.test_a_mode_chosen_on_the_ground_ends_the_mission, 'between two flights', rules.POSITION_MODE),
+    ),
+    'the mode from before the mission counts as chosen': (
+        'not in (old.selected_mode, Nav.OFFBOARD)',
+        '!= Nav.OFFBOARD',
+        rules.test_a_switch_that_never_moves_and_px4s_own_changes_do_not_end_a_mission,
+    ),
     'after a start it does not wait': (
         'return safe and min(self.now - state.down_since[0], self.real - state.down_since[1]) >= state.quiet_for',
         'return safe',
@@ -671,7 +681,7 @@ SEEDS = {
     'the heartbeat goes on while PX4 lands': 0,
     'the landing is asked again half a second later': 0,
     'the landing is asked with an old status': 40,
-    'an open arm command is forgotten after a while': 53,
+    'an open arm command is forgotten after a while': 1112,
     'a pilot who arms settles our arm command': 86,
     'a disarm is sent after a pilot was involved': 113,
     'each request to begin causes a disarm at once': 1,
@@ -701,7 +711,7 @@ SEEDS = {
 
 
 LOW_SEEDS = {
-    'a low goal starts too fast': 5,
+    'a low goal starts too fast': 27,
     'a low goal interrupts braking': 16,
     'a low goal replaces a distant target': 300,
 }
@@ -728,7 +738,7 @@ def test_the_judge_sees_it_over_a_bad_connection(name, monkeypatch):
 # These only cost the mission something. The drone stays safe.
 LATE_SEEDS = {
     'an armed status with the stamp of the command is not ours': 20,
-    'a refusal with the stamp of the command is ignored': 402,
+    'a refusal with the stamp of the command is ignored': 589,
 }
 
 

@@ -35,7 +35,7 @@ Nobody has flown this on a real drone yet. The facts below come from PX4 v1.18's
 
 **Kill switch.** Leave it on **until the drone is reported disarmed**. It stops the motors at once, but PX4 stays armed and in Offboard for 5 s, and no message tells our node. Released within that time, the motors start again and the drone flies back to its goal.
 
-**On the ground.** Choosing a mode does not stop a waiting mission: its next `Takeoff` selects Offboard again. Switch kill on before anybody walks up to the drone. PX4 does not arm with it. To end the mission, call the service `flight/land_now`: `ros2 service call /flight/land_now flight_interfaces/srv/LandNow "{reason: pilot}"`. `tools/demo land` does the same, but only in the simulation's container.
+**On the ground.** Moving the mode switch ends the mission, also between two of its flights. The drone then stays on the ground until somebody starts a mission again. `flight/state` shows it: `mission_id` is empty and `last_mission_code` is 300. Before anybody walks up to the drone, still switch kill on: PX4 does not arm with it. Without a radio, call the service `flight/land_now`: `ros2 service call /flight/land_now flight_interfaces/srv/LandNow "{reason: pilot}"`. `tools/demo land` does the same, but only in the simulation's container.
 
 ## The mission client
 

@@ -48,7 +48,9 @@ This order needs no global position. PX4's Hold mode does need one, so the adapt
 
 **After the adapter starts**, the phase is *handed over*: silent, until PX4 has reported landed and disarmed for 5 s without a break. It sends no disarm of its own, because that could stop a pilot who has just armed.
 
-**On the ground, PX4's selected mode does not matter.** PX4 changes it by itself after a landing: it even reports Offboard again, with the failsafe cleared. Only arming that the adapter did not ask for counts as a takeover there. PX4 says why it armed: a radio switch or stick is never ours, also while Offboard is selected and our own arm command is open. To stop a waiting mission from taking off again, use "land now", or a switch that keeps PX4 from arming.
+**Choosing a mode on the ground ends the mission**, as it does in the air. The drone does not take off again by itself: the mission must be started again. What counts is that the *selected* mode changes to another one than Offboard while the drone is disarmed. PX4 v1.18 never does that by itself. As it disarms, it goes back to the last selected mode that allows arming, which is our Offboard after a flight of ours. The mode that PX4 is *in* says nothing here, and neither does the mode that was selected before the mission: a switch that never moves ends nothing.
+
+**Arming that the adapter did not ask for** is a takeover too. PX4 says why it armed: a radio switch or stick is never ours, also while Offboard is selected and our own arm command is open.
 
 ## 3. Goals
 
@@ -260,7 +262,7 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 
 | Event | Evidence |
 |---|---|
-| Takeover | While armed: PX4 leaves the mode the adapter asked for, reports a failsafe, or disarms for another reason than a landing or an unused arming. While disarmed: PX4 becomes armed and the adapter did not ask. One exception while the adapter is landing: PX4's Land mode is expected. PX4 or pilot is reported when PX4's data tells them apart, otherwise "unknown" |
+| Takeover | While armed: PX4 leaves the mode the adapter asked for, reports a failsafe, or disarms for another reason than a landing or an unused arming. While disarmed: PX4 becomes armed and the adapter did not ask, or, during a mission, the selected mode changes to another one than Offboard. One exception while the adapter is landing: PX4's Land mode is expected. PX4 or pilot is reported when PX4's data tells them apart, otherwise "unknown" |
 | PX4 data lost | No new position, status or landed report within the times in section 7, or a clock that stops or runs backwards |
 | Position, height or speed lost | PX4 marks any of them invalid in the position message, or the heading is not a number |
 | Position jump | PX4's reset counters change |
@@ -272,6 +274,8 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 - **Without a position PX4 cannot land at a point.** It descends, and drifts with the wind and its last speed.
 - **When the adapter goes silent**, PX4 takes about 1 s to react. In the meantime the drone goes on with its last command. At 2 m/s without GPS it went about 3 m further, came back, and landed about 2 m from where the silence began (three trials).
 - **If a pilot takes over in the same moment** as the adapter asks for Land, the land command can win. PX4 reports its state at most five times a second, so this window is usually a few tenths of a second. The report it relies on is at most 1 s old, and the command needs a moment to arrive. The pilot's next command wins, because the adapter never repeats its own.
+- **If a pilot chooses a mode on the ground in the same moment** as the adapter selects Offboard, for its first step of a takeoff, the later one wins. If that is ours and no report came in between, nobody notices the pilot, and the drone takes off. The pilot's next switch works as always. The adapter never selects Offboard twice in one takeoff.
+- **A radio that connects for the first time on the ground** counts as a choice: PX4 then takes the mode of its switch. So switch it on before the mission starts.
 - **After a pilot takes over, landing is up to the pilot.**
 - **A mission that is ended just as the drone arms** may still let it rise briefly before it lands: about 0.4 m in tests of the logic alone. If the clock stops just after a climb command, about 1 m.
 - **A ground station that arms in Offboard mode at the same moment as the adapter** looks like the adapter. PX4 does not say who sent a command.

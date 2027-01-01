@@ -16,6 +16,7 @@ from btcpp_ros2_interfaces.action import ExecuteTree
 from flight_client import stop
 from flight_interfaces.msg import MissionProgress, MissionState, VehicleState
 from flight_interfaces.srv import LandNow
+from px4_msgs.msg import VehicleStatus
 from rclpy.action import ActionClient
 
 import edra_pytest
@@ -521,6 +522,20 @@ def test_land_now_ends_a_mission_that_does_not_look(world, program):
     message = running.ends(GoalStatus.STATUS_ABORTED)
     assert 'a visitor on the field' in message and '(code 306)' in message
     assert message.endswith('landed and disarmed confirmed')
+
+
+@pytest.mark.flight
+def test_a_pilot_who_chooses_a_mode_on_the_ground_ends_the_mission(world, program):
+    world.pilot_takes()  # before the mission, so it ends nothing: a switch that already stands there
+    running = program(f'<Sequence>{BEGIN}{(TAKEOFF + LAND) * 2}<Wait seconds="600"/></Sequence>')
+    running.start_mission('HOVERING')
+    world.run(120, until=lambda: world.state.last_sequence == 4 and world.phase('WAITING')())
+    world.run(3.0)
+    assert world.phase('WAITING')() and world.nav == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    world.pilot_takes()
+    message = running.ends(GoalStatus.STATUS_ABORTED)
+    assert '(code 300)' in message and world.state.last_mission_code == ft.Code.PILOT_TOOK_OVER
+    assert not world.armed
 
 
 def demo_land(world):
