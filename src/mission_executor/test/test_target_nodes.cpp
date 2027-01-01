@@ -685,6 +685,10 @@ TEST_F(KeepAboveTest, WhenTheClimbGainsLessThanPx4SaysItAimsHigher)
   arrive();
   ASSERT_TRUE(goals(5)) << tree.why();
   EXPECT_NEAR(go.goal(4).target.point.z, 2.5 + 0.9, 1e-5);
+  settle();
+  arrive();  // the third climb that did not help is the last
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("it climbed 3 times"), std::string::npos) << tree.why();
 }
 
 TEST_F(KeepAboveTest, NoFlightBeginsUntilAnImageShowsThatTheDroneIsHighEnough)
