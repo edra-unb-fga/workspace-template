@@ -17,6 +17,10 @@ What the drone does in every situation is the [agreed flight behaviour](flight-b
 | Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies. Without a mission it only says so |
 | `tools/demo mission --cancel`, or Ctrl-C in `tools/demo mission` | Cancels the mission at the mission program | While the mission program runs |
 
+## A real drone
+
+The pilot's checklist, PX4's settings and the order of tests are in [first flight of a real drone](first-real-flight.md).
+
 ## The mission client
 
 The mission program puts the mission ID in front of the result of `/mission/execute`.
@@ -37,7 +41,7 @@ before startup (see the [scenario contract](scenarios.md)).
 
 ## PX4's settings in simulation
 
-In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. None of them is about arming without a radio: PX4 asks for one only in modes that are flown with sticks, and Offboard is not one of them. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
+In simulation nobody can take over, so a missing radio or ground station does not block arming. Losing the Offboard heartbeat for 1 s and a critical battery both make PX4 land. Startup writes these [PX4 settings](px4-settings.md) and refuses to start if PX4 has others. None of them is about arming without a radio: PX4 asks for one only in modes that are flown with sticks, and Offboard is not one of them. The reaction to a lost radio is set to Land as well. It does nothing here, because PX4 ignores a radio that was missing when it armed. These are simulation settings; a real vehicle needs a vehicle-specific review of link and failsafe parameters.
 
 `tools/demo failsafe` tests that guard: it takes off, freezes the flight node, and PX4 must land and disarm without it. Then it wakes the node, which must release the mission.
 

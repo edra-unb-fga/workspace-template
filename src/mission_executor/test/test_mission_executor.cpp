@@ -1512,6 +1512,23 @@ TEST(MissionExecutorFlightTest, RemappedServerCountsAsThere)
   EXPECT_EQ(result->code, ResultCode::SUCCEEDED) << result->result->return_message;
 }
 
+TEST(MissionExecutorFlightTest, TheClimbBeforeAGoalFollowsTheVehiclesLowHeight)
+{
+  ExecutorHarness h(sequence({kBegin, goTo(3)}), {{"low_height", 1.5}});
+  h.adapter->flyWhenBegun();
+  StandInServer<GoTo> go_to("flight/go_to", true, true);
+  auto handle = h.sendGoal();
+  ASSERT_TRUE(go_to.waitForGoals(1));
+  auto refused = ending<GoTo>(Code::OUTSIDE_LIMITS);
+  refused.final_pose.header.frame_id = "mission";
+  refused.final_pose.pose.position.z = 1.2;  // low for this vehicle, not for the x500
+  go_to.finish(0, go_to.kAborted, refused);
+  ASSERT_TRUE(go_to.waitForGoals(2));
+  EXPECT_DOUBLE_EQ(go_to.goal(1).target.point.z, 1.9);
+  go_to.finish(1, go_to.kAborted, ending<GoTo>(Code::TIMEOUT));
+  EXPECT_TRUE(h.finish(handle));
+}
+
 TEST(MissionExecutorFlightTest, ConditionFailureTextUpdatesWhenDetectionsArriveLater)
 {
   ExecutorHarness h(sequence(

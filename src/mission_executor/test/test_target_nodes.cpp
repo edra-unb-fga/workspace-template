@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <limits>
@@ -13,6 +14,7 @@
 #include <flight_interfaces/action/go_to.hpp>
 #include <flight_interfaces/action/hold.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
+#include <flight_interfaces/srv/begin_mission.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -25,6 +27,7 @@
 
 using namespace std::chrono_literals;
 using flight_interfaces::msg::VehicleState;
+using flight_interfaces::srv::BeginMission;
 using mission_executor::FlightMission;
 using target_interfaces::msg::Target;
 using target_interfaces::msg::TargetList;
@@ -59,8 +62,11 @@ public:
     bool pose_sends{true};             // mission to base_link on /tf
     double pose_ago{0};                // s, how far the stamp of that pose lies back
     double seen_ago{0};                // s, since each target was last seen
+    double believed_ago{0};            // s, how much older the last sighting is that was believed
     double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
+    int images{-1};  // so many new images are still to come. -1: one with each list
+    flight_interfaces::msg::FlightLimits limits;  // of each mission that begins
   };
 
   World() : node_(std::make_shared<rclcpp::Node>("world"))
@@ -83,6 +89,13 @@ public:
         reply->accepted = refusal.empty();
         reply->message = refusal;
         reply->revision = reply->accepted ? static_cast<uint32_t>(requests.size()) : 0;
+      });
+    begin_ = node_->create_service<BeginMission>(
+      "flight/begin_mission",
+      [this](BeginMission::Request::SharedPtr, BeginMission::Response::SharedPtr reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        reply->accepted = true;
+        reply->limits = say_.limits;
       });
     timer_ = node_->create_wall_timer(50ms, [this] { send(); });
     executor_.add_node(node_);
@@ -111,11 +124,15 @@ private:
     if (say_.map_sends) {
       auto list = say_.list;
       const auto now = rclcpp::Clock().now();
-      const auto seen = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+      if (say_.images != 0) {
+        seen_ = now - rclcpp::Duration::from_seconds(say_.seen_ago);
+        say_.images = std::max(-1, say_.images - 1);
+      }
       list.header.stamp = now - rclcpp::Duration::from_seconds(say_.list_ago);
       for (auto & target : list.targets) {
-        target.last_seen = seen;
-        target.may_land_until = seen + rclcpp::Duration::from_seconds(say_.allowed);
+        target.camera_above_time = seen_;
+        target.last_seen = seen_ - rclcpp::Duration::from_seconds(say_.believed_ago);
+        target.may_land_until = seen_ + rclcpp::Duration::from_seconds(say_.allowed);
       }
       lists_->publish(list);
     }
@@ -155,6 +172,8 @@ private:
   rclcpp::Publisher<TargetList>::SharedPtr lists_;
   rclcpp::Publisher<VehicleState>::SharedPtr states_;
   rclcpp::Service<MarkTarget>::SharedPtr marks_;
+  rclcpp::Service<BeginMission>::SharedPtr begin_;
+  rclcpp::Time seen_{0, 0, RCL_SYSTEM_TIME};
   rclcpp::TimerBase::SharedPtr timer_;
   rclcpp::executors::SingleThreadedExecutor executor_;
   std::thread thread_;
@@ -164,7 +183,7 @@ private:
 class Tree
 {
 public:
-  explicit Tree(const std::string & body)
+  explicit Tree(const std::string & body, mission_executor::LowFlight low = {})
   {
     static int count = 0;
     node_ = std::make_shared<rclcpp::Node>("targets_mission_" + std::to_string(count++));
@@ -175,7 +194,7 @@ public:
     factory_.registerBehaviorTreeFromText(
       R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
     board = BT::Blackboard::create();
-    mission = std::make_shared<FlightMission>("test");
+    mission = std::make_shared<FlightMission>("test", low);
     FlightMission::share(mission, *board);
     tree_ = factory_.createTree("Test", BT::Blackboard::create(board));
     executor_.add_node(node_);
@@ -549,6 +568,258 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
 using flight_interfaces::action::GoTo;
 using flight_interfaces::action::Hold;
 
+class KeepAboveTest : public ::testing::Test
+{
+protected:
+  void SetUp() override { camera(2.0); }
+  /// How far above the pad the camera is, in this many new images. -1: in all that follow.
+  void camera(float above, int images = -1)
+  {
+    world.change([=](auto & s) {
+      s.list.targets.front().camera_above_m = above;
+      s.images = images;
+    });
+  }
+  BT::NodeStatus tickFor(std::chrono::milliseconds time)
+  {
+    auto status = BT::NodeStatus::RUNNING;
+    const auto end = std::chrono::steady_clock::now() + time;
+    while (status == BT::NodeStatus::RUNNING && std::chrono::steady_clock::now() < end) {
+      status = tree.tick();
+      std::this_thread::sleep_for(10ms);
+    }
+    return status;
+  }
+  /// Ticks until so many goals have been sent.
+  bool goals(size_t count)
+  {
+    return eventually([&] {
+      tree.tick();
+      return go.goals() >= count;
+    });
+  }
+  /// PX4 says that the newest goal is reached.
+  void arrive()
+  {
+    go.finish(go.goals() - 1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  }
+
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  const std::string body{
+    R"(<KeepAboveTarget target="1" min_m="1.2" back_to_m="2" x="{@bx}" y="{@by}" z="{@bz}">
+                 <GoTo frame="mission" x="3" y="2" z="2.5"/>
+                 <GoTo frame="mission" x="{@bx}" y="{@by}" z="{@bz}"/></KeepAboveTarget>)"};
+  Tree tree{body};
+};
+
+TEST_F(KeepAboveTest, TwoImagesFromTooCloseClimbBackAndTheAttemptFails)
+{
+  world.change([](auto & s) { s.x = 2, s.y = 1; });
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING) << tree.why();
+  ASSERT_TRUE(go.waitForGoals(1));
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  EXPECT_EQ(tree.mission->cancelled_through, go.goal(0).sequence);
+  EXPECT_EQ(go.goal(1).target.header.frame_id, "mission");
+  EXPECT_EQ(go.goal(1).target.point.x, 2);
+  EXPECT_EQ(go.goal(1).target.point.y, 1);
+  EXPECT_NEAR(go.goal(1).target.point.z, 2.5 + 0.9, 1e-5);
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);  // the climb goes on to its end
+  arrive();
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_EQ(tree.why().find("No image"), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3));  // the next attempt begins afresh, with its flight
+  EXPECT_EQ(go.goal(2).target.point.z, 2.5);
+}
+
+TEST_F(KeepAboveTest, OneOddImageIsNotEnoughHoweverOftenTheListRepeatsIt)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(1200ms), BT::NodeStatus::RUNNING) << tree.why();
+  camera(0.8, 1);  // not in a row: more than a second lies between
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
+}
+
+TEST_F(KeepAboveTest, ImagesThatTheMapDoesNotBelieveCountToo)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  world.change([](auto & s) { s.believed_ago = 3; });
+  camera(0.8, 1);
+  EXPECT_EQ(tickFor(400ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
+  camera(1.1);
+  EXPECT_TRUE(goals(2));
+}
+
+TEST_F(KeepAboveTest, AnApproachThatBeginsLowClimbsFirstAndThenFlies)
+{
+  camera(0.7);
+  settle();
+  ASSERT_TRUE(goals(1));
+  EXPECT_NEAR(go.goal(0).target.point.z, 2.5 + 1.3, 1e-5);
+  camera(2.0);
+  arrive();
+  ASSERT_TRUE(goals(2)) << tree.why();
+  EXPECT_EQ(go.goal(1).target.point.z, 2.5);
+}
+
+TEST_F(KeepAboveTest, WhenTheClimbGainsLessThanPx4SaysItAimsHigher)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  world.change([](auto & s) { s.z = 3.2; });  // PX4 sees 0.7 m gained, the camera nothing
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 3.2 + 0.9, 1e-5);
+  arrive();  // PX4 is content, the camera is not
+  ASSERT_TRUE(goals(4));
+  world.change([](auto & s) { s.z = 2.5; });  // PX4's height drops, and nothing holds the goal down
+  settle();
+  arrive();
+  ASSERT_TRUE(goals(5)) << tree.why();
+  EXPECT_NEAR(go.goal(4).target.point.z, 2.5 + 0.9, 1e-5);
+  settle();
+  arrive();  // the third climb that did not help is the last
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("it climbed 3 times"), std::string::npos) << tree.why();
+}
+
+TEST_F(KeepAboveTest, NoFlightBeginsUntilAnImageShowsThatTheDroneIsHighEnough)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.0);
+  ASSERT_TRUE(goals(2));
+  camera(1.0, 0);  // from here on no image shows the target
+  arrive();
+  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.0 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("No image shows that the climb helped"), std::string::npos)
+    << tree.why();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 2.5 + 1.0, 1e-5);  // the next attempt climbs, too
+  camera(2.0);
+  arrive();
+  ASSERT_TRUE(goals(4)) << tree.why();
+  EXPECT_EQ(go.goal(3).target.point.z, 2.5);
+}
+
+// GoTo settles for a second at its end. The target may be out of view by then.
+TEST_F(KeepAboveTest, AClimbThatAnImageProvedCountsWhenTheTargetThenLeavesTheView)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  camera(2.0);
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(2.0, 0);
+  EXPECT_EQ(tickFor(1200ms), BT::NodeStatus::RUNNING);
+  arrive();
+  EXPECT_EQ(tickFor(2s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(tree.why().find("No image"), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3)) << tree.why();
+  EXPECT_EQ(go.goal(2).target.point.z, 2.5);  // the next attempt flies
+}
+
+TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
+{
+  tree.mission->max_height = 3.0;
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  EXPECT_EQ(go.goal(1).target.point.z, 3.0);
+  world.change([](auto & s) { s.z = 2.7; });  // near enough for GoTo, but not for the camera
+  settle();
+  arrive();
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("max_height leaves no room"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 2u);
+  // Below low_height the adapter refuses a goal while the drone brakes.
+  world.change([](auto & s) { s.z = 0.1; });
+  settle();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 1.4, 1e-6);
+  tree.halt();
+  world.change([](auto & s) { s.z = 2.95; });
+  settle();
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("max_height leaves no room"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 3u);
+}
+
+TEST_F(KeepAboveTest, TheClimbEndsAboveTheVehiclesLowHeight)
+{
+  world.change([](auto & s) { s.z = 0.1; });
+  camera(1.1);
+  Tree other{body, {1.5, 0.5}};
+  settle();
+  ASSERT_TRUE(eventually([&] {
+    other.tick();
+    return go.goals() >= 1;
+  }));
+  EXPECT_NEAR(go.goal(0).target.point.z, 1.9, 1e-6);
+  other.halt();
+}
+
+TEST_F(KeepAboveTest, AfterAClimbThatFailedBothReasonsStayVisibleAndTheNextAttemptClimbs)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::TIMEOUT));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
+  EXPECT_NE(tree.why().find("climb helped: "), std::string::npos) << tree.why();
+  ASSERT_TRUE(goals(3));
+  EXPECT_NEAR(go.goal(2).target.point.z, 2.5 + 0.9, 1e-5);
+}
+
+TEST_F(KeepAboveTest, APilotWhoTakesOverDuringTheClimbEndsIt)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  camera(1.1);
+  ASSERT_TRUE(goals(2));
+  go.finish(1, go.kAborted, ending<GoTo>(mission_executor::FlightCode::PILOT_TOOK_OVER));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(go.goals(), 2u);
+  EXPECT_EQ(tree.mission->cause->code, mission_executor::FlightCode::PILOT_TOOK_OVER);
+}
+
+TEST_F(KeepAboveTest, WithoutAFreshDistanceItStopsNothing)
+{
+  ASSERT_EQ(tickFor(500ms), BT::NodeStatus::RUNNING);
+  camera(0);  // a map that does not say it
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  world.change([](auto & s) {
+    s.list.targets.front().camera_above_m = 0.8;
+    s.seen_ago = 1.2;
+  });
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  world.change([](auto & s) {
+    s.seen_ago = 0;
+    s.list.mission_id = "another";
+  });
+  EXPECT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING) << tree.why();
+  EXPECT_EQ(go.goals(), 1u);
+}
+
+TEST_F(KeepAboveTest, TheAnswerOfTheFlightIsPassedOn)
+{
+  ASSERT_EQ(tickFor(300ms), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  go.finish(0, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  EXPECT_EQ(tickFor(1s), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
 // A v0.2.0 mission calls ApproachPad with the settings of that release. It must pass the check
 // before flight and send the same first goal.
 TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
@@ -587,6 +858,97 @@ TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
     return go.goals() > count;
   }));
   EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
+  tree.haltTree();
+}
+
+// A small drone in a closed loop. PX4 flies its own height to each goal at up to 1 m/s, and the true
+// height falls behind it by the error that was recorded in a flight that sank onto a pad.
+TEST(ApproachPadTest, WithARecordedErrorOfTheVerticalSpeedItNeverSinksOntoThePad)
+{
+  constexpr double kError[] = {0.43, 0.49, 0.64, 0.71, 0.95, 0.93, 0.79,
+                               0.82, 0.68, 0.45, 0.30, 0.16, 0.0};  // m/s, second by second
+  Workspace workspace;
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  StandInServer<Hold> hold{"flight/hold", true, true};
+  double believed = 2.5, camera = 2.0;  // the pad is at 0.5 m
+  const auto show = [&] {
+    world.change([&](auto & s) {
+      s.x = 3, s.y = 2, s.z = believed;
+      s.list.targets.front().camera_above_m = std::max(0.01, camera);
+      s.images = camera > 0.5 ? -1 : 0;  // from lower down the pad is not in view
+    });
+  };
+  show();
+  auto node = std::make_shared<rclcpp::Node>("wrong_height");
+  BT::BehaviorTreeFactory factory;
+  mission_executor::MissionLoader loader(
+    {"reference_missions"}, "ApproachTarget", factory, BT::RosNodeParams(node));
+  loader.registerTrees(factory);
+  auto global = BT::Blackboard::create();
+  const auto mission = std::make_shared<FlightMission>("test");
+  FlightMission::share(mission, *global);
+  auto board = BT::Blackboard::create(global);
+  board->set("target", 1);
+  board->set("watch_s", 7.0);
+  board->set("land_height_m", 0.65);
+  board->set("operating_m", 0.0);
+  auto tree = factory.createTree("ApproachTarget", board);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  settle();
+
+  using Clock = std::chrono::steady_clock;
+  const auto begin = Clock::now();
+  auto before = begin;
+  size_t goals = 0, holds = 0;
+  double there = -1, held = 0, lowest = camera, down_while_low = 0;
+  int attempts = 1;
+  for (double t = 0; t < 12;) {
+    const auto now = Clock::now();
+    const double dt = std::chrono::duration<double>(now - before).count();
+    before = now;
+    t = std::chrono::duration<double>(now - begin).count();
+    if (go.goals() > goals) {
+      goals = go.goals();
+      there = -1;
+    }
+    double step = 0;
+    if (goals && mission->cancelled_through < go.goal(goals - 1).sequence && there < 0.5) {
+      const double wanted = go.goal(goals - 1).target.point.z;
+      step = std::clamp(wanted - believed, -dt, dt);
+      down_while_low += camera < 1.15 && step < 0 ? -step : 0;
+      there = std::abs(wanted - believed) < 0.05 ? std::max(0.0, there) + dt : -1;
+      if (there >= 0.5) {
+        go.finish(goals - 1, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+      }
+    }
+    if (hold.goals() > holds) {
+      holds = hold.goals();
+      held = t + hold.goal(holds - 1).duration;
+    } else if (holds && t >= held) {
+      hold.finish(holds - 1, hold.kSucceeded, ending<Hold>(mission_executor::FlightCode::OK));
+      held = 1e9;
+    }
+    const auto second = std::min(static_cast<size_t>(t), std::size(kError) - 1);
+    believed += step;
+    camera += step - kError[second] * dt;
+    lowest = std::min(lowest, camera);
+    if (camera <= 0.2) {
+      break;  // on the pad
+    }
+    show();
+    executor.spin_some();
+    if (tree.tickExactlyOnce() == BT::NodeStatus::FAILURE) {
+      ++attempts;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  // PX4's height never recovers here, so each attempt sinks until two images stop it.
+  EXPECT_GT(lowest, 0.9);
+  EXPECT_LT(down_while_low, 0.2);
+  EXPECT_GT(attempts, 1);
   tree.haltTree();
 }
 
@@ -649,6 +1011,59 @@ TEST_F(DescentTest, ReplacesWithoutCancellingAndChecksTheFinalSpeedAndSighting)
   EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
   EXPECT_EQ(tree.mission->cancelled_through, 0u);
   EXPECT_FALSE(go.cancelRequested(0));
+}
+
+TEST_F(DescentTest, NeverAsksForMoreSpeedThanTheMissionMayFly)
+{
+  struct Row
+  {
+    float sideways, climb, descent, asks_sideways, asks_vertical;
+  };
+  for (const auto & row :
+       {Row{5, 2, 1.5, 1.5, 0.45}, Row{1, 2, 0.3, 1, 0.3}, Row{1, 0.2, 1.5, 1, 0.2}}) {
+    SCOPED_TRACE(row.asks_vertical);
+    world.change([&row](auto & s) {
+      s.limits.min_height = 0.5;
+      s.limits.max_horizontal_speed = row.sideways;
+      s.limits.max_climb_speed = row.climb;
+      s.limits.max_descent_speed = row.descent;
+    });
+    Tree begun{
+      R"(<Sequence><BeginMission/><DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/></Sequence>)"};
+    const auto sent = go.goals();
+    ASSERT_TRUE(eventually([&] {
+      begun.tick();
+      return go.goals() > sent;
+    }))
+      << begun.why();
+    EXPECT_FLOAT_EQ(go.goal(sent).max_horizontal_speed, row.asks_sideways);
+    EXPECT_FLOAT_EQ(go.goal(sent).max_vertical_speed, row.asks_vertical);
+    begun.halt();
+  }
+}
+
+TEST_F(DescentTest, FollowsTheVehiclesRulesNearTheGround)
+{
+  struct Case
+  {
+    double height, speed;
+    float asks;
+  };
+  for (const auto & [low, speed, asks] :
+       {Case{1.0, 0.3, 1.5f}, Case{2.5, 0.3, 0.3f}, Case{2.5, 3.0, 1.5f}}) {
+    Tree tree{
+      R"(<DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/>)", {low, speed}};
+    tree.mission->min_height = 0.5;
+    const auto sent = go.goals();
+    ASSERT_TRUE(eventually([&] {
+      tree.tick();
+      return go.goals() > sent;
+    }))
+      << tree.why();
+    EXPECT_DOUBLE_EQ(go.goal(sent).target.point.z, 2.15);
+    EXPECT_FLOAT_EQ(go.goal(sent).max_horizontal_speed, asks);
+    tree.halt();
+  }
 }
 
 TEST_F(DescentTest, FollowsThePadDownToTheMissionMinimumAndSettlesThere)

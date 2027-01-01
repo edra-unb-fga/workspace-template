@@ -2,17 +2,23 @@
   <!-- An approach hands over to Land. It never commits to landing itself. -->
   <BehaviorTree ID="ApproachTarget">
     <Sequence>
-      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="travel_z := operating_m &lt;= 0 || z + 2 &gt; operating_m ? z + 2 : operating_m"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{travel_z}" tolerance="0.15" name="Over target"/>
-      <Hold duration="2"/>
-      <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
-      <Script code="above := z + 2"/>
-      <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
-      <Hold duration="{watch_s}"/>
-      <TargetPlace target="{target}" watch="{landing_watch}" z="{seen_z}"/>
-      <ScriptCondition name="target height consistent"
-                       code="height_gate_m &lt;= 0 || (seen_z - expected_z &lt; height_gate_m &amp;&amp; expected_z - seen_z &lt; height_gate_m)"/>
+      <!-- The camera alone tells how far the pad is below. If it is too close, PX4's height may be wrong: climb. -->
+      <KeepAboveTarget target="{target}" min_m="1.2" back_to_m="2" x="{back_x}" y="{back_y}" z="{back_z}">
+        <Sequence>
+          <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+          <Script code="travel_z := operating_m &lt;= 0 || z + 2 &gt; operating_m ? z + 2 : operating_m"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{travel_z}" tolerance="0.15" name="Over target"/>
+          <Hold duration="2"/>
+          <TargetPlace target="{target}" remembered="true" x="{x}" y="{y}" z="{z}"/>
+          <Script code="above := z + 2"/>
+          <GoTo frame="mission" x="{x}" y="{y}" z="{above}" tolerance="0.15"/>
+          <Hold duration="{watch_s}"/>
+          <TargetPlace target="{target}" watch="{landing_watch}" z="{seen_z}"/>
+          <ScriptCondition name="target height consistent"
+                           code="height_gate_m &lt;= 0 || (seen_z - expected_z &lt; height_gate_m &amp;&amp; expected_z - seen_z &lt; height_gate_m)"/>
+        </Sequence>
+        <GoTo frame="mission" x="{back_x}" y="{back_y}" z="{back_z}" name="Climb back"/>
+      </KeepAboveTarget>
       <Fallback>
         <DescendToTarget target="{target}" continue_watch="{landing_watch}" land_height_m="{land_height_m}"/>
         <ForceFailure>

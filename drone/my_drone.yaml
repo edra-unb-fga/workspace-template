@@ -1,0 +1,22 @@
+# An example of a drone with a camera that looks down. Copy this file into the folder vehicles/ of your workspace, where
+# the simulator finds it too. Measure your own drone and change the numbers.
+schema: 1
+name: my_drone
+based_on: x500_down
+# First of all: how hard may your frame accelerate and tilt? Without these lines it gets the x500's limits, which are
+# 3, 4, 3 and 45, also when the pilot flies by hand. Gentler ones for example (docs/first-real-flight.md#px4s-settings):
+# limits:
+#   sideways_acceleration_m_s2: 2.0 # MPC_ACC_HOR
+#   upward_acceleration_m_s2: 3.0 # MPC_ACC_UP_MAX
+#   downward_acceleration_m_s2: 2.0 # MPC_ACC_DOWN_MAX
+#   tilt_deg: 30.0 # MPC_TILTMAX_AIR
+# braking: # first guesses; measure them in simulation (docs/vehicles.md#braking-numbers)
+#   divisor_m_s2: 4.0
+#   lead_s: 0.6
+#   measured_with: {sideways_speed_m_s: 5.0, sideways_acceleration_m_s2: 2.0, jerk_m_s3: 4.0, tilt_deg: 30.0}
+cameras:
+  camera:
+    image_sensor: camera
+    mount:
+      position_m: [0.0, 0.0, -0.05] # of the lens, from the middle of the drone: forward, left, up
+      rpy_deg: [0, 90, 0] # looks down, and the top of the picture points forward

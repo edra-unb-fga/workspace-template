@@ -1,0 +1,7 @@
+schema: 2
+name: first_hover
+vehicle: x500 # no camera: the first flight needs none
+world: default
+mission:
+  name: first_hover
+  package: reference_missions
