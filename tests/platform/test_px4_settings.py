@@ -17,6 +17,8 @@ import scenario
 
 pytestmark = pytest.mark.sim
 ROOT = edra_pytest.repo_root()
+PINS = json.loads((ROOT / 'docker/pins.json').read_text())
+SERIAL = ('UXRCE_DDS_CFG', 'SER_TEL2_BAUD')  # PX4 for a computer has no serial ports, so its list lacks them.
 
 FAILSAFES = {
     'UXRCE_DDS_SYNCT': 0,
@@ -26,10 +28,12 @@ FAILSAFES = {
     'COM_DISARM_LAND': 2,
     'COM_DISARM_PRFLT': 10,
     'COM_ARM_WO_GPS': 1,
+    'NAV_RCL_ACT': 3,
+    'COM_RCL_EXCEPT': 0,
 }
 SUPERVISED = {
     'nobody': {'COM_FAIL_ACT_T': 0, 'NAV_DLL_ACT': 0},
-    'radio': {'NAV_RCL_ACT': 3, 'COM_RCL_EXCEPT': 0, 'NAV_DLL_ACT': 0},
+    'radio': {'NAV_DLL_ACT': 0},
     'ground_station': {'NAV_DLL_ACT': 3, 'COM_DLL_EXCEPT': 0},
 }
 X500 = {
@@ -107,8 +111,39 @@ def test_every_setting_has_the_type_that_px4_gives_it():
         for vehicle in (scenario.load_vehicle('x500'), scenario.load_vehicle('x500_vision'))
         for who in SUPERVISED
         for s in [*px4_settings.px4_settings(vehicle | {'supervisor': who}), *px4_settings.simulation_settings(vehicle)]
-    }
+    } | {s.name: type(s.value) for s in px4_settings.DRONE if s.name not in SERIAL}
     assert settings == {name: types.get(name) for name in settings}
+
+
+def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(capsys):
+    name = 'x500_down'
+    px4_settings.main(['file', name])
+    lines = capsys.readouterr().out.splitlines()
+    first = lines.index('# Vehicle-Id Component-Id Name Value Type') + 1
+    assert all(line.startswith('#') for line in lines[:first])
+    assert PINS['px4']['version'] in lines[0] and name in lines[0]
+    loaded = {}
+    # QGroundControl skips lines that start with # and splits the others into these five.
+    for reason, line in zip(lines[first::2], lines[first + 1 :: 2], strict=True):
+        vehicle, component, setting, value, kind = line.split('\t')
+        assert reason.startswith('# ') and (vehicle, component) == ('1', '1')
+        loaded[setting] = {'6': int, '9': float}[kind](value)
+    agreed = px4_settings.px4_settings(scenario.load_vehicle(name))
+    drone_only = {'UXRCE_DDS_CFG': 102, 'SER_TEL2_BAUD': 921600, 'MAN_OVERRIDE_SPD': 1.0}
+    assert loaded == {s.name: s.value for s in agreed} | drone_only
+    assert {s.name: type(s.value) for s in agreed}.items() <= {k: type(v) for k, v in loaded.items()}.items()
+    # The simulator's own settings would harm a drone, and its tuning belongs to the frame.
+    assert not [k for k in loaded if k.startswith(('SIM_', 'SENS_', 'MC_', 'CA_', 'BAT', 'MPC_THR_', 'MPC_XY_VEL_'))]
+
+
+def test_a_file_for_an_unknown_vehicle_or_the_simulators_own_position_is_refused(capsys):
+    for name, why in (('nowhere', 'Unknown vehicle'), ('x500_vision', 'Write localization: gps')):
+        with pytest.raises(SystemExit) as stopped:
+            px4_settings.main(['file', name])
+        said = capsys.readouterr()
+        assert stopped.value.code == 2 and said.out == '' and why in said.err
+    with pytest.raises(scenario.ScenarioError, match='Write localization: gps'):
+        scenario.on_drone({'vehicle': scenario.load_vehicle('x500_vision')})
 
 
 def test_x500_vision_translates_to_vision_without_gps_settings():
@@ -337,9 +372,9 @@ def startup(tmp_path):
 def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
     assert startup.ready, startup.output
-    assert 'PX4 has all 21 agreed settings' in startup.output
+    assert 'PX4 has all 23 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 20 and 'ready too early' not in startup.events
+    assert startup.events.count('read') >= 2 * 23 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
@@ -531,7 +566,7 @@ def test_startup_checks_vision_reports_before_agent_connects(startup, gps_leaked
         assert 'fusing GPS or global position' in startup.output
     else:
         assert startup.ready, startup.output
-        assert 'PX4 has all 27 agreed settings' in startup.output
+        assert 'PX4 has all 29 agreed settings' in startup.output
         assert 'PX4 reports vision aiding active, no GPS and no global position' in startup.output
         assert startup.events[-1] == 'agent'
 

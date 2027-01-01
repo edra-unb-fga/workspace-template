@@ -10,7 +10,8 @@ import pytest
 import rclpy
 from geometry_msgs.msg import Quaternion, TransformStamped
 from rclpy.clock import ClockType
-from sensor_msgs.msg import CameraInfo
+from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Header
 
 import edra_pytest
 
@@ -20,7 +21,7 @@ from aruco_perception.geometry import _corner_errors, object_corners, pose_candi
 from aruco_perception.node import ArucoNode
 from aruco_perception.spot import SpotNode
 from camera_tools.detections import make_detection, orientation_known
-from camera_tools.detector import Findings
+from camera_tools.detector import Findings, calibration_for
 
 WIDTH, HEIGHT, FOCAL = 640, 360, 270.0
 K = np.array([[FOCAL, 0.0, WIDTH / 2], [0.0, FOCAL, HEIGHT / 2], [0.0, 0.0, 1.0]])
@@ -120,13 +121,39 @@ def test_empty_means_looked_and_silence_means_did_not_look(detector):
         return result.detections
 
     assert look(target, with_info=False) is None and detector.state == 'camera_info_mismatch'
-    assert look(target, info_age_ns=60_000_000) is None and detector.state == 'camera_info_mismatch'
+    assert look(target, info_age_ns=1_100_000_000) is None and detector.state == 'camera_info_mismatch'
+    assert len(look(target, info_age_ns=900_000_000)) == 1 and detector.state == 'observed'
     assert look(np.full_like(target, 150)) == [] and detector.state == 'missing'
     detections = look(target)
     assert len(detections) == 1 and detector.state == 'observed'
     assert orientation_known(detections[0]) == isinstance(detector, ArucoNode)
     position = detections[0].results[0].pose.pose.position
     assert np.allclose([position.x, position.y, position.z], where, atol=0.05)
+
+
+def _info(at_ms, focal=400.0, **fields):
+    k = [focal, 0.0, 320.0, 0.0, focal, 240.0, 0.0, 0.0, 1.0]
+    header = Header(frame_id='camera', stamp=rclpy.time.Time(nanoseconds=at_ms * 1_000_000).to_msg())
+    return CameraInfo(**{'header': header, 'width': 640, 'height': 480, 'k': k, 'd': [0.1, 0.0, 0.0, 0.0]} | fields)
+
+
+def test_a_late_calibration_is_replaced_by_the_newest_one_until_it_differs():
+    image = Image(header=_info(5000).header, width=640, height=480)
+    before = [_info(4900), _info(4933), _info(4966)]
+    assert calibration_for(image, before) == (before[2], '')
+    own = _info(5000, focal=500.0)
+    assert calibration_for(image, [*before, own]) == (own, '')  # its own always counts
+    for change in (
+        {'focal': 500.0},
+        {'d': [0.2, 0.0, 0.0, 0.0]},
+        {'distortion_model': 'equidistant'},
+        {'binning_x': 2},
+    ):
+        assert calibration_for(image, [*before, _info(4990, **change)]) == (None, 'camera_info_changed')
+    too_old_to_count = _info(3900, focal=500.0)
+    assert calibration_for(image, [too_old_to_count, *before]) == (before[2], '')
+    for other in (_info(3900), _info(4990, width=320), _info(4990, header=Header(stamp=image.header.stamp))):
+        assert calibration_for(image, [other]) == (None, 'camera_info_mismatch')
 
 
 def test_image_that_cannot_be_judged_stays_unanswered(detector):

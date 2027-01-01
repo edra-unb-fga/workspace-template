@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 
 import image_fingerprint as fp
 
@@ -63,7 +64,12 @@ def promote(version, images):
         subprocess.run(
             ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false', '-t', tag, image], check=True
         )
-        if tag_digest(tag) != destinations[tag]:
+        for wait in (0, 2, 5, 10):  # GitHub's registry may need a moment until it shows a new tag.
+            time.sleep(wait)
+            published = tag_digest(tag)
+            if published is not None:
+                break
+        if published != destinations[tag]:
             raise SystemExit(f'Published {tag} does not match {image}')
     anonymous_pulls(destinations)
 

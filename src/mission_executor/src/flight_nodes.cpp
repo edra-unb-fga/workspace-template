@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <initializer_list>
 #include <map>
 
@@ -17,6 +18,7 @@
 namespace
 {
 
+using mission_executor::FlightCode;
 using mission_executor::FlightNode;
 
 // The port with the adapter's own name for the server. A tree can still give another one.
@@ -80,7 +82,15 @@ public:
     answered(reply.code);
     if (reply.accepted) {
       mission().begin = Begin::kAccepted;
-      mission().min_height = reply.limits.min_height;
+      const auto & limits = reply.limits;
+      mission().min_height = limits.min_height;
+      const auto lower = [](double & kept, double limit) {
+        kept = limit > 0 ? std::min(kept, limit) : kept;  // 0: the server did not say
+      };
+      lower(mission().max_height, limits.max_height);
+      lower(mission().max_horizontal_speed, limits.max_horizontal_speed);
+      lower(mission().max_vertical_speed, limits.max_climb_speed);
+      lower(mission().max_vertical_speed, limits.max_descent_speed);
     } else if (mission().begin == Begin::kSent) {
       mission().begin = Begin::kRefused;
     }
@@ -106,8 +116,13 @@ public:
   }
 };
 
+/// Near the ground the adapter refuses a goal to the side. Then this node climbs straight up first and
+/// sends the goal once more, so no tree has to think of it. Only the adapter knows whether it may
+/// fly, so the climb is an ordinary goal: on the ground or after a takeover it refuses that as well.
 class GoToNode : public FlightNode<flight_interfaces::action::GoTo>
 {
+  static constexpr double kClimbTolerance = 0.2;  ///< m, so the climb ends above low_height
+
 public:
   using FlightNode::FlightNode;
   static BT::PortsList providedPorts()
@@ -130,16 +145,66 @@ public:
     auto & to = goal.target.point;
     // Every frame may have a stamp, and body_level needs one.
     goal.target.header.stamp = goal.face_point.header.stamp = now();
-    return read<double>("x", to.x) && read<double>("y", to.y) && read<double>("z", to.z) &&
-           read<std::string>("frame", goal.target.header.frame_id) && setHeading(goal) &&
-           read<double>("max_horizontal_speed", goal.max_horizontal_speed) &&
-           read<double>("max_vertical_speed", goal.max_vertical_speed) &&
-           read<double>("max_yaw_rate", goal.max_yaw_rate) &&
-           read<double>("tolerance", goal.tolerance) &&
-           read<double>("settle_time", goal.settle_time) && read<double>("timeout", goal.timeout);
+    if (step_ == Step::kClimb) {
+      goal.target.header.frame_id = "mission";
+      to = climb_;
+      goal.tolerance = kClimbTolerance;
+      return read<double>("max_vertical_speed", goal.max_vertical_speed);
+    }
+    if (!(read<double>("x", to.x) && read<double>("y", to.y) && read<double>("z", to.z) &&
+          read<std::string>("frame", goal.target.header.frame_id) && setHeading(goal) &&
+          read<double>("max_horizontal_speed", goal.max_horizontal_speed) &&
+          read<double>("max_vertical_speed", goal.max_vertical_speed) &&
+          read<double>("max_yaw_rate", goal.max_yaw_rate) &&
+          read<double>("tolerance", goal.tolerance) &&
+          read<double>("settle_time", goal.settle_time) && read<double>("timeout", goal.timeout))) {
+      return false;
+    }
+    // A place seen from the drone would be another one after the climb, because the drone may turn.
+    fixed_ = goal.target.header.frame_id != "body_level" &&
+             goal.face_point.header.frame_id != "body_level";
+    height_ = to.z;
+    return true;
+  }
+
+protected:
+  void onBegin() override { step_ = Step::kGoal; }
+  bool goesOn(const Result & result) override
+  {
+    if (step_ == Step::kGoal && climbHelps(result)) {
+      RCLCPP_WARN(
+        logger_, "%s: climbs to %.1f m first, because the goal was refused: %s", name().c_str(),
+        climb_.z, result.message.c_str());
+      step_ = Step::kClimb;
+      return true;
+    }
+    const bool climbed = step_ == Step::kClimb && result.code == FlightCode::OK;
+    step_ = Step::kLast;
+    return climbed;
   }
 
 private:
+  enum class Step { kGoal, kClimb, kLast };
+
+  Step step_{Step::kGoal};
+  geometry_msgs::msg::Point climb_;
+  bool fixed_{false};  // the goal does not move with the drone
+  double height_{0};
+
+  /// The goal was refused, the drone is low, the goal is not, and there is room above.
+  bool climbHelps(const Result & result)
+  {
+    const auto & pose = result.final_pose;
+    const auto & here = pose.pose.position;  // NaN if the adapter does not know it
+    const auto & low = mission().low;
+    climb_ = here;
+    climb_.z =
+      std::min(std::max(low.clear(), mission().min_height.value_or(0)), mission().max_height);
+    return result.code == FlightCode::OUTSIDE_LIMITS && pose.header.frame_id == "mission" &&
+           fixed_ && here.z < low.height && height_ >= low.height &&
+           climb_.z >= low.height + kClimbTolerance;
+  }
+
   bool setHeading(Goal & goal)
   {
     static const std::map<std::string, uint8_t> modes = {

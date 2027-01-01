@@ -103,7 +103,8 @@ git push -u origin main
 
 It runs on pull requests and on pushes to `main`. It downloads the platform that `.edra-platform`
 pins, checks your files, installs what `package.xml` names, builds, runs `tests/` and flies `pad_visit`
-with software rendering. Expect 10 to 15 minutes. To fly another scenario, change `SCENARIO` in the file.
+with software rendering. Expect 10 to 15 minutes. In a private repository they count against the free
+minutes of your GitHub plan. To fly another scenario, change `SCENARIO` in the file.
 A run that failed keeps its logs under "Artifacts".
 
 A workspace without the file gets it from a newer platform. Upgrade first, then, in the workspace:

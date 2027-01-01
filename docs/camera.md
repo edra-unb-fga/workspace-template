@@ -73,6 +73,12 @@ decoded ID is not a guess. In a scenario, `kind: aruco` takes one `target_id`; f
 `aruco_node` as a `kind: custom` node with `target_ids`. That list then counts alone and must
 include `target_id`, which the evaluator looks for; nothing checks this.
 
+Every detector takes the `CameraInfo` with the image's own time. If that one has not arrived yet, it does not
+wait: it takes the newest one of the last second with the same frame and size, because a lens does not change.
+If the recent ones differ from each other, it stays silent and reports `camera_info_changed`; if there is none, it
+reports `camera_info_mismatch`. So a lens with zoom or autofocus needs a driver that sends every
+`CameraInfo` before its image.
+
 For a fisheye lens, publish `CameraInfo.distortion_model = equidistant` with the four
 OpenCV fisheye coefficients in `d` (four zeros for an ideal equidistant lens).
 The ArUco observer decodes the original image and straightens only the four corners
@@ -84,7 +90,7 @@ For a [simulated fisheye](vehicles.md#cameras), the bridge replaces Jetty's pinh
 calibration with the model's equidistant calibration. Rendering this view uses more CPU,
 especially without a GPU.
 
-The bounded worker keeps only the latest image, pairs CameraInfo within 50 ms, refines marker
+The bounded worker keeps only the latest image, refines marker
 corners to subpixel precision and fits the pose to them. A marker is rejected only when no pose
 in front of the camera fits its corners within 2 pixels; `/diagnostics` lists it as
 `rejected_marker_ids`.

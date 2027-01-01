@@ -195,6 +195,27 @@ def test_a_tag_that_reads_back_different_stops_the_release(registry):
     assert list(tags) == TAGS[:1]
 
 
+@pytest.mark.parametrize('late', [1, 3, 4])
+def test_a_new_tag_may_show_up_late_but_not_never(registry, monkeypatch, late):
+    tags, _, _ = registry
+    reads, waited = [], []
+
+    def fetch(tag):
+        if tag in tags:
+            reads.append(tag)
+        return tags.get(tag) if reads.count(tag) > late else None
+
+    monkeypatch.setattr(release.fp, 'fetch_registry_manifest', fetch)
+    monkeypatch.setattr(release.time, 'sleep', waited.append)
+    if late < 4:
+        release.promote(VERSION, REFS)
+        assert list(tags) == TAGS
+    else:
+        with pytest.raises(SystemExit, match='does not match'):
+            release.promote(VERSION, REFS)
+        assert sum(waited) == 17
+
+
 def test_partial_promotion_retries_only_missing_tags(registry):
     tags, calls, faults = registry
     faults['fail'] = TAGS[2]

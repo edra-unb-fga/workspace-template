@@ -688,6 +688,10 @@ def test_mount_moves_only_one_of_two_instances_and_tf_follows_it(two_eyes, tmp_p
     assert pose['translation'] == pytest.approx([0.25, 0.03, -0.14])
     expected = _turn(*sim.quaternion_from_rpy(*map(math.radians, angles))) @ _turn(*FORWARD)
     assert _turn(*pose['rotation_xyzw']) == pytest.approx(expected, abs=1e-8)
+    # A drone has no model to read, and must come to the same place.
+    on_drone = resolver.optical_frame_pose(data['vehicle']['cameras']['camera']['mount'])
+    assert on_drone['translation'] == pytest.approx(pose['translation'])
+    assert _turn(*on_drone['rotation_xyzw']) == pytest.approx(expected, abs=1e-8)
     assert model.read_text() == TWO_EYES
 
 

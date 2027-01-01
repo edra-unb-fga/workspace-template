@@ -1,0 +1,57 @@
+<root BTCPP_format="4">
+  <!-- Search the whole area, land once on each pad found, fly home. Only an approach may fail and be forgiven:
+       every other failure ends the mission with its reason. -->
+  <BehaviorTree ID="SeveralPads">
+    <Sequence>
+      <ScriptCondition name="target_count must be at least 1" code="target_count &gt;= 1"/>
+      <BeginMission/>
+      <TargetMapUsable/>
+      <Script code="done := false; landed := 0"/>
+      <Takeoff height="{takeoff_m}"/>
+      <SearchArea min_x="{min_x_m}" max_x="{max_x_m}" min_y="{min_y_m}" max_y="{max_y_m}"
+                  spacing="{lane_spacing_m}" x="{lane_x}" y="{lane_y}">
+        <GoTo frame="mission" x="{lane_x}" y="{lane_y}" z="{takeoff_m}"/>
+        <Hold duration="1"/>
+      </SearchArea>
+      <!-- One round for each entry of the map without a mark, the nearest first. Identical pads are separate
+           entries. `done` tells the end of the list from a failed step, which also ends the loop. -->
+      <Fallback>
+        <Repeat num_cycles="-1">
+          <Sequence>
+            <Fallback>
+              <NextTarget target="{pad}"/>
+              <Sequence>
+                <Script code="done := true"/>
+                <AlwaysFailure/>
+              </Sequence>
+            </Fallback>
+            <IfThenElse>
+              <RetryUntilSuccessful num_attempts="2">
+                <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
+                         watch_s="{watch_s}" land_height_m="{land_height_m}"/>
+              </RetryUntilSuccessful>
+              <Sequence>
+                <Land/>
+                <Script code="landed := landed + 1"/>
+                <MarkTarget target="{pad}" mark="visited"/>
+                <Takeoff height="{takeoff_m}"/>
+              </Sequence>
+              <Sequence>
+                <MarkTarget target="{pad}" mark="skipped"/>
+                <!-- PX4's height may be wrong too, so gain some before flying sideways. -->
+                <GoTo frame="body_level" x="0" y="0" z="1"/>
+              </Sequence>
+            </IfThenElse>
+          </Sequence>
+        </Repeat>
+        <ScriptCondition name="every entry was tried" code="done"/>
+      </Fallback>
+      <GoTo frame="mission" x="0" y="0" z="{takeoff_m}"/>
+      <Hold duration="2"/>
+      <Land/>
+      <!-- Home and safe is not the same as a finished job, so the result says so.
+           A skipped entry alone is no failure: it may have been a false sighting. -->
+      <ScriptCondition name="landed on target_count pads" code="landed == target_count"/>
+    </Sequence>
+  </BehaviorTree>
+</root>
