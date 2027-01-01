@@ -161,44 +161,27 @@ public:
           read<double>("settle_time", goal.settle_time) && read<double>("timeout", goal.timeout))) {
       return false;
     }
-    from_drone_ = goal.target.header.frame_id == "body_level";
-    if (from_drone_) {
-      to.z -= climbed_;  // the height it meant before the climb
-    }
+    // A place seen from the drone would be another one after the climb, because the drone may turn.
+    fixed_ = goal.target.header.frame_id != "body_level" &&
+             goal.face_point.header.frame_id != "body_level";
     height_ = to.z;
     return true;
   }
 
 protected:
-  void onBegin() override
-  {
-    step_ = Step::kGoal;
-    climbed_ = 0;
-  }
+  void onBegin() override { step_ = Step::kGoal; }
   bool goesOn(const Result & result) override
   {
-    const auto & here = result.final_pose.pose.position;  // NaN if the adapter does not know it
-    switch (step_) {
-      case Step::kGoal:
-        if (!climbHelps(result)) {
-          return false;
-        }
-        RCLCPP_WARN(
-          logger_, "%s: climbs to %.1f m first, because the goal was refused: %s", name().c_str(),
-          climb_.z, result.message.c_str());
-        start_ = here.z;
-        step_ = Step::kClimb;
-        return true;
-      case Step::kClimb:
-        if (result.code != FlightCode::OK) {
-          return false;
-        }
-        climbed_ = here.z - start_;
-        step_ = Step::kLast;
-        return true;
-      default:
-        return false;
+    if (step_ == Step::kGoal && climbHelps(result)) {
+      RCLCPP_WARN(
+        logger_, "%s: climbs to %.1f m first, because the goal was refused: %s", name().c_str(),
+        climb_.z, result.message.c_str());
+      step_ = Step::kClimb;
+      return true;
     }
+    const bool climbed = step_ == Step::kClimb && result.code == FlightCode::OK;
+    step_ = Step::kLast;
+    return climbed;
   }
 
 private:
@@ -206,19 +189,18 @@ private:
 
   Step step_{Step::kGoal};
   geometry_msgs::msg::Point climb_;
-  bool from_drone_{false};  // the goal is in body_level
-  double height_{0}, start_{0}, climbed_{0};
+  bool fixed_{false};  // the goal does not move with the drone
+  double height_{0};
 
   /// The goal was refused, the drone is low, the goal is not, and there is room above.
   bool climbHelps(const Result & result)
   {
     const auto & pose = result.final_pose;
-    const auto & here = pose.pose.position;
-    const double end = height_ + (from_drone_ ? here.z : 0);
+    const auto & here = pose.pose.position;  // NaN if the adapter does not know it
     climb_ = here;
     climb_.z = std::min(std::max(kClear, mission().min_height.value_or(0)), mission().max_height);
     return result.code == FlightCode::OUTSIDE_LIMITS && pose.header.frame_id == "mission" &&
-           here.z < kLow && end >= kLow && climb_.z >= kLow + kClimbTolerance;
+           fixed_ && here.z < kLow && height_ >= kLow && climb_.z >= kLow + kClimbTolerance;
   }
 
   bool setHeading(Goal & goal)

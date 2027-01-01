@@ -928,21 +928,6 @@ TEST(ClimbFirstTest, ItClimbsOnlyOnce)
   EXPECT_EQ(server.goals(), 3u);
 }
 
-TEST(ClimbFirstTest, AGoalFromTheDroneKeepsItsHeight)
-{
-  // From 0.6 m, 1 m up means 1.6 m. After the climb to 1.4 m that is only 0.2 m up.
-  StandInServer<GoTo> server("/mock/go_to", true, true);
-  Mission mission(travel(R"(frame="body_level" x="5" y="0" z="1")"));
-  ASSERT_TRUE(sent(mission, server, 1));
-  server.finish(0, server.kAborted, at(0.6, Code::OUTSIDE_LIMITS));
-  ASSERT_TRUE(sent(mission, server, 2));
-  server.finish(1, server.kSucceeded, at(1.4));
-  ASSERT_TRUE(sent(mission, server, 3));
-  EXPECT_EQ(server.goal(2).target.header.frame_id, "body_level");
-  EXPECT_DOUBLE_EQ(server.goal(2).target.point.x, 5);
-  EXPECT_NEAR(server.goal(2).target.point.z, 0.2, 1e-9);
-}
-
 TEST(ClimbFirstTest, NoClimbWhereItWouldNotHelpOrNobodyAskedForIt)
 {
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -964,7 +949,10 @@ TEST(ClimbFirstTest, NoClimbWhereItWouldNotHelpOrNobodyAskedForIt)
     {"high enough: another limit", kAcross, at(1.1, Code::OUTSIDE_LIMITS)},
     {"the goal itself is low", R"(frame="mission" x="9" y="0" z="0.8")",
      at(0.6, Code::OUTSIDE_LIMITS)},
-    {"low from the drone", R"(frame="body_level" x="5" y="0" z="0")",
+    {"a place seen from the drone", R"(frame="body_level" x="5" y="0" z="1")",
+     at(0.6, Code::OUTSIDE_LIMITS)},
+    {"a heading seen from the drone",
+     kAcross + R"( heading_mode="face_point" face_x="1" face_y="1" face_frame="body_level")",
      at(0.6, Code::OUTSIDE_LIMITS)},
     {"no room above", kAcross, at(0.6, Code::OUTSIDE_LIMITS), 1.1},
     {"place not known", kAcross, at(nan, Code::OUTSIDE_LIMITS)},
