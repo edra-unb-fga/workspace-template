@@ -34,6 +34,8 @@
             <Sequence>
               <MarkTarget target="{pad}" mark="skipped"/>
               <NextTarget target="{pad}"/>
+              <!-- PX4's height may be wrong too, so gain some before flying sideways. -->
+              <GoTo frame="body_level" x="0" y="0" z="1"/>
               <SubTree ID="ApproachTarget" target="{pad}" operating_m="{takeoff_m}" x="{x}" y="{y}"
                        watch_s="{watch_s}" land_height_m="{land_height_m}"/>
             </Sequence>

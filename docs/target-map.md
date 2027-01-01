@@ -123,8 +123,8 @@ approaches afresh. This takes no step of its own:
 - **It climbs and looks again.** The next attempt begins at `operating_m`, 3 m in both pad missions, and looks for 2 s.
 - **In height, and up to half of `apart_m` sideways** (1 m), the place follows within about 4 s.
 - **Farther away the map lists the pad as another target**, and the old place is not seen any more. After two failed
-  attempts both pad missions mark it `skipped` and approach the nearest other target once. In an arena with several pads
-  this can be another pad.
+  attempts both pad missions mark it `skipped`, climb 1 m and approach the nearest other target once. In an arena with
+  several pads this can be another pad.
 - **If there is none, the pad counts as lost:** they fly home, and the mission fails. Your own mission needs the same
   steps, see `rough.xml`.
 

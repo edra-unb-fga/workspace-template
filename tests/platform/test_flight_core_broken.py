@@ -50,8 +50,8 @@ BROKEN = {
         partial(rules.test_a_mode_chosen_on_the_ground_ends_the_mission, 'between two flights', rules.POSITION_MODE),
     ),
     'the mode from before the mission counts as chosen': (
-        'not in (old.selected_mode, Nav.OFFBOARD)',
-        '!= Nav.OFFBOARD',
+        'not in (old.selected_mode, Nav.OFFBOARD, Nav.LAND)',
+        'not in (Nav.OFFBOARD, Nav.LAND)',
         rules.test_a_switch_that_never_moves_and_px4s_own_changes_do_not_end_a_mission,
     ),
     'after a start it does not wait': (
