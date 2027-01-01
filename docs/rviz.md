@@ -1,6 +1,6 @@
 # Watch a flight in RViz
 
-`tools/demo gui <scenario>` opens RViz with the mission in it. The same picture works for a [recording](#view-a-recording) and for a [drone elsewhere](#rviz-on-another-computer). RViz only listens: closing it changes nothing in a flight.
+`tools/demo gui <scenario>` opens RViz with the mission in it. The same picture works for a [recording](#view-a-recording). RViz only listens: closing it changes nothing in a flight.
 
 The fixed frame is `map`, so the world stands still and the drone moves. Before PX4 knows its position there is no drone in the picture, and the text at the origin says why.
 
@@ -72,14 +72,4 @@ ros2 bag play artifacts/flight
 
 Start RViz first. The recording brings its own `/clock`; one from a real drone has none, so play it with `--clock`. After jumping back in the recording, press **Reset** in RViz.
 
-## RViz on another computer
-
-For a real drone, record on its computer and look at the [recording](#view-a-recording) afterwards. ROS has no password: everybody in an open ROS network can command the drone, so its messages should not leave its computer.
-
-In a closed network with nobody else in it, RViz can also run on another computer with the same `ROS_DOMAIN_ID`, with no run record and no simulated clock:
-
-```bash
-ros2 launch reference_bringup inspect.launch.py use_sim_time:=false run_record:=none
-```
-
-For a view of your own, use `rviz2 -d <file>`. Both clocks must agree, or RViz drops what looks too old. This was tried only with recordings and in simulation, not with a drone.
+For a real drone, record on its computer and look at the recording afterwards: everybody in an open ROS network can command the drone, so its messages should not leave its computer.

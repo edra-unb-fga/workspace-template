@@ -6,6 +6,7 @@ after LIFETIME_S. docs/rviz.md explains the picture.
 
 import math
 import textwrap
+from functools import partial
 
 from flight_interfaces.msg import FlightCode, VehicleState
 from rclpy.duration import Duration
@@ -40,7 +41,7 @@ def seconds(stamp):
     return stamp.sec + stamp.nanosec / 1e9
 
 
-def marker(frame, space, number, kind, place, size, color, alpha=1.0, text='', lifetime=LIFETIME_S):
+def marker(frame, number, color, space, kind, place, size, alpha=1.0, text='', lifetime=LIFETIME_S):
     """Without a time stamp, RViz puts it where the frame is now, and moves it along with the frame."""
     out = Marker(ns=space, id=number, type=kind, action=Marker.ADD, text=text, frame_locked=True)
     out.header.frame_id = frame
@@ -68,25 +69,12 @@ def target_markers(targets):
         alpha = max(PALEST, 1.0 - age / FADED_S)
         text = f'{target.id}: {target.class_id}\n{verdict}\nseen {age:.0f} s ago'
         wide, high = 2 * target.sideways_m, max(THINNEST_M, 2 * target.height_m)
-        for space, kind, up, size, strength, words in (
-            ('target', Marker.SPHERE, 0.0, (0.12, 0.12, 0.12), alpha, ''),
-            ('target error', Marker.CYLINDER, 0.0, (wide, wide, high), 0.4 * alpha, ''),
-            ('target text', Marker.TEXT_VIEW_FACING, 0.7, (0.0, 0.0, 0.18), alpha, text),
-        ):
-            out.append(
-                marker(
-                    targets.header.frame_id,
-                    space,
-                    target.id,
-                    kind,
-                    (p.x, p.y, p.z + up),
-                    size,
-                    color,
-                    strength,
-                    words,
-                    shown,
-                )
-            )
+        draw = partial(marker, targets.header.frame_id, target.id, color, lifetime=shown)
+        out += [
+            draw('target', Marker.SPHERE, (p.x, p.y, p.z), (0.12, 0.12, 0.12), alpha),
+            draw('target error', Marker.CYLINDER, (p.x, p.y, p.z), (wide, wide, high), 0.4 * alpha),
+            draw('target text', Marker.TEXT_VIEW_FACING, (p.x, p.y, p.z + 0.7), (0.0, 0.0, 0.18), alpha, text),
+        ]
     return out
 
 
@@ -114,7 +102,7 @@ def state_marker(state):
     color = ORANGE if battery_low or state.phase == VehicleState.PHASE_HANDED_OVER else WHITE
     frame = 'body_level' if state.position_valid else 'map'
     place, size = (0.0, 0.0, 1.2), (0.0, 0.0, 0.2)
-    return marker(frame, 'state', 0, Marker.TEXT_VIEW_FACING, place, size, color, text=state_text(state))
+    return marker(frame, 0, color, 'state', Marker.TEXT_VIEW_FACING, place, size, text=state_text(state))
 
 
 class MissionView(Node):

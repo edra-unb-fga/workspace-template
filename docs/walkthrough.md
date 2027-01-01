@@ -75,18 +75,9 @@ ros2 topic echo --once /fmu/out/vehicle_status_v4
 ros2 topic hz /camera/image_raw   # Ctrl-C after observing a rate
 ```
 
-The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/image_raw`. See the [camera contract](camera.md) for frame and topic details. To save a rosbag, start this command inside `tools/demo shell`, then run `tools/demo mission` in another host terminal before the timeout:
+The base `x500` scenario has no camera, while `x500_depth` adds `/camera/depth/image_raw`. See the [camera contract](camera.md) for frame and topic details. To save a rosbag, use the [recording command](rviz.md#view-a-recording).
 
-```bash
-timeout --signal=INT 120 ros2 bag record -o /artifacts/waypoint --topics \
-  /fmu/out/vehicle_status_v4 /fmu/out/vehicle_local_position_v1 \
-  /clock /tf /tf_static /flight/state /flight/odometry /flight/goal \
-  /mission/state /mission/transitions /targets /search/area /search/lanes \
-  /view/markers /view/team /perception/aruco/optical /perception/pads/optical \
-  /camera/image_raw /camera/camera_info
-```
-
-SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`, or [watch it in RViz](rviz.md#view-a-recording). With images at stock resolution, 70 seconds took 4.3 GiB; the Behavior Tree guide has a state-only example. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
+SIGINT lets rosbag finalize; `timeout` normally returns 124 at its deadline. Inspect the resulting bag with `ros2 bag info`, or watch it in RViz. With images at stock resolution, 70 seconds took 4.3 GiB; the Behavior Tree guide has a state-only example. The bag appears in host `artifacts/`. Choose a fresh output name for each run. End the GUI session with `tools/demo down`. For mission-tree state and optional visualization tools, see [Behavior Tree observability](behavior-tree-observability.md).
 
 ## 5. Repeat, change, and develop
 
