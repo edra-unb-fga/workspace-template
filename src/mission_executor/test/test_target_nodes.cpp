@@ -183,7 +183,7 @@ private:
 class Tree
 {
 public:
-  explicit Tree(const std::string & body)
+  explicit Tree(const std::string & body, mission_executor::LowFlight low = {})
   {
     static int count = 0;
     node_ = std::make_shared<rclcpp::Node>("targets_mission_" + std::to_string(count++));
@@ -194,7 +194,7 @@ public:
     factory_.registerBehaviorTreeFromText(
       R"(<root BTCPP_format="4"><BehaviorTree ID="Test">)" + body + "</BehaviorTree></root>");
     board = BT::Blackboard::create();
-    mission = std::make_shared<FlightMission>("test");
+    mission = std::make_shared<FlightMission>("test", low);
     FlightMission::share(mission, *board);
     tree_ = factory_.createTree("Test", BT::Blackboard::create(board));
     executor_.add_node(node_);
@@ -606,9 +606,11 @@ protected:
 
   World world;
   StandInServer<GoTo> go{"flight/go_to", true, true};
-  Tree tree{R"(<KeepAboveTarget target="1" min_m="1.2" back_to_m="2" x="{@bx}" y="{@by}" z="{@bz}">
+  const std::string body{
+    R"(<KeepAboveTarget target="1" min_m="1.2" back_to_m="2" x="{@bx}" y="{@by}" z="{@bz}">
                  <GoTo frame="mission" x="3" y="2" z="2.5"/>
                  <GoTo frame="mission" x="{@bx}" y="{@by}" z="{@bz}"/></KeepAboveTarget>)"};
+  Tree tree{body};
 };
 
 TEST_F(KeepAboveTest, TwoImagesFromTooCloseClimbBackAndTheAttemptFails)
@@ -752,6 +754,20 @@ TEST_F(KeepAboveTest, TheClimbStaysInsideTheLimits)
   EXPECT_NE(tree.why().find("max_height leaves no room"), std::string::npos) << tree.why();
   EXPECT_NE(tree.why().find("1.1 m above target 1"), std::string::npos) << tree.why();
   EXPECT_EQ(go.goals(), 3u);
+}
+
+TEST_F(KeepAboveTest, TheClimbEndsAboveTheVehiclesLowHeight)
+{
+  world.change([](auto & s) { s.z = 0.1; });
+  camera(1.1);
+  Tree other{body, {1.5, 0.5}};
+  settle();
+  ASSERT_TRUE(eventually([&] {
+    other.tick();
+    return go.goals() >= 1;
+  }));
+  EXPECT_NEAR(go.goal(0).target.point.z, 1.9, 1e-6);
+  other.halt();
 }
 
 TEST_F(KeepAboveTest, AfterAClimbThatFailedBothReasonsStayVisibleAndTheNextAttemptClimbs)
@@ -1023,6 +1039,24 @@ TEST_F(DescentTest, NeverAsksForMoreSpeedThanTheMissionMayFly)
     EXPECT_FLOAT_EQ(go.goal(sent).max_horizontal_speed, row.asks_sideways);
     EXPECT_FLOAT_EQ(go.goal(sent).max_vertical_speed, row.asks_vertical);
     begun.halt();
+  }
+}
+
+TEST_F(DescentTest, FollowsTheVehiclesRulesNearTheGround)
+{
+  for (const auto & [low, asks] : std::vector<std::pair<double, float>>{{1.0, 1.5f}, {2.5, 0.3f}}) {
+    Tree tree{
+      R"(<DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/>)", {low, 0.3}};
+    tree.mission->min_height = 0.5;
+    const auto sent = go.goals();
+    ASSERT_TRUE(eventually([&] {
+      tree.tick();
+      return go.goals() > sent;
+    }))
+      << tree.why();
+    EXPECT_DOUBLE_EQ(go.goal(sent).target.point.z, 2.15);
+    EXPECT_FLOAT_EQ(go.goal(sent).max_horizontal_speed, asks);
+    tree.halt();
   }
 }
 

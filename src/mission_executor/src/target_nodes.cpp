@@ -578,9 +578,7 @@ class KeepAboveTarget : public BT::ControlNode
 {
   using Status = BT::NodeStatus;
   static constexpr double kRemember = 30;  // s after the last image, if it was from too low
-  // m above the start. Under low_height, usually 1 m, the adapter refuses goals while the drone brakes.
-  static constexpr double kClear = 1.4;
-  static constexpr int kClimbs = 3;  // in one attempt
+  static constexpr int kClimbs = 3;        // in one attempt
 
 public:
   KeepAboveTarget(
@@ -696,7 +694,9 @@ private:
     }
     if (here && (!climbs || looked)) {
       const double z = std::min(
-        std::max({here->z + back_to - distance_, kClear, mission_->min_height.value_or(0)}),
+        // Under low_height the adapter refuses goals while the drone brakes.
+        std::max(
+          {here->z + back_to - distance_, mission_->low.clear(), mission_->min_height.value_or(0)}),
         mission_->max_height);
       if (!climbs && climbed_ == kClimbs) {
         return fail("it climbed 3 times");
@@ -916,8 +916,9 @@ private:
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
       goal.target.point.z = std::max(stop, here->z - 0.35);
-      goal.max_horizontal_speed =
-        std::min(goal.target.point.z < 1.0 ? 0.5 : 1.5, mission_->max_horizontal_speed);
+      const auto & low = mission_->low;
+      goal.max_horizontal_speed = std::min(
+        goal.target.point.z < low.height ? low.speed : 1.5, mission_->max_horizontal_speed);
       goal.max_vertical_speed = std::min(0.45, mission_->max_vertical_speed);
       goal.tolerance = 0.10;
       send(goal);
