@@ -1,12 +1,13 @@
 """Turn the drawing of a pad, an SVG or PNG file, into a picture.
 
 The simulator paints it on the pad and a detector can look for it, both from the same file. Drawings
-lie in drawings/ beside the scenarios. SVG files are drawn by the librsvg that the images already have.
+lie in drawings/ beside the scenarios. SVG files are drawn by rsvg-convert, from librsvg.
 """
 
-import ctypes
 import os
+import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
 
 SUFFIXES = ('.svg', '.png')
 # How far the shape of a drawing may be from its stated size. More means that one of the two is wrong.
@@ -64,67 +65,28 @@ def _png(path, width, height):
     return cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
 
 
-class _Rectangle(ctypes.Structure):
-    _fields_ = tuple((name, ctypes.c_double) for name in ('x', 'y', 'width', 'height'))
-
-
-def _library(name, functions):
-    library = ctypes.CDLL(name)
-    for function, result, *arguments in functions:
-        getattr(library, function).restype = result
-        getattr(library, function).argtypes = arguments
-    return library
-
-
 def _svg(path, width, height):
+    import cv2
     import numpy as np
 
-    pointer, integer = ctypes.c_void_p, ctypes.c_int
-    area = ctypes.POINTER(_Rectangle)
-    rsvg = _library(
-        'librsvg-2.so.2',
-        [
-            ('rsvg_handle_new_from_file', pointer, ctypes.c_char_p, pointer),
-            ('rsvg_handle_get_intrinsic_dimensions', None, *([pointer] * 7)),
-            ('rsvg_handle_render_document', integer, pointer, pointer, area, pointer),
-        ],
-    )
-    cairo = _library(
-        'libcairo.so.2',
-        [
-            ('cairo_image_surface_create', pointer, integer, integer, integer),
-            ('cairo_create', pointer, pointer),
-            ('cairo_surface_flush', None, pointer),
-            ('cairo_image_surface_get_data', pointer, pointer),
-            ('cairo_destroy', None, pointer),
-            ('cairo_surface_destroy', None, pointer),
-        ],
-    )
-    gobject = _library('libgobject-2.0.so.0', [('g_object_unref', None, pointer)])
-    handle = rsvg.rsvg_handle_new_from_file(os.fsencode(path), None)
-    if not handle:
-        raise ValueError(f'{path.name}: not a readable SVG file')
-    surface = cairo.cairo_image_surface_create(0, width, height)  # 0 is ARGB32: B, G, R, A in memory.
-    context = cairo.cairo_create(surface)
     try:
-        has_viewbox, box = integer(), _Rectangle()
-        rsvg.rsvg_handle_get_intrinsic_dimensions(
-            handle, None, None, None, None, ctypes.byref(has_viewbox), ctypes.byref(box)
-        )
-        # Without a viewBox a drawing cannot be drawn larger or smaller.
-        if not has_viewbox or not box.width > 0 or not box.height > 0:
-            raise ValueError(f'{path.name}: the <svg> element needs a viewBox')
-        if abs(box.width * height / (box.height * width) - 1) > SHAPE_TOLERANCE:
-            raise _shape_error(path, (box.width, box.height), width, height)
-        view = _Rectangle(0, 0, width, height)
-        if not rsvg.rsvg_handle_render_document(handle, context, view, None):
-            raise ValueError(f'{path.name}: cannot draw the SVG file')
-        cairo.cairo_surface_flush(surface)
-        data = ctypes.string_at(cairo.cairo_image_surface_get_data(surface), width * height * 4)
-    finally:
-        cairo.cairo_destroy(context)
-        cairo.cairo_surface_destroy(surface)
-        gobject.g_object_unref(handle)
-    pixels = np.frombuffer(data, np.uint8).reshape(height, width, 4)
-    # The colours are already multiplied by their opacity, so adding the missing white is all that is left.
-    return pixels[:, :, :3] + (255 - pixels[:, :, 3:])
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as error:
+        raise ValueError(f'{path.name}: not a readable SVG file') from error
+    try:
+        _, _, across, down = (float(part) for part in root.get('viewBox', '').replace(',', ' ').split())
+    except ValueError:
+        across = down = 0.0
+    # Without a viewBox a drawing cannot be drawn larger or smaller.
+    if not across > 0 or not down > 0:
+        raise ValueError(f'{path.name}: the <svg> element needs a viewBox')
+    if abs(across * height / (down * width) - 1) > SHAPE_TOLERANCE:
+        raise _shape_error(path, (across, down), width, height)
+    # Its stated width and height give way to the wanted size: the viewBox alone says what the drawing shows.
+    root.set('width', str(width))
+    root.set('height', str(height))
+    command = ['rsvg-convert', '-b', 'white']
+    drawn = subprocess.run(command, input=ElementTree.tostring(root), capture_output=True, check=False)
+    if drawn.returncode:
+        raise ValueError(f'{path.name}: cannot draw the SVG file')
+    return cv2.imdecode(np.frombuffer(drawn.stdout, np.uint8), cv2.IMREAD_COLOR)

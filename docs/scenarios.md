@@ -152,8 +152,8 @@ The solid pad is exactly as large as the drawing, so it has no `pad_size_m` and 
   file needs a `viewBox`. What is transparent is painted white.
 - **Which way up.** With `yaw_rad: 0` and seen from above, the picture is as in the file: its right side is
   east and its top is north. The width lies along the pad's x axis.
-- SVG files are drawn by librsvg, which is in both images. It draws shapes, gradients and embedded pictures;
-  text depends on the fonts in the image, so turn text into paths.
+- SVG files are drawn by librsvg, which is in both images. It draws shapes, gradients and embedded pictures,
+  not linked picture files; text depends on the fonts in the image, so turn text into paths.
 
 The overlap, takeoff and landing checks use the rectangle's own two sides.
 `tools/demo up drawn_pads` shows both pads.
