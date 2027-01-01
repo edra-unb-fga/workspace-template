@@ -23,6 +23,7 @@ nav = [
     "target-map.md",
     "behavior-tree-observability.md",
     "troubleshooting.md",
+    "repairs.md",
   ] },
   { "Work on the platform" = [
     "building.md",

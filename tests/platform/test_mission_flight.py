@@ -576,7 +576,7 @@ def test_a_flight_node_that_dies_ends_the_mission(world, program, comes_back):
     assert message.endswith('landed and disarmed confirmed') is comes_back
     assert world.landed and not world.armed
     if comes_back:
-        running.start_mission()  # the next one can fly
+        running.start_mission('HOLDING')  # the next one can fly
     else:
         # PX4 landed on its own. The runner has no way of knowing that.
         assert 'the flight adapter has gone silent' in message

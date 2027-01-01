@@ -320,6 +320,12 @@ def test_visibility_projection_geometry_and_airborne_correlation():
         [0.0, 0.0, 2.0], identity_q, down_extrinsics, bad_info, marker_pos, marker_rot, 0.5, airborne=True
     ) == (False, 'invalid_camera_info')
 
+    # A fisheye has four distortion coefficients, no other number.
+    fisheye = dict(info_360p, distortion_model='equidistant')
+    assert evaluate_marker_visibility(
+        [0.0, 0.0, 2.0], identity_q, down_extrinsics, fisheye, marker_pos, marker_rot, 0.5, airborne=True
+    ) == (False, 'invalid_camera_info')
+
     # Behind camera (marker above downward camera) -> ineligible.
     assert evaluate_marker_visibility(
         [0.0, 0.0, 2.0],
@@ -450,12 +456,13 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
         'marker': {'offset_enu_m': [0.0, 0.0, 0.001], 'yaw_rad': 0.0, 'size_m': 0.5},
     }
 
-    def deliver_duplicates(cb, z=2.0):
+    def deliver_duplicates(cb, z=2.0, x=0.0, lens=('plumb_bob', 554.25)):
+        model, f = lens
         for idx in range(4):
             t_ns = (idx + 1) * 100_000_000
             hdr = Header(stamp=_stamp(t_ns), frame_id='camera_optical_frame')
             pose = PoseStamped(header=Header(stamp=_stamp(t_ns), frame_id='marker'))
-            pose.pose.position.z = z
+            pose.pose.position.x, pose.pose.position.z = x, z
             pose.pose.orientation.w = 1.0
             cb['/evaluation/vehicle_pose'](pose)
             cb['/flight/state'](VehicleState(header=Header(stamp=_stamp(t_ns)), armed=True))
@@ -464,8 +471,9 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
                     header=hdr,
                     width=640,
                     height=360,
-                    k=[554.25, 0.0, 320.0, 0.0, 554.25, 180.0, 0.0, 0.0, 1.0],
-                    d=[0.0, 0.0, 0.0, 0.0, 0.0],
+                    k=[f, 0.0, 320.0, 0.0, f, 180.0, 0.0, 0.0, 1.0],
+                    distortion_model=model,
+                    d=[0.0] * (4 if model == 'equidistant' else 5),
                 )
             )
             cb['/camera/image_raw'](Image(header=hdr, width=640, height=360))
@@ -498,6 +506,11 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     assert standing['eligible_frames'] == 0 and standing['ineligible_reasons'] == {'not_airborne': 4}
     _, flying = run_case(pos_scenario, lambda cb: deliver_from_the_ground(cb, 2.1))
     assert flying['eligible_frames'] == 4
+
+    # Near the edge, only the lens of the camera says where the marker is in the picture.
+    for model, eligible in (('plumb_bob', 0), ('equidistant', 4)):
+        _, edge = run_case(pos_scenario, lambda cb, model=model: deliver_duplicates(cb, x=0.77, lens=(model, 355.6)))
+        assert edge['eligible_frames'] == eligible, (model, edge['ineligible_reasons'])
 
     neg_scenario = {
         'world': 'default',

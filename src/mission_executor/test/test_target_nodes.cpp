@@ -20,6 +20,7 @@
 #include <target_interfaces/srv/mark_target.hpp>
 
 #include "mission_executor/flight_node.hpp"
+#include "mission_executor/mission_loader.hpp"
 #include "test_support.hpp"
 
 using namespace std::chrono_literals;
@@ -55,6 +56,8 @@ public:
     double vertical{0}, qy{0}, qw{1};
     bool map_sends{true};
     bool drone_sends{true};
+    bool pose_sends{true};             // mission to base_link on /tf
+    double pose_ago{0};                // s, how far the stamp of that pose lies back
     double seen_ago{0};                // s, since each target was last seen
     double allowed{1};                 // s after that, the map's yes ends
     double list_ago{0}, state_ago{0};  // s, how far the stamps of the list and the drone lie back
@@ -122,7 +125,8 @@ private:
       states_->publish(state);
       tf2_msgs::msg::TFMessage tf;
       auto & pose = tf.transforms.emplace_back();
-      pose.header.stamp = state.header.stamp;
+      pose.header.stamp =
+        rclcpp::Time(state.header.stamp) - rclcpp::Duration::from_seconds(say_.pose_ago);
       pose.header.frame_id = "mission";
       pose.child_frame_id = "base_link";
       pose.transform.translation.x = say_.x;
@@ -137,7 +141,9 @@ private:
       odometry.pose.pose.orientation.w = say_.qw;
       odometry_->publish(odometry);
       pose.transform.rotation.w = 1;
-      tf_->publish(tf);
+      if (say_.pose_sends) {
+        tf_->publish(tf);
+      }
     }
   }
 
@@ -431,6 +437,16 @@ TEST(TargetPlaceTest, RemembersAPlaceThatIsNoPermission)
   EXPECT_NEAR(tree.board->get<double>("age"), 20, 1);
 }
 
+TEST(TargetPlaceTest, ARememberedPlaceCannotContinueADescent)
+{
+  World world;
+  world.change([](auto & s) { s.list.targets[0].landing_watch = 7; });
+  Tree tree(R"(<TargetPlace target="1" remembered="true" continue_watch="7"/>)");
+  settle();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("cannot continue a descent"), std::string::npos) << tree.why();
+}
+
 TEST(TargetPlaceTest, AMapThatSendsNothingNamesTheScenarioBlock)
 {
   Tree tree(kPlace);
@@ -532,6 +548,47 @@ TEST(TargetMapUsableTest, SaysWhyTheMapIsNotUsable)
 
 using flight_interfaces::action::GoTo;
 using flight_interfaces::action::Hold;
+
+// A v0.2.0 mission calls ApproachPad with the settings of that release. It must pass the check
+// before flight and send the same first goal.
+TEST(ApproachPadTest, OldCallersFlyTwoMetresAboveTheSurface)
+{
+  Workspace workspace;
+  workspace.plugin("mission_executor", TARGET_PLUGIN);
+  workspace.tree(
+    "team", "old.xml",
+    R"(<root BTCPP_format="4"><BehaviorTree ID="Old"><SubTree ID="ApproachPad" _autoremap="true"/></BehaviorTree></root>)");
+  World world;
+  StandInServer<GoTo> go{"flight/go_to", true, true};
+  auto node = std::make_shared<rclcpp::Node>("legacy_approach");
+  BT::BehaviorTreeFactory factory;
+  mission_executor::MissionLoader loader(
+    {"team", "reference_missions"}, "Old", factory, BT::RosNodeParams(node));
+  loader.registerTrees(factory);
+  auto parameters = [](BT::Blackboard & board) {
+    board.set("pad", 1);
+    board.set("takeoff_m", 3.0);
+    board.set("watch_s", 7.0);
+    board.set("last_look_m", 1.0);
+    board.set("max_sighting_age_s", 1.0);
+    board.set("max_shift_m", 0.15);
+  };
+  ASSERT_NO_THROW(loader.check(factory, parameters));
+  auto global = BT::Blackboard::create();
+  FlightMission::share(std::make_shared<FlightMission>("test"), *global);
+  auto tree = factory.createTree("Old", BT::Blackboard::create(global));
+  parameters(*tree.rootBlackboard());
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  const auto count = go.goals();
+  ASSERT_TRUE(eventually([&] {
+    executor.spin_some();
+    tree.tickExactlyOnce();
+    return go.goals() > count;
+  }));
+  EXPECT_DOUBLE_EQ(go.goal(count).target.point.z, 2.5);  // World puts the pad at z = 0.5.
+  tree.haltTree();
+}
 
 class DescentTest : public ::testing::Test
 {
@@ -843,6 +900,120 @@ TEST_F(DescentTest, HaltCoversAPendingGoalOnTheConfiguredServer)
   other.answer(0, true);
   EXPECT_TRUE(eventually([&] { return other.resultRequested(0); }));
   EXPECT_EQ(go.goals(), 0u);
+}
+
+TEST_F(DescentTest, FailsAfter18SecondsOfDescent)
+{
+  const auto begin = std::chrono::steady_clock::now();
+  auto status = tree.tick();
+  while (status == BT::NodeStatus::RUNNING && std::chrono::steady_clock::now() - begin < 22s) {
+    std::this_thread::sleep_for(50ms);
+    status = tree.tick();
+  }
+  EXPECT_EQ(status, BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("longer than 18 s"), std::string::npos) << tree.why();
+  EXPECT_GT(std::chrono::steady_clock::now() - begin, 17500ms);
+}
+
+TEST_F(DescentTest, APauseThatLastsEndsTheDescent)
+{
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  world.change([](auto & s) { s.seen_ago = 0.6; });
+  settle();
+  const auto begin = std::chrono::steady_clock::now();
+  EXPECT_EQ(tree.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("no fresh permitted sighting"), std::string::npos) << tree.why();
+  EXPECT_GT(std::chrono::steady_clock::now() - begin, 1200ms);
+}
+
+TEST_F(DescentTest, AGoToThatNobodyAnswersEndsTheDescent)
+{
+  StandInServer<GoTo> mute("mute_go_to", false, true);
+  Tree asking(
+    R"(<DescendToTarget action_name="mute_go_to" target="1" continue_watch="17" land_height_m="0.65"/>)");
+  asking.mission->min_height = 0.5;
+  settle();
+  ASSERT_EQ(asking.tick(), BT::NodeStatus::RUNNING) << asking.why();
+  ASSERT_TRUE(mute.waitForGoals(1));
+  EXPECT_EQ(asking.run(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(asking.why().find("did not answer"), std::string::npos) << asking.why();
+  EXPECT_EQ(asking.mission->cancelled_through, mute.goal(0).sequence);
+}
+
+TEST_F(DescentTest, AGoToThatRosRefusesEndsTheDescent)
+{
+  StandInServer<GoTo> refusing("refusing_go_to", false, true);
+  Tree asking(
+    R"(<DescendToTarget action_name="refusing_go_to" target="1" continue_watch="17" land_height_m="0.65"/>)");
+  asking.mission->min_height = 0.5;
+  settle();
+  ASSERT_EQ(asking.tick(), BT::NodeStatus::RUNNING) << asking.why();
+  ASSERT_TRUE(refusing.waitForGoals(1));
+  refusing.answer(0, false);
+  EXPECT_EQ(asking.run(), BT::NodeStatus::FAILURE);
+  EXPECT_EQ(asking.why(), "DescendToTarget failed: GoTo failed");
+}
+
+TEST_F(DescentTest, AGoToThatEndsNormallyIsNoFailure)
+{
+  ASSERT_EQ(tree.tick(), BT::NodeStatus::RUNNING);
+  ASSERT_TRUE(go.waitForGoals(1));
+  go.finish(0, go.kSucceeded, ending<GoTo>(mission_executor::FlightCode::OK));
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::RUNNING) << tree.why();
+  world.change([](auto & s) { s.z = 1.2; });
+  EXPECT_EQ(tree.run(), BT::NodeStatus::SUCCESS) << tree.why();
+}
+
+TEST_F(DescentTest, NeedsARecentPositionOfTheDrone)
+{
+  world.change([](auto & s) { s.pose_ago = 0.6; });
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("no recent position"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 0u);
+
+  world.change([](auto & s) { s.pose_sends = false; });
+  Tree unplaced(R"(<DescendToTarget target="1" continue_watch="17" land_height_m="0.65"/>)");
+  unplaced.mission->min_height = 0.5;
+  settle();
+  EXPECT_EQ(unplaced.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(unplaced.why().find("no recent position"), std::string::npos) << unplaced.why();
+  EXPECT_EQ(go.goals(), 0u);
+}
+
+TEST_F(DescentTest, ADroneBelowThePadDoesNotDescend)
+{
+  world.change([](auto & s) { s.z = 0.4; });  // the pad is at 0.5 m
+  settle();
+  EXPECT_EQ(tree.tick(), BT::NodeStatus::FAILURE);
+  EXPECT_NE(tree.why().find("above the target"), std::string::npos) << tree.why();
+  EXPECT_EQ(go.goals(), 0u);
+}
+
+TEST_F(DescentTest, RefusesSettingsOutsideTheirRange)
+{
+  for (const std::string settings :
+       {R"(continue_watch="17" land_height_m="0.59")",
+        R"(continue_watch="17" land_height_m="1.26")", R"(continue_watch="17" land_height_m="nan")",
+        R"(continue_watch="0" land_height_m="0.65")", R"(land_height_m="0.65")",
+        R"(continue_watch="17")"}) {
+    Tree wrong(R"(<DescendToTarget target="1" )" + settings + "/>");
+    wrong.mission->min_height = 0.5;
+    settle();
+    EXPECT_EQ(wrong.tick(), BT::NodeStatus::FAILURE) << settings;
+    EXPECT_NE(wrong.why().find("between 0.6 and 1.25"), std::string::npos)
+      << settings << ": " << wrong.why();
+  }
+  EXPECT_EQ(go.goals(), 0u);
+  for (const std::string height : {"0.6", "1.25"}) {  // the limits themselves are inside
+    Tree right(
+      R"(<DescendToTarget target="1" continue_watch="17" land_height_m=")" + height + R"("/>)");
+    right.mission->min_height = 0.5;
+    settle();
+    EXPECT_EQ(right.tick(), BT::NodeStatus::RUNNING) << height << ": " << right.why();
+    right.halt();
+  }
 }
 
 std::string search(const std::string & area, const std::string & options = "")
