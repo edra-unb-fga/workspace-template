@@ -183,7 +183,7 @@ Change these by hand if your workspace uses them:
 | --- | --- | --- |
 | `rviz_config: {package: reference_bringup, name: camera}` in a scenario | That view is gone | Delete the line: the [new view](rviz.md) shows the mission, the pads and the camera |
 | A program or RViz view of your own that reads `/perception/aruco/markers` | The topic is gone | Read `/perception/aruco/body`, in the same frame `base_link`. Its type is `vision_msgs/Detection3DArray` |
-| A detector made from `DetectorNode` with a `show()` function | `show()` is never called, and nothing warns you | Delete it. RViz shows the detections by itself. Publish other drawings on [`view/team`](rviz.md) |
+| A detector made from `DetectorNode` with a `show()` function | `show()` is never called, and nothing warns you | Delete it. RViz can draw detections directly: add your topic to [a view of your own](rviz.md), or publish other drawings on `view/team` |
 | A vehicle without GPS and without the line `localization: vision`, such as one with PX4's `x500_flow` | The start waits for GPS, then stops | Only `gps` and `sim_truth`, the simulator's exact position, can be [checked](vehicles.md) so far. Stay on v0.2 with such a vehicle |
 | A launch file of your own that reads `/run/reference/scenario.json` | Fields have moved | Read `nodes` instead of `perception.nodes`, `vehicle.position.sources` instead of `vehicle.localization`, and `vehicle.simulation` for the model and its sensors |
 
