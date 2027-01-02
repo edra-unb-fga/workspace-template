@@ -212,10 +212,10 @@ The ArUco observer also accepts `mono8` at one byte per pixel. It checks layout
 before replacing the pending image and again before decoding. The RGB probe
 requires a color encoding.
 
-A trained detector for landing pads without ArUco markers is not built yet. It is
-planned for v0.3.0 ([Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)): two example pads
-(`ref_pad_target` and `ref_pad_base`) and a small published model in this repository,
-while a private workspace adds its own pads, pictures and model.
+Landing pads without ArUco markers are found by a [trained model](detections.md#boxes-from-a-trained-model), and their
+exact place by [their drawing](detections.md#pads-from-their-drawings). Two example pads, `ref_pad_base` and `ref_pad_target`, come with the
+platform. A model for them will be published with v0.3.0
+([Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
 Gazebo camera rendering may need a usable EGL/OpenGL implementation even when the simulator has no visible GUI. The headless profile enables Gazebo headless rendering. A missing ROS topic may mean the sensor never rendered, the bridge selected the wrong Gazebo topic, or DDS QoS did not match. Use `gz topic -l`, `ros2 topic list -t`, and `tools/demo camera` in that order.
 

@@ -12,7 +12,7 @@ file bundle. Create a stopped container to copy it out, using the digest Docker 
 The block stops when `platform` exists already, so that two versions never mix.
 
 ```bash
-version=v0.2.1
+version=v0.3.0
 (
 set -eo pipefail
 if [ -e platform ]; then echo 'The folder platform exists already. See "Upgrade" in the guide.' >&2; exit 1; fi
@@ -172,13 +172,22 @@ cp platform/.image-ref pad-workspace/.edra-platform &&
 
 `pad_demo` works as before, because the new launcher is in the same place.
 
-### What stays the same within v0.2.x
+### From v0.2 to v0.3.0
 
-After an upgrade from one v0.2 version to another and the rebuild above, your workspace keeps working without edits:
+Upgrade as above. Missions keep working, and old vehicle and scenario files are still read: `up` says which
+file is old and what to write instead. Messages only gained fields, but the rebuild is needed.
 
-- **Missions, scenarios, vehicles and settings** keep their names, units and meaning. New ones can be added.
-- **ROS messages, services and actions** can gain fields. No field is removed, renamed or given another meaning. Always rebuild, because programs built with the old messages cannot talk to the new ones.
+Change these by hand if your workspace uses them:
 
-Two things can still change. A repair can refuse a flight that was never safe or never worked, and then says why. The missions that ship with the platform can be improved, so copy one if you need it to stay as it is.
+| You have | What happens | Do this |
+| --- | --- | --- |
+| `rviz_config: {package: reference_bringup, name: camera}` in a scenario | That view is gone | Delete the line: the [new view](rviz.md) shows the mission, the pads and the camera |
+| A program or RViz view of your own that reads `/perception/aruco/markers` | The topic is gone | Read `/perception/aruco/body`, in the same frame `base_link`. Its type is `vision_msgs/Detection3DArray` |
+| A detector made from `DetectorNode` with a `show()` function | `show()` is never called, and nothing warns you | Delete it. RViz can draw detections directly: add your topic to [a view of your own](rviz.md), or publish other drawings on `view/team` |
+| A vehicle without GPS and without the line `localization: vision`, such as one with PX4's `x500_flow` | The start waits for GPS, then stops | Only `gps` and `sim_truth`, the simulator's exact position, can be [checked](vehicles.md) so far. Stay on v0.2 with such a vehicle |
+| A launch file of your own that reads `/run/reference/scenario.json` | Fields have moved | Read `nodes` instead of `perception.nodes`, `vehicle.position.sources` instead of `vehicle.localization`, and `vehicle.simulation` for the model and its sensors |
 
-Larger changes wait for v0.3.0 and come with a short guide.
+To write a file in the new form, set `schema: 3` in a [scenario](scenarios.md) or `schema: 2` in a
+[vehicle](vehicles.md). One file cannot mix both forms.
+
+A trial version such as v0.3.0-rc1 can still change. The rules for v0.3.x will be added here when v0.3.0 is out.
