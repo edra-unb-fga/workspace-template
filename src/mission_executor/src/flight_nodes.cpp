@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <initializer_list>
 #include <map>
 
@@ -80,7 +81,15 @@ public:
     answered(reply.code);
     if (reply.accepted) {
       mission().begin = Begin::kAccepted;
-      mission().min_height = reply.limits.min_height;
+      const auto & limits = reply.limits;
+      mission().min_height = limits.min_height;
+      const auto lower = [](double & kept, double limit) {
+        kept = limit > 0 ? std::min(kept, limit) : kept;  // 0: the server did not say
+      };
+      lower(mission().max_height, limits.max_height);
+      lower(mission().max_horizontal_speed, limits.max_horizontal_speed);
+      lower(mission().max_vertical_speed, limits.max_climb_speed);
+      lower(mission().max_vertical_speed, limits.max_descent_speed);
     } else if (mission().begin == Begin::kSent) {
       mission().begin = Begin::kRefused;
     }

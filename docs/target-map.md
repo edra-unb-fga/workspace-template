@@ -48,6 +48,7 @@ Mark a target that was landed on before the next takeoff. A position jump during
 | `TargetPlace` | with the place, **only if a landing may begin now** | in `target`; out `place`, `x`, `y`, `z`, `age` (s since last seen), `watch` |
 | `TargetPlace continue_watch="{w}"` | when the same watch permits descent, even closer than `near_m` | in `target`, `continue_watch`, same outputs |
 | `TargetPlace remembered="true"` | with the last known place, for flying there | same place and age outputs, no watch |
+| `KeepAboveTarget` | when its first child, the flight, does. Stops it, climbs with the second child and fails if [the camera comes too close](#approach-a-target) above the target | in `target`, `min_m`, `back_to_m`; out `x`, `y`, `z`: where the second child, a `GoTo` in `mission`, climbs to |
 | `DescendToTarget` | ready for `Land` after [following the pad down](#the-last-metres) | in `target`, `continue_watch`, `land_height_m`, optional `action_name` (default `flight/go_to`) |
 | `MarkTarget` | when the map has taken the mark | in `target`, `mark`: `visited` (for good), `skipped`, or `none` (takes a skip back) |
 | `SearchArea` | after flying lanes over a rectangle, see below | |
@@ -75,7 +76,31 @@ The first goal is 2 m above the remembered surface. A positive `operating_m`
 in the mission frame sets a floor for that goal. It defaults to zero.
 Choose a clear route to it. After 2 s the tree reads the map again, centres 2 m above the new
 place and holds for `watch_s`. This duration does not change the map's watch
-requirements. Only a fresh permission can start the descent. For an independent
+requirements. Only a fresh permission can start the descent.
+
+Until the watch is over, `KeepAboveTarget` guards the flight with a distance that does
+not depend on PX4's height: how far the camera was above the target in each image
+(`camera_above_m` and `camera_above_time` on the list). PX4's height can be wrong by a
+metre, and a drone can then sink onto the pad while every number looks right. The map
+then often believes none of the sightings, so this distance also comes from
+[sightings that move nothing](#when-may-a-landing-begin).
+
+- **Too low:** two images in a row show the camera less than 1.2 m above the target. The
+  tree stops the flight, climbs straight up to 2 m by the camera, and the approach fails.
+- **An approach that begins too low** climbs first and then goes on.
+- **Only an image proves the climb.** If the images show less gain than PX4 reports, the
+  climb aims higher. If it fails, or no image from high enough follows, the approach fails,
+  and the next one to this target climbs before it flies, if it begins within 30 s of the
+  last image. Once proven, the climb counts until two newer images say "too low" again.
+- **The climb stays inside the mission's limits.** At `max_height` it cannot help. The
+  approach then fails at once, and the reason names both.
+
+Without a fresh image of the target there is no guard, and it looks at this one target only,
+not at others or the ground. It needs two images before the target leaves the view, in one
+flight at about 0.9 m. With 3 or 4 images a second it can miss a height that goes wrong by
+1 m/s or more. With 10 it almost always stops in time.
+
+For an independent
 height check, pass both `expected_z="{surface_z}"` in the mission frame and
 `height_gate_m="{tolerance_m}"` as attributes of the `SubTree` call. The absolute
 error must be strictly smaller than the gate. A zero or negative gate disables
@@ -85,7 +110,7 @@ disabling the check. Map the attributes explicitly.
 
 Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
-mismatch returns failure without a climb. If `DescendToTarget` fails, the
+mismatch returns failure without a climb, unless the camera was too close. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
 (default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
@@ -105,7 +130,7 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 <Land/>
 ```
 
-Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. Sideways it asks for up to 1.5 m/s, and never for more than the limits that `BeginMission` accepted. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
 The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
 It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.

@@ -26,10 +26,12 @@ FAILSAFES = {
     'COM_DISARM_LAND': 2,
     'COM_DISARM_PRFLT': 10,
     'COM_ARM_WO_GPS': 1,
+    'NAV_RCL_ACT': 3,
+    'COM_RCL_EXCEPT': 0,
 }
 SUPERVISED = {
     'nobody': {'COM_FAIL_ACT_T': 0, 'NAV_DLL_ACT': 0},
-    'radio': {'NAV_RCL_ACT': 3, 'COM_RCL_EXCEPT': 0, 'NAV_DLL_ACT': 0},
+    'radio': {'NAV_DLL_ACT': 0},
     'ground_station': {'NAV_DLL_ACT': 3, 'COM_DLL_EXCEPT': 0},
 }
 X500 = {
@@ -337,9 +339,9 @@ def startup(tmp_path):
 def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
     assert startup.ready, startup.output
-    assert 'PX4 has all 21 agreed settings' in startup.output
+    assert 'PX4 has all 23 agreed settings' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 20 and 'ready too early' not in startup.events
+    assert startup.events.count('read') >= 2 * 23 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
@@ -531,7 +533,7 @@ def test_startup_checks_vision_reports_before_agent_connects(startup, gps_leaked
         assert 'fusing GPS or global position' in startup.output
     else:
         assert startup.ready, startup.output
-        assert 'PX4 has all 27 agreed settings' in startup.output
+        assert 'PX4 has all 29 agreed settings' in startup.output
         assert 'PX4 reports vision aiding active, no GPS and no global position' in startup.output
         assert startup.events[-1] == 'agent'
 

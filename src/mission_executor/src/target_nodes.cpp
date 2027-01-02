@@ -53,6 +53,16 @@ using mission_executor::detail::Newest;
 
 bool unsure(const VehicleState & state) { return !state.position_valid || state.dead_reckoning; }
 
+/// The target with this identity, also if it has another one by now. nullptr: the list has none.
+const Target * findTarget(const TargetList & list, int wanted)
+{
+  const auto found = std::find_if(list.targets.begin(), list.targets.end(), [&](const Target & t) {
+    return static_cast<int>(t.id) == wanted ||
+           std::count(t.earlier_ids.begin(), t.earlier_ids.end(), wanted) != 0;
+  });
+  return found == list.targets.end() ? nullptr : &*found;
+}
+
 std::string waitingForList(
   const Newest<TargetList>::Sample & sample, const FlightMission & mission, bool fresh)
 {
@@ -431,12 +441,8 @@ protected:
     if (!wanted) {
       return fail(wanted.error());
     }
-    const auto found =
-      std::find_if(list.targets.begin(), list.targets.end(), [&](const Target & t) {
-        return static_cast<int>(t.id) == *wanted ||
-               std::count(t.earlier_ids.begin(), t.earlier_ids.end(), *wanted) != 0;
-      });
-    if (found == list.targets.end()) {
+    const auto * found = findTarget(list, *wanted);
+    if (!found) {
       if (!list.usable) {
         return fail("the target map is not usable: " + list.reason);
       }
@@ -563,6 +569,187 @@ private:
     setOutput("age", since(target.last_seen));
     return BT::NodeStatus::SUCCESS;
   }
+};
+
+/// Flies the first child, and climbs with the second one whenever the camera is too close above the
+/// target. PX4's height may be what is wrong, so only an image can show that the drone is high enough.
+/// Before that no flight begins or goes on, also not in the next attempt.
+class KeepAboveTarget : public BT::ControlNode
+{
+  using Status = BT::NodeStatus;
+  static constexpr double kRemember = 30;  // s after the last image, if it was from too low
+  // m above the start. Under low_height, usually 1 m, the adapter refuses goals while the drone brakes.
+  static constexpr double kClear = 1.4;
+  static constexpr int kClimbs = 3;  // in one attempt
+
+public:
+  KeepAboveTarget(
+    const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
+  : ControlNode(name, config),
+    mission_(FlightMission::of(config)),
+    logger_(mission_executor::detail::lockNode(params)->get_logger()),
+    clock_(mission_executor::detail::lockNode(params)->get_clock()),
+    list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this)),
+    pose_(mission_executor::detail::lockNode(params))
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return ListNode::withTopic(
+      {BT::InputPort<int>("target", "The identity of the target"),
+       BT::InputPort<double>("min_m", "The camera stays this far above it, in metres"),
+       BT::InputPort<double>("back_to_m", "So far above it the climb goes"),
+       BT::OutputPort<double>("x", "Where the second child climbs to, in the frame mission"),
+       BT::OutputPort<double>("y"), BT::OutputPort<double>("z")});
+  }
+
+  Status tick() override
+  {
+    if (!mission_) {
+      throw BT::RuntimeError(name(), ": only a mission has targets");
+    }
+    const auto target = getInput<int>("target");
+    const auto least = getInput<double>("min_m"), back_to = getInput<double>("back_to_m");
+    if (
+      children_nodes_.size() != 2 || !target || !least || !back_to || !(*least > 0) ||
+      !(*back_to > *least)) {
+      throw BT::RuntimeError(
+        name(), ": needs a flight and a climb, a target, and back_to_m above min_m above 0");
+    }
+    const double now = clock_->now().seconds();
+    if (status() == Status::IDLE) {
+      setStatus(Status::RUNNING);
+      flew_ = false;
+      climbed_ = 0;
+      since_ = now;
+      climbing_ = target_ == *target && low_images_ >= 2 && now - seen_ < kRemember;
+      low_images_ = climbing_ ? low_images_ : 0;
+      target_ = *target;
+    }
+    const bool looked = look(now, *least);
+    if (!climbing_ && low_images_ >= 2) {
+      char text[128];
+      std::snprintf(
+        text, sizeof(text),
+        "the camera is %.1f m above target %d, closer than %.1f m. Is PX4's height wrong?",
+        distance_, target_, *least);
+      why_ = text;
+      RCLCPP_WARN(logger_, "%s: %s", name().c_str(), text);
+      haltChild(0);
+      climbing_ = true;
+      since_ = now;
+    }
+    if (climbing_) {
+      return climb(now, *back_to, looked);
+    }
+    if (!flew_ && low_images_ == 1) {
+      return Status::RUNNING;  // Do not begin before a second image says the same or not.
+    }
+    flew_ = true;
+    const auto result = children_nodes_[0]->executeTick();
+    if (result != Status::RUNNING) {
+      resetChildren();
+    }
+    return result;
+  }
+
+private:
+  /// Counts the images in a row from too close. Each counts once, and an old one says nothing.
+  /// Two mean too low, until an image shows otherwise. One alone is forgotten after a second.
+  /// True if there is a new one.
+  bool look(double now, double least)
+  {
+    if (low_images_ < 2 && now - seen_ > kMaxAge) {
+      low_images_ = 0;
+    }
+    const auto sample = list_.get();
+    const auto & list = sample.message;
+    const bool usable = list && sample.recent(kMaxAge) && list->mission_id == mission_->id;
+    const auto * target = usable ? findTarget(*list, target_) : nullptr;
+    const double seen = target ? rclcpp::Time(target->camera_above_time).seconds() : 0;
+    if (
+      !target || !(target->camera_above_m > 0) || seen == seen_ || now - seen > kMaxAge ||
+      now - seen < -kAhead) {
+      return false;
+    }
+    seen_ = seen;
+    distance_ = target->camera_above_m;
+    low_images_ = distance_ >= least ? 0 : low_images_ + 1;
+    return true;
+  }
+
+  Status climb(double now, double back_to, bool looked)
+  {
+    auto & go = *children_nodes_[1];
+    const bool climbs = go.status() == Status::RUNNING;
+    if (!climbs && low_images_ < 2 && (climbed_ || !flew_)) {
+      climbing_ = false;
+      return flew_ ? fail() : Status::RUNNING;
+    }
+    if (!climbs && climbed_ && seen_ <= since_) {
+      return now - since_ < kMaxAge ? Status::RUNNING : fail();  // Wait for an image from up here.
+    }
+    const auto here = pose_.recent(clock_->now(), 0.5);
+    if (!climbs && !here) {
+      return now - since_ < kMaxAge ? Status::RUNNING : fail("no recent position for the climb");
+    }
+    if (here && (!climbs || looked)) {
+      const double z = std::min(
+        std::max({here->z + back_to - distance_, kClear, mission_->min_height.value_or(0)}),
+        mission_->max_height);
+      if (!climbs && climbed_ == kClimbs) {
+        return fail("it climbed 3 times");
+      }
+      if (!climbs && z >= mission_->max_height && z < (climbed_ ? goal_z_ : here->z) + 0.1) {
+        return fail("max_height leaves no room to climb");
+      }
+      // The drone gains less than PX4 says: aim higher now, not when PX4 believes to be there.
+      if (!climbs || z > goal_z_ + 0.3) {
+        haltChild(1);
+        setOutput("x", here->x);
+        setOutput("y", here->y);
+        setOutput("z", goal_z_ = z);
+      }
+    }
+    const auto result = go.executeTick();
+    if (result == Status::RUNNING) {
+      return result;
+    }
+    haltChild(1);
+    if (result != Status::SUCCESS) {
+      const auto & cause = mission_->cause;
+      const bool over = cause && FlightMission::isOver(cause->code);
+      return over ? Status::FAILURE : fail(cause ? cause->text : "the climb failed");
+    }
+    ++climbed_;
+    since_ = now;
+    return Status::RUNNING;
+  }
+
+  Status fail(const std::string & refused = "")
+  {
+    auto text = name() + " failed: " + why_;
+    if (low_images_ >= 2) {
+      text += " No image shows that the climb helped" + (refused.empty() ? "" : ": " + refused);
+    }
+    RCLCPP_WARN(logger_, "%s", text.c_str());
+    resetChildren();
+    mission_->failed(UID(), mission_executor::kNoCode, text);
+    return Status::FAILURE;
+  }
+
+  const std::shared_ptr<FlightMission> mission_;
+  rclcpp::Logger logger_;
+  rclcpp::Clock::SharedPtr clock_;
+  Newest<TargetList> list_;
+  MissionPose pose_;
+  int target_{0}, low_images_{0};
+  double seen_{0}, distance_{0};  // the newest image: when, and m of the camera above the target
+  bool flew_{false}, climbing_{false};
+  int climbed_{0};               // climbs that ended well
+  double since_{0}, goal_z_{0};  // when the climb was asked for or ended, and how high it goes
+  std::string why_;              // why the drone had to climb
 };
 
 // Each new goal replaces its predecessor. A cancellation between the two would brake the drone.
@@ -729,8 +916,9 @@ private:
       goal.target.header.stamp = clock_->now();
       goal.target.point = target.place;
       goal.target.point.z = std::max(stop, here->z - 0.35);
-      goal.max_horizontal_speed = goal.target.point.z < 1.0 ? 0.5 : 1.5;
-      goal.max_vertical_speed = 0.45;
+      goal.max_horizontal_speed =
+        std::min(goal.target.point.z < 1.0 ? 0.5 : 1.5, mission_->max_horizontal_speed);
+      goal.max_vertical_speed = std::min(0.45, mission_->max_vertical_speed);
       goal.tolerance = 0.10;
       send(goal);
       sent_ = now;
@@ -867,6 +1055,7 @@ BT_REGISTER_ROS_NODES(factory, params)
   factory.registerNodeType<TargetMapUsable>("TargetMapUsable", params);
   factory.registerNodeType<NextTarget>("NextTarget", params);
   factory.registerNodeType<TargetPlace>("TargetPlace", params);
+  factory.registerNodeType<KeepAboveTarget>("KeepAboveTarget", params);
   factory.registerNodeType<DescendToTarget>("DescendToTarget", params);
   factory.registerNodeType<MarkTarget>("MarkTarget", params);
 }
