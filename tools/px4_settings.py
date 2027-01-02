@@ -68,7 +68,6 @@ def px4_settings(vehicle):
         Setting('COM_LOW_BAT_ACT', 2, 'reaction to a critical battery', 'Land'),
         Setting('COM_DISARM_LAND', 2.0, 'time from landing to disarming', 's'),
         Setting('COM_DISARM_PRFLT', 10.0, 'time armed without taking off', 's'),
-        Setting('COM_ARM_WO_GPS', 1, 'arming without GPS', 'allowed'),
         # Without a radio, as in simulation, these two do nothing. With one, PX4's default is to fly home.
         Setting('NAV_RCL_ACT', LAND, 'reaction to losing the radio', 'Land'),
         Setting('COM_RCL_EXCEPT', 0, 'modes that ignore losing the radio', 'none'),
@@ -80,9 +79,7 @@ def px4_settings(vehicle):
             'NAV_DLL_ACT', ground_station, 'reaction to losing the ground station', 'Land' if ground_station else 'none'
         ),
     ]
-    if supervisor == 'nobody':
-        settings.append(Setting('COM_FAIL_ACT_T', 0.0, 'wait before a failsafe acts', 's'))
-    elif supervisor == 'ground_station':
+    if supervisor == 'ground_station':
         settings.append(Setting('COM_DLL_EXCEPT', 0, 'modes that ignore losing the ground station', 'none'))
     if localization == 'vision':
         settings += [
@@ -103,8 +100,15 @@ def px4_settings(vehicle):
 # same run, unless a tenth of the disk and 1 GiB more are free. With 100 it needs only the 1 GiB. px4_logs.py removes
 # old runs.
 KEEP_LOGS = Setting('SDLOG_ROTATE', 100, 'share of the disk that logs may fill', '%')
-SIMULATION = (
+EVERY_SIMULATION = (
     KEEP_LOGS,
+    # PX4 waits 5 s in Hold before it lands, so that a pilot can take over. Nobody holds a radio here. A real drone
+    # keeps its own value of both: with 0 s, the sticks could not take over while PX4 lands by itself.
+    Setting('COM_FAIL_ACT_T', 0.0, 'wait before a failsafe acts', 's'),
+    Setting('COM_ARM_WO_GPS', 1, 'arming without GPS', 'allowed'),
+)
+SIMULATION = (
+    *EVERY_SIMULATION,
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
@@ -113,7 +117,7 @@ VISION_ON_A_DRONE = (
     'into the vehicle file (docs/localization.md)'
 )
 SIMULATION_VISION = (
-    KEEP_LOGS,
+    *EVERY_SIMULATION,
     # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
     Setting('SIM_GZ_EN_GPS', 0, 'simulated GPS bridge', 'off'),
     Setting('SIM_GZ_EN_ODOM', 1, 'simulated odometry bridge', 'on'),

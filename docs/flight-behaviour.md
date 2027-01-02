@@ -294,10 +294,10 @@ PX4 keeps the **only** estimate of where the drone is. A localization program, o
 | `COM_OBL_RC_ACT` | 4, Land | The adapter's silence must end in a landing. PX4's default changes to Position mode and follows the sticks: a throttle stick left at the bottom then means "descend" |
 | `COM_OF_LOSS_T` | 1 s | How soon that happens |
 | `COM_LOW_BAT_ACT` | 2, Land | At critical level PX4 lands. PX4's simulator default is 3, which returns home and needs a global position. On a real drone the default is 0, which only warns |
-| `COM_FAIL_ACT_T` | 0 s, when nobody supervises | PX4's default waits 5 s in Hold before it lands, even if it was already landing. Measured with Hold available: 12 s until disarmed instead of 7 s |
+| `COM_FAIL_ACT_T` | 0 s, in simulation only | PX4's default waits 5 s in Hold before it lands, even if it was already landing. Measured with Hold available: 12 s until disarmed instead of 7 s. A real drone keeps PX4's value, because [the pilot needs it](first-real-flight.md#the-pilots-checklist) |
 | `COM_DISARM_LAND` | 2 s | Disarms after a landing |
 | `COM_DISARM_PRFLT` | 10 s | Disarms if the drone is armed but never leaves the ground |
-| `COM_ARM_WO_GPS` | 1 | Arming without GPS |
+| `COM_ARM_WO_GPS` | 1, in simulation only | Arming without GPS. It is PX4's default too, but a pilot may have chosen to forbid it |
 | `NAV_RCL_ACT` | 3, Land | Losing the radio lands. PX4's default flies home. More than 10 m away it first climbs to 30 m, whatever our height limit is. Without a radio at arming, as in simulation, PX4 ignores this |
 | `COM_RCL_EXCEPT` | 0 | No mode ignores a lost radio, Offboard included |
 | `NAV_DLL_ACT` | 3, Land, if the vehicle names a ground station. Otherwise 0 | Any other value also stops the drone from arming without a ground station |
