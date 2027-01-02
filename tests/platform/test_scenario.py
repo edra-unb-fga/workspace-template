@@ -73,8 +73,7 @@ def test_another_vehicle_brings_its_own_cameras(tmp_path):
     vehicle = scenario.load_scenario(data['name'], vehicle='x500_depth', root=tmp_path)['vehicle']
     assert vehicle['cameras'] == {
         'camera': {
-            'image_sensor': 'IMX214',
-            'depth_sensor': 'StereoOV7251',
+            'depth': True,
             'expected_frame': OPTICAL_FRAME,
             'image_topic': CAMERA_IMAGE_TOPIC,
             'info_topic': CAMERA_INFO_TOPIC,
@@ -82,6 +81,7 @@ def test_another_vehicle_brings_its_own_cameras(tmp_path):
             'depth_info_topic': DEPTH_INFO_TOPIC,
         }
     }
+    assert vehicle['simulation']['cameras'] == {'camera': {'image': 'IMX214', 'depth': 'StereoOV7251'}}
 
 
 def test_path_traversal_rejected():
@@ -803,7 +803,7 @@ def test_a_vehicle_that_descends_slowly_needs_more_time_to_land(tmp_path, monkey
     _declared_recovery(monkeypatch, takeoff_m=12.0)
     x500 = scenario.load_vehicle('x500_down')
     slow = x500 | {'limits': x500['limits'] | {'descent_speed_m_s': 0.5}}
-    monkeypatch.setattr(scenario, 'load_vehicle', lambda _: slow)
+    monkeypatch.setattr(scenario, 'load_vehicle', lambda *_a, **_kw: slow)
     _recovery(tmp_path, 33)  # 5 + (1 + 12 / 0.5 + 1 + 2)
     with pytest.raises(scenario.ScenarioError, match='32 s is too short to land from 12 m'):
         _recovery(tmp_path, 32)

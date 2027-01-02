@@ -1703,7 +1703,7 @@ def test_main_enforces_vision_check_on_vision_vehicle(monkeypatch, tmp_path, cap
     from px4_flight_adapter import topics
 
     (tmp_path / 'scenario.json').write_text(
-        '{"vehicle": {"localization": "vision"}, "mission": {"tree": "Tree", "parameters": {"takeoff_m": 2.0}}}'
+        '{"vehicle": {"position": {"sources": ["sim_truth"]}}, "mission": {"tree": "Tree", "parameters": {"takeoff_m": 2.0}}}'
     )
     monkeypatch.setattr(run_mission, 'Path', lambda path: tmp_path / Path(path).relative_to('/run/reference'))
     monkeypatch.setattr(run_mission.sys, 'argv', ['run_mission.py', '--verify-flight'])

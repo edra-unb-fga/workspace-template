@@ -25,7 +25,7 @@ def interrupted(token):
 
 def verify_sim(data, deadline):
     topics = ''
-    model = data['vehicle']['model']
+    model = data['vehicle']['simulation']['model']
     model_path = re.compile(rf'/model/{re.escape(model)}(?:_\d+)?/')
     while time.monotonic() < deadline:
         with contextlib.suppress(subprocess.CalledProcessError, subprocess.TimeoutExpired):

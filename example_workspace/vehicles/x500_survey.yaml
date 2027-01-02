@@ -1,12 +1,14 @@
-schema: 1
+schema: 2
 name: x500_survey
 based_on: x500
-model: {package: pad_sim, name: x500_survey}
+simulation:
+  model: {package: pad_sim, name: x500_survey}
+  cameras:
+    front: camera
+    camera: down
 cameras:
-  front:
-    image_sensor: camera
+  front: {}
   camera:
-    image_sensor: down
     mount:
       position_m: [0.25, 0, -0.14]
       rpy_deg: [0, 90, 0]

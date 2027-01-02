@@ -36,6 +36,11 @@ SUPERVISED = {
     'radio': {'NAV_DLL_ACT': 0},
     'ground_station': {'NAV_DLL_ACT': 3, 'COM_DLL_EXCEPT': 0},
 }
+GPS_SETTINGS = {
+    'SYS_HAS_GPS': 1,
+    'EKF2_GPS_CTRL': 7,
+    'EKF2_EV_CTRL': 0,
+}
 X500 = {
     'MPC_XY_CRUISE': 5,
     'MPC_Z_V_AUTO_UP': 2,
@@ -58,16 +63,19 @@ def settings_for(supervisor='nobody'):
 class FakePx4:
     """Answers like PX4 v1.18's own commands. Each look at the controller is one more round of it."""
 
-    def __init__(self, values, on_round=None):
+    def __init__(self, values, on_round=None, topics=None):
         self.values = dict(values)
         self.rounds = 100
         self.on_round = on_round or {}
+        self.topics = _good_gps_topics() if topics is None else topics
 
     def __call__(self, module, *args):
         if module == 'perf':
             self.rounds += 1
             self.values.update(self.on_round.get(self.rounds - 100, {}))
             return 0, f'mc_pos_control: cycle time: {self.rounds} events, 5us elapsed, 5.00us avg\n'
+        if module == 'listener':
+            return 0, _listener_text(args[0], self.topics[args[0]])
         assert (module, *args[:2]) == ('param', 'show', '-q')
         value = self.values.get(args[2])
         if value is None:
@@ -132,19 +140,19 @@ def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(capsys):
     drone_only = {'UXRCE_DDS_CFG': 102, 'SER_TEL2_BAUD': 921600, 'MAN_OVERRIDE_SPD': 1.0}
     assert loaded == {s.name: s.value for s in agreed} | drone_only
     assert {s.name: type(s.value) for s in agreed}.items() <= {k: type(v) for k, v in loaded.items()}.items()
-    # These two are the pilot's choice on a drone.
-    assert not {'COM_FAIL_ACT_T', 'COM_ARM_WO_GPS'} & loaded.keys()
+    # These are the pilot's choice on a drone.
+    assert not (GPS_SETTINGS.keys() | {'COM_FAIL_ACT_T', 'COM_ARM_WO_GPS'}) & loaded.keys()
     # The simulator's own settings would harm a drone, and its tuning belongs to the frame.
     assert not [k for k in loaded if k.startswith(('SIM_', 'SENS_', 'MC_', 'CA_', 'BAT', 'MPC_THR_', 'MPC_XY_VEL_'))]
 
 
 def test_a_file_for_an_unknown_vehicle_or_the_simulators_own_position_is_refused(capsys):
-    for name, why in (('nowhere', 'Unknown vehicle'), ('x500_vision', 'Write localization: gps')):
+    for name, why in (('nowhere', 'Unknown vehicle'), ('x500_vision', 'Write position: {sources: [gps]}')):
         with pytest.raises(SystemExit) as stopped:
             px4_settings.main(['file', name])
         said = capsys.readouterr()
         assert stopped.value.code == 2 and said.out == '' and why in said.err
-    with pytest.raises(scenario.ScenarioError, match='Write localization: gps'):
+    with pytest.raises(scenario.ScenarioError, match=r'Write position: \{sources: \[gps\]\}'):
         scenario.on_drone({'vehicle': scenario.load_vehicle('x500_vision')})
 
 
@@ -161,8 +169,10 @@ def test_x500_vision_translates_to_vision_without_gps_settings():
     assert settings == X500 | FAILSAFES | SUPERVISED['nobody'] | vision_expected
     sim_settings = {s.name: s.value for s in px4_settings.simulation_settings(vehicle)}
     assert sim_settings == EVERY_SIMULATION | {'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
-    with pytest.raises(px4_settings.SettingsError, match='no PX4 settings are agreed for localization lidar'):
-        px4_settings.px4_settings(vehicle | {'localization': 'lidar'})
+    with pytest.raises(
+        px4_settings.SettingsError, match=r"no PX4 settings are agreed for position\.sources \['lidar'\]"
+    ):
+        px4_settings.px4_settings(vehicle | {'position': {'sources': ['lidar']}})
 
 
 def test_a_supervisor_without_agreed_settings_is_refused():
@@ -201,11 +211,13 @@ def test_startup_writes_every_setting_it_checks(running, capsys, record):
     px4_settings.main(['env', record])
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
     assert {name: float(value) for name, value in written.items()} == (
-        X500 | FAILSAFES | SUPERVISED['nobody'] | EVERY_SIMULATION | {'SENS_GPS0_DELAY': 0}
+        X500 | FAILSAFES | SUPERVISED['nobody'] | EVERY_SIMULATION | GPS_SETTINGS | {'SENS_GPS0_DELAY': 0}
     )
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
     px4_settings.main(['check', record])
-    assert f'all {len(written)} agreed settings' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f'all {len(written)} agreed settings' in out
+    assert 'PX4 reports GPS aiding active and global position valid' in out
 
 
 @pytest.mark.parametrize(
@@ -317,6 +329,21 @@ def startup(tmp_path):
     for path in [*programs, *(fake / 'px4/bin' / name for name in modules)]:
         path.write_text(FAKE_PROGRAM)
         path.chmod(0o755)
+    (fake / 'topics.json').write_text(json.dumps(_good_gps_topics()))
+    listener = fake / 'px4/bin/px4-listener'
+    listener.write_text(
+        '#!/usr/bin/env python3\n'
+        'import json, os, sys\n'
+        'topics = json.loads(open(os.environ["FAKE"] + "/topics.json").read())\n'
+        'fields = topics[sys.argv[1]]\n'
+        'if fields is None:\n'
+        '    print("never published")\n'
+        'else:\n'
+        '    print(f"TOPIC: {sys.argv[1]}")\n'
+        '    for k, v in fields.items():\n'
+        '        print(f"    {k}: {v}")\n'
+    )
+    listener.chmod(0o755)
     (root / 'tools/bridge.py').write_text('import time\ntime.sleep(1000)\n')
     (root / 'tools/prepare_sim.py').write_text(
         'import pathlib\n'
@@ -373,9 +400,10 @@ def startup(tmp_path):
 def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
     startup(PX4_PARAM_MPC_Z_VEL_ALL='2', PX4_PARAM_MPC_ACC_HOR='9')
     assert startup.ready, startup.output
-    assert 'PX4 has all 23 agreed settings' in startup.output
+    assert 'PX4 has all 26 agreed settings' in startup.output
+    assert 'PX4 reports GPS aiding active and global position valid' in startup.output
     assert startup.events.count('agent') == 1 and startup.events[-1] == 'agent'
-    assert startup.events.count('read') >= 2 * 23 and 'ready too early' not in startup.events
+    assert startup.events.count('read') >= 2 * 26 and 'ready too early' not in startup.events
     # Settings from outside would reach PX4 unchecked.
     assert (
         'Ignored PX4 settings from the environment: PX4_PARAM_MPC_ACC_HOR PX4_PARAM_MPC_Z_VEL_ALL\n' in startup.output
@@ -385,7 +413,9 @@ def test_startup_lets_ros_reach_px4_only_after_the_check(startup):
 
 
 def test_the_numbers_model_and_airframe_of_the_run_record_reach_px4(startup):
-    vehicle = startup.record['vehicle'] | {'model': 'my_drone', 'airframe': 4002}
+    vehicle = startup.record['vehicle'] | {
+        'simulation': startup.record['vehicle']['simulation'] | {'model': 'my_drone', 'airframe': 4002}
+    }
     vehicle['limits'] = vehicle['limits'] | {'climb_speed_m_s': 1.25}
     (startup.fake / 'scenario.json').write_text(json.dumps(startup.record | {'vehicle': vehicle}))
     startup()
@@ -443,6 +473,33 @@ def _listener_text(topic, fields):
         return 'never published\n'
     body = '\n'.join(f'    {key}: {value}' for key, value in fields.items())
     return f'TOPIC: {topic}\n {topic}\n{body}\n'
+
+
+def _good_gps_topics():
+    return {
+        'estimator_status_flags': {
+            'cs_gnss_pos': True,
+            'cs_gnss_vel': True,
+            'cs_ev_pos': False,
+            'cs_ev_hgt': False,
+            'cs_ev_vel': False,
+            'cs_ev_yaw': False,
+        },
+        'vehicle_local_position': {
+            'xy_valid': True,
+            'z_valid': True,
+            'v_xy_valid': True,
+            'v_z_valid': True,
+            'xy_global': True,
+            'z_global': True,
+        },
+        'failsafe_flags': {
+            'global_position_invalid': False,
+            'local_position_invalid': False,
+            'local_altitude_invalid': False,
+            'local_velocity_invalid': False,
+        },
+    }
 
 
 def _good_vision_topics():
@@ -536,6 +593,46 @@ def test_vision_aiding_check_allows_invalid_vehicle_global_position(monkeypatch)
     topics['vehicle_global_position'] = {'lat_lon_valid': False, 'alt_valid': False}
     monkeypatch.setattr(px4_settings, 'px4', lambda module, *args: (0, _listener_text(args[0], topics[args[0]])))
     px4_settings.check_vision_aiding(timeout=0.1)
+
+
+def test_gps_aiding_check_passes_when_px4_reports_gps(monkeypatch):
+    topics = _good_gps_topics()
+    monkeypatch.setattr(px4_settings, 'px4', lambda module, *args: (0, _listener_text(args[0], topics[args[0]])))
+    px4_settings.check_gps_aiding(timeout=0.2)
+
+
+@pytest.mark.parametrize(
+    ('topic', 'patch', 'match'),
+    [
+        ('estimator_status_flags', {'cs_gnss_pos': False}, 'GPS aiding not active'),
+        ('estimator_status_flags', {'cs_gnss_vel': False}, 'GPS aiding not active'),
+        ('estimator_status_flags', {'cs_ev_pos': True}, 'fusing external vision'),
+        ('estimator_status_flags', {'cs_ev_yaw': True}, 'fusing external vision'),
+        ('estimator_status_flags', {'cs_ev_pos': None}, 'vision flags missing or not False'),
+        ('vehicle_local_position', {'xy_global': False}, 'local/global position not valid'),
+        ('vehicle_local_position', {'z_global': False}, 'local/global position not valid'),
+        ('vehicle_local_position', {'xy_valid': False}, 'local/global position not valid'),
+        ('failsafe_flags', {'global_position_invalid': True}, 'failsafe_flags still reports invalid position'),
+        ('failsafe_flags', {'local_position_invalid': True}, 'failsafe_flags still reports invalid position'),
+    ],
+)
+def test_gps_aiding_check_fails_when_px4_lacks_gps_or_fuses_vision(monkeypatch, topic, patch, match):
+    topics = _good_gps_topics()
+    topics[topic] = topics[topic] | patch
+    monkeypatch.setattr(px4_settings, 'px4', lambda module, *args: (0, _listener_text(args[0], topics[args[0]])))
+    with pytest.raises(px4_settings.SettingsError, match=match):
+        px4_settings.check_gps_aiding(timeout=0.05)
+
+
+def test_startup_blocks_gps_vehicle_when_px4_is_not_fusing_gps(startup):
+    topics = _good_gps_topics()
+    topics['estimator_status_flags']['cs_gnss_pos'] = False
+    (startup.fake / 'topics.json').write_text(json.dumps(topics))
+    settings = startup.fake.parent / 'root/tools/px4_settings.py'
+    settings.write_text(settings.read_text().replace('SETTLE_TIMEOUT_S = 30.0', 'SETTLE_TIMEOUT_S = 0.2'))
+    assert startup() == 1 and not startup.ready
+    assert 'agent' not in startup.events
+    assert 'GPS aiding not active' in startup.output
 
 
 @pytest.mark.parametrize('gps_leaked', [False, True])
