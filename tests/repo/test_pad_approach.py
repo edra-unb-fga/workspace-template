@@ -36,6 +36,21 @@ def test_descent(package, mission):
     assert trees.find('.//DescendToTarget') is None
 
 
+def test_several_pads_forgives_only_the_approach():
+    tree = ET.parse(ROOT / 'src/reference_missions/trees/several_pads.xml')
+    assert tree.find('.//ForceSuccess') is None and tree.find('.//AlwaysSuccess') is None
+    approach, landed, skipped = tree.find('.//IfThenElse')
+    assert approach.get('num_attempts') == '2' and approach[0].get('ID') == 'ApproachTarget'
+    assert [step.tag for step in landed] == ['Land', 'Script', 'MarkTarget', 'Takeoff']
+    assert [step.tag for step in skipped] == ['MarkTarget', 'GoTo']
+    assert skipped[0].get('mark') == 'skipped'
+    assert skipped[1].attrib == {'frame': 'body_level', 'x': '0', 'y': '0', 'z': '1'}
+    # A failed step ends the loop as the end of the list does. Only `done` tells them apart.
+    loop, done = tree.find('.//Repeat/..')
+    assert loop.get('num_cycles') == '-1' and done.get('code') == 'done'
+    assert tree.find('./BehaviorTree/Sequence')[-1].get('code') == 'landed == target_count'
+
+
 def test_approach_target():
     trees = ET.parse(ROOT / 'src/reference_missions/trees/approach.xml')
     approach = trees.find("./BehaviorTree[@ID='ApproachTarget']")

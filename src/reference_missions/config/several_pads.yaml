@@ -1,0 +1,13 @@
+tree: SeveralPads
+package: reference_missions
+parameters:
+  takeoff_m: 3.0
+  min_x_m: -3.0
+  max_x_m: 4.0
+  min_y_m: -3.0
+  max_y_m: 4.0
+  lane_spacing_m: 3.0
+  target_count: 3  # how many pads there are to land on
+  watch_s: 7.0
+  land_height_m: 0.65
+  mission_timeout_s: 600.0
