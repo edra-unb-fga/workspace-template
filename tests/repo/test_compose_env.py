@@ -105,7 +105,7 @@ def test_scenario_preflight_uses_sourced_environment():
 def test_packages_discovery_and_cli(tmp_path):
     grouped = packages.by_service(ROOT)
     assert [pkg.name for pkg in grouped['sim']] == ['reference_bringup', 'reference_sim']
-    assert len(grouped['core']) == 10
+    assert len(grouped['core']) == 11
     assert grouped['core-vision'] == []
 
     sample = tmp_path / 'sample'

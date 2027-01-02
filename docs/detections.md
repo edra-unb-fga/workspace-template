@@ -74,18 +74,18 @@ from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
 
 
-class PadNode(DetectorNode):
+class GateNode(DetectorNode):
     def __init__(self):
-        super().__init__('pad_observer', '/perception/pad')
+        super().__init__('gate_observer', '/perception/gate')
 
     def detect(self, frame, info):
         # A 3x3 covariance means that the orientation is not known. With orientation=(x, y, z, w),
         # give a 6x6 one.
-        return Findings([make_detection('pad', 0.8, position, covariance)])
+        return Findings([make_detection('gate', 0.8, position, covariance)])
 
 
 def main():
-    run(PadNode)
+    run(GateNode)
 ```
 
 Every detection is checked again before it is published, also one made without
@@ -164,3 +164,90 @@ on it:
 This does not find errors that all corners share, because they fit a wrong pose perfectly. Compare
 some distances with a tape measure: if they are off by more than the reported uncertainty, change
 the 0.4 pixels for the sides of the marker, in `geometry.py`.
+
+## Pads from their drawings
+
+`pad_perception` says where a pad lies and which way it faces, from a picture of its drawing and its
+real size. It does not look for pads: another detector gives it a box and a class for each one. It
+reports on `/perception/pads/optical` and `body` by the rules above, so the [target map](target-map.md)
+takes it as it is.
+
+```yaml
+perception:
+  kind: custom
+  nodes:
+    - package: pad_perception
+      executable: pad_node
+      parameters:
+        classes: [pad_base, pad_target]
+        drawings: [ref_pad_base.svg, ref_pad_target.svg]
+        widths_m: [1.5, 1.0]
+        heights_m: [1.0, 1.0]
+target_map:
+  detections: /perception/pads/optical
+```
+
+| Parameter | Meaning |
+|---|---|
+| `classes`, `drawings`, `widths_m`, `heights_m` | One entry for each pad. The drawings are [files in `scenarios/drawings/`](scenarios.md#pads-with-a-drawing) |
+| `boxes_topic` | Default `/perception/pads/boxes`: `vision_msgs/Detection2DArray` |
+| `level_frame` | Default `map`: a level frame. It gives the tilt of the camera, which makes the place much surer. `''` works without |
+
+**The boxes** carry the stamp of the picture they were made from, and one array is sent for every
+picture, also an empty one. A picture without boxes is not looked at. Each picture is looked at once, and
+boxes that arrive after those of a newer picture are ignored. The best `class_id` of each box counts.
+Box coordinates start at the outer edge of the first pixel of the camera's own picture, before any lens
+correction. A box may be loose or tight by about 15 %.
+
+Boxes are looked at from the best score down. When most of `max_age_s` has passed, the rest of the
+picture's boxes are left out, so that what was found is still in time.
+
+**Without a detection** in a picture that has a box: the drawing was not found in it, or the place was
+doubtful. It is doubtful when two places fit about as well (as with one box over two pads that look
+alike), or when the edges ask for another tilt than the level frame gives. A drawing that looks the same
+after a half or quarter turn has an [unknown orientation](#rules-for-detections) every time, also when
+the pad is seen well.
+
+**On `/diagnostics`**, beside what every detector says:
+
+| Value | Meaning |
+|---|---|
+| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, or `no_time` |
+| `tilt_known` | Whether the level frame gave the camera's tilt for this picture |
+| `missing_input` | `pictures` or `boxes`: none for 5 s. `matching_stamps`: both arrive, but no boxes carry a picture's stamp |
+
+**How it works.** `start.py` proposes places from features that the picture and the drawing share, and
+from the box alone. `fit.py` moves each until the edges of the drawing lie on the edges in the picture,
+using colours only inside the pad. `place.py` accepts or rejects the result and states how sure it is.
+To try another way of finding a start, replace `start.first_poses`.
+A pad's place from the picture before is tried first: on simulated descents at 5 pictures a second this saved
+35 to 47 % of the median time a picture, with 1 and 4 threads, and found the same places.
+
+### Pad uncertainty against truth
+
+Simulated and rendered pictures, boxes from truth:
+
+| Pictures | Found | Reported but wrong | True place inside the 95 % region |
+|---|---|---|---|
+| 792 from simulated flights, seven drawings | 97.9 % | 1 | 99.2 % |
+| 560 with blur, dark, sun or shadow, boxes shaken by 15 % | 86.1 % | 6 | 96.1 % |
+| 330 rendered, hard: two drawings, 0.6 m and higher, small, cut or partly hidden | 69.4 % | 0 | 99.1 % |
+| 384 without the named pad: empty ground, another pad, a mirrored copy | none reported | | |
+
+Wrong means more than 10 cm off to the side from below 2 m, or 30 cm from higher. All seven wrong ones are one
+drawing with little in it, a plain square with one stripe, at most 18 cm to the side.
+
+### What it cannot do
+
+- **A far, blurred pad with a thin dark rim** looks smaller than it is when its rim cannot be told from
+  the ground, and then seems farther away. The stated uncertainty grows with a poor fit, but not always
+  enough.
+- **A pad that slides out of the picture** can be placed too near just before it is gone. In two simulated
+  landings this happened to the other pad for at most four pictures in a row, by about 45 cm, with a small stated
+  uncertainty.
+- **Drawings that differ only in small details** can be taken for each other. The box's class decides
+  which drawing is tried. A mirrored copy is rejected when the drawing has no mirror axis.
+- **A drawing with little in it**, such as a plain square with a stripe, is wrong more often than others.
+- **A level frame that is off** by more than about 8 degrees gives no detection for a pad seen well. For a
+  small or far pad the picture may not show it, and the place is then off as well.
+- **Real cameras are not measured.** The pictures are simulated and rendered ones.
