@@ -7,6 +7,8 @@ tasks; the Python adapter alone owns PX4 messages and recovery. Perception publi
 
 Select examples at startup: `tools/demo up x500_down --mission route`, or use
 `mission_route`, `mission_hover`, and the regression scenario `mission_multi_flight`.
+`first_hover` is the smallest one, for the [first flight of a real drone](first-real-flight.md): up to 1.5 m, 10 s
+in place, down, within 3 m and at most 1 m/s.
 The named `mission_route` scenario overrides its second waypoint to 3 m ENU altitude,
 while the first waypoint and return height are 2 m; it demonstrates independent
 route heights. Passing `--mission route` on another scenario switches to `route`'s
@@ -80,7 +82,7 @@ Before descending below 1 m after travel, send `Hold` and wait for the drone to 
 sending the low `GoTo`. A timed `Hold` succeeds only when the drone was slow for the whole time. A
 refusal leaves the old goal running. Approach within 1 m sideways above the pad first. For a long
 leg allow about 1.4 m height (the default low height plus arrival tolerance). A goal at 1 m can
-finish just below it. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
+finish just below it. These are the numbers of the x500. The height of 1 m, here and below, is the vehicle's `low_height_m`, 1.4 m is 0.4 m more, and the 1 m sideways is its `low_sideways_m`. See the [vehicle limits and low goals](flight-behaviour.md#3-goals).
 
 The other way round you need nothing: **`GoTo` climbs first by itself.** If the drone is below 1 m by PX4's height, the
 adapter refuses a goal to the side. `GoTo` then flies straight up to 1.4 m, sends your goal once more, and writes both in
@@ -286,8 +288,9 @@ This works the same way in another workspace that is built on top of the platfor
 and `tools/demo gui` run it before they start the simulator, with the parameters of the standard
 launch file, and the runner repeats it when it starts. A launch file of your own must give the
 runner `mission_packages`: the mission's own package first, then those in `packages`.
-Also pass `px4_flight_adapter.vehicle.mission_parameters(vehicle)` to the runner, since without
-these limits it skips the vehicle height check and the flight node still refuses unsafe goals.
+Also pass `px4_flight_adapter.vehicle.mission_parameters(vehicle)` to the runner. Without these limits
+it skips the vehicle height check, its steps use the x500's `low_height_m` and `low_speed_m_s`, and the
+flight node still refuses unsafe goals.
 
 A mission is refused, with the file and mostly the line, if:
 

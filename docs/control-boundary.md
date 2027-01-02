@@ -17,25 +17,9 @@ What the drone does in every situation is the [agreed flight behaviour](flight-b
 | Anybody | `tools/demo land`, which calls `flight/land_now` | Also when the mission program hangs. It prints the answer. Refused while a pilot or PX4 flies. Without a mission it only says so |
 | `tools/demo mission --cancel`, or Ctrl-C in `tools/demo mission` | Cancels the mission at the mission program | While the mission program runs |
 
-## Before a first hover with a real drone
+## A real drone
 
-Nobody has flown this on a real drone yet. The facts below come from PX4 v1.18's source, not from trials. Practise each way to take over with the propellers off, and look at `flight/state`: the mode switch and the sticks show `control: 2` (a pilot). The kill switch never does. With it, `armed: false` and `control: 0` come after about 5 s, and `mission_ending_code: 300` says that a pilot ended the mission. When the mission is released, `last_mission_code` keeps the 300.
-
-**Settings.** Nothing here writes or checks PX4's settings on a real drone yet ([#147](https://github.com/edra-unb-fga/workspace-template/issues/147)). Set the ones of the [contract](flight-behaviour.md#5-px4-settings-this-depends-on) by hand and read them back. That table also says what goes wrong with PX4's defaults.
-
-**Radio.** Check that it is connected before each mission. The drone also takes off without one, and PX4 then ignores the missing radio until one connects.
-
-**Mode switch.** PX4 acts only when the switch *changes* its position. Our node selects Offboard by a command, so the switch may still stand on Position from flying by hand, and moving it "to Position" is then impossible. Before a mission, put it on a position that is **not** the mode for taking over, best Hold. The mode for taking over is **Position**, never Stabilized: there the throttle stick sets the thrust directly, and no position of it holds the height. Do not leave the switch on Stabilized, Manual or Acro either.
-
-**Throttle stick.** Put it in the **middle** before each mission and leave it there. In Position and Altitude mode the middle holds the height. Left at the bottom, as after a landing, a takeover begins with a full descent, 1.5 m/s with PX4's default. Moving it quickly during a mission takes over too.
-
-**Sticks.** They take over too, but only when moved fast: with `MAN_OVERRIDE_SPD` 1, about half the travel in 0.5 s. A slow push does nothing. -1 turns this off.
-
-**Arm switch.** It also acts only on a change, and PX4 refuses to disarm with it in the air.
-
-**Kill switch.** Leave it on **until the drone is reported disarmed**. It stops the motors at once, but PX4 stays armed and in Offboard for 5 s, and no message tells our node. Released within that time, the motors start again and the drone flies back to its goal.
-
-**On the ground.** Moving the mode switch to any mode but Land ends the mission, also between two of its flights. The drone then stays on the ground until somebody starts a mission again. `flight/state` shows it: `mission_id` is empty and `last_mission_code` is 300. Before anybody walks up to the drone, still switch kill on: PX4 does not arm with it. Without a radio, call the service `flight/land_now`: `ros2 service call /flight/land_now flight_interfaces/srv/LandNow "{reason: pilot}"`. `tools/demo land` does the same, but only in the simulation's container.
+The pilot's checklist, PX4's settings and the order of tests are in [first flight of a real drone](first-real-flight.md).
 
 ## The mission client
 

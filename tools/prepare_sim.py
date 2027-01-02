@@ -19,7 +19,7 @@ from gz.math import Pose3d, Quaterniond
 
 import px4_settings
 import yamlio
-from scenario import PAPER_SCALE
+from scenario import OPTICAL_FROM_SENSOR, PAPER_SCALE, quaternion_from_rpy
 
 # SDFormat looks up experimental:params by prefix, which ElementTree would rewrite as ns0 when moving a sensor.
 ET.register_namespace('experimental', 'http://sdformat.org/schemas/experimental')
@@ -384,23 +384,6 @@ def _contains_reference_marker(world):
         if name == 'reference_marker' or uri == 'model://reference_marker':
             return True
     return any(model.get('name') == 'reference_marker' for model in world.findall('.//model'))
-
-
-# As (w, x, y, z).
-OPTICAL_FROM_SENSOR = (0.5, -0.5, 0.5, -0.5)
-
-
-def quaternion_from_rpy(roll, pitch, yaw):
-    """[x, y, z, w] of SDF's roll, pitch and yaw: about the fixed X, then Y, then Z axis."""
-    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
-    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
-    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
-    return [
-        sr * cp * cy - cr * sp * sy,
-        cr * sp * cy + sr * cp * sy,
-        cr * cp * sy - sr * sp * cy,
-        cr * cp * cy + sr * sp * sy,
-    ]
 
 
 def include_pose(include):

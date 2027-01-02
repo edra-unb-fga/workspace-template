@@ -112,7 +112,7 @@ Success means the same watch allowed descent to the handoff described below.
 `Land` belongs to the caller. A failed travel leg, refused watch or height
 mismatch returns failure without a climb, unless the camera was too close. If `DescendToTarget` fails, the
 subtree tries to brake for 0.5 s, requests a vertical climb of `climb_m`
-(default 1.4 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
+(default 1.4 m; give more for a vehicle whose `low_height_m` is above 1 m) even if braking timed out, and returns failure. Failure does not guarantee that the climb was possible.
 The caller chooses whether to retry. Use explicit mappings to keep the working
 coordinates and watch private to this call.
 
@@ -124,7 +124,8 @@ approaches afresh. This takes no step of its own:
 - **In height, and up to half of `apart_m` sideways** (1 m), the place follows within about 4 s.
 - **Farther away the map lists the pad as another target**, and the old place is not seen any more. After two failed
   attempts both pad missions mark it `skipped`, climb 1 m and approach the nearest other target once. In an arena with
-  several pads this can be another pad.
+  several pads this can be another pad. If it is the same one, this saves the landing only: the drone's position has
+  moved by that much, so home is missed by about as much.
 - **If there is none, the pad counts as lost:** they fly home, and the mission fails. Your own mission needs the same
   steps, see `rough.xml`.
 
@@ -144,7 +145,7 @@ The rough mission and the example pad mission ask for `watch="{w}"` at 2 m. The 
 <Land/>
 ```
 
-Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. Sideways it asks for up to 1.5 m/s, and never for more than the limits that `BeginMission` accepted. For goals below 1 m in the mission frame, sideways speed is capped at 0.5 m/s. If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
+Each new sighting can replace the current `GoTo` after 0.12 s. Each goal is at most 0.35 m lower, at up to 0.45 m/s down. Sideways it asks for up to 1.5 m/s, and never for more than the limits that `BeginMission` accepted. For goals below the vehicle's `low_height_m` (1 m) in the mission frame, sideways speed is capped at its `low_speed_m_s` (0.5 m/s). If the last sighting is older than 0.5 s or the agreement rule pauses permission, no new goal goes out. The node waits at most 1.4 s while the watch is still valid. Losing the watch fails at once. The whole descent has 18 s.
 
 The stop is `land_height_m` above the latest pad estimate, or the minimum height above the start returned by `BeginMission`, whichever is higher.
 It follows each new estimate of the pad, down or up. If it would be more than 1.25 m above the pad, the descent fails, and the node never hands over from higher than that.

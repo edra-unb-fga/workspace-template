@@ -1,0 +1,13 @@
+<root BTCPP_format="4">
+  <BehaviorTree ID="FirstHover">
+    <!-- For a drone that flies by program for the first time: straight up, stay, straight down, without a turn.
+         No goal can ask for more than these limits. They are not a fence: wind can still push the drone out. -->
+    <Sequence>
+      <BeginMission max_horizontal_speed="1.0" max_climb_speed="1.0" max_descent_speed="1.0"
+                    max_radius="3.0" min_height="0.3" max_height="3.0"/>
+      <Takeoff height="{takeoff_m}"/>
+      <Hold duration="{hold_s}"/>
+      <Land/>
+    </Sequence>
+  </BehaviorTree>
+</root>

@@ -17,6 +17,7 @@ The RViz image panel shows the real camera stream. The 3D panel is drawn relativ
 | `x500` | The same without a camera |
 | `mission_route` | Two waypoints, the second at 3 m, then back to land at the start |
 | `mission_hover` | Hovers for 8 simulated seconds and lands at the start |
+| `first_hover` | Hovers at 1.5 m for 10 s and lands, without a camera and with tight limits. For the [first flight of a real drone](first-real-flight.md) |
 | `mission_multi_flight` | Flies, lands, takes off again and returns, in one mission |
 | `downstream_example` | A mission and a tree node from a separate package |
 | `aruco_inspection` | Marker 7 below the drone, with a second marker that must be ignored |

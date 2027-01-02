@@ -8,6 +8,7 @@ import subprocess
 import sys
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import yaml
 
@@ -1082,3 +1083,27 @@ def test_only_an_explicit_plan_routes_the_map_through_the_simulator_relay(tmp_pa
     assert output != source['detections']
     cmd = relay.call_args.kwargs['cmd']
     assert source['detections'] in cmd and output in cmd
+
+
+def _turned(rotation, vector):
+    x, y, z, w = rotation
+    q = np.array([x, y, z])
+    return vector + 2 * np.cross(q, np.cross(q, vector) + w * np.asarray(vector))
+
+
+def test_a_drone_gets_its_camera_place_from_the_vehicle_file_and_no_simulator_clock():
+    data = scenario.load_scenario('x500_down')
+    with pytest.raises(scenario.ScenarioError, match=r'x500_down does not say where its camera camera sits.*mount'):
+        scenario.on_drone(copy.deepcopy(data))
+    camera = data['vehicle']['cameras']['camera']
+    camera['mount'] = {'position_m': [0.1, 0, -0.05], 'rpy_deg': [0, 90, 0]}
+    record = scenario.on_drone(data)
+    assert record['use_sim_time'] is False and record['max_rtf'] == 1.0
+    pose = record['vehicle']['cameras']['camera']['extrinsics']
+    assert pose['translation'] == [0.1, 0.0, -0.05]
+    # It looks down, and the top of the image points forward.
+    assert _turned(pose['rotation_xyzw'], [0, 0, 1]) == pytest.approx([0, 0, -1], abs=1e-9)
+    assert _turned(pose['rotation_xyzw'], [0, -1, 0]) == pytest.approx([1, 0, 0], abs=1e-9)
+    data['detection_errors'] = {}
+    with pytest.raises(scenario.ScenarioError, match='detection_errors'):
+        scenario.on_drone(data)

@@ -3,6 +3,7 @@
 
 `env` prints them for PX4's startup script, which writes them before any flight code runs.
 `check` reads them back from the running simulator's PX4 and fails if one differs.
+`file` prints them for a real drone, in the form QGroundControl loads. A person loads and compares it there.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+PX4_VERSION = 'v1.18.0'  # as in docker/pins.json, which the core image does not use to run
 PX4_BIN = Path('/opt/px4/build/px4_sitl_default/bin')
 # tools/demo shows the lines with this label when startup fails.
 ERROR_LABEL = 'edra-startup-error: '
@@ -106,11 +108,22 @@ SIMULATION = (
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
 )
+VISION_ON_A_DRONE = (
+    "localization: vision is the simulator's exact position, which a real drone does not have. Write localization: gps "
+    'into the vehicle file (docs/localization.md)'
+)
 SIMULATION_VISION = (
     KEEP_LOGS,
     # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
     Setting('SIM_GZ_EN_GPS', 0, 'simulated GPS bridge', 'off'),
     Setting('SIM_GZ_EN_ODOM', 1, 'simulated odometry bridge', 'on'),
+)
+
+DRONE = (
+    # In simulation the link needs no port, and nobody holds a radio.
+    Setting('UXRCE_DDS_CFG', 102, 'port of the ROS link', 'TELEM 2'),
+    Setting('SER_TEL2_BAUD', 921600, 'speed of that port', 'baud'),
+    Setting('MAN_OVERRIDE_SPD', 1.0, 'how fast a stick must move to take over', 'half its travel in half a second'),
 )
 
 VISION_REQUIRED_ESTIMATOR = ('cs_ev_pos', 'cs_ev_hgt', 'cs_ev_vel', 'cs_ev_yaw')
@@ -182,6 +195,21 @@ def check_vision_flight(estimator, position, failsafe, start, end):
 
 def simulation_settings(vehicle):
     return SIMULATION_VISION if vehicle.get('localization', 'gps') == 'vision' else SIMULATION
+
+
+def settings_file(vehicle):
+    """The settings of a real drone as QGroundControl saves and loads them. It skips lines that start with #."""
+    lines = [
+        f'# PX4 {PX4_VERSION} settings for the vehicle {vehicle["name"]}. Load this file with QGroundControl, restart the',
+        '# flight controller and load it again: every setting must then match. docs/first-real-flight.md says how.',
+        '# Not in here: calibration, radio and motor setup, and the tuning of the frame.',
+        '#',
+        '# Vehicle-Id Component-Id Name Value Type',
+    ]
+    for name, value, what, meaning in [*DRONE, *px4_settings(vehicle)]:
+        kind = 6 if isinstance(value, int) else 9  # MAV_PARAM_TYPE_INT32 and _REAL32
+        lines += [f'# {what}: {value:.10g} ({meaning})', f'1\t1\t{name}\t{value:.10g}\t{kind}']
+    return '\n'.join(lines) + '\n'
 
 
 def check(settings, reported):
@@ -348,11 +376,22 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('env', 'check'))
-    parser.add_argument('scenario_json', type=Path, help='the run record, which holds the vehicle')
+    parser.add_argument('command', choices=('env', 'check', 'file'))
+    parser.add_argument('source', help='the run record, which holds the vehicle; for file, the name of a vehicle')
     args = parser.parse_args(argv)
+    if args.command == 'file':
+        import scenario  # it needs LIMITS from here
+
+        try:
+            vehicle = scenario.load_vehicle(args.source)
+            if vehicle['localization'] == 'vision':
+                raise scenario.ScenarioError(VISION_ON_A_DRONE)
+            print(settings_file(vehicle), end='')
+        except scenario.ScenarioError as exc:
+            parser.exit(2, f'{exc}\n')
+        return
     try:
-        vehicle = json.loads(args.scenario_json.read_text())['vehicle']
+        vehicle = json.loads(Path(args.source).read_text())['vehicle']
         settings = [*px4_settings(vehicle), *simulation_settings(vehicle)]
         if args.command == 'env':
             print(*(f'PX4_PARAM_{setting.name}={setting.value}' for setting in settings), sep='\n')
