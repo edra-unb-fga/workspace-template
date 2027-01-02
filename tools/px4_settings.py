@@ -313,8 +313,11 @@ def read_settled(settings, timeout=SETTLE_TIMEOUT_S):
 
 
 def parse_listener(topic, answer):
-    """Parse key: value lines from `px4-listener <topic> -n 1`. Returns None if the topic was never published."""
-    if 'never published' in answer.lower():
+    """Parse key: value lines from `px4-listener <topic> -n 1`. Returns None if nothing was published yet.
+
+    PX4 prints only the name of a topic that a module has announced but not sent yet.
+    """
+    if 'never published' in answer.lower() or answer.strip() == f'TOPIC: {topic}':
         return None
     fields = {}
     for line in answer.splitlines():

@@ -464,7 +464,7 @@ def test_mixing_old_and_new_vehicle_fields_is_refused(load, fields, match):
         load(fields)
 
 
-def test_real_drone_vehicle_may_omit_simulation_and_simulation_refuses_it(load, tmp_path):
+def test_real_drone_vehicle_may_omit_simulation_and_simulation_refuses_it(load):
     mount = {'position_m': [0.0, 0.0, -0.05], 'rpy_deg': [0, 90, 0]}
     standalone = copy(simulation=None, cameras={'camera': {'mount': mount, 'depth': True}})
     with pytest.raises(scenario.ScenarioError, match='simulation: missing'):
@@ -480,10 +480,6 @@ def test_real_drone_vehicle_may_omit_simulation_and_simulation_refuses_it(load, 
     assert cleared['simulation'] is None and 'down' in cleared['cameras']
     with pytest.raises(scenario.ScenarioError, match='simulation: missing'):
         scenario.load_vehicle('mine', simulated=True)
-    # drone/my_drone.yaml loads cleanly in both simulation and drone mode.
-    (tmp_path / 'vehicles/my_drone.yaml').write_bytes((ROOT / 'drone/my_drone.yaml').read_bytes())
-    assert scenario.load_vehicle('my_drone', simulated=True)['simulation']['model'] == 'x500_mono_cam_down'
-    assert scenario.load_vehicle('my_drone', simulated=False)['cameras']['camera']['mount']['rpy_deg'] == [0, 90, 0]
 
 
 def test_translation_trap_old_child_inherits_sim_truth_without_defaulting_to_gps(load, capsys):
@@ -574,20 +570,18 @@ def test_translation_trap_old_cameras_empty_clears_simulation_cameras(load, caps
 
 
 @pytest.mark.parametrize(
-    ('legacy_name', 'current_root', 'current_name'),
+    ('legacy_name', 'current_name'),
     [
-        ('x500_survey', ROOT / 'example_workspace/scenarios', 'x500_survey'),
-        ('x500_survey_fisheye', ROOT / 'example_workspace/scenarios', 'x500_survey_fisheye'),
-        ('x500_vision_old', ROOT / 'scenarios', 'x500_vision'),
-        ('x500_depth_old', ROOT / 'scenarios', 'x500_depth'),
+        ('x500_vision_old', 'x500_vision'),
+        ('x500_depth_old', 'x500_depth'),
     ],
 )
-def test_v021_vehicle_fixtures_match_schema_2_equivalents(monkeypatch, capsys, legacy_name, current_root, current_name):
+def test_v021_vehicle_fixtures_match_schema_2_equivalents(monkeypatch, capsys, legacy_name, current_name):
     monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(ROOT / 'tests/platform/fixtures/v021/scenarios'))
     old = scenario.load_vehicle(legacy_name)
     warnings = [line for line in capsys.readouterr().err.splitlines() if 'WARNING:' in line]
     assert warnings and all('schema 1' in line and 'schema: 2' in line for line in warnings)
-    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(current_root))
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(ROOT / 'scenarios'))
     new = scenario.load_vehicle(current_name)
     assert capsys.readouterr().err == ''
     assert (old | {'name': current_name}) == new

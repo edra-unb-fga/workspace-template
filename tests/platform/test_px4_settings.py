@@ -621,6 +621,26 @@ def test_gps_aiding_check_fails_when_px4_lacks_gps(monkeypatch, topic, patch, ma
         px4_settings.check_gps_aiding(timeout=0.05)
 
 
+@pytest.mark.parametrize('source', ['gps', 'vision'])
+def test_a_topic_that_px4_announced_but_did_not_send_yet_is_asked_again(monkeypatch, source):
+    topics = _good_gps_topics() if source == 'gps' else _good_vision_topics()
+    asked = []
+
+    def slow_px4(module, topic, *args):
+        asked.append(topic)
+        if asked.count(topic) == 1 and topics[topic]:
+            return 0, f'\nTOPIC: {topic}\n'
+        return 0, _listener_text(topic, topics[topic])
+
+    monkeypatch.setattr(px4_settings, 'px4', slow_px4)
+    check = px4_settings.check_gps_aiding if source == 'gps' else px4_settings.check_vision_aiding
+    check(timeout=5)
+    assert asked.count('estimator_status_flags') == 2
+    monkeypatch.setattr(px4_settings, 'px4', lambda module, topic, *args: (0, f'\nTOPIC: {topic}\n'))
+    with pytest.raises(px4_settings.SettingsError, match='estimator_status_flags not yet published'):
+        check(timeout=0.05)
+
+
 def test_startup_blocks_gps_vehicle_when_px4_is_not_fusing_gps(startup):
     topics = _good_gps_topics()
     topics['estimator_status_flags']['cs_gnss_pos'] = False
