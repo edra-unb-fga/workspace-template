@@ -259,31 +259,27 @@ def _launch_nodes(context):
         } | {'use_sim_time': use_sim_time}
         remappings = []
         if 'camera' in node:
-            camera = cameras[node['camera']]
+            cam_name = node['camera']
+            camera = cameras[cam_name]
             params['optical_frame'] = camera['expected_frame']
-            if node['camera'] != 'camera':
+            if cam_name != 'camera':
                 remappings = [
                     (CAMERA_IMAGE_TOPIC, camera['image_topic']),
                     (CAMERA_INFO_TOPIC, camera['info_topic']),
+                    (DEPTH_IMAGE_TOPIC, camera.get('depth_topic', f'/{cam_name}/depth/image_raw')),
+                    (DEPTH_INFO_TOPIC, camera.get('depth_info_topic', f'/{cam_name}/depth/camera_info')),
                 ]
-                if 'depth_topic' in camera:
-                    remappings += [
-                        (DEPTH_IMAGE_TOPIC, camera['depth_topic']),
-                        (DEPTH_INFO_TOPIC, camera['depth_info_topic']),
-                    ]
-        kwargs = {
-            'package': node['package'],
-            'executable': node['executable'],
-            'output': 'screen',
-            'parameters': [params],
-            'respawn': True,
-            'respawn_delay': 2.0,
-        }
-        if 'name' in node:
-            kwargs['name'] = node['name']
-        if remappings:
-            kwargs['remappings'] = remappings
-        scenario_nodes.append(Node(**kwargs))
+        scenario_nodes.append(
+            Node(
+                package=node['package'],
+                executable=node['executable'],
+                output='screen',
+                parameters=[params],
+                respawn=True,
+                respawn_delay=2.0,
+                **({'remappings': remappings} if remappings else {}),
+            )
+        )
     # Not a critical node: without the map the flight goes on, and the mission is told that the map is not usable.
     map_nodes = []
     if 'target_map' in scenario:

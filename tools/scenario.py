@@ -247,14 +247,12 @@ def _validate_pads(pads, path, root):
 def scenario_node(node, path, cameras, root):
     if not isinstance(node, dict):
         raise ScenarioError(f'{path[:-1]}: invalid node')
-    known_fields(node, ('package', 'executable', 'camera', 'name', 'parameters'), path)
+    known_fields(node, ('package', 'executable', 'camera', 'parameters'), path)
     package_name(node.get('package'), f'{path}package')
     identifier(node.get('executable'), f'{path}executable')
     pair = (node['package'], node['executable'])
     if pair in CRITICAL_NODES:
         raise ScenarioError('nodes cannot start a second instance of a critical node')
-    if 'name' in node:
-        identifier(node['name'], f'{path}name')
     if 'camera' in node:
         camera = node['camera']
         if not isinstance(camera, str) or not camera:
@@ -517,39 +515,16 @@ def _translate_scenario(data, name, label, cameras, mission_definition):
             perc = data['perception']
             if not isinstance(perc, dict):
                 raise ScenarioError('perception must be a mapping')
-            kind = perc.get('kind')
-            if kind is None and ('package' in perc or 'executable' in perc):
+            if perc.get('kind') != 'aruco':
                 raise ScenarioError(
-                    'perception shorthand belongs to scenario schema 2; use top-level nodes: instead '
-                    '(cannot mix schema 2 and schema 3)'
-                )
-            if kind in ('custom', 'none'):
-                raise ScenarioError(
-                    f'perception.kind: {kind} belongs to scenario schema 2; '
+                    'perception: only {kind: aruco} is supported in schema 3; '
                     'use top-level nodes: instead (cannot mix schema 2 and schema 3)'
-                )
-            if kind != 'aruco':
-                raise ScenarioError(
-                    'perception.kind: only aruco is supported in schema 3; use nodes: for other programs'
                 )
         return data
 
     # Schema 2 -> schema 3 translation.
     if 'nodes' in data:
         raise ScenarioError('nodes: belongs to scenario schema 3; set schema: 3 (cannot mix schema 2 and schema 3)')
-    if 'perception' in data and isinstance(data['perception'], dict):
-        perc = data['perception']
-        check_nodes = (
-            perc.get('nodes') if isinstance(perc.get('nodes'), list) else ([perc] if 'kind' not in perc else [])
-        )
-        for entry in check_nodes:
-            if isinstance(entry, dict):
-                for field in ('camera', 'name'):
-                    if field in entry:
-                        raise ScenarioError(
-                            f'perception.{field}: belongs to scenario schema 3; set schema: 3 and use top-level nodes: '
-                            '(cannot mix schema 2 and schema 3)'
-                        )
     print(
         f'WARNING: {label}: scenario schema 2 is old; set schema: 3, use top-level nodes: '
         'with camera: and set target_map.detections (docs/scenarios.md)',
@@ -579,16 +554,28 @@ def _translate_scenario(data, name, label, cameras, mission_definition):
             if not cameras:
                 raise ScenarioError('perception requires a camera')
             translated = []
-            for entry in raw_nodes:
+            for index, entry in enumerate(raw_nodes):
                 if not isinstance(entry, dict):
                     raise ScenarioError('invalid perception node')
+                known_fields(
+                    entry,
+                    ('package', 'executable', 'parameters'),
+                    'perception.' if shorthand else f'perception.nodes[{index}].',
+                )
                 item = copy.deepcopy(entry)
                 if 'camera' in cameras:
                     item['camera'] = 'camera'
+                elif (item.get('package'), item.get('executable')) in CAMERA_REQUIRED_NODES:
+                    raise ScenarioError(
+                        f'perception: {item["executable"]} uses the camera called camera, '
+                        f'but the vehicle has no camera called camera ({", ".join(cameras)})'
+                    )
                 translated.append(item)
             data['nodes'] = translated
         else:
             raise ScenarioError('unknown perception kind')
+    if 'target_map' in data and data['target_map'] is None:
+        data['target_map'] = {}
     if (
         'target_map' in data
         and isinstance(data['target_map'], dict)
@@ -635,12 +622,15 @@ def resolve_nodes(data, cameras, marker, root):
             node['parameters'] = node['parameters'] | identity
         elif pair == BOX_NODE:
             topic = node['parameters'].get('boxes_topic', PAD_BOXES_TOPIC)
-            box_cameras.setdefault(topic, set()).add(node['camera'])
+            cams = box_cameras.setdefault(topic, set())
+            cams.add(node['camera'])
+            if len(cams) > 1:
+                raise ScenarioError(f'box_node instances on {topic} must use the same camera')
     for node in nodes:
         if (node['package'], node['executable']) == PAD_NODE:
             topic = node['parameters'].get('boxes_topic', PAD_BOXES_TOPIC)
             cams = box_cameras.get(topic)
-            if cams and node['camera'] not in cams:
+            if cams and cams != {node['camera']}:
                 raise ScenarioError(f'pad_node and box_node on {topic} must use the same camera')
     return nodes
 

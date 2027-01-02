@@ -38,10 +38,8 @@ QUIET_S = 5.0  # So long without an input and /diagnostics says which one.
 def load(pads):
     """{class: Drawing} from a JSON string or list of {class, file, size_m} entries."""
     if isinstance(pads, str):
-        if not pads:
-            raise ValueError('pads must be a non-empty list of {class, file, size_m}')
         try:
-            pads = json.loads(pads)
+            pads = json.loads(pads) if pads else []
         except ValueError as exc:
             raise ValueError(f'pads: invalid JSON: {exc}') from exc
     if not isinstance(pads, list) or not pads:
@@ -51,21 +49,11 @@ def load(pads):
         if not isinstance(item, dict) or set(item) != {'class', 'file', 'size_m'}:
             raise ValueError(f'pads[{index}]: expected class, file and size_m')
         class_id, name, size = item['class'], item['file'], item['size_m']
-        if not isinstance(class_id, str) or not class_id:
-            raise ValueError(f'pads[{index}].class: must be a non-empty string')
         if class_id in drawings:
             raise ValueError(f'pads[{index}].class: duplicate class {class_id!r}')
-        if not isinstance(name, str) or not name:
-            raise ValueError(f'pads[{index}].file: must be a drawing file name')
-        if (
-            not isinstance(size, list)
-            or len(size) != 2
-            or any(
-                isinstance(side, bool) or not isinstance(side, (int, float)) or not 0 < side < math.inf for side in size
-            )
-        ):
+        sides = tuple(float(s) for s in size) if isinstance(size, list) and len(size) == 2 else ()
+        if len(sides) != 2 or not all(0 < side < math.inf for side in sides):
             raise ValueError(f'pads[{index}].size_m: must be [width, height] in metres above 0')
-        sides = (float(size[0]), float(size[1]))
         picture = drawing.picture(drawing.find(name), sides, drawn.LONG_SIDE_PX / max(sides))
         drawings[class_id] = drawn.prepare(picture, *sides)
     return drawings

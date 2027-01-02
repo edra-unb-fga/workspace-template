@@ -162,8 +162,8 @@ Then:
 - in `scenarios/pad_visit.yaml`, add under `nodes:`, beside `front_camera`:
 
 ```yaml
-    - package: pad_watch
-      executable: marker_count
+  - package: pad_watch
+    executable: marker_count
 ```
 
 Run `pad_demo check --fix`, which also wraps the line in `setup.py` that became too long. Then

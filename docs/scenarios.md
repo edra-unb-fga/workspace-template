@@ -281,7 +281,7 @@ enables observation-driven flight.
   lists the other packages whose trees and nodes the mission uses. The `core` preflight lets the
   mission runner load and check all of them before teardown; see
   [mission composition](mission-framework.md#use-trees-and-nodes-of-other-packages).
-- Declarative programs use top-level `nodes: [{package, executable, camera?, name?, parameters?}, ...]`.
+- Declarative programs use top-level `nodes: [{package, executable, camera?, parameters?}, ...]`.
   Each entry names `camera:` only when it reads a camera (and receives that camera's image,
   calibration, depth topics and `optical_frame` by ROS remapping; its code stays unchanged).
   A program without `camera:` also runs on a vehicle with no camera. Each executable is validated

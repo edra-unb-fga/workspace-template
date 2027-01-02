@@ -159,7 +159,7 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     bad_yolo = copy.deepcopy(base)
     bad_yolo['perception'] = {'kind': 'yolo'}
     _write_scenario(tmp_path, bad_yolo)
-    with pytest.raises(ValueError, match='only aruco is supported'):
+    with pytest.raises(ValueError, match=r'only \{kind: aruco\} is supported'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
     unknown = copy.deepcopy(base)
@@ -430,6 +430,7 @@ def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
         ({'nodes': [{'package': '../pkg', 'executable': 'node'}]}, 'package'),
         ({'nodes': [{'package': 'pkg', 'executable': '/bin/node'}]}, 'executable'),
         ({'nodes': [{'package': 'pkg', 'executable': 'node', 'parameters': []}]}, 'parameters'),
+        ({'nodes': [{'package': 'pkg', 'executable': 'node', 'name': 'flight_node'}]}, 'unknown field'),
         ({'nodes': [{'package': 'pkg', 'executable': 'node', 'camera': 'front'}]}, 'unknown camera'),
         ({'nodes': [{'package': 'aruco_perception', 'executable': 'aruco_node'}]}, 'aruco_node requires a camera'),
         ({'nodes': [{'package': 'pad_perception', 'executable': 'box_node'}]}, 'box_node requires a camera'),
@@ -454,7 +455,7 @@ def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
                     'nodes': [{'package': 'pkg', 'executable': 'node', 'camera': 'camera'}],
                 },
             },
-            'cannot mix schema 2 and schema 3',
+            r'perception\.nodes\[0\]\.camera: unknown field',
         ),
     ],
 )
@@ -1144,6 +1145,12 @@ def test_translation_trap_old_scenario_omitted_target_map_detections(tmp_path, c
     assert resolved['target_map']['detections'] == '/perception/aruco/optical'
     assert 'schema 2' in capsys.readouterr().err
 
+    # A bare `target_map:` (None) in schema 2 also translates cleanly with default detections.
+    bare = _base_scenario(kind='mono') | {'schema': 2, 'perception': {'kind': 'aruco'}, 'target_map': None}
+    _write_scenario(tmp_path, bare)
+    resolved_bare = scenario.load_scenario(bare['name'], root=tmp_path)
+    assert resolved_bare['target_map']['detections'] == '/perception/aruco/optical'
+
     new_missing = _base_scenario(kind='mono') | {'schema': 3, 'perception': {'kind': 'aruco'}, 'target_map': {}}
     _write_scenario(tmp_path, new_missing)
     with pytest.raises(scenario.ScenarioError, match=r'target_map\.detections'):
@@ -1180,6 +1187,13 @@ def test_translation_trap_old_custom_nodes_without_camera_named_camera(tmp_path,
     _write_scenario(tmp_path / 'scenarios', with_cam)
     resolved_cam = scenario.load_scenario(with_cam['name'], root=tmp_path / 'scenarios')
     assert resolved_cam['nodes'][0]['camera'] == 'camera'
+
+    # Old custom box_node/pad_node on a vehicle without `camera` says so in schema 2 terms.
+    for exe in ('box_node', 'pad_node'):
+        old_det = old | {'perception': {'kind': 'custom', 'nodes': [{'package': 'pad_perception', 'executable': exe}]}}
+        _write_scenario(tmp_path / 'scenarios', old_det)
+        with pytest.raises(scenario.ScenarioError, match=f'perception: {exe}.*no camera called camera'):
+            scenario.load_scenario(old_det['name'], root=tmp_path / 'scenarios')
 
 
 def test_translation_trap_aruco_identity_preserved_across_old_and_new(tmp_path):
@@ -1246,6 +1260,16 @@ def test_pad_node_uses_one_row_per_pad_and_checks_camera_match(tmp_path, monkeyp
     with pytest.raises(scenario.ScenarioError, match='must use the same camera'):
         scenario.load_scenario(mismatched['name'])
 
+    # Two box_nodes on different cameras sharing one boxes_topic are also refused.
+    two_boxes = copy.deepcopy(data)
+    two_boxes['nodes'].insert(
+        1,
+        {'package': 'pad_perception', 'executable': 'box_node', 'camera': 'front', 'parameters': {'model': '/m.onnx'}},
+    )
+    _write_scenario(tmp_path / 'scenarios', two_boxes)
+    with pytest.raises(scenario.ScenarioError, match=r'box_node instances on .* must use the same camera'):
+        scenario.load_scenario(two_boxes['name'])
+
     # Old four-list form and invalid pads rows are refused.
     for bad_params, match in (
         ({'classes': ['a'], 'drawings': ['ref_pad_base.svg'], 'widths_m': [1.5], 'heights_m': [1.0]}, 'use pads:'),
@@ -1277,3 +1301,64 @@ def test_v021_scenario_fixtures_translate_cleanly(monkeypatch, capsys):
     new = scenario.load_scenario('target_map')
     assert capsys.readouterr().err == ''
     assert (old | {'name': 'target_map'}) == new
+
+
+def test_non_default_camera_without_depth_still_remaps_depth_topics(tmp_path, monkeypatch):
+    launch_spec = importlib.util.spec_from_file_location(
+        'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
+    )
+    app = importlib.util.module_from_spec(launch_spec)
+    launch_spec.loader.exec_module(app)
+    data = _variant(tmp_path, kind='depth')
+    data['vehicle']['cameras']['front'] = {
+        'expected_frame': 'front_optical_frame',
+        'image_topic': '/front/image_raw',
+        'info_topic': '/front/camera_info',
+        'extrinsics': {'translation': [0.1, 0.0, 0.0], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]},
+    }
+    data['vehicle']['cameras']['camera']['extrinsics'] = {
+        'translation': [0.0, 0.0, -0.1],
+        'rotation_xyzw': [0.0, 0.0, 0.0, 1.0],
+    }
+    data['nodes'] = [{'package': 'observers', 'executable': 'detect', 'camera': 'front', 'parameters': {}}]
+    scenario_file = tmp_path / 'scenario.json'
+    scenario_file.write_text(json.dumps(data))
+    monkeypatch.setattr(app, 'Path', lambda _: scenario_file)
+    recorded = {}
+    real_node = app.Node
+
+    def record_node(**kwargs):
+        recorded[kwargs['executable']] = kwargs
+        return real_node(**kwargs)
+
+    monkeypatch.setattr(app, 'Node', record_node)
+    monkeypatch.setattr(app, 'get_ros_node', Mock())
+    context = LaunchContext()
+    context.launch_configurations.update({'use_sim_time': 'false', 'landing_timeout_s': '150'})
+    app._launch_nodes(context)
+    assert dict(recorded['detect']['remappings']) == {
+        CAMERA_IMAGE_TOPIC: '/front/image_raw',
+        CAMERA_INFO_TOPIC: '/front/camera_info',
+        DEPTH_IMAGE_TOPIC: '/front/depth/image_raw',
+        DEPTH_INFO_TOPIC: '/front/depth/camera_info',
+    }
+
+
+def test_example_workspace_readme_marker_count_snippet_pastes_into_pad_visit(tmp_path, monkeypatch):
+    readme = (ROOT / 'example_workspace/README.md').read_text()
+    marker = 'in `scenarios/pad_visit.yaml`, add under `nodes:`, beside `front_camera`:'
+    after = readme.split(marker, 1)[1]
+    snippet = after.split('```yaml\n', 1)[1].split('\n```', 1)[0]
+    original = (ROOT / 'example_workspace/scenarios/pad_visit.yaml').read_text()
+    anchor = '    executable: front_camera\n'
+    assert anchor in original
+    pasted = original.replace(anchor, anchor + snippet + '\n', 1)
+    # Parse pasted YAML directly first (verifies README indentation), then swap mission to a shipped one for load.
+    parsed = yamlio.load_unique(pasted)
+    parsed['mission'] = {'package': 'reference_missions', 'name': 'hover'}
+    (tmp_path / 'scenarios').mkdir()
+    (tmp_path / 'vehicles').symlink_to(ROOT / 'example_workspace/vehicles')
+    (tmp_path / 'scenarios/pad_visit.yaml').write_text(yaml.safe_dump(parsed))
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', f'{tmp_path / "scenarios"}:{ROOT / "scenarios"}')
+    loaded = scenario.load_scenario('pad_visit')
+    assert [n['executable'] for n in loaded['nodes']] == ['aruco_node', 'front_camera', 'marker_count']
