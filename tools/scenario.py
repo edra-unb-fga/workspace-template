@@ -17,7 +17,7 @@ import yaml
 
 import drawing
 import yamlio
-from px4_settings import LIMITS, VISION_ON_A_DRONE
+from px4_settings import LIMITS, POSITION_SOURCES, SIM_TRUTH_ON_A_DRONE
 
 WORLDS = {'marker', 'default', 'aruco', 'benchmark_yard'}
 ARENA_WORLDS = {'default', 'aruco'}  # The others bring a reference_marker of their own.
@@ -55,10 +55,9 @@ VEHICLE_FIELDS = (
     'schema',
     'name',
     'based_on',
-    'model',
-    'airframe',
     'supervisor',
-    'localization',
+    'position',
+    'simulation',
     'limits',
     'braking',
     'allowed_space',
@@ -66,6 +65,10 @@ VEHICLE_FIELDS = (
     'flight',
     'cameras',
 )
+VEHICLE_V1_ONLY = ('model', 'airframe', 'localization')
+VEHICLE_V2_ONLY = ('position', 'simulation')
+VEHICLE_V1_CAMERA_ONLY = ('image_sensor', 'depth_sensor')
+VEHICLE_V2_CAMERA_ONLY = ('depth',)
 SHAPE_FIELDS = ('radius_m', 'feet_m', 'body_height_m')
 CAN_BE_OFF = ('mission_dead_after_s', 'hover_limit_s')  # Limits of the block `flight` that 0 turns off.
 # What decides where a drone stops when it brakes in level flight.
@@ -592,7 +595,7 @@ def file_label(path):
     return str(path.relative_to(root) if path.is_relative_to(root) else path)
 
 
-def load_scenario(name, *, root=None, preflight=False, **overrides):
+def load_scenario(name, *, root=None, preflight=False, drone=False, **overrides):
     """Resolve a scenario. `preflight` also looks up what only the installed core packages know."""
     identifier(name, 'scenario name')
     path = _find_file(name, root)
@@ -601,11 +604,11 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
     if overrides.get('arena') is not None:
         find_arena(overrides['arena'], root, '--arena')  # A wrong option is not a mistake in the scenario file.
     if overrides.get('vehicle') is not None:
-        chosen = find_vehicle(overrides['vehicle'], '--vehicle')
+        chosen = find_vehicle(overrides['vehicle'], '--vehicle', simulated=not drone)
         if preflight:
             validate_flight(chosen, '--vehicle')
     try:
-        resolved = _resolve(name, data, root=root, **overrides)
+        resolved = _resolve(name, data, root=root, drone=drone, **overrides)
         if preflight:
             validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
@@ -666,43 +669,201 @@ def check_braking(vehicle, base, own):
         )
 
 
-def resolve_cameras(cameras):
+def _check_camera_name(name, prefix='cameras'):
+    # The name becomes part of ROS topics and frames.
+    if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9]*(_[a-z0-9]+)*', name):
+        raise ScenarioError(f'{prefix}.{name}: a camera name has small letters, digits and single underscores')
+
+
+def _refuse_mixed_vehicle(given):
+    v2 = given['schema'] == 2
+    other = 1 if v2 else 2
+    fields = VEHICLE_V1_ONLY if v2 else VEHICLE_V2_ONLY
+    for field in fields:
+        if field in given:
+            where = 'position.sources' if field == 'localization' else 'simulation'
+            hint = f'move it under {where}' if v2 else 'set schema: 2 and update old fields'
+            raise ScenarioError(
+                f'{field}: belongs to vehicle schema {other}; {hint} (cannot mix schema 1 and schema 2)'
+            )
+    if isinstance(given.get('cameras'), dict):
+        cam_fields = VEHICLE_V1_CAMERA_ONLY if v2 else VEHICLE_V2_CAMERA_ONLY
+        cam_hint = ('' if v2 else 'set schema: 2 and ') + 'move sensor names under simulation.cameras'
+        for cam_name, cam in given['cameras'].items():
+            if isinstance(cam, dict):
+                for field in cam_fields:
+                    if field in cam:
+                        raise ScenarioError(
+                            f'cameras.{cam_name}.{field}: belongs to vehicle schema {other}; '
+                            f'{cam_hint} (cannot mix schema 1 and schema 2)'
+                        )
+
+
+def _translate_vehicle(given, name, label):
+    """Translate a vehicle file once: schema 1 becomes schema 2, mixed files are refused."""
+    if not isinstance(given, dict):
+        raise ScenarioError('the file must be a mapping')
+    if not schema_is(given, 1, 2) or given.get('name') != name:
+        raise ScenarioError(f'schema must be 2 and name must be {name}')
+    _refuse_mixed_vehicle(given)
+    if given['schema'] == 2:
+        known_fields(given, VEHICLE_FIELDS)
+        return copy.deepcopy(given)
+    known_fields(given, (*[f for f in VEHICLE_FIELDS if f not in VEHICLE_V2_ONLY], *VEHICLE_V1_ONLY))
+    print(
+        f'WARNING: {label}: vehicle schema 1 is old; set schema: 2, use position.sources '
+        'and move model, airframe and sensors under simulation (docs/vehicles.md)',
+        file=sys.stderr,
+    )
+    out = {k: copy.deepcopy(v) for k, v in given.items() if k not in (*VEHICLE_V1_ONLY, 'cameras')}
+    out['schema'] = 2
+    if 'localization' in given:
+        loc = given['localization']
+        if loc == 'gps':
+            out['position'] = {'sources': ['gps']}
+        elif loc == 'vision':
+            out['position'] = {'sources': ['sim_truth']}
+        else:
+            raise ScenarioError(f'localization: must be gps or vision, not {loc!r}')
+    sim = {}
+    if 'model' in given:
+        sim['model'] = copy.deepcopy(given['model'])
+    if 'airframe' in given:
+        sim['airframe'] = given['airframe']
+    if 'cameras' in given:
+        raw_cameras = given['cameras']
+        if not isinstance(raw_cameras, dict):
+            raise ScenarioError('cameras: must be a mapping from names to cameras')
+        new_cameras, sim_cameras = {}, {}
+        for cam_name, cam in raw_cameras.items():
+            _check_camera_name(cam_name)
+            path = f'cameras.{cam_name}.'
+            if not isinstance(cam, dict):
+                raise ScenarioError(f'{path[:-1]}: must be a mapping with image_sensor')
+            known_fields(cam, ('image_sensor', 'depth_sensor', 'mount'), path)
+            for field in ('image_sensor', 'depth_sensor'):
+                if field == 'depth_sensor' and field not in cam:
+                    continue
+                if not isinstance(cam.get(field), str) or not cam[field]:
+                    raise ScenarioError(f'{path}{field}: must be the name of a sensor in the model')
+            entry = {}
+            if 'mount' in cam:
+                entry['mount'] = copy.deepcopy(cam['mount'])
+            if 'depth_sensor' in cam:
+                entry['depth'] = True
+            new_cameras[cam_name] = entry
+            sim_cameras[cam_name] = (
+                {'image': cam['image_sensor'], 'depth': cam['depth_sensor']}
+                if 'depth_sensor' in cam
+                else cam['image_sensor']
+            )
+        out['cameras'] = new_cameras
+        sim['cameras'] = sim_cameras
+    if sim:
+        out['simulation'] = sim
+    return out
+
+
+def _check_position(position):
+    same_fields(position, ('sources',), 'position.')
+    sources = position['sources']
+    if not isinstance(sources, list) or not sources or any(not isinstance(s, str) for s in sources):
+        raise ScenarioError('position.sources: must be a non-empty list of position sources')
+    for source in sources:
+        if source not in POSITION_SOURCES:
+            raise ScenarioError(
+                f'position.sources: {source!r} is not supported yet; only {", ".join(POSITION_SOURCES)} can be checked'
+            )
+    if len(sources) != len(set(sources)):
+        raise ScenarioError('position.sources: duplicate position source')
+    if len(sources) > 1:
+        raise ScenarioError('position.sources: gps and sim_truth cannot be combined')
+
+
+def _normalize_simulation(sim):
+    if sim is None:
+        return None
+    if not isinstance(sim, dict):
+        raise ScenarioError('simulation: must be a mapping')
+    known_fields(sim, ('model', 'airframe', 'cameras'), 'simulation.')
+    for field in ('model', 'airframe'):
+        if field not in sim:
+            raise ScenarioError(f'simulation.{field}: missing')
+    if isinstance(sim['model'], dict):
+        package_resource(sim['model'], 'simulation.model')
+    else:
+        identifier(sim['model'], 'simulation.model')
+    if type(sim['airframe']) is not int or sim['airframe'] <= 0:
+        raise ScenarioError("simulation.airframe: must be the number of one of PX4's airframes, such as 4001")
+    raw_cameras = sim.get('cameras', {})
+    if not isinstance(raw_cameras, dict):
+        raise ScenarioError('simulation.cameras: must be a mapping from camera names to sensors')
+    sim_cameras = {}
+    for cam_name, spec in raw_cameras.items():
+        _check_camera_name(cam_name, 'simulation.cameras')
+        path = f'simulation.cameras.{cam_name}'
+        if isinstance(spec, str):
+            if not spec:
+                raise ScenarioError(f'{path}: must be the name of a sensor in the model')
+            sim_cameras[cam_name] = {'image': spec}
+        elif isinstance(spec, dict):
+            known_fields(spec, ('image', 'depth'), f'{path}.')
+            if not isinstance(spec.get('image'), str) or not spec['image']:
+                raise ScenarioError(f'{path}.image: must be the name of a sensor in the model')
+            if 'depth' in spec and (not isinstance(spec['depth'], str) or not spec['depth']):
+                raise ScenarioError(f'{path}.depth: must be the name of a sensor in the model')
+            sim_cameras[cam_name] = dict(spec)
+        else:
+            raise ScenarioError(f'{path}: must be a sensor name or {{image, depth}}')
+    return sim | {'cameras': sim_cameras}
+
+
+def resolve_cameras(cameras, sim_cameras=None, *, simulated=False):
     if not isinstance(cameras, dict):
         raise ScenarioError('cameras: must be a mapping from names to cameras')
     resolved = {}
     for name, camera in cameras.items():
-        # The name becomes part of ROS topics and frames.
-        if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9]*(_[a-z0-9]+)*', name):
-            raise ScenarioError(f'cameras.{name}: a camera name has small letters, digits and single underscores')
+        _check_camera_name(name)
         path = f'cameras.{name}.'
         if not isinstance(camera, dict):
-            raise ScenarioError(f'{path[:-1]}: must be a mapping with image_sensor')
-        known_fields(camera, ('image_sensor', 'depth_sensor', 'mount'), path)
+            raise ScenarioError(f'{path[:-1]}: must be a mapping')
+        known_fields(camera, ('mount', 'depth'), path)
         if 'mount' in camera:
             mount = camera['mount']
             same_fields(mount, ('position_m', 'rpy_deg'), path + 'mount.')
             for key, axes in (('position_m', 'forward, left, up'), ('rpy_deg', 'roll, pitch, yaw')):
                 if not finite_numbers(mount[key], 3):
                     raise ScenarioError(f'{path}mount.{key}: must be three finite numbers [{axes}]')
-        for field in ('image_sensor', 'depth_sensor'):
-            if field == 'depth_sensor' and field not in camera:
-                continue
-            if not isinstance(camera.get(field), str) or not camera[field]:
-                raise ScenarioError(f'{path}{field}: must be the name of a sensor in the model')
-        resolved[name] = camera | {
+        if 'depth' in camera and not isinstance(camera['depth'], bool):
+            raise ScenarioError(f'{path}depth: must be a boolean')
+        if simulated:
+            if name not in sim_cameras:
+                raise ScenarioError(f'simulation.cameras.{name}: missing sensor mapping for camera {name}')
+            sim_cam = sim_cameras[name]
+            if camera.get('depth') is True and 'depth' not in sim_cam:
+                raise ScenarioError(f'simulation.cameras.{name}.depth: missing depth sensor for camera {name}')
+            if camera.get('depth') is False and 'depth' in sim_cam:
+                raise ScenarioError(f'{path}depth: is false, but simulation.cameras.{name} names a depth sensor')
+            has_depth = camera.get('depth') is True or 'depth' in sim_cam
+        else:
+            has_depth = camera.get('depth') is True
+        entry = dict(camera)
+        if has_depth:
+            entry['depth'] = True
+        resolved[name] = entry | {
             field: value.replace('camera', name, 1)
             for field, value in CAMERA_FIELDS.items()
-            if 'depth_sensor' in camera or not field.startswith('depth_')
+            if has_depth or not field.startswith('depth_')
         }
+    if simulated:
+        for name in sim_cameras:
+            if name not in cameras:
+                raise ScenarioError(f'simulation.cameras.{name}: no such camera in cameras')
     return resolved
 
 
-def _merge_vehicle(name, given, above):
-    if not isinstance(given, dict):
-        raise ScenarioError('the file must be a mapping')
-    known_fields(given, VEHICLE_FIELDS)
-    if not schema_is(given, 1) or given.get('name') != name:
-        raise ScenarioError(f'schema must be 1 and name must be {name}')
+def _merge_vehicle(name, given, above, label):
+    given = _translate_vehicle(given, name, label)
     if 'based_on' not in given:
         return None, given
     parent = given['based_on']
@@ -715,10 +876,19 @@ def _merge_vehicle(name, given, above):
         base = _read_vehicle(parent, above)
     except ScenarioError as exc:
         raise ScenarioError(f'based_on: {exc}') from exc
-    merged = base | given
+    merged = copy.deepcopy(base) | given
     for field in ('limits', 'allowed_space', 'shape', 'flight'):
         if isinstance(given.get(field), dict):
             merged[field] = base[field] | given[field]
+    if 'simulation' in given:
+        if given['simulation'] is None:
+            merged['simulation'] = None
+        elif isinstance(given['simulation'], dict) and isinstance(base.get('simulation'), dict):
+            merged['simulation'] = base['simulation'] | given['simulation']
+    if given.get('cameras') == {} and isinstance(merged.get('simulation'), dict):
+        own_sim = given.get('simulation')
+        if not isinstance(own_sim, dict) or 'cameras' not in own_sim:
+            merged['simulation'] = merged['simulation'] | {'cameras': {}}
     del merged['based_on']
     return base, merged
 
@@ -730,20 +900,19 @@ def _read_vehicle(name, above=()):
     label = file_label(path)
     given = read_yaml(path, label)
     try:
-        base, vehicle = _merge_vehicle(name, given, (*above, name))
+        base, vehicle = _merge_vehicle(name, given, (*above, name), label)
         vehicle.setdefault('flight', {})
-        vehicle.setdefault('localization', 'gps')
-        same_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'], '')
-        if isinstance(vehicle['model'], dict):
-            package_resource(vehicle['model'], 'model')
-        else:
-            identifier(vehicle['model'], 'model')
-        if type(vehicle['airframe']) is not int or vehicle['airframe'] <= 0:
-            raise ScenarioError("airframe: must be the number of one of PX4's airframes, such as 4001")
+        vehicle.setdefault('position', {'sources': ['gps']})
+        required = [field for field in VEHICLE_FIELDS if field not in ('based_on', 'simulation')]
+        for field in required:
+            if field not in vehicle:
+                raise ScenarioError(f'{field}: missing')
+        known_fields(vehicle, [field for field in VEHICLE_FIELDS if field != 'based_on'])
         if vehicle['supervisor'] != 'nobody':
             raise ScenarioError(f'supervisor: {vehicle["supervisor"]} cannot take over yet. Only nobody is supported')
-        if vehicle['localization'] not in ('gps', 'vision'):
-            raise ScenarioError(f'localization: must be gps or vision, not {vehicle["localization"]!r}')
+        _check_position(vehicle['position'])
+        if 'simulation' in vehicle:
+            vehicle['simulation'] = _normalize_simulation(vehicle['simulation'])
         positive_fields(vehicle['limits'], LIMITS, 'limits.')
         check_braking(vehicle, base, 'braking' in given)
         space = vehicle['allowed_space']
@@ -766,21 +935,32 @@ def _read_vehicle(name, above=()):
     return vehicle
 
 
-def load_vehicle(name):
+def load_vehicle(name, *, simulated=True):
     """The vehicle as every part of the platform uses it, and as the run record keeps it."""
     vehicle = _read_vehicle(name)
+    label = file_label(_find_file(name, None, 'vehicle'))
     del vehicle['schema']
-    if isinstance(vehicle['model'], dict):
-        vehicle |= {'model': vehicle['model']['name'], 'model_package': vehicle['model']['package']}
-    else:
-        vehicle['model_package'] = None  # PX4's own, or the platform's
-    vehicle['cameras'] = resolve_cameras(vehicle['cameras'])
+    sim = vehicle.get('simulation')
+    try:
+        if simulated and sim is None:
+            raise ScenarioError('simulation: missing; add a simulation block to fly this vehicle in the simulator')
+        if sim is not None:
+            if isinstance(sim['model'], dict):
+                sim = sim | {'model': sim['model']['name'], 'model_package': sim['model']['package']}
+            else:
+                sim = sim | {'model_package': None}
+            vehicle['simulation'] = sim
+        vehicle['cameras'] = resolve_cameras(
+            vehicle['cameras'], sim['cameras'] if sim is not None else None, simulated=simulated
+        )
+    except ScenarioError as exc:
+        raise ScenarioError(f'{label}: {exc}') from exc
     return vehicle
 
 
-def find_vehicle(name, field):
+def find_vehicle(name, field, *, simulated=True):
     try:
-        return load_vehicle(name)
+        return load_vehicle(name, simulated=simulated)
     except ScenarioError as exc:
         raise ScenarioError(f'{field}: {exc}') from exc
 
@@ -1060,6 +1240,7 @@ def _resolve(
     data,
     *,
     root=None,
+    drone=False,
     vehicle=None,
     arena=None,
     world=None,
@@ -1081,7 +1262,7 @@ def _resolve(
     if 'camera' in data:
         raise ScenarioError('camera: comes from the vehicle now; remove it')
     known_fields(data, SCENARIO_FIELDS)
-    data['vehicle'] = find_vehicle(data.get('vehicle') if vehicle is None else vehicle, 'vehicle')
+    data['vehicle'] = find_vehicle(data.get('vehicle') if vehicle is None else vehicle, 'vehicle', simulated=not drone)
     cameras = data['vehicle']['cameras']
     takeoff_height = 0.0
     if 'arena' in data:
@@ -1319,8 +1500,9 @@ def on_drone(data):
     """The run record for a drone: nobody publishes the simulator's clock, and no model says where a camera sits."""
     if 'detection_errors' in data:
         raise ScenarioError('detection_errors: only for the simulator; remove it for a drone')
-    if data['vehicle']['localization'] == 'vision':
-        raise ScenarioError(VISION_ON_A_DRONE)
+    if 'sim_truth' in data['vehicle']['position']['sources']:
+        raise ScenarioError(SIM_TRUTH_ON_A_DRONE)
+    data['vehicle'].pop('simulation', None)
     for name, camera in data['vehicle']['cameras'].items():
         if 'mount' not in camera:
             raise ScenarioError(
@@ -1360,6 +1542,7 @@ if __name__ == '__main__':
             gui_size=None if args.gui_size is None else list(map(int, args.gui_size.split('x'))),
             rviz=None if args.no_rviz is None else False,
             preflight=True,
+            drone=args.drone,
         )
         if args.drone:
             data = on_drone(data)

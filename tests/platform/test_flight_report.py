@@ -768,6 +768,24 @@ def test_vision_flight_report_passes_and_catches_gps_gaps_or_missing_vision():
     assert report(missing) == 1
 
 
+def test_translation_trap_saved_flight_logs_support_old_and_new_position_format():
+    new_good = _with_vision(trial('leg'))
+    del new_good['localization']
+    new_good['position_sources'] = ['sim_truth']
+    assert judge(new_good)[1] == []
+
+    new_bad = _with_vision(trial('leg'))
+    del new_bad['localization']
+    new_bad['position_sources'] = ['sim_truth']
+    new_bad['estimator'][80]['cs_gnss_pos'] = True
+    assert 'no GPS' in judge(new_bad)[1]
+
+    old_bad = _with_vision(trial('leg'))
+    assert 'position_sources' not in old_bad and old_bad['localization'] == 'vision'
+    old_bad['estimator'][80]['cs_gnss_pos'] = True
+    assert 'no GPS' in judge(old_bad)[1]
+
+
 @pytest.mark.parametrize('case', ['leg', 'tour', 'replace', 'takeover', 'killed'])
 @pytest.mark.parametrize('problem', [None, 'gnss', 'gap'])
 def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch, tmp_path, case, problem):
@@ -784,7 +802,7 @@ def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch
         json.dumps(
             {
                 'evaluation': {'ground_truth': True},
-                'vehicle': {'localization': 'vision', 'shape': {'body_height_m': 0.24}},
+                'vehicle': {'position': {'sources': ['sim_truth']}, 'shape': {'body_height_m': 0.24}},
             }
         )
     )
@@ -884,7 +902,8 @@ def test_recorder_main_writes_localization_and_enforces_vision_check(monkeypatch
     monkeypatch.setattr(flight_trial, 'fly', fake_fly)
     rc = record_flight.main()
     saved = json.loads((tmp_path / f'flight-{case}.json').read_text())
-    assert saved['localization'] == 'vision'
+    assert saved['position_sources'] == ['sim_truth']
+    assert 'localization' not in saved
     assert saved['estimator'] and saved['failsafe_flags']
     assert rc == (0 if problem is None else 1)
 

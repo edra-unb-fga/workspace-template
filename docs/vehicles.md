@@ -24,29 +24,31 @@ Without a position, `x500_vision` drifts during EKF2 dead-reckoning (~4 s before
 say only what differs:
 
 ```yaml
-schema: 1
+schema: 2
 name: x500_depth_down        # the file's name
 based_on: x500
-model: x500_depth_down
+simulation:
+  model: x500_depth_down
+  cameras:
+    camera: {image: IMX214, depth: StereoOV7251}  # the sensors' names in the model
 cameras:
-  camera:
-    image_sensor: IMX214     # the sensors' names in the model
-    depth_sensor: StereoOV7251
+  camera: {depth: true}
 ```
 
 | Entry | Meaning |
 | --- | --- |
-| `based_on` | Another vehicle file. Entries that are missing here come from there. `limits`, `allowed_space`, `shape` and `flight` are filled up number by number, every other entry is replaced as a whole |
-| `model` | The Gazebo model: a name for PX4's models and those in `reference_sim`, or `{package, name}` for one in a ROS package of your own |
-| `airframe` | The number of PX4's startup settings for this drone, such as motors and controller gains: 4001 for the x500, 4002 for PX4's x500 with a depth camera |
+| `based_on` | Another vehicle file. Entries that are missing here come from there. `limits`, `allowed_space`, `shape`, `flight` and `simulation` are filled up key by key; every other entry is replaced as a whole |
 | `supervisor` | Who can take over from the mission. Only `nobody` exists |
-| `localization` | Optional. Which position source PX4 fuses: `gps` (default when omitted) or `vision` (GPS off, Gazebo vision odometry only; see [localization](localization.md)) |
+| `position` | Optional. `sources:` lists which position sources PX4 fuses: `[gps]` (default when omitted) or `[sim_truth]` (GPS off, Gazebo's exact position only; see [localization](localization.md)). Any source that startup cannot check is refused |
+| `simulation` | Everything that only Gazebo and SITL need; leave it out (or set `simulation: null`) on a real drone. Holds `model` (name for PX4/platform models, or `{package, name}` for one in your own ROS package), `airframe` (PX4's startup settings number, e.g. 4001 for x500, 4002 for x500_depth), and `cameras` (mapping each camera name to its sensor name or `{image, depth}`) |
 | `limits` | Speeds, accelerations, jerk, tilt and turning, in m/s, m/s², m/s³ and degrees. Written to PX4 and [checked at every start](px4-settings.md). They act on the [goals and modes](px4-settings.md#change-a-value) that PX4 applies them to. The speeds are also the highest ones that a goal may ask for |
 | `braking` | Where the drone stops when it brakes, see [below](#braking-numbers) |
 | `allowed_space` | Goal radius and heights from the start (`radius_m`, `min_height_m`, `max_height_m`). If either end is below `low_height_m`, the horizontal target distance is limited by `low_sideways_m`. To end low, any current target must also be within that distance, braking must be over and horizontal speed must be at most `low_speed_m_s`. Only the vehicle sets these three limits. With `low_height_m` below `min_height_m`, no allowed target ends low |
 | `shape` | `radius_m`: from the centre to the ends of the propellers. `feet_m`: sideways to the ends of the feet. The two decide where the drone can [start](scenarios.md) in an arena. `body_height_m`: how far `base_link` is above the origin of the model, 0 if it is the origin. The flight report and the ArUco evaluation need it, because Gazebo gives the position of the origin |
 | `flight` | How the drone flies and how long the programs wait for something, see [below](#numbers-for-flying). Optional: what is missing is as in `x500.yaml` |
-| `cameras` | Each camera's name, sensors and optional [mount](#cameras). `{}` for none |
+| `cameras` | Each camera's name, optional `depth: true` and optional [mount](#cameras). `{}` for none |
+
+Vehicle files with `schema: 1` (using `localization`, top-level `model`/`airframe`, and `image_sensor`/`depth_sensor`) are still translated at read time with a one-line warning through v0.3.x; mixing schema 1 and schema 2 fields in one file is refused.
 
 These are settings: change the file and start again, nothing is rebuilt in a source checkout with
 `--dev`. `.runtime/scenario.json`, the record of the run, holds the complete vehicle that was used.
@@ -112,7 +114,6 @@ By default a camera stays where the Gazebo model puts it. [On a drone](first-rea
 ```yaml
 cameras:
   camera:
-    image_sensor: camera
     mount:
       position_m: [0.25, 0, -0.14]  # forward, left, up in metres
       rpy_deg: [0, 90, 0]           # roll, pitch, yaw in degrees
@@ -121,7 +122,7 @@ cameras:
 `[0, 0, 0]` looks forward with the top of the picture up. `[0, 90, 0]` looks straight down with the top forward.
 Rotations follow the right-hand rule about the fixed forward, left and up axes, in that order.
 Give both lists, each with three finite numbers. As with every `cameras` entry, repeat all cameras
-and sensor names when replacing the list from a parent vehicle.
+when replacing the list from a parent vehicle; `simulation.cameras` is inherited unless you override it too.
 
 Startup moves the sensor and its paired depth sensor in a copy of the model for this run.
 The housing, mass and joints stay put. Check the view for obstructions. The lens belongs to
@@ -143,7 +144,7 @@ publishes it and records it as `vehicle.cameras.<name>.extrinsics`. Gazebo topic
 If two parts of the model have a sensor of the same name, write the part in front of it:
 `nose::camera_link::camera`.
 
-`depth_sensor` belongs to an image sensor in the same place, because one camera has one frame. A
+`simulation.cameras.<name>.depth` belongs to an image sensor in the same place, because one camera has one frame. A
 depth sensor elsewhere needs an image sensor of its own beside it.
 
 On `x500_depth_down`, the middle of the depth picture gives the height above whatever is below, once the
@@ -171,7 +172,7 @@ gimbal is refused, because its position is read once.
 
 A [separate workspace](building.md#a-separate-workspace-on-a-local-build) puts the file into its own `vehicles/` folder, beside
 `scenarios/`, and the model into one of its packages under `gz/models/`, with
-`model: {package: my_robots, name: my_drone}`. The platform's vehicles stay available there. A name
+`simulation: {model: {package: my_robots, name: my_drone}}`. The platform's vehicles stay available there. A name
 that both have is refused, unless the two files are the same, and so is a package model with the name of one of PX4's.
 
 A drone of another size also needs its own `shape`.
@@ -208,10 +209,10 @@ Each stops the start with one line that names the file.
 | Mistake | Message |
 | --- | --- |
 | `based_on: x5000` | `based_on: Unknown vehicle 'x5000' (did you mean x500?); available: ...` |
-| File copied, `name` forgotten | `schema must be 1 and name must be mine` |
+| File copied, `name` forgotten | `schema must be 2 and name must be mine` |
 | `camera:` for `cameras:` | `camera: unknown field (did you mean cameras?)` |
-| No `airframe` and no `based_on` | `airframe: missing` |
-| `airframe: x500` | `airframe: must be the number of one of PX4's airframes, such as 4001` |
+| No `simulation.airframe` and no `based_on` | `simulation.airframe: missing` |
+| `simulation.airframe: x500` | `simulation.airframe: must be the number of one of PX4's airframes, such as 4001` |
 | `tilt_deg: 30°` | `limits.tilt_deg must be a number above 0, not '30°'` |
 | `sideways_speed_m_s: 8` and nothing else | `braking: no numbers that were measured with this sideways_speed_m_s. Measure where the drone stops from 3 m/s and from its highest speed with these limits, and write divisor_m_s2, lead_s and measured_with into this file (docs/vehicles.md#braking-numbers)` |
 | `min_height_m` above `max_height_m` | `allowed_space.max_height_m: must be above min_height_m` |
@@ -220,14 +221,14 @@ Each stops the start with one line that names the file.
 | No `shape` and no `based_on` | `shape: missing` |
 | `tolerance_m` above `max_tolerance_m` | `vehicle: vehicles/mine.yaml: the flight node refuses it: tolerance is 1.2: it must not be above max_tolerance, which is 1` |
 | `supervisor: radio` | `supervisor: radio cannot take over yet. Only nobody is supported` |
-| `localization: lidar` | `localization: must be gps or vision, not 'lidar'` |
+| `position: {sources: [lidar]}` | `position.sources: 'lidar' is not supported yet; only gps, sim_truth can be checked` |
 | A camera called `Front` | `cameras.Front: a camera name has small letters, digits and single underscores` |
-| A sensor that the model does not have | `cameras.front.image_sensor: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |
-| Two cameras with the same sensor name | `cameras.front.image_sensor: two_eyes has several sensors camera of type camera; use one of: ...` |
-| One sensor for two cameras | `cameras.front.image_sensor: camera_link::camera is already used by cameras.camera.image_sensor` |
-| A camera without a `fixed` joint | `cameras.front.image_sensor: nose::camera_link is not fixed to base_link; connect them with joints of type fixed, because the position of a camera is read once, at the start` |
-| A package that is not built | `model: there is no package my_robots; is it built?` |
-| A model that does not exist | `model: no Gazebo model two_eyes in ...` |
-| A joint named like a part | `model: Gazebo cannot load two_eyes: Joint with name [nose] in model with name [two_eyes] has a name collision. Please rename this joint.` |
+| A sensor that the model does not have | `simulation.cameras.front.image: two_eyes has no sensor eye of type camera; use one of: nose::camera_link::camera, belly::camera_link::camera` |
+| Two cameras with the same sensor name | `simulation.cameras.front.image: two_eyes has several sensors camera of type camera; use one of: ...` |
+| One sensor for two cameras | `simulation.cameras.front.image: camera_link::camera is already used by simulation.cameras.camera.image` |
+| A camera without a `fixed` joint | `simulation.cameras.front.image: nose::camera_link is not fixed to base_link; connect them with joints of type fixed, because the position of a camera is read once, at the start` |
+| A package that is not built | `simulation.model: there is no package my_robots; is it built?` |
+| A model that does not exist | `simulation.model: no Gazebo model two_eyes in ...` |
+| A joint named like a part | `simulation.model: Gazebo cannot load two_eyes: Joint with name [nose] in model with name [two_eyes] has a name collision. Please rename this joint.` |
 | `camera:` left in a scenario | `camera: comes from the vehicle now; remove it` |
 | `vehicle: gz_x500_depth` in a scenario | `vehicle: Unknown vehicle 'gz_x500_depth' (did you mean x500_depth?); available: ...` |

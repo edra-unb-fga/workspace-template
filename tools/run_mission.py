@@ -552,7 +552,7 @@ def main():
             lambda msg: record_flight_state(state, msg),
             VERIFY if args.verify_flight else FLIGHT,
         )
-        vision_only = data.get('vehicle', {}).get('localization') == 'vision'
+        vision_only = 'sim_truth' in data.get('vehicle', {}).get('position', {}).get('sources', ())
         if args.verify_flight:
             node.create_subscription(Odometry, '/flight/odometry', lambda msg: record_height(state, msg), VERIFY)
             if vision_only:

@@ -31,8 +31,9 @@ import json, sys
 from ament_index_python.packages import get_package_share_directory
 d = json.load(open(sys.argv[1]))
 vehicle = d['vehicle']
-print(vehicle['model'])
-print(vehicle['airframe'])
+sim = vehicle['simulation']
+print(sim['model'])
+print(sim['airframe'])
 print(d['world'])
 print(d.get('max_rtf', 1.0))
 print(bool(d.get('evaluation', {}).get('ground_truth', False)))

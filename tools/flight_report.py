@@ -251,8 +251,10 @@ def check_control(data, check, failures):
 
 
 def check_localization(data, start, end):
-    """For a vision-only vehicle, verify PX4 reported vision aiding, no GPS and no global position throughout."""
-    if data.get('localization') != 'vision':
+    """For a sim_truth vehicle, verify PX4 reported vision aiding, no GPS and no global position throughout."""
+    sources = data.get('position_sources')
+    is_sim_truth = 'sim_truth' in sources if sources is not None else data.get('localization') == 'vision'
+    if not is_sim_truth:
         return []
     return check_vision_flight(data['estimator'], data['estimate'], data['failsafe_flags'], start, end)
 

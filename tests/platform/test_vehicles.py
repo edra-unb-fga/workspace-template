@@ -32,14 +32,14 @@ def load(tmp_path, monkeypatch):
     (tmp_path / 'vehicles').mkdir()
     monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(tmp_path / 'scenarios'))
 
-    def run(fields, name='mine', **others):
+    def run(fields, name='mine', *, simulated=True, **others):
         for file, content in {name: fields, **others}.items():
             text = content
             if isinstance(content, dict):
-                complete = {'schema': 1, 'name': file} | content
+                complete = {'schema': 2, 'name': file} | content
                 text = yaml.safe_dump({k: v for k, v in complete.items() if v is not None})
             (tmp_path / f'vehicles/{file}.yaml').write_text(text)
-        return scenario.load_vehicle(name)
+        return scenario.load_vehicle(name, simulated=simulated)
 
     return run
 
@@ -53,11 +53,14 @@ def copy(**changes):
 # docs/vehicles.md shows these to the reader.
 MISTAKES = [
     ({'based_on': 'x5000'}, "based_on: Unknown vehicle 'x5000' (did you mean x500?)"),
-    ({'based_on': 'x500', 'name': 'other'}, 'schema must be 1 and name must be mine'),
-    ({'based_on': 'x500', 'schema': True}, 'schema must be 1 and name must be mine'),
+    ({'based_on': 'x500', 'name': 'other'}, 'schema must be 2 and name must be mine'),
+    ({'based_on': 'x500', 'schema': True}, 'schema must be 2 and name must be mine'),
     ({'based_on': 'x500', 'camera': {}}, 'camera: unknown field (did you mean cameras?)'),
-    (copy(airframe=None), 'airframe: missing'),
-    ({'based_on': 'x500', 'airframe': 'x500'}, "airframe: must be the number of one of PX4's airframes, such as 4001"),
+    (copy(simulation={'model': 'x500'}), 'simulation.airframe: missing'),
+    (
+        {'based_on': 'x500', 'simulation': {'airframe': 'x500'}},
+        "simulation.airframe: must be the number of one of PX4's airframes, such as 4001",
+    ),
     ({'based_on': 'x500', 'limits': {'tilt': 30}}, 'limits.tilt: unknown field'),
     ({'based_on': 'x500', 'limits': {'tilt_deg': '30°'}}, "limits.tilt_deg must be a number above 0, not '30°'"),
     (
@@ -75,12 +78,26 @@ MISTAKES = [
         'allowed_space.low_sideways_m must be a number above 0',
     ),
     ({'based_on': 'x500', 'supervisor': 'radio'}, 'supervisor: radio cannot take over yet. Only nobody is supported'),
-    ({'based_on': 'x500', 'localization': 'lidar'}, "localization: must be gps or vision, not 'lidar'"),
-    ({'based_on': 'x500', 'cameras': {'Front': {'image_sensor': 'c'}}}, 'cameras.Front: a camera name has small'),
+    (
+        {'based_on': 'x500', 'position': {'sources': ['lidar']}},
+        "position.sources: 'lidar' is not supported yet; only gps, sim_truth can be checked",
+    ),
+    ({'based_on': 'x500', 'position': {'sources': ['flow']}}, "position.sources: 'flow' is not supported yet"),
+    ({'based_on': 'x500', 'position': {'sources': ['vision']}}, "position.sources: 'vision' is not supported yet"),
+    (
+        {'based_on': 'x500', 'position': {'sources': ['gps', 'sim_truth']}},
+        'position.sources: gps and sim_truth cannot be combined',
+    ),
+    ({'based_on': 'x500', 'position': {'sources': ['gps', 'gps']}}, 'position.sources: duplicate position source'),
+    ({'based_on': 'x500', 'position': {'sources': []}}, 'position.sources: must be a non-empty list'),
+    ({'based_on': 'x500', 'cameras': {'Front': {}}}, 'cameras.Front: a camera name has small'),
     ({'based_on': 'x500', 'cameras': {'front': {'sensor': 'c'}}}, 'cameras.front.sensor: unknown field'),
-    ({'based_on': 'x500', 'cameras': {'front': {}}}, 'cameras.front.image_sensor: must be the name of a sensor'),
-    ({'based_on': 'x500', 'model': 'my drone'}, 'model must be an identifier'),
-    ({'based_on': 'x500', 'model': {'package': 'p'}}, 'model'),
+    (
+        {'based_on': 'x500', 'cameras': {'front': {}}},
+        'simulation.cameras.front: missing sensor mapping for camera front',
+    ),
+    ({'based_on': 'x500', 'simulation': {'model': 'my drone'}}, 'simulation.model must be an identifier'),
+    ({'based_on': 'x500', 'simulation': {'model': {'package': 'p'}}}, 'simulation.model'),
     ({'based_on': 'x500', 'flight': {'tolerance': 0.2}}, 'flight.tolerance: unknown field (did you mean tolerance_m?)'),
     ({'based_on': 'x500', 'flight': {'settle_time_s': '2 s'}}, "flight.settle_time_s must be a number above 0, not '2"),
     ({'based_on': 'x500', 'flight': {'slow_m_s': 0}}, 'flight.slow_m_s must be a number above 0, not 0'),
@@ -88,7 +105,7 @@ MISTAKES = [
     ({'based_on': 'x500', 'shape': {'radius': 0.5}}, 'shape.radius: unknown field (did you mean radius_m?)'),
     ({'based_on': 'x500', 'shape': {'feet_m': -0.1}}, 'shape.feet_m must be a number above 0, not -0.1'),
     (copy(shape={'radius_m': 0.4}), 'shape.feet_m: missing'),
-    ('schema: 1\nname: [', 'cannot read'),
+    ('schema: 2\nname: [', 'cannot read'),
     ('- a list', ''),
 ]
 
@@ -102,7 +119,7 @@ def test_a_wrong_vehicle_file_is_refused_in_one_line(load, tmp_path, fields, mes
 
 
 @pytest.mark.parametrize(
-    'field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight', 'localization')]
+    'field', [field for field in scenario.VEHICLE_FIELDS if field not in ('based_on', 'flight', 'position')]
 )
 def test_a_vehicle_on_its_own_has_to_say_everything(load, field):
     fields = copy() | {'name': 'mine'}
@@ -114,7 +131,7 @@ def test_a_vehicle_on_its_own_has_to_say_everything(load, field):
 @pytest.mark.parametrize('field', scenario.VEHICLE_FIELDS[2:])
 @pytest.mark.parametrize('value', [None, 5, -1, 'text', [], ['a'], {'a': 1}, True])
 def test_no_value_crashes_the_reader(load, field, value):
-    text = yaml.safe_dump({'schema': 1, 'name': 'mine', 'based_on': 'x500'} | {field: value})
+    text = yaml.safe_dump({'schema': 2, 'name': 'mine', 'based_on': 'x500'} | {field: value})
     try:
         load(text)
     except scenario.ScenarioError as error:
@@ -144,9 +161,11 @@ def test_braking_numbers_that_were_measured_with_other_limits_are_refused(load, 
 
 def test_a_vehicle_says_only_what_differs_from_its_base(load):
     space = {'allowed_space': {'max_height_m': 5}}
-    top = {'based_on': 'middle', 'cameras': {'eye': {'image_sensor': 'c'}}}
+    top = {'based_on': 'middle', 'simulation': {'cameras': {'eye': 'c'}}, 'cameras': {'eye': {}}}
     vehicle = load(top, middle={'based_on': 'x500', **space})
-    assert vehicle['name'] == 'mine' and vehicle['model'] == 'x500' and vehicle['limits'] == X500['limits']
+    assert (
+        vehicle['name'] == 'mine' and vehicle['simulation']['model'] == 'x500' and vehicle['limits'] == X500['limits']
+    )
     assert vehicle['allowed_space'] == X500['allowed_space'] | {'max_height_m': 5}
     assert list(vehicle['cameras']) == ['eye'] and 'based_on' not in vehicle
 
@@ -169,8 +188,8 @@ def test_vehicles_that_are_based_on_each_other_are_refused(load):
 
 
 def test_a_workspace_adds_vehicles_to_the_platforms(load, monkeypatch, tmp_path):
-    vehicle = load({'based_on': 'x500', 'model': {'package': 'my_robots', 'name': 'hexa'}})
-    assert (vehicle['model_package'], vehicle['model']) == ('my_robots', 'hexa')
+    vehicle = load({'based_on': 'x500', 'simulation': {'model': {'package': 'my_robots', 'name': 'hexa'}}})
+    assert (vehicle['simulation']['model_package'], vehicle['simulation']['model']) == ('my_robots', 'hexa')
     assert scenario.load_vehicle('x500_down')['name'] == 'x500_down'
     with pytest.raises(scenario.ScenarioError, match=r"Unknown vehicle 'mina'.*did you mean mine.*x500_down"):
         scenario.load_vehicle('mina')
@@ -198,12 +217,9 @@ def test_a_wrong_option_is_not_blamed_on_the_scenario(load):
 
 
 def test_each_camera_has_names_of_its_own(load):
-    cameras = {
-        'camera': {'image_sensor': 'a'},
-        'down': {'image_sensor': 'b', 'depth_sensor': 'c'},
-        'camera_2': {'image_sensor': 'd'},
-    }
-    resolved = load({'based_on': 'x500', 'cameras': cameras})['cameras']
+    cameras = {'camera': {}, 'down': {'depth': True}, 'camera_2': {}}
+    sim_cameras = {'camera': 'a', 'down': {'image': 'b', 'depth': 'c'}, 'camera_2': 'd'}
+    resolved = load({'based_on': 'x500', 'simulation': {'cameras': sim_cameras}, 'cameras': cameras})['cameras']
     assert resolved['camera']['image_topic'] == CAMERA_IMAGE_TOPIC
     assert resolved['camera']['expected_frame'] == OPTICAL_FRAME
     assert resolved['down'] == cameras['down'] | {
@@ -279,7 +295,7 @@ def test_every_number_of_a_vehicle_arrives(block, name):
 def test_every_number_of_the_flight_node_comes_from_the_vehicle():
     assert flight_parameters(X500).keys() == {field.name for field in fields(Numbers)}
     # Every entry of the file is in one of the two lists above, or serves startup itself.
-    startup = {'schema', 'name', 'model', 'airframe', 'supervisor', 'localization', 'cameras', 'shape'}
+    startup = {'schema', 'name', 'supervisor', 'position', 'simulation', 'cameras', 'shape'}
     assert X500.keys() == startup | {block for block, _ in NUMBERS}
 
 
@@ -305,20 +321,24 @@ def test_takeoff_uses_the_selected_vehicles_height_limits(load, tmp_path):
         scenario.load_scenario('x500', vehicle='mine', preflight=True)
 
 
-def test_x500_vision_uses_vision_localization_and_airframe_4005(load):
+def test_x500_vision_uses_sim_truth_and_airframe_4005(load):
     vehicle = scenario.load_vehicle('x500_vision')
-    assert (vehicle['model'], vehicle['airframe'], vehicle['localization'], vehicle['cameras']) == (
-        'x500_vision',
-        4005,
-        'vision',
-        {},
-    )
+    assert (
+        vehicle['simulation']['model'],
+        vehicle['simulation']['airframe'],
+        vehicle['position'],
+        vehicle['cameras'],
+    ) == ('x500_vision', 4005, {'sources': ['sim_truth']}, {})
     down = scenario.load_vehicle('x500_vision_down')
-    assert (down['model'], down['airframe'], down['localization']) == ('x500_vision_down', 4005, 'vision')
+    assert (down['simulation']['model'], down['simulation']['airframe'], down['position']) == (
+        'x500_vision_down',
+        4005,
+        {'sources': ['sim_truth']},
+    )
     assert down['cameras'].keys() == {'camera'}
-    assert scenario.load_vehicle('x500')['localization'] == 'gps'
-    # A standalone vehicle file written before localization existed still loads and defaults to gps.
-    assert load(copy(name='mine', localization=None))['localization'] == 'gps'
+    assert scenario.load_vehicle('x500')['position'] == {'sources': ['gps']}
+    # A standalone vehicle file without position defaults to gps.
+    assert load(copy(name='mine', position=None))['position'] == {'sources': ['gps']}
 
 
 def test_a_number_that_only_one_side_knows_is_named():
@@ -375,7 +395,7 @@ def test_the_shape_decides_where_the_drone_can_start(load):
 
 
 def test_aruco_says_which_camera_it_needs(load, tmp_path):
-    load({'based_on': 'x500_down', 'cameras': {'belly': {'image_sensor': 'camera'}}})
+    load({'based_on': 'x500_down', 'simulation': {'cameras': {'belly': 'camera'}}, 'cameras': {'belly': {}}})
     (tmp_path / 'scenarios/find.yaml').write_text(
         yaml.safe_dump(
             {
@@ -394,7 +414,7 @@ def test_aruco_says_which_camera_it_needs(load, tmp_path):
 
 def test_based_on_inherits_the_camera_mount(load):
     mount = {'position_m': [0.25, 0, -0.14], 'rpy_deg': [0, 90, 0]}
-    parent = {'based_on': 'x500_down', 'cameras': {'camera': {'image_sensor': 'camera', 'mount': mount}}}
+    parent = {'based_on': 'x500_down', 'cameras': {'camera': {'mount': mount}}}
     assert load({'based_on': 'middle'}, middle=parent)['cameras']['camera']['mount'] == mount
 
 
@@ -413,5 +433,155 @@ def test_based_on_inherits_the_camera_mount(load):
 )
 def test_wrong_camera_mount_names_the_field(load, mount, message):
     with pytest.raises(scenario.ScenarioError) as error:
-        load({'based_on': 'x500_down', 'cameras': {'camera': {'image_sensor': 'camera', 'mount': mount}}})
+        load({'based_on': 'x500_down', 'cameras': {'camera': {'mount': mount}}})
     assert f'vehicles/mine.yaml: cameras.camera.{message}' in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ('fields', 'match'),
+    [
+        ({'schema': 1, 'based_on': 'x500', 'position': {'sources': ['gps']}}, 'cannot mix schema 1 and schema 2'),
+        ({'schema': 1, 'based_on': 'x500', 'simulation': {'model': 'x500'}}, 'cannot mix schema 1 and schema 2'),
+        (
+            {'schema': 1, 'based_on': 'x500', 'cameras': {'camera': {'image_sensor': 'c', 'depth': True}}},
+            'cannot mix schema 1 and schema 2',
+        ),
+        ({'schema': 2, 'based_on': 'x500', 'localization': 'gps'}, 'cannot mix schema 1 and schema 2'),
+        ({'schema': 2, 'based_on': 'x500', 'model': 'x500'}, 'cannot mix schema 1 and schema 2'),
+        ({'schema': 2, 'based_on': 'x500', 'airframe': 4001}, 'cannot mix schema 1 and schema 2'),
+        (
+            {'schema': 2, 'based_on': 'x500', 'cameras': {'camera': {'image_sensor': 'c'}}},
+            'cannot mix schema 1 and schema 2',
+        ),
+        (
+            {'schema': 2, 'based_on': 'x500', 'cameras': {'camera': {'depth_sensor': 'd'}}},
+            'cannot mix schema 1 and schema 2',
+        ),
+    ],
+)
+def test_mixing_old_and_new_vehicle_fields_is_refused(load, fields, match):
+    with pytest.raises(scenario.ScenarioError, match=match):
+        load(fields)
+
+
+def test_real_drone_vehicle_may_omit_simulation_and_simulation_refuses_it(load):
+    mount = {'position_m': [0.0, 0.0, -0.05], 'rpy_deg': [0, 90, 0]}
+    standalone = copy(simulation=None, cameras={'camera': {'mount': mount, 'depth': True}})
+    with pytest.raises(scenario.ScenarioError, match='simulation: missing'):
+        load(standalone, simulated=True)
+    real = load(standalone, simulated=False)
+    assert 'simulation' not in real
+    assert real['cameras']['camera']['depth_topic'] == '/camera/depth/image_raw'
+    # Explicit simulation: null clears inherited simulation on a real drone based on a simulated vehicle.
+    cleared = load(
+        'schema: 2\nname: mine\nbased_on: x500_down\nsimulation: null\ncameras:\n  down:\n    mount:\n      position_m: [0, 0, -0.05]\n      rpy_deg: [0, 90, 0]\n',
+        simulated=False,
+    )
+    assert cleared['simulation'] is None and 'down' in cleared['cameras']
+    with pytest.raises(scenario.ScenarioError, match='simulation: missing'):
+        scenario.load_vehicle('mine', simulated=True)
+
+
+def test_translation_trap_old_child_inherits_sim_truth_without_defaulting_to_gps(load, capsys):
+    parent = {
+        'schema': 2,
+        'based_on': 'x500',
+        'position': {'sources': ['sim_truth']},
+        'simulation': {'model': 'x500_vision', 'airframe': 4005},
+    }
+    child = {
+        'schema': 1,
+        'based_on': 'parent',
+        'model': 'x500_vision_down',
+        'cameras': {'camera': {'image_sensor': 'camera'}},
+    }
+    vehicle = load(child, parent=parent)
+    assert vehicle['position'] == {'sources': ['sim_truth']}
+    assert 'localization' not in vehicle
+    assert 'schema 1' in capsys.readouterr().err
+
+
+def test_translation_trap_old_vehicle_based_on_new_merges_simulation(load, capsys):
+    mount = {'position_m': [0.25, 0, -0.14], 'rpy_deg': [0, 90, 0]}
+    parent = {
+        'schema': 2,
+        'based_on': 'x500',
+        'simulation': {
+            'model': {'package': 'pad_sim', 'name': 'x500_survey'},
+            'airframe': 4002,
+            'cameras': {'front': 'camera', 'camera': 'down'},
+        },
+        'cameras': {'front': {}, 'camera': {'mount': mount}},
+    }
+    child = {'schema': 1, 'based_on': 'parent', 'model': {'package': 'pad_sim', 'name': 'x500_survey_fisheye'}}
+    vehicle = load(child, parent=parent)
+    assert vehicle['simulation'] == {
+        'model': 'x500_survey_fisheye',
+        'model_package': 'pad_sim',
+        'airframe': 4002,
+        'cameras': {'front': {'image': 'camera'}, 'camera': {'image': 'down'}},
+    }
+    assert vehicle['cameras']['camera']['mount'] == mount
+    assert set(vehicle['cameras']) == {'front', 'camera'}
+    assert 'schema 1' in capsys.readouterr().err
+
+
+def test_translation_trap_new_vehicle_based_on_old_merges_simulation(load, capsys):
+    mount = {'position_m': [0.0, 0.0, -0.05], 'rpy_deg': [0, 90, 0]}
+    parent = {
+        'schema': 1,
+        'based_on': 'x500',
+        'model': 'x500_vision_down',
+        'airframe': 4005,
+        'localization': 'vision',
+        'cameras': {'camera': {'image_sensor': 'camera'}},
+    }
+    child = {
+        'schema': 2,
+        'based_on': 'parent',
+        'simulation': {'model': 'custom_down'},
+        'cameras': {'camera': {'mount': mount}},
+    }
+    vehicle = load(child, parent=parent)
+    assert vehicle['position'] == {'sources': ['sim_truth']}
+    assert vehicle['simulation'] == {
+        'model': 'custom_down',
+        'model_package': None,
+        'airframe': 4005,
+        'cameras': {'camera': {'image': 'camera'}},
+    }
+    assert vehicle['cameras']['camera']['mount'] == mount
+    assert 'schema 1' in capsys.readouterr().err
+
+
+def test_translation_trap_old_cameras_empty_clears_simulation_cameras(load, capsys):
+    parent = {
+        'schema': 2,
+        'based_on': 'x500',
+        'simulation': {'model': 'x500_mono_cam_down', 'cameras': {'camera': 'camera'}},
+        'cameras': {'camera': {}},
+    }
+    child = {'schema': 1, 'based_on': 'parent', 'model': 'x500', 'cameras': {}}
+    vehicle = load(child, parent=parent)
+    assert vehicle['cameras'] == {}
+    assert vehicle['simulation']['cameras'] == {}
+    assert vehicle['simulation']['model'] == 'x500'
+    assert 'schema 1' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ('legacy_name', 'current_name'),
+    [
+        ('x500_vision_old', 'x500_vision'),
+        ('x500_depth_old', 'x500_depth'),
+    ],
+)
+def test_v021_vehicle_fixtures_match_schema_2_equivalents(monkeypatch, capsys, legacy_name, current_name):
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(ROOT / 'tests/platform/fixtures/v021/scenarios'))
+    old = scenario.load_vehicle(legacy_name)
+    warnings = [line for line in capsys.readouterr().err.splitlines() if 'WARNING:' in line]
+    assert warnings and all('schema 1' in line and 'schema: 2' in line for line in warnings)
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(ROOT / 'scenarios'))
+    new = scenario.load_vehicle(current_name)
+    assert capsys.readouterr().err == ''
+    assert (old | {'name': current_name}) == new

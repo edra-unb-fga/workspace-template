@@ -1,8 +1,9 @@
-schema: 1
+schema: 2
 name: x500_depth_down
 based_on: x500
-model: x500_depth_down # src/reference_sim/gz/models
+simulation:
+  model: x500_depth_down # src/reference_sim/gz/models
+  cameras:
+    camera: {image: IMX214, depth: StereoOV7251} # the sensors' names in the model
 cameras:
-  camera: # topics /camera/..., frame camera_optical_frame
-    image_sensor: IMX214 # the sensors' names in the model
-    depth_sensor: StereoOV7251
+  camera: {depth: true} # topics /camera/..., frame camera_optical_frame

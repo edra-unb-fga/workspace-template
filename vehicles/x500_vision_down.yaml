@@ -1,8 +1,9 @@
 # x500_vision with a camera that looks down: no GPS, and a picture of the ground.
-schema: 1
+schema: 2
 name: x500_vision_down
 based_on: x500_vision
-model: x500_vision_down # src/reference_sim/gz/models
+simulation:
+  model: x500_vision_down # src/reference_sim/gz/models
+  cameras: {camera: camera} # camera name: sensor name in the model
 cameras:
-  camera: # topics /camera/..., frame camera_optical_frame
-    image_sensor: camera # the sensor's name in the model
+  camera: {} # topics /camera/..., frame camera_optical_frame

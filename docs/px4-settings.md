@@ -9,14 +9,14 @@ are in the [flight behaviour](flight-behaviour.md) contract.
 
 | What | Where |
 | --- | --- |
-| Speeds, accelerations, jerk, tilt and turning, in m/s, m/s² and degrees, who can take over, and localization mode | `limits`, `supervisor` and `localization` of the [vehicle file](vehicles.md). All shipped vehicles share the limits of [`vehicles/x500.yaml`](../vehicles/x500.yaml); [`vehicles/x500_vision.yaml`](../vehicles/x500_vision.yaml) sets `localization: vision` |
+| Speeds, accelerations, jerk, tilt and turning, in m/s, m/s² and degrees, who can take over, and position sources | `limits`, `supervisor` and `position.sources` of the [vehicle file](vehicles.md). All shipped vehicles share the limits of [`vehicles/x500.yaml`](../vehicles/x500.yaml); [`vehicles/x500_vision.yaml`](../vehicles/x500_vision.yaml) sets `position: {sources: [sim_truth]}` |
 | Failsafes, the same for every vehicle: [section 5](flight-behaviour.md#5-px4-settings-this-depends-on) of the contract | [`tools/px4_settings.py`](../tools/px4_settings.py) |
 | PX4's names and units for all of them | only `tools/px4_settings.py` |
 
 `UXRCE_DDS_SYNCT` 0 is one of them and is needed on every drone. With PX4's default, 1, PX4 mixes a guess of our
 computer's clock into its time stamps, and the [flight node](flight-node.md#time) never becomes ready.
 
-In simulation only, startup also writes `SENS_GPS0_DELAY` 0 for `localization: gps`: PX4 expects GPS to be 110 ms late, but
+In simulation only, startup also writes `SENS_GPS0_DELAY` 0 for `position: {sources: [gps]}`: PX4 expects GPS to be 110 ms late, but
 Gazebo's arrives without delay, so PX4's speed would read too high at the end of speeding up and too
 low at the end of braking. A real drone keeps the value of its own GPS receiver.
 
@@ -27,8 +27,14 @@ disk and 1 GiB more are free. With 100 it does so only when less than 1 GiB is f
 Two more are for simulation only, because nobody holds a radio there: `COM_FAIL_ACT_T` 0 and `COM_ARM_WO_GPS` 1. A real
 drone keeps [its own values](flight-behaviour.md#5-px4-settings-this-depends-on).
 
-For a vehicle with `localization: vision` (such as `x500_vision`), startup writes and reads back the
-following settings so PX4 fuses external vision without GPS (see [localization](localization.md)):
+For a vehicle with `position: {sources: [gps]}` (such as `x500`), startup writes and reads back
+`SYS_HAS_GPS=1`, `EKF2_GPS_CTRL=7` and `EKF2_EV_CTRL=0`, PX4's own defaults, in simulation only. It then checks
+PX4's uORB topics (`estimator_status_flags`, `vehicle_local_position` and `failsafe_flags`) before
+starting `MicroXRCEAgent`: GPS position and velocity aiding must be active (`cs_gnss_pos`,
+`cs_gnss_vel`) and local and global position must be valid.
+
+For a vehicle with `position: {sources: [sim_truth]}` (such as `x500_vision`), startup writes and reads back the
+following settings so PX4 fuses Gazebo's exact position without GPS (see [localization](localization.md)):
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -40,7 +46,7 @@ following settings so PX4 fuses external vision without GPS (see [localization](
 | `SIM_GZ_EN_GPS` | 0 (simulation only) | Disables Gazebo's simulated GPS bridge so PX4 receives no GPS messages |
 | `SIM_GZ_EN_ODOM` | 1 (simulation only) | Keeps Gazebo's simulated odometry bridge enabled so `x500_vision` feeds `vehicle_visual_odometry` |
 
-After reading back all settings on a `localization: vision` vehicle, startup also checks PX4's own
+After reading back all settings on a `position: {sources: [sim_truth]}` vehicle, startup also checks PX4's own
 uORB topics (`estimator_status_flags`, `vehicle_local_position`, `failsafe_flags`, `sensor_gps`,
 `vehicle_gps_position`, and `vehicle_global_position`) before starting `MicroXRCEAgent`. Startup
 stops if PX4 is fusing GPS, reports any GPS data or valid global position, or has not activated

@@ -1,7 +1,9 @@
-# PX4's x500_vision with GPS off and PX4 fusing Gazebo's vision position.
-schema: 1
+# PX4's x500_vision with GPS off and PX4 fusing Gazebo's exact position.
+schema: 2
 name: x500_vision
 based_on: x500
-model: x500_vision
-airframe: 4005
-localization: vision
+position:
+  sources: [sim_truth]
+simulation:
+  model: x500_vision
+  airframe: 4005

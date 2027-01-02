@@ -50,14 +50,25 @@ class Setting(NamedTuple):
     meaning: str  # a unit, or what the number stands for
 
 
+POSITION_SOURCES = ('gps', 'sim_truth')
+
+
+def position_sources(vehicle):
+    position = vehicle.get('position')
+    if not isinstance(position, dict) or not isinstance(position.get('sources'), list):
+        raise SettingsError(f'no PX4 settings are agreed for position {position!r}')
+    sources = tuple(position['sources'])
+    if sources not in (('gps',), ('sim_truth',)):
+        raise SettingsError(f'no PX4 settings are agreed for position.sources {list(sources)!r}')
+    return sources
+
+
 def px4_settings(vehicle):
     """Translate a vehicle. The limits are its own; the failsafes are the same rules for every vehicle."""
     supervisor = vehicle['supervisor']
     if supervisor not in ('nobody', 'radio', 'ground_station'):
         raise SettingsError(f'no PX4 settings are agreed for {supervisor} as the one who can take over')
-    localization = vehicle.get('localization', 'gps')
-    if localization not in ('gps', 'vision'):
-        raise SettingsError(f'no PX4 settings are agreed for localization {localization}')
+    sources = position_sources(vehicle)
     settings = [
         Setting(name, float(vehicle['limits'][field]), what, unit) for field, (name, what, unit) in LIMITS.items()
     ]
@@ -81,7 +92,7 @@ def px4_settings(vehicle):
     ]
     if supervisor == 'ground_station':
         settings.append(Setting('COM_DLL_EXCEPT', 0, 'modes that ignore losing the ground station', 'none'))
-    if localization == 'vision':
+    if sources == ('sim_truth',):
         settings += [
             # No GPS on this vehicle: stop the sensors hub from accepting GPS data and disable GNSS aiding in EKF2.
             Setting('SYS_HAS_GPS', 0, 'GPS receiver', 'none'),
@@ -111,12 +122,16 @@ SIMULATION = (
     *EVERY_SIMULATION,
     # PX4 expects GPS to be late, but Gazebo's arrives with the present time. The simulated drone has one GPS.
     Setting('SENS_GPS0_DELAY', 0, 'expected GPS delay', 'ms'),
+    # PX4's defaults. On a real drone the pilot may have chosen others, for example a heading from two antennas.
+    Setting('SYS_HAS_GPS', 1, 'GPS receiver', 'present'),
+    Setting('EKF2_GPS_CTRL', 7, 'GPS fusion in EKF2', 'position, height and velocity'),
+    Setting('EKF2_EV_CTRL', 0, 'external vision fusion in EKF2', 'off'),
 )
-VISION_ON_A_DRONE = (
-    "localization: vision is the simulator's exact position, which a real drone does not have. Write localization: gps "
-    'into the vehicle file (docs/localization.md)'
+SIM_TRUTH_ON_A_DRONE = (
+    "position.sources: sim_truth is the simulator's exact position, which a real drone does not have. "
+    'Write position: {sources: [gps]} into the vehicle file (docs/localization.md)'
 )
-SIMULATION_VISION = (
+SIMULATION_SIM_TRUTH = (
     *EVERY_SIMULATION,
     # Stop Gazebo's bridge from feeding simulated GPS into PX4, and keep its odometry bridge on.
     Setting('SIM_GZ_EN_GPS', 0, 'simulated GPS bridge', 'off'),
@@ -135,6 +150,14 @@ VISION_FORBIDDEN_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel', 'cs_gps_hgt', 'cs_gn
 VISION_REQUIRED_LOCAL = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
 VISION_FORBIDDEN_LOCAL = ('xy_global', 'z_global')
 VISION_REQUIRED_FAILSAFE = ('global_position_invalid', 'global_position_invalid_relaxed')
+GPS_REQUIRED_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel')
+GPS_REQUIRED_LOCAL = (*VISION_REQUIRED_LOCAL, 'xy_global', 'z_global')
+GPS_REQUIRED_FALSE_FAILSAFE = (
+    'global_position_invalid',
+    'local_position_invalid',
+    'local_altitude_invalid',
+    'local_velocity_invalid',
+)
 VISION_MAX_GAP_S = 2.5
 VISION_MAX_GAP_ESTIMATOR_S = 3.5  # PX4 sends this one once a second and at each change; two may get lost
 
@@ -198,7 +221,7 @@ def check_vision_flight(estimator, position, failsafe, start, end):
 
 
 def simulation_settings(vehicle):
-    return SIMULATION_VISION if vehicle.get('localization', 'gps') == 'vision' else SIMULATION
+    return SIMULATION_SIM_TRUTH if position_sources(vehicle) == ('sim_truth',) else SIMULATION
 
 
 def settings_file(vehicle):
@@ -290,8 +313,11 @@ def read_settled(settings, timeout=SETTLE_TIMEOUT_S):
 
 
 def parse_listener(topic, answer):
-    """Parse key: value lines from `px4-listener <topic> -n 1`. Returns None if the topic was never published."""
-    if 'never published' in answer.lower():
+    """Parse key: value lines from `px4-listener <topic> -n 1`. Returns None if nothing was published yet.
+
+    PX4 prints only the name of a topic that a module has announced but not sent yet.
+    """
+    if 'never published' in answer.lower() or answer.strip() == f'TOPIC: {topic}':
         return None
     fields = {}
     for line in answer.splitlines():
@@ -378,6 +404,41 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
         time.sleep(0.2)
 
 
+def check_gps_aiding(timeout=SETTLE_TIMEOUT_S):
+    """Verify from PX4's own uORB reports that GPS is fused and local and global position are valid."""
+    deadline = time.monotonic() + timeout
+    waiting = []
+    while True:
+        est = listen('estimator_status_flags')
+        local = listen('vehicle_local_position')
+        failsafe = listen('failsafe_flags')
+        waiting = []
+        if est is None:
+            waiting.append('estimator_status_flags not yet published')
+        else:
+            missing = [flag for flag in GPS_REQUIRED_ESTIMATOR if est.get(flag) is not True]
+            if missing:
+                waiting.append(f'GPS aiding not active ({", ".join(missing)})')
+        if local is None:
+            waiting.append('vehicle_local_position not yet published')
+        else:
+            missing = [flag for flag in GPS_REQUIRED_LOCAL if local.get(flag) is not True]
+            if missing:
+                waiting.append(f'local/global position not valid ({", ".join(missing)})')
+        if failsafe is None:
+            waiting.append('failsafe_flags not yet published')
+        else:
+            bad = [flag for flag in GPS_REQUIRED_FALSE_FAILSAFE if failsafe.get(flag) is not False]
+            if bad:
+                waiting.append(f'failsafe_flags still reports invalid position ({", ".join(bad)})')
+
+        if not waiting:
+            return
+        if time.monotonic() > deadline:
+            raise SettingsError(f'PX4 did not report GPS aiding within {timeout:g} s: {"; ".join(waiting)}')
+        time.sleep(0.2)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=('env', 'check', 'file'))
@@ -387,9 +448,9 @@ def main(argv=None):
         import scenario  # it needs LIMITS from here
 
         try:
-            vehicle = scenario.load_vehicle(args.source)
-            if vehicle['localization'] == 'vision':
-                raise scenario.ScenarioError(VISION_ON_A_DRONE)
+            vehicle = scenario.load_vehicle(args.source, simulated=False)
+            if 'sim_truth' in vehicle['position']['sources']:
+                raise scenario.ScenarioError(SIM_TRUTH_ON_A_DRONE)
             print(settings_file(vehicle), end='')
         except scenario.ScenarioError as exc:
             parser.exit(2, f'{exc}\n')
@@ -402,9 +463,13 @@ def main(argv=None):
         else:
             check(settings, read_settled(settings))
             print(f'PX4 has all {len(settings)} agreed settings')
-            if vehicle.get('localization', 'gps') == 'vision':
+            sources = position_sources(vehicle)
+            if sources == ('sim_truth',):
                 check_vision_aiding()
                 print('PX4 reports vision aiding active, no GPS and no global position')
+            elif sources == ('gps',):
+                check_gps_aiding()
+                print('PX4 reports GPS aiding active and global position valid')
     except SettingsError as exc:
         parser.exit(1, ''.join(f'{ERROR_LABEL}{line}\n' for line in str(exc).splitlines()))
 

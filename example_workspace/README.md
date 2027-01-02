@@ -95,8 +95,8 @@ without `--no-follow` it goes on until Ctrl+C.
   `vehicles/<name>.yaml`, change `name` to match and edit the mount. Keep the
   model name to reuse [the model](src/pad_sim/gz/models/x500_survey/model.sdf).
   For a new model, copy its directory under `src/pad_sim/gz/models/`, rename the
-  model in both files and set `model: {package: pad_sim, name: <new_model>}`.
-  `cameras:` in the vehicle file only chooses which sensors are used. To build a drone
+  model in both files and set `simulation: {model: {package: pad_sim, name: <new_model>}}`.
+  `cameras:` and `simulation.cameras:` in the vehicle file choose which sensors are used. To build a drone
   without the front camera, include `model://x500` instead of `model://x500_mono_cam`, and
   take the wait for it out of `VisitPad`, which does not take off without that camera.
   Use names the platform does not already have. See `docs/vehicles.md` in the platform.

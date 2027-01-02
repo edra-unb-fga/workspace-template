@@ -140,6 +140,7 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
     Return the full name of every sensor in use, and the field of the vehicle file that names it.
     On the first pass, collect link-relative poses in moves. On the final pass, verify each requested mount.
     """
+    sim = vehicle['simulation']
     try:
         _root, model = load_model(source, folders)
         joints = list(fixed_joints(model))
@@ -148,11 +149,13 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
         base = body and body.semantic_pose().resolve('__model__')
     except RuntimeError as exc:  # SDFormat's own errors, and a bare one for an empty <uri>
         first = str(exc).partition('\n')[0].rpartition('Msg: ')[2].strip()  # the others follow from it
-        raise ValueError(f'model: Gazebo cannot load {vehicle["model"]}: {first}') from exc
-    if model.name() != vehicle['model']:
-        raise ValueError(f'model: the model in {source / "model.sdf"} must be called {vehicle["model"]}')
+        raise ValueError(f'simulation.model: Gazebo cannot load {sim["model"]}: {first}') from exc
+    if model.name() != sim['model']:
+        raise ValueError(f'simulation.model: the model in {source / "model.sdf"} must be called {sim["model"]}')
     if base is None:
-        raise ValueError(f'model: {vehicle["model"]} has no link base_link; include PX4\'s x500 with merge="true"')
+        raise ValueError(
+            f'simulation.model: {sim["model"]} has no link base_link; include PX4\'s x500 with merge="true"'
+        )
 
     fixed = {'base_link'}
     for _ in joints:
@@ -173,7 +176,7 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
         if len(found) != 1:
             other = ', '.join(sorted({sensors[name][1].type_str() for name in named}))
             raise ValueError(
-                f'{field}: {vehicle["model"]} has {"several sensors" if found else "no sensor"} {wanted} of type {kind}'
+                f'{field}: {sim["model"]} has {"several sensors" if found else "no sensor"} {wanted} of type {kind}'
                 f'{f" (it is of type {other})" if named and not found else ""}; '
                 f'use one of: {", ".join(found or choices) or "none, the model has no such sensor"}'
             )
@@ -207,7 +210,8 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
         return topics, pose
 
     for name, camera in vehicle['cameras'].items():
-        (image, info), pose = find(camera['image_sensor'], 'camera', f'cameras.{name}.image_sensor')
+        sim_cam = sim['cameras'][name]
+        (image, info), pose = find(sim_cam['image'], 'camera', f'simulation.cameras.{name}.image')
         camera['gazebo'] = {'image_topic': image, 'info_topic': info}
         # A sensor looks along x, with z up. An optical frame looks along z, with y down.
         turn = pose.rot() * Quaterniond(*OPTICAL_FROM_SENSOR)
@@ -215,13 +219,13 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
             'translation': [pose.x(), pose.y(), pose.z()],
             'rotation_xyzw': [turn.x(), turn.y(), turn.z(), turn.w()],
         }
-        if 'depth_sensor' in camera:
-            (depth, info), depth_pose = find(camera['depth_sensor'], 'depth_camera', f'cameras.{name}.depth_sensor')
+        if 'depth' in sim_cam:
+            (depth, info), depth_pose = find(sim_cam['depth'], 'depth_camera', f'simulation.cameras.{name}.depth')
             camera['gazebo'] |= {'depth_topic': depth, 'depth_info_topic': info}
             apart = pose.inverse() * depth_pose
             if apart.pos().length() > 1e-3 or abs(apart.rot().w()) < math.cos(0.5e-3):
                 raise ValueError(
-                    f'cameras.{name}.depth_sensor: sits elsewhere than image_sensor, but one camera has one frame; '
+                    f'simulation.cameras.{name}.depth: sits elsewhere than image, but one camera has one frame; '
                     'make it a camera of its own or put both in the same place'
                 )
     return used
@@ -230,31 +234,32 @@ def locate_cameras(vehicle, world, source, folders, moves=None):
 def prepare_vehicle(data, output, upstream, world_folders):
     """Copy the vehicle's model, read its cameras and return the folders that hold its other models."""
     vehicle = data['vehicle']
-    package = vehicle['model_package']
+    sim = vehicle['simulation']
+    package = sim['model_package']
     platform = package_models('reference_sim', upstream)
     try:
         folders = package_models(package, upstream) if package else []
     except PackageNotFoundError as exc:
-        raise ValueError(f'model: there is no package {package}; is it built?') from exc
+        raise ValueError(f'simulation.model: there is no package {package}; is it built?') from exc
     search = [folder for folder in folders if Path(folder).name == 'models']
     if package and not search:
-        raise ValueError(f'model: package {package} does not install a folder gz/models')
+        raise ValueError(f'simulation.model: package {package} does not install a folder gz/models')
     search = search or [upstream / 'models', *platform]
-    source = next((path for f in search if (path := Path(f) / vehicle['model'] / 'model.sdf').is_file()), None)
+    source = next((path for f in search if (path := Path(f) / sim['model'] / 'model.sdf').is_file()), None)
     if source is None:
-        raise ValueError(f'model: no Gazebo model {vehicle["model"]} in {" or ".join(map(str, search))}')
+        raise ValueError(f'simulation.model: no Gazebo model {sim["model"]} in {" or ".join(map(str, search))}')
     source = source.parent
     airframes = px4_settings.PX4_BIN.parent / 'etc/init.d-posix/airframes'
-    if not any(airframes.glob(f'{vehicle["airframe"]}_gz_*')):
-        raise ValueError(f'airframe: PX4 has no airframe {vehicle["airframe"]} for Gazebo')
+    if not any(airframes.glob(f'{sim["airframe"]}_gz_*')):
+        raise ValueError(f'simulation.airframe: PX4 has no airframe {sim["airframe"]} for Gazebo')
     parts = [*world_folders, *folders, *platform, upstream / 'models']  # in Gazebo's order
     moves = {}
     used = locate_cameras(vehicle, data['world'], source, parts, moves)
     models = output / 'models'
-    target = models / vehicle['model']
+    target = models / sim['model']
     shutil.copytree(source, target, dirs_exist_ok=True)
     resolution = data.get('graphics', {}).get('camera_resolution', 'stock')
-    images = {name: field for name, field in used.items() if field.endswith('.image_sensor')}
+    images = {name: field for name, field in used.items() if field.endswith('.image')}
     size = {'720p': (1280, 720), '360p': (640, 360), 'stock': None}[resolution]
     if moves or size:
         edits = {name: (moves.get(name), size if name in images else None) for name in used}
@@ -469,7 +474,7 @@ def add_model(world, models, name, marker, pose, *, include_name=None, pad=None,
 
 
 def add_arena(world, models, arena, vehicle):
-    taken = {'world', f'{vehicle["model"]}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
+    taken = {'world', f'{vehicle["simulation"]["model"]}_0'}  # Gazebo's own frame, and the drone PX4 adds later.
     for item in world:
         uri = (item.findtext('uri') or '').strip()
         taken.add(item.get('name') or (item.findtext('name') or '').strip() or uri.rpartition('/')[2])
@@ -638,7 +643,7 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
     except (OSError, ValueError, ET.ParseError) as exc:
         raise ValueError(f'vehicles/{data["vehicle"]["name"]}.yaml: {exc}') from exc
     if evaluation.get('ground_truth'):
-        target = models / data['vehicle']['model']
+        target = models / data['vehicle']['simulation']['model']
         model_tree = ET.parse(target / 'model.sdf')
         plugin = ET.SubElement(
             model_tree.getroot().find('model'),

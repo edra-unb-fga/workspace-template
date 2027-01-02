@@ -173,7 +173,7 @@ def main():
     data.update(
         case=case,
         commands=[],
-        localization=scenario['vehicle'].get('localization', 'gps'),
+        position_sources=scenario['vehicle']['position']['sources'],
         estimator=[],
         failsafe_flags=[],
     )
