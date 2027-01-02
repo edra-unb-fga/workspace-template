@@ -168,7 +168,8 @@ the 0.4 pixels for the sides of the marker, in `geometry.py`.
 ## Pads from their drawings
 
 `pad_perception` says where a pad lies and which way it faces, from a picture of its drawing and its
-real size. It does not look for pads: another detector gives it a box and a class for each one. It
+real size. It does not look for pads: another detector gives it a box and a class for each one, such as a
+[trained model](#boxes-from-a-trained-model). It
 reports on `/perception/pads/optical` and `body` by the rules above, so the [target map](target-map.md)
 takes it as it is.
 
@@ -212,7 +213,7 @@ the pad is seen well.
 
 | Value | Meaning |
 |---|---|
-| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, or `no_time` |
+| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, `no_time`, or `unknown_class` for a class not in `classes` |
 | `tilt_known` | Whether the level frame gave the camera's tilt for this picture |
 | `missing_input` | `pictures` or `boxes`: none for 5 s. `matching_stamps`: both arrive, but no boxes carry a picture's stamp |
 
@@ -222,6 +223,45 @@ using colours only inside the pad. `place.py` accepts or rejects the result and 
 To try another way of finding a start, replace `start.first_poses`.
 A pad's place from the picture before is tried first: on simulated descents at 5 pictures a second this saved
 35 to 47 % of the median time a picture, with 1 and 4 threads, and found the same places.
+
+### Boxes from a trained model
+
+`box_node`, also in `pad_perception`, runs a detector that you trained and exported to ONNX, and publishes the
+boxes that `pad_node` reads. [`drawn_pads_detector`](../scenarios/drawn_pads_detector.yaml) flies the whole
+chain: model, `pad_node`, [target map](target-map.md) and landing.
+
+A model is two files in `models/` of your workspace, which `core` sees read-only as `/models`. No model is in
+Git or in the images.
+
+| File | What it holds |
+|---|---|
+| `pads.onnx` | A LibreYOLO26 detector, exported by LibreYOLO 1.10.0; no other family is read. It names its family, its classes and its input size, and `box_node` reads them from it |
+| `pads.yaml` | `sha256:` of that file and `confidence:`, the score a box must be above. Choose it on pictures that were not used for training |
+
+There is no command to fetch a model. Put the file where your team can download it, commit `pads.yaml` (it pins
+which model is meant), and download the file beside it:
+
+```bash
+curl -fL -o models/pads.onnx '<address of your file>'
+tools/demo up drawn_pads_detector   # refuses a missing, damaged or unsuitable model
+```
+
+A team workspace keeps `models/**/*.onnx` in its `.gitignore`, and names its own model's classes in `pad_node`'s
+`classes`. `tools/demo up` refuses a class there that the model does not have, and `pad_node` reports a box of a
+class it does not look for as `unknown_class`. The model must take float32 pictures: export it without `half`.
+
+| Parameter | Meaning |
+|---|---|
+| `model` | The ONNX file, such as `/models/pads.onnx` |
+| `provider` | Default `CPUExecutionProvider`, the only one in the image. A provider that is missing stops the start; the CPU is never used in its place |
+| `threads` | Default 1. Threads of ONNX Runtime and of OpenCV. A LibreYOLO26n at 320 took 22 ms a picture on one thread of a desktop PC; 2 and 4 threads took 18 and 17 ms and 1.5 and 2.4 times the processor time |
+| `rate_hz` | Default 5. Pictures looked at in a second, by their stamps; always the newest one, the rest are left out. The target map counts a sighting at most every 0.2 s, and a descent wants one younger than 0.5 s |
+| `max_age_s` | Default 0.5, as in the other detectors. A picture that is older, or has no time stamp, is not looked at; boxes that are older once the model has run are not published |
+| `boxes_topic` | Default `/perception/pads/boxes` |
+
+On `/diagnostics`, `box_detector` says `observed` or `missing`, `pictures_per_s`, `time_ms` for one picture,
+`provider`, `threads`, `model`, `sha256` and `classes`. As in the other detectors, it says `stale` for a picture it
+did not look at and `stale_result` when the model was too slow: raise `max_age_s` then, on a slow computer.
 
 ### Pad uncertainty against truth
 

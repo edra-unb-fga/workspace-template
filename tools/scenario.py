@@ -81,6 +81,9 @@ DEFAULT_DICTIONARY = 'DICT_4X4_50'
 DEFAULT_MARKER_ID = 7
 DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
+BOX_NODE = ('pad_perception', 'box_node')
+PAD_NODE = ('pad_perception', 'pad_node')
+PAD_BOXES_TOPIC = '/perception/pads/boxes'
 CRITICAL_NODES = {
     ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
@@ -247,6 +250,35 @@ def validate_perception_executables(nodes):
         except (PackageNotFoundError, SubstitutionFailure) as exc:
             reason = ' '.join(str(exc).split())
             raise ScenarioError(f'perception executable unavailable: {package}/{executable}: {reason}') from exc
+
+
+def validate_box_models(nodes):
+    """Open each trained model as box_node will, so a missing or wrong one stops the start.
+
+    A pad_node that reads these boxes must look for classes that a model names, or it would find nothing in flight.
+    """
+    known = {}  # boxes topic -> the classes of the models that publish there, in their order
+    for node in nodes:
+        if (node['package'], node['executable']) != BOX_NODE:
+            continue
+        from pad_perception.model import Model
+
+        parameters = node.get('parameters', {})
+        try:
+            model = Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
+        except ValueError as exc:
+            raise ScenarioError(f'perception box_node: {exc}') from exc
+        known.setdefault(parameters.get('boxes_topic', PAD_BOXES_TOPIC), {}).update(dict.fromkeys(model.names))
+    for node in nodes:
+        if (node['package'], node['executable']) != PAD_NODE:
+            continue
+        parameters = node.get('parameters', {})
+        names = known.get(parameters.get('boxes_topic', PAD_BOXES_TOPIC))
+        if names and (unknown := [str(c) for c in parameters.get('classes', []) if c not in names]):
+            raise ScenarioError(
+                f'perception pad_node: the model on its boxes topic has no class {", ".join(unknown)}; '
+                f'it has {", ".join(names)}'
+            )
 
 
 def validate_launch(launch):
@@ -577,6 +609,7 @@ def load_scenario(name, *, root=None, preflight=False, **overrides):
         if preflight:
             validate_flight(resolved['vehicle'], 'vehicle')
             validate_perception_executables(resolved['perception']['nodes'])
+            validate_box_models(resolved['perception']['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'], resolved['vehicle'])
     except ScenarioError as exc:

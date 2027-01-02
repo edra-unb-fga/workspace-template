@@ -40,6 +40,7 @@
       "Pygments": "==2.21.0",
       "numpy": ">=2.3.5,<3",
       "setuptools": "==79.0.1"
-    }
+    },
+    "requirements-core": {"onnxruntime": "1.32.0", "flatbuffers": "26.12.11", "protobuf": "7.37.1"}
   }
 }

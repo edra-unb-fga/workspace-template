@@ -32,6 +32,7 @@ flight time. From 2 m that is at least 12 s at any speed.
 | `x500_depth` | `x500_depth` | forward RGB and depth |
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
 | `drawn_pads` | `x500_down` | downward RGB, in the arena `drawn_pads`: two pads with [drawings](#pads-with-a-drawing), on textured ground |
+| `drawn_pads_detector` | `x500_down` | as `drawn_pads`, with [boxes from your trained model](detections.md#boxes-from-a-trained-model): finds a pad, lands on it and flies home |
 | `round_trip` | `x500_down` | [Two-flight check](verification.md#pad-landing-and-return-home) with a fixed waypoint in `pads` |
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
 | `target_map_errors` | `x500_down` | as `target_map`, with [deliberate detection errors](detections.md#deliberate-errors-in-simulation) |

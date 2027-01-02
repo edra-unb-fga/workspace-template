@@ -176,11 +176,15 @@ class PadNode(DetectorNode):
         turn, shift = level if level else (np.eye(3), np.zeros(3))
         up = turn[:, 2] if level else None
 
-        wanted = []
+        wanted, unknown = [], []
         for item in boxes.detections:
             best = max(item.results, key=lambda result: result.hypothesis.score, default=None)
-            if best is not None and best.hypothesis.class_id in self.drawings:
+            if best is None:
+                continue
+            if best.hypothesis.class_id in self.drawings:
                 wanted.append((best.hypothesis, item.bbox))
+            else:
+                unknown.append(f'{best.hypothesis.class_id}:unknown_class')
         wanted.sort(key=lambda pair: -pair[0].score)
 
         detections, rejected, places = [], [], {}
@@ -219,7 +223,8 @@ class PadNode(DetectorNode):
         return Findings(
             detections,
             nothing='pose_rejected' if rejected else 'missing',
-            extra=(('rejected', ','.join(rejected)), ('tilt_known', str(level is not None).lower())),
+            # A detector may know more than pads: such a box does not make the picture 'pose_rejected'.
+            extra=(('rejected', ','.join(rejected + unknown)), ('tilt_known', str(level is not None).lower())),
         )
 
     def _last_place(self, class_id, stamp, level, camera, centre):

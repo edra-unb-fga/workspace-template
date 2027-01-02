@@ -89,6 +89,14 @@ image, a throwaway `--rm` smoke test also confirmed `cp314` wheel compatibility 
 `ros-lyrical-cv-bridge` without any NumPy downgrade or ABI conflict (tracked for
 synthetic reference-pad detection in [issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
+## ONNX Runtime in `core`
+
+Only `core` installs [docker/requirements-core.txt](../docker/requirements-core.txt), for
+[trained detectors](detections.md#boxes-from-a-trained-model): `onnxruntime==1.32.0` with `flatbuffers==26.12.11`
+and `protobuf==7.37.1`, about 82 MB installed. It is installed without `PIP_IGNORE_INSTALLED`, so it uses the
+distribution's NumPy. Both architectures have a `cp314` wheel of this version. The package has the CPU provider
+only; another provider needs another image. LibreYOLO, Ultralytics and PyTorch are not in the image.
+
 ## Gazebo vendor isolation
 
 ROS Lyrical's `setup.bash` prepends `/opt/ros/lyrical/opt/gz_*_vendor/lib` and vendor
