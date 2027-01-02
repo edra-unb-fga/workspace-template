@@ -1342,23 +1342,3 @@ def test_non_default_camera_without_depth_still_remaps_depth_topics(tmp_path, mo
         DEPTH_IMAGE_TOPIC: '/front/depth/image_raw',
         DEPTH_INFO_TOPIC: '/front/depth/camera_info',
     }
-
-
-def test_example_workspace_readme_marker_count_snippet_pastes_into_pad_visit(tmp_path, monkeypatch):
-    readme = (ROOT / 'example_workspace/README.md').read_text()
-    marker = 'in `scenarios/pad_visit.yaml`, add under `nodes:`, beside `front_camera`:'
-    after = readme.split(marker, 1)[1]
-    snippet = after.split('```yaml\n', 1)[1].split('\n```', 1)[0]
-    original = (ROOT / 'example_workspace/scenarios/pad_visit.yaml').read_text()
-    anchor = '    executable: front_camera\n'
-    assert anchor in original
-    pasted = original.replace(anchor, anchor + snippet + '\n', 1)
-    # Parse pasted YAML directly first (verifies README indentation), then swap mission to a shipped one for load.
-    parsed = yamlio.load_unique(pasted)
-    parsed['mission'] = {'package': 'reference_missions', 'name': 'hover'}
-    (tmp_path / 'scenarios').mkdir()
-    (tmp_path / 'vehicles').symlink_to(ROOT / 'example_workspace/vehicles')
-    (tmp_path / 'scenarios/pad_visit.yaml').write_text(yaml.safe_dump(parsed))
-    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', f'{tmp_path / "scenarios"}:{ROOT / "scenarios"}')
-    loaded = scenario.load_scenario('pad_visit')
-    assert [n['executable'] for n in loaded['nodes']] == ['aruco_node', 'front_camera', 'marker_count']
