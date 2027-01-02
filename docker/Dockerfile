@@ -9,7 +9,7 @@ ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp ros-lyrical-sensor-msgs \
+    git python3-pip python3-colcon-common-extensions ros-lyrical-behaviortree-cpp ros-lyrical-sensor-msgs librsvg2-bin \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/reference/src && git clone https://github.com/PX4/px4_msgs.git /opt/reference/src/px4_msgs && \
     cd /opt/reference/src/px4_msgs && git checkout df266a085bee25557883dd387efcaee2d837f39c && \
@@ -52,7 +52,7 @@ COPY pytest.ini /opt/reference/pytest.ini
 COPY docs/dependencies.md /opt/reference/docs/dependencies.md
 COPY docker/pins.json docker/env.sh docker/entrypoint-core.sh /opt/reference/docker/
 COPY tools/detection_errors.py /opt/reference/tools/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/scenario.py tools/drawing.py tools/px4_settings.py tools/run_mission.py tools/verify.py tools/failsafe.py tools/flight_report.py tools/round_trip.py tools/flight_trial.py tools/land_now.py tools/record_flight.py tools/aruco_probe.py tools/evaluate_aruco.py tools/camera_trace.py /opt/reference/tools/
 RUN chmod +x /opt/reference/docker/entrypoint-core.sh /opt/reference/docker/check-bt-version.sh /opt/reference/tools/inside.sh
 ENV EDRA_SERVICE=core
 ENV PIP_CONSTRAINT=/opt/reference/docker/constraints.txt
@@ -71,7 +71,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive RUNS_IN_DOCKER=true
 RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates gnupg python3-pip python3-colcon-common-extensions \
     ros-lyrical-rviz2 ros-lyrical-ros-gz-bridge ros-lyrical-vision-msgs-rviz-plugins ros-lyrical-rosbag2 ros-lyrical-sensor-msgs \
-    python3-opencv python3-numpy libasio-dev libtinyxml2-dev procps && rm -rf /var/lib/apt/lists/*
+    python3-opencv python3-numpy librsvg2-bin libasio-dev libtinyxml2-dev procps && rm -rf /var/lib/apt/lists/*
 
 FROM sim-base AS sim-px4
 # PX4's ubuntu.sh still defaults to Gazebo Harmonic, so skip its sim tools and install OSRF Gazebo Jetty explicitly.
@@ -146,7 +146,7 @@ COPY tests/reference/test_reference_assets.py /opt/reference/tests/reference/
 COPY LICENSE /opt/reference/LICENSE
 COPY pytest.ini /opt/reference/pytest.ini
 COPY docker/pins.json docker/env.sh docker/entrypoint-sim.sh /opt/reference/docker/
-COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py /opt/reference/tools/
+COPY tools/inside.sh tools/yamlio.py tools/edra_pytest.py tools/packages.py tools/platform_meta.py tools/prepare_sim.py tools/px4_settings.py tools/bridge.py tools/verify.py tools/scenario.py tools/drawing.py /opt/reference/tools/
 COPY tools/bin /opt/reference/tools/bin
 RUN chmod +x /opt/reference/docker/entrypoint-sim.sh /opt/reference/tools/inside.sh /opt/reference/tools/bin/gz /opt/reference/tools/bin/gz-env
 ENV EDRA_SERVICE=sim

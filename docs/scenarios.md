@@ -31,6 +31,7 @@ flight time. From 2 m that is at least 12 s at any speed.
 | `x500_down` | `x500_down` | downward RGB |
 | `x500_depth` | `x500_depth` | forward RGB and depth |
 | `landing_flat_pad`, `landing_raised_pad` | `x500_down` | downward RGB, in the arena `pads` |
+| `drawn_pads` | `x500_down` | downward RGB, in the arena `drawn_pads`: two pads with [drawings](#pads-with-a-drawing), on textured ground |
 | `round_trip` | `x500_down` | [Two-flight check](verification.md#pad-landing-and-return-home) with a fixed waypoint in `pads` |
 | `target_map` | `x500_down` | downward RGB, in the arena `three_pads`, with the [target map](target-map.md) |
 | `target_map_errors` | `x500_down` | as `target_map`, with [deliberate detection errors](detections.md#deliberate-errors-in-simulation) |
@@ -143,6 +144,33 @@ objects:
   `aruco` is accepted, and keeps PX4's own marker.
 - **The detector is separate.** `perception` says what to look for and how large it is. It is
   not compared with the arena, so a mission can also look for a marker that is not there.
+
+### Pads with a drawing
+
+A pad can carry a picture of your own instead of a marker:
+
+```yaml
+  - name: pad_base
+    position_enu_m: [3.0, 0.0]
+    yaw_rad: 0.5
+    drawing: {file: ref_pad_base.svg, size_m: [1.5, 1.0]}   # width and height
+```
+
+The solid pad is exactly as large as the drawing, so it has no `pad_size_m` and no `marker`.
+
+- **The file** is an SVG or PNG file in `scenarios/drawings/`, of your workspace or of the platform. A name
+  may not exist in both. The platform has `ref_pad_base.svg` (1.5 x 1 m) and `ref_pad_target.svg` (1 x 1 m).
+  With the published images, `tools/demo` mounts your `scenarios/drawings/` read-only into both programs, so a
+  drawing of your own needs no image build.
+- **The size is real.** The drawing fills the pad, so its own shape must match `size_m` within 1 %. An SVG
+  file needs a `viewBox`. What is transparent is painted white.
+- **Which way up.** With `yaw_rad: 0` and seen from above, the picture is as in the file: its right side is
+  east and its top is north. The width lies along the pad's x axis.
+- SVG files are drawn by librsvg, which is in both images. It draws shapes, gradients and embedded pictures,
+  not linked picture files; text depends on the fonts in the image, so turn text into paths.
+
+The overlap, takeoff and landing checks use the rectangle's own two sides.
+`tools/demo up drawn_pads` shows both pads.
 
 `tools/demo up <scenario> --arena <other>` flies the same scenario in another arena. It needs a
 scenario that names one, and `--world` is not accepted there. In a workspace that uses the

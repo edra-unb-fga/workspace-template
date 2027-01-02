@@ -1,0 +1,16 @@
+# Two pads that carry a drawing instead of a marker, on textured ground. Metres: x east, y north.
+schema: 1
+name: drawn_pads
+world: {package: reference_sim, name: meadow}
+takeoff:
+  position_enu_m: [0.0, 0.0]
+objects:
+  - name: pad_base
+    position_enu_m: [3.0, 0.0]
+    yaw_rad: 0.5
+    drawing: {file: ref_pad_base.svg, size_m: [1.5, 1.0]}
+  - name: pad_target
+    position_enu_m: [0.0, 3.0]
+    height_m: 0.5
+    yaw_rad: -0.8
+    drawing: {file: ref_pad_target.svg, size_m: [1.0, 1.0]}

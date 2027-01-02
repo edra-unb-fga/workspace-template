@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import flight_report as flight
-from scenario import pad_offset
+from scenario import pad_margin, pad_sides
 
 PAD_M = 0.3
 HOME_M = 0.5
@@ -53,10 +53,7 @@ def contacts(truth, pads, ground, feet, *, merge_hops=False):
         height = z - ground
         return (
             abs(height) <= CONTACT_M
-            or any(
-                abs(height - pad['height_m']) <= CONTACT_M and pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 + feet
-                for pad in pads
-            )
+            or any(abs(height - pad['height_m']) <= CONTACT_M and pad_margin(pad, (x, y)) <= feet for pad in pads)
             or row['t'] in still
         )
 
@@ -76,7 +73,7 @@ def contacts(truth, pads, ground, feet, *, merge_hops=False):
 def pad_under(place, pads, ground):
     x, y, z = place
     for pad in pads:
-        if pad_offset(pad, (x, y)) <= pad['pad_size_m'] / 2 and abs(z - ground - pad['height_m']) <= CONTACT_M:
+        if pad_margin(pad, (x, y)) <= 0 and abs(z - ground - pad['height_m']) <= CONTACT_M:
             return pad['name']
     return None
 
@@ -89,15 +86,15 @@ def required(rows, name):
 
 
 def expected_pad(data, pads):
-    """Only a marked pad can be the answer. The detector configuration can exclude distractors."""
+    """Only a marked or drawn pad can be the answer. The detector configuration can exclude distractors."""
     name = data['arena'].get('landing_pad')
     marker = data.get('target_marker', {})
     choices = [
         pad
         for pad in pads
-        if 'marker' in pad
+        if ('marker' in pad or 'drawing' in pad)
         and (name is None or pad['name'] == name)
-        and all(pad['marker'].get(k) == v for k, v in marker.items())
+        and all(pad.get('marker', {}).get(k) == v for k, v in marker.items())
     ]
     if len(choices) != 1:
         raise ValueError(f'right pad: expected one matching marked pad, found {len(choices)}')
@@ -160,7 +157,7 @@ def flights(data, check):
     if initial_status['armed'] or not initial_landed['value']:
         raise ValueError('missing initial landed and disarmed state')
     arena, feet = data['arena'], data['feet_m']
-    pads = [obj for obj in arena['objects'] if 'pad_size_m' in obj]
+    pads = [obj for obj in arena['objects'] if pad_sides(obj)]
     arm = required((s for s in status if s['armed']), 'first arm')['t']
     home = next(r['p'] for r in reversed(truth) if r['t'] <= arm)
     ground = home[2] - arena['takeoff']['height_m']
@@ -194,7 +191,7 @@ def flights(data, check):
         else:
             pad = expected_pad(data, pads)
             check('first touchdown distance_m', math.dist(pad['position_enu_m'], xy), PAD_M)
-            check('feet extent_m', pad_offset(pad, xy) + feet, pad['pad_size_m'] / 2)
+            check('feet beyond the edge_m', pad_margin(pad, xy) + feet, 0.0)
             check('feet top error_m', abs(touch['p'][2] - ground - pad['height_m']), CONTACT_M)
             check('right pad', actual, pad['name'], '==')
 
@@ -227,7 +224,7 @@ def flights(data, check):
             raise ValueError('unexpected rearm and disarm before second takeoff')
         origin = next(r['p'] for r in reversed(run) if r['t'] <= arm)
         stood = run[-1]['p']
-        check('second takeoff feet extent_m', pad_offset(pad, stood[:2]) + feet, pad['pad_size_m'] / 2)
+        check('second takeoff feet beyond the edge_m', pad_margin(pad, stood[:2]) + feet, 0.0)
         check('second takeoff feet top error_m', abs(stood[2] - ground - pad['height_m']), CONTACT_M)
 
 
@@ -280,7 +277,7 @@ def many_landings(data, expected=None):
     status = flight.window(data['status'], start, end)
     landed = flight.window(data['landed'], start, end)
     arena, feet = data['arena'], data['feet_m']
-    pads = [p for p in arena['objects'] if 'pad_size_m' in p]
+    pads = [p for p in arena['objects'] if pad_sides(p)]
     origin = truth[0]['p']
     ground = origin[2] - arena['takeoff']['height_m']
     home = arena['takeoff'].get('position_enu_m', origin[:2])
@@ -321,7 +318,7 @@ def many_landings(data, expected=None):
         at_home = name == base and distance <= HOME_M and abs(place[2] - origin[2]) <= CONTACT_M
         if pad and not at_home:
             distance = math.dist(xy, pad['position_enu_m'])
-        if pad and ((not at_home and distance > PAD_M) or pad_offset(pad, xy) + feet > pad['pad_size_m'] / 2):
+        if pad and ((not at_home and distance > PAD_M) or pad_margin(pad, xy) + feet > 0):
             return name, at_home, distance, 'edge'
         return name, at_home, distance, None if pad or at_home else 'off'
 
@@ -329,11 +326,7 @@ def many_landings(data, expected=None):
         """When the drone last could not touch the place: half a metre above it, or beside a pad that is higher than the
         ground. Every impact after that counts, so a bounce cannot hide the first one."""
         pad = next((p for p in pads if p['name'] == name and p['height_m'] > flight.TOUCHDOWN_BAND_M), None)
-        away = [
-            r['t']
-            for r in way
-            if r['p'][2] - height >= TAKEOFF_M or (pad and pad_offset(pad, r['p'][:2]) > pad['pad_size_m'] / 2 + feet)
-        ]
+        away = [r['t'] for r in way if r['p'][2] - height >= TAKEOFF_M or (pad and pad_margin(pad, r['p'][:2]) > feet)]
         return away[-1] if away else max(way, key=lambda r: r['p'][2])['t']
 
     for i, (previous, run) in enumerate(itertools.pairwise(runs)):

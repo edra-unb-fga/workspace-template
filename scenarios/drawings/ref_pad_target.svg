@@ -1,0 +1,17 @@
+<svg width="1000mm" height="1000mm" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-label="Reference pad target">
+  <title>Reference pad: target, 1.0 x 1.0 m</title>
+  <defs>
+    <clipPath id="t-inner-full"><rect x="80" y="80" width="840" height="840"/></clipPath>
+  </defs>
+  <rect x="0" y="0" width="1000" height="1000" fill="#C8372D"/>
+  <g clip-path="url(#t-inner-full)">
+    <circle cx="500" cy="500" r="320" fill="none" stroke="#F29120" stroke-width="68"/>
+    <g stroke="#0B5D45" stroke-width="56" stroke-linecap="butt">
+      <line x1="0" y1="0" x2="1000" y2="1000"/>
+      <line x1="1000" y1="0" x2="0" y2="1000"/>
+    </g>
+    <circle cx="500" cy="500" r="172" fill="#0B5D45"/>
+    <circle cx="500" cy="500" r="66" fill="#F29120"/>
+  </g>
+  <rect x="40" y="40" width="920" height="920" fill="none" stroke="#0B5D45" stroke-width="80"/>
+</svg>

@@ -324,6 +324,7 @@ def test_invalid_contract(manifest, field, invalid):
 def test_shipped_compose_files_in_checkout():
     assert meta.select_shipped_compose_files(ROOT) == [
         'compose.dev.yaml',
+        'compose.drawings.yaml',
         'compose.dri.yaml',
         'compose.gui.yaml',
         'compose.models.yaml',

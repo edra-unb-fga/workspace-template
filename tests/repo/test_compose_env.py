@@ -85,6 +85,9 @@ def test_compose_n2_split_and_overlay_contract():
         assert upstream[service]['environment']['REFERENCE_PLATFORM_ROOT'] == '/workspace'
     models = yamlio.load_unique((ROOT / 'compose.models.yaml').read_text())['services']
     assert models == {'core': {'volumes': ['./models:/models:ro']}}
+    drawings = yamlio.load_unique((ROOT / 'compose.drawings.yaml').read_text())['services']
+    mount = './scenarios/drawings:/workspace/scenarios/drawings:ro'
+    assert drawings == {'sim': {'volumes': [mount]}, 'core': {'volumes': [mount]}}
     for script in ('tools/inside.sh', 'docker/entrypoint-core.sh', 'docker/entrypoint-sim.sh'):
         assert 'source "${REFERENCE_PLATFORM_ROOT:-/opt/reference}/docker/env.sh"' in (ROOT / script).read_text()
 
