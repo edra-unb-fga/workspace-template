@@ -213,7 +213,7 @@ before replacing the pending image and again before decoding. The RGB probe
 requires a color encoding.
 
 Landing pads without ArUco markers are found by a [trained model](detections.md#boxes-from-a-trained-model), and their
-exact place by [their drawing](detections.md). Two example pads, `ref_pad_base` and `ref_pad_target`, come with the
+exact place by [their drawing](detections.md#pads-from-their-drawings). Two example pads, `ref_pad_base` and `ref_pad_target`, come with the
 platform. A model for them will be published with v0.3.0
 ([Issue #31](https://github.com/edra-unb-fga/workspace-template/issues/31)).
 
