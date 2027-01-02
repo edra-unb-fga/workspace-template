@@ -31,7 +31,7 @@ For a vehicle with `position: {sources: [gps]}` (such as `x500`), startup writes
 `SYS_HAS_GPS=1`, `EKF2_GPS_CTRL=7` and `EKF2_EV_CTRL=0`, PX4's own defaults, in simulation only. It then checks
 PX4's uORB topics (`estimator_status_flags`, `vehicle_local_position` and `failsafe_flags`) before
 starting `MicroXRCEAgent`: GPS position and velocity aiding must be active (`cs_gnss_pos`,
-`cs_gnss_vel`), external vision flags must be false, and local and global position must be valid.
+`cs_gnss_vel`) and local and global position must be valid.
 
 For a vehicle with `position: {sources: [sim_truth]}` (such as `x500_vision`), startup writes and reads back the
 following settings so PX4 fuses Gazebo's exact position without GPS (see [localization](localization.md)):

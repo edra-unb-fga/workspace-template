@@ -675,47 +675,40 @@ def _check_camera_name(name, prefix='cameras'):
         raise ScenarioError(f'{prefix}.{name}: a camera name has small letters, digits and single underscores')
 
 
+def _refuse_mixed_vehicle(given):
+    v2 = given['schema'] == 2
+    other = 1 if v2 else 2
+    fields = VEHICLE_V1_ONLY if v2 else VEHICLE_V2_ONLY
+    for field in fields:
+        if field in given:
+            where = 'position.sources' if field == 'localization' else 'simulation'
+            hint = f'move it under {where}' if v2 else 'set schema: 2 and update old fields'
+            raise ScenarioError(
+                f'{field}: belongs to vehicle schema {other}; {hint} (cannot mix schema 1 and schema 2)'
+            )
+    if isinstance(given.get('cameras'), dict):
+        cam_fields = VEHICLE_V1_CAMERA_ONLY if v2 else VEHICLE_V2_CAMERA_ONLY
+        cam_hint = ('' if v2 else 'set schema: 2 and ') + 'move sensor names under simulation.cameras'
+        for cam_name, cam in given['cameras'].items():
+            if isinstance(cam, dict):
+                for field in cam_fields:
+                    if field in cam:
+                        raise ScenarioError(
+                            f'cameras.{cam_name}.{field}: belongs to vehicle schema {other}; '
+                            f'{cam_hint} (cannot mix schema 1 and schema 2)'
+                        )
+
+
 def _translate_vehicle(given, name, label):
     """Translate a vehicle file once: schema 1 becomes schema 2, mixed files are refused."""
     if not isinstance(given, dict):
         raise ScenarioError('the file must be a mapping')
     if not schema_is(given, 1, 2) or given.get('name') != name:
         raise ScenarioError(f'schema must be 2 and name must be {name}')
+    _refuse_mixed_vehicle(given)
     if given['schema'] == 2:
-        for field in VEHICLE_V1_ONLY:
-            if field in given:
-                where = 'position.sources' if field == 'localization' else 'simulation'
-                raise ScenarioError(
-                    f'{field}: belongs to vehicle schema 1; move it under {where} (cannot mix schema 1 and schema 2)'
-                )
-        if isinstance(given.get('cameras'), dict):
-            for cam_name, cam in given['cameras'].items():
-                if isinstance(cam, dict):
-                    for field in VEHICLE_V1_CAMERA_ONLY:
-                        if field in cam:
-                            raise ScenarioError(
-                                f'cameras.{cam_name}.{field}: belongs to vehicle schema 1; '
-                                'move sensor names under simulation.cameras (cannot mix schema 1 and schema 2)'
-                            )
         known_fields(given, VEHICLE_FIELDS)
         return copy.deepcopy(given)
-
-    for field in VEHICLE_V2_ONLY:
-        if field in given:
-            raise ScenarioError(
-                f'{field}: belongs to vehicle schema 2; set schema: 2 and update old fields '
-                '(cannot mix schema 1 and schema 2)'
-            )
-    if isinstance(given.get('cameras'), dict):
-        for cam_name, cam in given['cameras'].items():
-            if isinstance(cam, dict):
-                for field in VEHICLE_V2_CAMERA_ONLY:
-                    if field in cam:
-                        raise ScenarioError(
-                            f'cameras.{cam_name}.{field}: belongs to vehicle schema 2; '
-                            'set schema: 2 and move sensor names under simulation.cameras '
-                            '(cannot mix schema 1 and schema 2)'
-                        )
     known_fields(given, (*[f for f in VEHICLE_FIELDS if f not in VEHICLE_V2_ONLY], *VEHICLE_V1_ONLY))
     print(
         f'WARNING: {label}: vehicle schema 1 is old; set schema: 2, use position.sources '

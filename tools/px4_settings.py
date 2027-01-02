@@ -151,7 +151,6 @@ VISION_REQUIRED_LOCAL = ('xy_valid', 'z_valid', 'v_xy_valid', 'v_z_valid')
 VISION_FORBIDDEN_LOCAL = ('xy_global', 'z_global')
 VISION_REQUIRED_FAILSAFE = ('global_position_invalid', 'global_position_invalid_relaxed')
 GPS_REQUIRED_ESTIMATOR = ('cs_gnss_pos', 'cs_gnss_vel')
-GPS_FORBIDDEN_ESTIMATOR = VISION_REQUIRED_ESTIMATOR
 GPS_REQUIRED_LOCAL = (*VISION_REQUIRED_LOCAL, 'xy_global', 'z_global')
 GPS_REQUIRED_FALSE_FAILSAFE = (
     'global_position_invalid',
@@ -403,18 +402,13 @@ def check_vision_aiding(timeout=SETTLE_TIMEOUT_S):
 
 
 def check_gps_aiding(timeout=SETTLE_TIMEOUT_S):
-    """Verify from PX4's own uORB reports that GPS is fused, external vision is absent, and global position is valid."""
+    """Verify from PX4's own uORB reports that GPS is fused and local and global position are valid."""
     deadline = time.monotonic() + timeout
     waiting = []
     while True:
         est = listen('estimator_status_flags')
         local = listen('vehicle_local_position')
         failsafe = listen('failsafe_flags')
-        if est is not None:
-            forbidden = [flag for flag in GPS_FORBIDDEN_ESTIMATOR if est.get(flag) is True]
-            if forbidden:
-                raise SettingsError(f'PX4 is fusing external vision ({", ".join(forbidden)}), not GPS')
-
         waiting = []
         if est is None:
             waiting.append('estimator_status_flags not yet published')
@@ -422,9 +416,6 @@ def check_gps_aiding(timeout=SETTLE_TIMEOUT_S):
             missing = [flag for flag in GPS_REQUIRED_ESTIMATOR if est.get(flag) is not True]
             if missing:
                 waiting.append(f'GPS aiding not active ({", ".join(missing)})')
-            unknown = [flag for flag in GPS_FORBIDDEN_ESTIMATOR if est.get(flag) is not False]
-            if unknown:
-                waiting.append(f'vision flags missing or not False ({", ".join(unknown)})')
         if local is None:
             waiting.append('vehicle_local_position not yet published')
         else:

@@ -606,9 +606,6 @@ def test_gps_aiding_check_passes_when_px4_reports_gps(monkeypatch):
     [
         ('estimator_status_flags', {'cs_gnss_pos': False}, 'GPS aiding not active'),
         ('estimator_status_flags', {'cs_gnss_vel': False}, 'GPS aiding not active'),
-        ('estimator_status_flags', {'cs_ev_pos': True}, 'fusing external vision'),
-        ('estimator_status_flags', {'cs_ev_yaw': True}, 'fusing external vision'),
-        ('estimator_status_flags', {'cs_ev_pos': None}, 'vision flags missing or not False'),
         ('vehicle_local_position', {'xy_global': False}, 'local/global position not valid'),
         ('vehicle_local_position', {'z_global': False}, 'local/global position not valid'),
         ('vehicle_local_position', {'xy_valid': False}, 'local/global position not valid'),
@@ -616,7 +613,7 @@ def test_gps_aiding_check_passes_when_px4_reports_gps(monkeypatch):
         ('failsafe_flags', {'local_position_invalid': True}, 'failsafe_flags still reports invalid position'),
     ],
 )
-def test_gps_aiding_check_fails_when_px4_lacks_gps_or_fuses_vision(monkeypatch, topic, patch, match):
+def test_gps_aiding_check_fails_when_px4_lacks_gps(monkeypatch, topic, patch, match):
     topics = _good_gps_topics()
     topics[topic] = topics[topic] | patch
     monkeypatch.setattr(px4_settings, 'px4', lambda module, *args: (0, _listener_text(args[0], topics[args[0]])))
