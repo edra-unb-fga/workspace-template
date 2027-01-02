@@ -327,7 +327,7 @@ def test_package_resources_resolve_without_sim_packages(tmp_path):
         stock = scenario.load_scenario(data['name'], world=name, root=tmp_path)
         assert stock['world'] == name
         assert stock['world_package'] == (None if name == 'default' else 'reference_sim')
-    assert _variant(tmp_path, kind='none')['rviz_config'] == {'package': 'reference_bringup', 'name': 'camera'}
+    assert _variant(tmp_path, kind='none')['rviz_config'] == {'package': 'reference_bringup', 'name': 'mission'}
 
 
 @pytest.mark.parametrize('field', ['world', 'rviz_config'])
@@ -557,6 +557,8 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
         except RuntimeError:  # ends the launch with an error exit code
             shutdown_targets.append(call.kwargs['target_action'])
     assert set(shutdown_targets) == {nodes[name][0] for name in critical}
+    view, kwargs = nodes['mission_view']
+    assert view not in shutdown_targets and kwargs['respawn'] is True
     for observer in observers:
         node, kwargs = nodes[observer['executable']]
         assert node not in shutdown_targets
@@ -1064,8 +1066,8 @@ def test_only_an_explicit_plan_routes_the_map_through_the_simulator_relay(tmp_pa
         context.launch_configurations['use_sim_time'] = 'true' if sim else 'false'
         for action in app.generate_launch_description().entities:
             action.execute(context)
-        call = app.Node.call_args.kwargs
-        assert call['executable'] == 'target_map'
+        started = [call.kwargs for call in app.Node.call_args_list if call.kwargs['executable'] == 'target_map']
+        call = started[-1]
         return json.loads(call['parameters'][0]['settings'])['detections']
 
     source = {'detections': '/other/observer'}

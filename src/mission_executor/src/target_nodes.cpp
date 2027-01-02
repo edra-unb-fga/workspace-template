@@ -14,7 +14,9 @@
 #include <flight_interfaces/action/go_to.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
 #include <geometry_msgs/msg/point.hpp>
+#include <geometry_msgs/msg/polygon_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <target_interfaces/msg/target_list.hpp>
 #include <target_interfaces/srv/mark_target.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
@@ -193,6 +195,10 @@ private:
 // after cancellation, so the next part of the mission cannot interrupt it.
 class SearchArea : public BT::ControlNode
 {
+  using Polygon = geometry_msgs::msg::PolygonStamped;
+  // Lane ends on search/lanes. A slip in the spacing must not fill the memory.
+  static constexpr size_t kMostShown = 10000;
+
 public:
   SearchArea(
     const std::string & name, const BT::NodeConfig & config, const BT::RosNodeParams & params)
@@ -203,7 +209,13 @@ public:
     timer_(clock_),
     begun_(clock_),
     list_(mission_executor::detail::lockNode(params), static_cast<const BT::TreeNode &>(*this)),
-    pose_(mission_executor::detail::lockNode(params))
+    pose_(mission_executor::detail::lockNode(params)),
+    area_(
+      mission_executor::detail::lockNode(params)->create_publisher<Polygon>(
+        "search/area", mission_executor::topics::kMissionQoS)),
+    lanes_(
+      mission_executor::detail::lockNode(params)->create_publisher<nav_msgs::msg::Path>(
+        "search/lanes", mission_executor::topics::kMissionQoS))
   {
   }
 
@@ -281,20 +293,22 @@ public:
     if (!waiting.empty()) {
       return NodeStatus::RUNNING;
     }
-    if (leg_ > 0 && finished()) {
+    if (finished(leg_)) {
       return done(false);
     }
     if (enough) {
       return done(true);
     }
-    if (leg_ == 0 && !startCorner()) {
-      return begun_.seconds() < kWait ? NodeStatus::RUNNING
-                                      : fail("no recent mission to base_link transform");
+    if (leg_ == 0) {
+      if (!startCorner()) {
+        return begun_.seconds() < kWait ? NodeStatus::RUNNING
+                                        : fail("no recent mission to base_link transform");
+      }
+      show();
     }
-    const auto along = (leg_ % 4 == 0 || leg_ % 4 == 3) ? start_ : end_;
-    const auto across = first_ + std::copysign(settings_.spacing * (leg_ / 2), last_ - first_);
-    setOutput("x", settings_.along_x ? along : across);
-    setOutput("y", settings_.along_x ? across : along);
+    const auto end = laneEnd(leg_);
+    setOutput("x", end.x);
+    setOutput("y", end.y);
     const auto result = go.executeTick();
     if (result == NodeStatus::FAILURE) {
       resetChildren();
@@ -327,7 +341,46 @@ private:
     return true;
   }
 
-  bool finished() const { return settings_.spacing * (leg_ / 2) > std::abs(last_ - first_) + 1e-6; }
+  bool finished(size_t leg) const
+  {
+    return settings_.spacing * (leg / 2) > std::abs(last_ - first_) + 1e-6;
+  }
+
+  geometry_msgs::msg::Point laneEnd(size_t leg) const
+  {
+    const auto along = (leg % 4 == 0 || leg % 4 == 3) ? start_ : end_;
+    const auto across = first_ + std::copysign(settings_.spacing * (leg / 2), last_ - first_);
+    geometry_msgs::msg::Point end;
+    end.x = settings_.along_x ? along : across;
+    end.y = settings_.along_x ? across : along;
+    return end;
+  }
+
+  /// For people: the area and the way through it, at the height of the start. No time stamp, so
+  /// that a program that starts later can still place them.
+  void show() const
+  {
+    Polygon area;
+    nav_msgs::msg::Path lanes;
+    area.header.frame_id = lanes.header.frame_id = "mission";
+    const auto & s = settings_;
+    for (const auto & [x, y] :
+         {std::pair{s.min_x, s.min_y},
+          {s.max_x, s.min_y},
+          {s.max_x, s.max_y},
+          {s.min_x, s.max_y}}) {
+      auto & corner = area.polygon.points.emplace_back();
+      corner.x = static_cast<float>(x);
+      corner.y = static_cast<float>(y);
+    }
+    for (size_t leg = 0; !finished(leg) && leg < kMostShown; ++leg) {
+      auto & pose = lanes.poses.emplace_back();
+      pose.header.frame_id = "mission";
+      pose.pose.position = laneEnd(leg);
+    }
+    area_->publish(area);
+    lanes_->publish(lanes);
+  }
 
   BT::NodeStatus done(bool early)
   {
@@ -355,6 +408,8 @@ private:
   mission_executor::MissionTimer begun_;  // how long the drone's place may still be missing
   Newest<TargetList> list_;
   MissionPose pose_;
+  rclcpp::Publisher<Polygon>::SharedPtr area_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr lanes_;
   mission_executor::SearchSettings settings_{};
   size_t leg_{0};
   int count_{0};

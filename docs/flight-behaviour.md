@@ -367,6 +367,7 @@ The definitions are in the package [`flight_interfaces`](../src/flight_interface
 | `flight/mission_progress` | topic | The mission program's sign of life, and which goals are cancelled |
 | `flight/state` | topic | Who is in control, the phase, what is valid, and why not |
 | `flight/odometry` | topic | Pose in `map`, speed in `base_link`, both with PX4's own error estimate and the time PX4 measured them |
+| `flight/goal` | topic | Where the running `Takeoff` or `GoTo` leads, in `mission`. Only for display |
 | TF | | `map` → `base_link`, `body_level`, `mission`, `takeoff`, all sent together with each odometry message |
 
 `map` is PX4's own local frame and can jump. Because TF sends the origins with every position, a lookup at the time of an image is right before and after a jump. Only in the one step where the jump happens is it not. `VehicleState.estimate_epoch` grows by one with each jump, and `last_jump` says when. Detections from within 0.1 s of a jump should be dropped, and a program can notice that stored positions became less certain.

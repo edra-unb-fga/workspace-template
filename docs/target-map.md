@@ -170,6 +170,7 @@ Put `Land` immediately after success. It replaces the last goal and cannot be re
 - **It succeeds even if it found nothing.** `count` says how many targets without a mark the map knows, and `stopped_early` how the search ended. The mission decides what follows.
 - **It fails** if a flight step fails, the map says it is not usable, or no list that it can use comes for about 2 s.
 - **Lanes** start at the corner nearest to the drone and follow the longer side; `along="x"` or `"y"` sets the direction. No lane lies outside the rectangle, so the last one can be up to one `spacing` away from its edge. Choose the `spacing` from the height and what the camera sees. For a quick test, search a smaller rectangle.
+- **For people** it publishes the rectangle on `search/area` and the lanes on `search/lanes` when it starts. [RViz](rviz.md) shows both.
 
 A target found by stopping early was seen only for a moment. Approach it as described below.
 

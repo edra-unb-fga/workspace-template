@@ -129,9 +129,6 @@ class DetectorNode(Node):
         """Extra diagnostic values while there is no result."""
         return ()
 
-    def show(self, header, detections):
-        """Draw the detections in the body frame. An empty list clears the drawing; its header may be None."""
-
     @property
     def snapshot(self):
         with self._state_lock:
@@ -186,12 +183,11 @@ class DetectorNode(Node):
             self.infos.append(msg)
 
     def health(self):
-        # Never clear a newer observation's drawing using an older health decision.
         with self._state_lock:
             if self._stopped:
                 return
             now = self.get_clock().now()
-            out, state = build_diagnostic_array(
+            out, _ = build_diagnostic_array(
                 self.get_name(),
                 'camera',
                 self._snapshot,
@@ -201,8 +197,6 @@ class DetectorNode(Node):
                 now_msg=now.to_msg(),
             )
             self.diagnostics.publish(out)
-            if state != 'observed':
-                self.show(None, [])
 
     def work(self):
         while not self.latest.is_closed:
@@ -295,9 +289,6 @@ class DetectorNode(Node):
             # Without the mount there is no body position. An empty array would say "saw nothing".
             if body is not None:
                 self.body.publish(body)
-                self.show(body.header, body.detections)
-            else:
-                self.show(None, [])
 
     def _in_body(self, optical):
         header = copy.deepcopy(optical.header)

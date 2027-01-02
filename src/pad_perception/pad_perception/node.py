@@ -215,6 +215,7 @@ class PadNode(DetectorNode):
                     found.translation,
                     found.covariance if known else found.covariance[:3, :3],
                     orientation=quaternion(found.rotation) if known else None,
+                    outline=None if known else quaternion(found.rotation),
                     size=(model.width, model.height, 0.0),
                 )
             )

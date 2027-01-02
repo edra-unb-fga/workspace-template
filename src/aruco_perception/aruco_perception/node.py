@@ -4,12 +4,10 @@ import math
 
 import cv2
 import numpy as np
-from visualization_msgs.msg import Marker, MarkerArray
 
 from camera_tools.detections import make_detection
 from camera_tools.detector import DetectorNode, Findings, run
 from node_tools.parameters import fixed
-from node_tools.qos import OBSERVATIONS
 
 from .geometry import CORNER_ERROR_PX, pose_candidates, pose_covariance, quaternion_from_matrix
 
@@ -48,7 +46,6 @@ class ArucoNode(DetectorNode):
         parameters = cv2.aruco.DetectorParameters()
         parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         self.detector = cv2.aruco.ArucoDetector(dictionary, parameters)
-        self.markers = self.create_publisher(MarkerArray, '/perception/aruco/markers', OBSERVATIONS)
         self._decode_counts: dict[int, int] = {}
 
     @property
@@ -101,19 +98,6 @@ class ArucoNode(DetectorNode):
                 max(errors, default=float('inf')), sorted(visible_ids), decode_counts, sorted(rejected_ids)
             ),
         )
-
-    def show(self, header, detections):
-        drawing = MarkerArray(markers=[Marker(action=Marker.DELETEALL)])
-        for index, detection in enumerate(detections):
-            marker = Marker(header=header, id=index, ns='aruco', type=Marker.CUBE, action=Marker.ADD)
-            marker.pose = detection.bbox.center
-            marker.scale.x = marker.scale.y = self.size
-            marker.scale.z = 0.005
-            marker.color.g = 1.0
-            marker.color.a = 0.65
-            marker.lifetime.sec = 1
-            drawing.markers.append(marker)
-        self.markers.publish(drawing)
 
 
 def main():

@@ -28,6 +28,7 @@ import rclpy
 from flight_interfaces.action import GoTo, Hold, Land, Takeoff
 from flight_interfaces.msg import MissionProgress, VehicleState
 from flight_interfaces.srv import BeginMission, EndMission, LandNow
+from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Odometry
 from px4_msgs.msg import (
     BatteryStatus,
@@ -123,6 +124,7 @@ class FlightNode(Node):
             )
         }
         self.state_pub = self.create_publisher(VehicleState, 'flight/state', FLIGHT)
+        self.goal_pub = self.create_publisher(PoseStamped, 'flight/goal', FLIGHT)
         self.odometry_pub = self.create_publisher(Odometry, 'flight/odometry', FLIGHT)
         self.tf = TransformBroadcaster(self)
 
@@ -252,6 +254,8 @@ class FlightNode(Node):
         ):
             self.state, self.state_at, self.state_real = state, at, real
             self.state_pub.publish(translate.vehicle_state(state, self._measured(), self.last_jump))
+            if goal := self.core.destination():
+                self.goal_pub.publish(translate.mission_pose(goal, self._measured()))
 
     # ---- from PX4 ----
     def _on_status(self, msg):

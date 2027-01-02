@@ -60,7 +60,7 @@ def _mock_outputs(node):
     transform = TransformStamped()
     transform.transform.rotation.w = 1.0
     node.tf.lookup_transform = Mock(return_value=transform)
-    node.optical, node.body, node.markers = Mock(), Mock(), Mock()
+    node.optical, node.body = Mock(), Mock()
 
 
 def test_every_wanted_marker_is_reported_also_with_the_same_id():
@@ -90,7 +90,6 @@ def test_every_wanted_marker_is_reported_also_with_the_same_id():
                     (d.results[0].hypothesis.class_id, round(d.results[0].pose.pose.position.x, 1)) for d in detections
                 )
             assert found[node.optical] == found[node.body]
-            assert len(node.markers.publish.call_args.args[0].markers) == 1 + len(detections)
             return found[node.optical]
 
         # 200 px at 500 px focal length and 0.5 m: 1.25 m away, so 350 px apart is 0.875 m.
@@ -219,7 +218,6 @@ def test_stale_result_before_publish_is_dropped():
         node.get_clock = Mock(return_value=Mock(now=Mock(side_effect=clocks)))
         node.optical = Mock()
         node.body = Mock()
-        node.markers = Mock()
         node.diagnostics = Mock()
         node.process(image, [info])
         assert node.state == 'stale_result'
@@ -227,7 +225,6 @@ def test_stale_result_before_publish_is_dropped():
         assert node.count == 0
         node.optical.publish.assert_not_called()
         node.body.publish.assert_not_called()
-        node.markers.publish.assert_not_called()
         node.last_wall = time.monotonic()
         node.health()
         diag = node.diagnostics.publish.call_args.args[0].status[0]
@@ -256,14 +253,12 @@ def test_wrong_optical_frame_is_rejected_even_when_info_matches():
         node.tf.lookup_transform = Mock()
         node.optical = Mock()
         node.body = Mock()
-        node.markers = Mock()
         node.process(image, [info])
         assert node.state == 'unexpected_frame'
         assert node.count == 0
         node.tf.lookup_transform.assert_not_called()
         node.optical.publish.assert_not_called()
         node.body.publish.assert_not_called()
-        node.markers.publish.assert_not_called()
     finally:
         node.destroy_node()
         rclpy.shutdown()
@@ -294,7 +289,6 @@ def test_malformed_calibration_is_rejected(k_vals):
         info = CameraInfo(header=image.header, width=320, height=240, k=k_vals, d=[0.0] * 5)
         node.optical = Mock()
         node.body = Mock()
-        node.markers = Mock()
         node.process(image, [info])
         assert node.state == 'invalid_calibration'
         assert node.count == 0
@@ -350,7 +344,6 @@ def test_nonidentity_mount_transform_publishes_expected_body_pose():
         node.tf.lookup_transform = Mock(return_value=tf)
         node.optical = Mock()
         node.body = Mock()
-        node.markers = Mock()
 
         node.process(image, [info])
         assert node.state == 'observed'
@@ -426,7 +419,7 @@ def observer_frame(monkeypatch):
         transform = TransformStamped()
         transform.transform.rotation.w = 1.0
         node.tf.lookup_transform = Mock(return_value=transform)
-        node.optical, node.body, node.markers, node.diagnostics = Mock(), Mock(), Mock(), Mock()
+        node.optical, node.body, node.diagnostics = Mock(), Mock(), Mock()
         yield node, image, info, wall
     finally:
         if not node.latest.is_closed:
@@ -501,7 +494,7 @@ def test_wall_time_expiry_during_inference_drops_result(observer_frame, sim_elap
     node.process(image, [info])
     assert node.state == 'stale_result' and node.stale_results == 1
     assert node.last_stamp == 0 and node.count == 0
-    for publisher in (node.optical, node.body, node.markers):
+    for publisher in (node.optical, node.body):
         publisher.publish.assert_not_called()
     node.health()
     assert node.diagnostics.publish.call_args.args[0].status[0].message == 'stale_result'
@@ -529,8 +522,6 @@ def test_pending_images_do_not_refresh_an_accepted_pose_while_clock_paused(obser
         status = node.diagnostics.publish.call_args.args[0].status[0]
         assert status.message == 'stale' and status.level == DiagnosticStatus.WARN
         assert float({v.key: v.value for v in status.values}['wall_age_s']) == pytest.approx(0.75)
-        markers = node.markers.publish.call_args.args[0].markers
-        assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
     finally:
         release.set()
 
@@ -595,8 +586,6 @@ def test_missing_mount_silences_the_body_topic_but_not_the_camera(observer_frame
     # It saw the marker, so an empty body array would be a lie.
     assert len(node.optical.publish.call_args.args[0].detections) == 1
     node.body.publish.assert_not_called()
-    markers = node.markers.publish.call_args.args[0].markers
-    assert len(markers) == 1 and markers[0].action == markers[0].DELETEALL
     # Silence means the same thing when there is nothing to see.
     node.detector.detectMarkers.return_value = ([], None, None)
     node.process(image, [info])
@@ -672,7 +661,7 @@ def test_destroy_during_inference_prevents_publication_after_join_timeout(observ
         release.set()
         node.worker.join(timeout=1)
     assert not node.worker.is_alive()
-    for publisher in (node.optical, node.body, node.markers, node.diagnostics):
+    for publisher in (node.optical, node.body, node.diagnostics):
         publisher.publish.assert_not_called()
 
 

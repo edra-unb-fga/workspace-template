@@ -47,6 +47,8 @@ def test_all_four_goals_fly_and_answer(world):
     assert (limits.max_radius, limits.max_height, limits.max_horizontal_speed) == (20.0, 20.0, 5.0)
     up = world.take_off(3.0)
     assert up.feedback[-1].height == pytest.approx(3.0, abs=0.5)
+    assert world.goal_log[-1].pose.position.z == pytest.approx(3.0, abs=0.3)
+    world.goal_log.clear()
 
     # 4 m north and 2 m east of the start, looking north.
     leg = world.go_to(2.0, 4.0, 3.0, heading_mode=GoTo.Goal.HEADING_ANGLE, heading=math.radians(90))
@@ -65,8 +67,16 @@ def test_all_four_goals_fly_and_answer(world):
     )
     assert last.flag_control_heading and last.heading == pytest.approx(0.0, abs=1e-6)
 
+    # For people who watch: the goal while it runs, and nothing after it.
+    shown = world.goal_log[-1]
+    assert shown.header.frame_id == 'mission' and shown.header.stamp.sec > 0
+    assert [shown.pose.position.x, shown.pose.position.y, shown.pose.position.z] == [2.0, 4.0, 3.0]
+    assert shown.pose.orientation.z == pytest.approx(math.sin(math.radians(45)))
+    world.goal_log.clear()
+
     stay = world.goal(Hold, duration=1.0)
     stay.ends('OK')
+    assert not world.goal_log
     assert stay.feedback[0].remaining == pytest.approx(1.0, abs=0.2) and stay.feedback[0].speed < 0.3
     down = world.goal(Land)
     down.ends('OK')

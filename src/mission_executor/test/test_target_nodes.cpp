@@ -15,7 +15,9 @@
 #include <flight_interfaces/action/hold.hpp>
 #include <flight_interfaces/msg/vehicle_state.hpp>
 #include <flight_interfaces/srv/begin_mission.hpp>
+#include <geometry_msgs/msg/polygon_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <target_interfaces/msg/target_list.hpp>
@@ -1485,6 +1487,50 @@ TEST_F(SearchAreaTest, FromNorthEastAlongTheLongSideStaysInside)
   });
   Tree tree(search(R"(min_x="-2" max_x="2" min_y="1" max_y="8" spacing="3")"));
   fly(tree, {{2, 8}, {2, 1}, {-1, 1}, {-1, 8}});
+}
+
+TEST_F(SearchAreaTest, ShowsTheAreaAndTheLanesItFliesAlsoToALateProgram)
+{
+  world.change([](auto & s) {
+    s.x = 9;
+    s.y = 10;
+  });
+  const std::vector<std::pair<double, double>> ends{{2, 8}, {2, 1}, {-1, 1}, {-1, 8}};
+  Tree tree(search(R"(min_x="-2" max_x="2" min_y="1" max_y="8" spacing="3")"));
+  fly(tree, ends);
+  geometry_msgs::msg::PolygonStamped area;
+  nav_msgs::msg::Path lanes;
+  auto node = std::make_shared<rclcpp::Node>("viewer");
+  const auto qos = rclcpp::QoS(1).transient_local();
+  auto a = node->create_subscription<geometry_msgs::msg::PolygonStamped>(
+    "search/area", qos, [&](const geometry_msgs::msg::PolygonStamped & msg) { area = msg; });
+  auto l = node->create_subscription<nav_msgs::msg::Path>(
+    "search/lanes", qos, [&](const nav_msgs::msg::Path & msg) { lanes = msg; });
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
+  ASSERT_TRUE(eventually([&] {
+    executor.spin_some();
+    return !area.polygon.points.empty() && !lanes.poses.empty();
+  }));
+  EXPECT_EQ(area.header.frame_id, "mission");
+  EXPECT_EQ(area.polygon.points.size(), 4u);
+  EXPECT_FLOAT_EQ(area.polygon.points[2].x, 2);
+  EXPECT_FLOAT_EQ(area.polygon.points[2].y, 8);
+  EXPECT_EQ(lanes.header.frame_id, "mission");
+  ASSERT_EQ(lanes.poses.size(), ends.size());
+  for (size_t i = 0; i < ends.size(); ++i) {
+    EXPECT_DOUBLE_EQ(lanes.poses[i].pose.position.x, ends[i].first);
+    EXPECT_DOUBLE_EQ(lanes.poses[i].pose.position.y, ends[i].second);
+  }
+}
+
+TEST_F(SearchAreaTest, AnAbsurdlySmallSpacingDoesNotFillTheMemory)
+{
+  Tree tree(search(R"(min_x="0" max_x="5" min_y="0" max_y="100" spacing="1e-9")"));
+  settle();
+  EXPECT_TRUE(eventually([&] { return tree.tick() != BT::NodeStatus::RUNNING || go.goals() > 0; }));
+  EXPECT_EQ(go.goals(), 1u) << tree.why();
+  tree.halt();
 }
 
 TEST_F(SearchAreaTest, NarrowAreaOneLaneAndNothingFound)

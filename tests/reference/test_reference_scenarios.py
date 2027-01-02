@@ -149,6 +149,9 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     real_node = app.Node
 
     def record_node(**kwargs):
+        if kwargs['executable'] == 'mission_view':  # needs no clock, and following one costs processor time
+            assert 'parameters' not in kwargs
+            return real_node(**kwargs)
         (value,) = kwargs['parameters']
         if isinstance(value, str):
             path = Path(value)
@@ -166,7 +169,7 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
         started = action.execute(context)
     # The mission program waits for the numbers of the flight node.
     names = [action.node_executable for action in started if isinstance(action, real_node)]
-    assert sorted(names) == ['aruco_node', 'camera_frames', 'flight_node']
+    assert sorted(names) == ['aruco_node', 'camera_frames', 'flight_node', 'mission_view']
     assert params == dict.fromkeys(['flight_node', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
 
 

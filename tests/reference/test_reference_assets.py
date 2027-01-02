@@ -35,7 +35,7 @@ def _sim_scenario(name, camera_resolution=None):
     # used by these fixtures without loading the mission or camera packages.
     data['world_package'] = 'reference_sim'
     data['vehicle'] = _module('scenario').load_vehicle(data['vehicle'])
-    data['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    data['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
     data['evaluation'] = _module('scenario').resolve_evaluation(data['evaluation'], aruco=True)
     if camera_resolution is not None:
         data.setdefault('graphics', {})['camera_resolution'] = camera_resolution
@@ -104,7 +104,7 @@ def test_negative_control_rejects_reference_marker_and_target_distractor_collisi
     absent = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
     absent['world_package'] = None
     absent['vehicle'] = _module('scenario').load_vehicle(absent['vehicle'])
-    absent['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    absent['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
     absent['evaluation'] = _module('scenario').resolve_evaluation(absent['evaluation'], aruco=True)
     world = sim.prepare(absent, tmp_path / 'absent_ok')
     included = [item.findtext('name') for item in ET.parse(world).findall('world/include')]
@@ -115,7 +115,7 @@ def test_negative_control_rejects_reference_marker_and_target_distractor_collisi
     colliding = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
     colliding['world_package'] = None
     colliding['vehicle'] = absent['vehicle']
-    colliding['rviz_config'] = {'package': 'reference_bringup', 'name': 'camera'}
+    colliding['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
     colliding['evaluation'] = _module('scenario').resolve_evaluation(colliding['evaluation'], aruco=True)
     colliding['distractors'][0]['id'] = colliding['perception']['target_id']
     with pytest.raises(ValueError, match='must not match perception target identity'):
@@ -354,7 +354,7 @@ def _arena_scenario(*objects, world='default', package=None):
         'vehicle': _module('scenario').load_vehicle('x500'),
         'world': world,
         'world_package': package,
-        'rviz_config': {'package': 'reference_bringup', 'name': 'camera'},
+        'rviz_config': {'package': 'reference_bringup', 'name': 'mission'},
         'evaluation': {'ground_truth': True, 'expect_target': False, 'targets': []},
         'graphics': {},
         'spawn_pose_enu': [50, 60, 0, 0, 0, 1],

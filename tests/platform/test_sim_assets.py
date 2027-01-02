@@ -19,6 +19,7 @@ import yaml
 
 import edra_pytest
 import scenario as resolver
+from launch import LaunchContext
 
 pytestmark = pytest.mark.sim
 
@@ -39,7 +40,7 @@ def _synthetic_scenario(**overrides):
         'vehicle': resolver.load_vehicle('x500'),
         'world': 'default',
         'world_package': None,
-        'rviz_config': {'package': 'reference_bringup', 'name': 'camera'},
+        'rviz_config': {'package': 'reference_bringup', 'name': 'mission'},
         'evaluation': {'ground_truth': False, 'expect_target': False, 'targets': []},
         'graphics': {},
     }
@@ -188,24 +189,30 @@ def test_check_cli_keeps_live_assets_untouched(tmp_path):
     assert snapshot() == before
 
 
-def test_inspect_launch_uses_selected_rviz_config(custom_scene, tmp_path, monkeypatch):
+@pytest.mark.parametrize('given', [{}, {'use_sim_time': 'false', 'run_record': 'none'}])
+def test_inspect_launch_shows_the_selected_view_and_works_without_a_run(custom_scene, tmp_path, monkeypatch, given):
     sim, data, share = custom_scene
-    scenario = tmp_path / 'scenario.json'
-    scenario.write_text(json.dumps(data))
+    record = tmp_path / 'scenario.json'
+    record.write_text(json.dumps(data))
     spec = importlib.util.spec_from_file_location(
         'inspect_launch', ROOT / 'src/reference_bringup/launch/inspect.launch.py'
     )
     app = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(app)
     monkeypatch.setattr(app, 'get_package_share_directory', sim.get_package_share_directory)
-    monkeypatch.setattr(app, 'Path', lambda path: scenario if path == '/run/reference/scenario.json' else Path(path))
+    monkeypatch.setattr(app, 'Path', lambda path: record if path == '/run/reference/scenario.json' else Path(path))
     monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
-    app.generate_launch_description()
+    context = LaunchContext()
+    context.launch_configurations.update(given)
+    for item in app.generate_launch_description().entities[:2]:
+        item.execute(context)
+    app._rviz(context)
+    default = Path(sim.get_package_share_directory('reference_bringup')) / 'config/mission.rviz'
     app.Node.assert_called_once_with(
         package='rviz2',
         executable='rviz2',
-        arguments=['-d', str(share / 'config/pad.rviz')],
-        parameters=[{'use_sim_time': True}],
+        arguments=['-d', str(default if given else share / 'config/pad.rviz')],
+        parameters=[{'use_sim_time': not given}],
     )
 
 

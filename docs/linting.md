@@ -66,7 +66,7 @@ Keep sleeps and blocking spins out of Node methods and nested callbacks. Top-lev
 
 ### EDRA005 — topic-single-source
 
-Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario and RViz field aligned with its camera constant.
+Use camera_tools.topics and px4_flight_adapter.topics. Version every PX4 topic and keep each named scenario field and our own RViz views aligned with the camera constants. A team's saved .rviz view may name any camera topic.
 
 ### EDRA006 — bt-xml-contract
 

@@ -196,7 +196,12 @@ def limits_msg(item):
 
 def final_pose(pose, stamp):
     """pose: x, y, z and heading in ``mission``, or None when the position is not known."""
-    x, y, z, heading = pose or (NAN, NAN, NAN, NAN)
+    return mission_pose(pose or (NAN, NAN, NAN, NAN), stamp)
+
+
+def mission_pose(pose, stamp):
+    """pose: x, y, z and heading in ``mission``."""
+    x, y, z, heading = pose
     msg = PoseStamped()
     msg.header.stamp, msg.header.frame_id = time_msg(stamp), 'mission'
     msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = x, y, z

@@ -108,7 +108,8 @@ scenario and mission files need only `down` and `up`. Add `--vehicle <name>` to 
 ## Add a ROS program of your own
 
 [pad_watch](src/pad_watch/pad_watch/front_camera.py) is a small one: it says on
-`front/working` whether the front camera delivers images. To add another:
+`front/working` whether the front camera delivers images, and writes it beside the drone in RViz
+through `view/team`, which the platform's view shows (`docs/rviz.md` in the platform). To add another:
 
 1. Put its package under `src/`, with `<edra_service>core</edra_service>` in `package.xml`.
 2. List it in the scenario under `perception: {kind: custom, nodes: [...]}`. The short form

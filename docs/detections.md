@@ -15,7 +15,10 @@ The messages are standard: `vision_msgs/Detection3DArray` on `/perception/<detec
 | **An unknown orientation is said to be unknown** | All four quaternion values are not-a-number, and the three variances are infinite |
 | **The score is about the class only** | Above 0 and up to 1. It says nothing about the position |
 
-`bbox` holds the same pose and the known size, or 0 for a size that is not known. What a
+`bbox` holds the same pose and the known size, or 0 for a size that is not known. When the orientation
+is unknown because the object looks the same after a turn, `bbox` may still say how its outline lies
+(`make_detection(..., outline=(x, y, z, w))`), so that RViz can draw it. It is one of several turns that look
+alike: never take a heading from it. What a
 detector accepts as seen is its own decision. A candidate that it rejects is not reported, and
 `/diagnostics` says that there was one. A
 detector that cannot tell a distance has no position, so it does not use these messages.
@@ -92,14 +95,12 @@ Every detection is checked again before it is published, also one made without
 `make_detection()`. If one breaks a rule, the whole image stays unanswered and `/diagnostics` says
 `rejected: detection 2: ...`. If an image cannot be judged, raise an error, with the same effect.
 
-Three things that are easy to miss:
+Two things that are easy to miss:
 
 - **Colour:** `detect()` gets a grey image, because `encoding` is `'mono8'`. Set
   `encoding = 'bgr8'` in the class for a detector that needs colour.
 - **Slow detectors:** a result is dropped when its image is older than `max_age_s` (0.5 s) by then,
   and `/diagnostics` says `stale_result`. Set the parameter higher for a slow model.
-- **Drawing:** `show(header, detections)` also gets an empty list to clear the drawing. `header`
-  is `None` then, unless an image was just answered.
 
 `aruco_perception/spot.py` is a complete example of about 60 lines: it finds bright round spots
 of a known diameter and knows where they are, but not which way they face.

@@ -10,17 +10,21 @@ from vision_msgs.msg import Detection3D, ObjectHypothesisWithPose
 UNKNOWN = (math.nan,) * 4
 
 
-def make_detection(class_id, score, position, covariance, *, orientation=None, size=(0.0, 0.0, 0.0)):
+def make_detection(class_id, score, position, covariance, *, orientation=None, outline=None, size=(0.0, 0.0, 0.0)):
     """Describe one object in the frame of the image.
 
     ``covariance`` is 6x6 (x, y, z, then rotation about the fixed x, y and z axes) with an
     ``orientation`` (x, y, z, w), and 3x3 (x, y, z) without one. An orientation that is not
     known becomes not-a-number with infinite variance, so nobody can use it by mistake.
+    ``outline`` (x, y, z, w) is then the turn of the box alone, for a picture of it: which way
+    round the object lies stays unknown.
     """
     covariance = np.asarray(covariance, dtype=np.float64)
     axes = 3 if orientation is None else 6
     if covariance.shape != (axes, axes):
         raise ValueError(f'expected a {axes}x{axes} covariance')
+    if outline is not None and orientation is not None:
+        raise ValueError('an outline is for an unknown orientation')
     if orientation is None:
         orientation = UNKNOWN
     result = ObjectHypothesisWithPose()
@@ -32,6 +36,8 @@ def make_detection(class_id, score, position, covariance, *, orientation=None, s
     _set_covariance(result.pose, covariance)
     detection = Detection3D(results=[result])
     detection.bbox.center = copy.deepcopy(pose)
+    if outline is not None:
+        _set_orientation(detection.bbox.center, outline)
     detection.bbox.size.x, detection.bbox.size.y, detection.bbox.size.z = map(float, size)
     check_detection(detection)
     return detection
@@ -65,10 +71,12 @@ def check_detection(detection):
     size = detection.bbox.size
     if not np.isfinite((size.x, size.y, size.z)).all() or min(size.x, size.y, size.z) < 0.0:
         raise ValueError('a size is 0 when it is not known')
-    best = detection.results[0].pose.pose
-    for read in (_position, _orientation):
-        if not np.array_equal(read(detection.bbox.center), read(best), equal_nan=True):
-            raise ValueError('bbox must have the same pose as the first result')
+    best, box = detection.results[0].pose.pose, detection.bbox.center
+    outlined = not orientation_known(detection) and _is_unit(_orientation(box))
+    if not np.array_equal(_position(box), _position(best)) or not (
+        outlined or np.array_equal(_orientation(box), _orientation(best), equal_nan=True)
+    ):
+        raise ValueError('bbox must have the pose of the first result; only its turn may be known alone')
 
 
 def orientation_known(detection):
@@ -93,7 +101,10 @@ def in_frame(detection, transform, header):
             _set_orientation(result.pose.pose, UNKNOWN)
         reported = np.reshape(result.pose.covariance, (6, 6))[:axes, :axes]
         _set_covariance(result.pose, turn @ reported @ turn.T)
+    outline = moved.bbox.center
     moved.bbox.center = copy.deepcopy(moved.results[0].pose.pose)
+    if not known and _is_unit(_orientation(outline)):
+        moved.bbox.center.orientation = do_transform_pose(outline, transform).orientation
     return moved
 
 

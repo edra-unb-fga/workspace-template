@@ -380,6 +380,18 @@ def test_exact_topic_mirrors_reject_swaps(tmp_path, path, old, new):
     assert findings and all('must match' in f.message for f in findings)
 
 
+def test_a_saved_view_of_a_team_may_name_any_camera_topic(tmp_path):
+    view = 'Value: /camera/other\n'
+    write(tmp_path, 'src/training/config/pads.rviz', view)
+    write(tmp_path, CAMERA, (ROOT / CAMERA).read_text())
+    assert lint(tmp_path, {'EDRA005'}) == ([], 0)
+    write(tmp_path, 'src/training/config/pads.rviz', 'Value: /fmu/out/vehicle_status\n')
+    write(tmp_path, 'src/reference_bringup/config/mission.rviz', view)
+    findings = {f.path: f.message for f in lint(tmp_path, {'EDRA005'})[0]}
+    assert 'Raw topic' in findings['src/training/config/pads.rviz']
+    assert 'must match' in findings['src/reference_bringup/config/mission.rviz']
+
+
 def test_only_versioned_px4_literals_are_allowed(tmp_path):
     write(
         tmp_path,
