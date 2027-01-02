@@ -35,7 +35,7 @@ class Px4:
         self.valid = self.aligned = self.healthy = True
         self.battery = ft.BatteryLevel.OK
         self.armed, self.landed, self.flown, self.failsafe = False, True, False, False
-        self.nav = self.selected = 4
+        self.nav = self.selected = self.after_disarming = 4
         # PX4's own clock, since it started. Nothing but a restart sets it back.
         self.uptime, self.mode_since, self.armed_since = 100.0, 1.0, 0.0
         self.arm_reason = self.disarm_reason = 0
@@ -91,6 +91,7 @@ class Px4:
 
     def _mode(self, mode):
         self.selected = mode
+        self.after_disarming = self.after_disarming if mode == LAND else mode  # Land does not allow arming
         self._enter_mode(mode)
         self.failsafe, self.smooth = False, None
 
@@ -118,6 +119,7 @@ class Px4:
     def disarm(self, reason):
         self.interventions += self.armed_by == 'adapter' and reason in PILOT
         self.armed, self.disarm_reason, self.failsafe = False, reason, False
+        self.selected = self.after_disarming
         self._enter_mode(self.selected)
         self.armed_by = self.owner = None
 
@@ -135,7 +137,7 @@ class Px4:
         mode_since says nothing: PX4 enters its first mode about as long after each start.
         """
         self.uptime, self.mode_since = 5.0, mode_since
-        self.nav = self.selected = 4
+        self.nav = self.selected = self.after_disarming = 4
         self.arm_reason = self.disarm_reason = 0
         self.offset, self.resets = [self.offset[0] + 12.0, self.offset[1] - 5.0, 0.5], [0, 0, 0]
         self.goto, self.smooth, self.acks, self._sent = None, None, [], {}
