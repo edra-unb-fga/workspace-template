@@ -24,6 +24,9 @@ Also in simulation only, startup writes `SDLOG_ROTATE` 100. PX4 begins a new log
 default, 90, it first deletes the logs of the earlier flights of the same run unless a tenth of the
 disk and 1 GiB more are free. With 100 it does so only when less than 1 GiB is free.
 
+Two more are for simulation only, because nobody holds a radio there: `COM_FAIL_ACT_T` 0 and `COM_ARM_WO_GPS` 1. A real
+drone keeps [its own values](flight-behaviour.md#5-px4-settings-this-depends-on).
+
 For a vehicle with `localization: vision` (such as `x500_vision`), startup writes and reads back the
 following settings so PX4 fuses external vision without GPS (see [localization](localization.md)):
 
@@ -48,7 +51,7 @@ other value is refused.
 
 ## On a real drone
 
-`tools/px4_settings.py file <vehicle>` prints these settings as a file for QGroundControl. A person loads it; no
+`tools/px4_settings.py file <vehicle>` prints these settings, without those for simulation only, as a file for QGroundControl. A person loads it; no
 program writes to the drone. See [first flight of a real drone](first-real-flight.md#px4s-settings).
 
 ## Change a value

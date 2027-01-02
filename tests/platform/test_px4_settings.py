@@ -27,12 +27,12 @@ FAILSAFES = {
     'COM_LOW_BAT_ACT': 2,
     'COM_DISARM_LAND': 2,
     'COM_DISARM_PRFLT': 10,
-    'COM_ARM_WO_GPS': 1,
     'NAV_RCL_ACT': 3,
     'COM_RCL_EXCEPT': 0,
 }
+EVERY_SIMULATION = {'SDLOG_ROTATE': 100, 'COM_FAIL_ACT_T': 0, 'COM_ARM_WO_GPS': 1}
 SUPERVISED = {
-    'nobody': {'COM_FAIL_ACT_T': 0, 'NAV_DLL_ACT': 0},
+    'nobody': {'NAV_DLL_ACT': 0},
     'radio': {'NAV_DLL_ACT': 0},
     'ground_station': {'NAV_DLL_ACT': 3, 'COM_DLL_EXCEPT': 0},
 }
@@ -132,6 +132,8 @@ def test_the_file_for_a_drone_reads_like_one_that_qgroundcontrol_saved(capsys):
     drone_only = {'UXRCE_DDS_CFG': 102, 'SER_TEL2_BAUD': 921600, 'MAN_OVERRIDE_SPD': 1.0}
     assert loaded == {s.name: s.value for s in agreed} | drone_only
     assert {s.name: type(s.value) for s in agreed}.items() <= {k: type(v) for k, v in loaded.items()}.items()
+    # These two are the pilot's choice on a drone.
+    assert not {'COM_FAIL_ACT_T', 'COM_ARM_WO_GPS'} & loaded.keys()
     # The simulator's own settings would harm a drone, and its tuning belongs to the frame.
     assert not [k for k in loaded if k.startswith(('SIM_', 'SENS_', 'MC_', 'CA_', 'BAT', 'MPC_THR_', 'MPC_XY_VEL_'))]
 
@@ -158,7 +160,7 @@ def test_x500_vision_translates_to_vision_without_gps_settings():
     }
     assert settings == X500 | FAILSAFES | SUPERVISED['nobody'] | vision_expected
     sim_settings = {s.name: s.value for s in px4_settings.simulation_settings(vehicle)}
-    assert sim_settings == {'SDLOG_ROTATE': 100, 'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
+    assert sim_settings == EVERY_SIMULATION | {'SIM_GZ_EN_GPS': 0, 'SIM_GZ_EN_ODOM': 1}
     with pytest.raises(px4_settings.SettingsError, match='no PX4 settings are agreed for localization lidar'):
         px4_settings.px4_settings(vehicle | {'localization': 'lidar'})
 
@@ -198,10 +200,9 @@ def test_startup_writes_every_setting_it_checks(running, capsys, record):
     running()
     px4_settings.main(['env', record])
     written = dict(line.removeprefix('PX4_PARAM_').split('=') for line in capsys.readouterr().out.splitlines())
-    assert {name: float(value) for name, value in written.items()} == X500 | FAILSAFES | SUPERVISED['nobody'] | {
-        'SENS_GPS0_DELAY': 0,
-        'SDLOG_ROTATE': 100,
-    }
+    assert {name: float(value) for name, value in written.items()} == (
+        X500 | FAILSAFES | SUPERVISED['nobody'] | EVERY_SIMULATION | {'SENS_GPS0_DELAY': 0}
+    )
     assert written['COM_LOW_BAT_ACT'] == '2' and written['COM_OF_LOSS_T'] == '1.0'
     px4_settings.main(['check', record])
     assert f'all {len(written)} agreed settings' in capsys.readouterr().out
