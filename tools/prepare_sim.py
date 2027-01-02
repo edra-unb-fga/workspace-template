@@ -20,7 +20,7 @@ from gz.math import Pose3d, Quaterniond
 import drawing
 import px4_settings
 import yamlio
-from scenario import OPTICAL_FROM_SENSOR, PAPER_SCALE, pad_sides, quaternion_from_rpy
+from scenario import OPTICAL_FROM_SENSOR, PAPER_SCALE, aruco_node, pad_sides, quaternion_from_rpy
 
 # SDFormat looks up experimental:params by prefix, which ElementTree would rewrite as ns0 when moving a sensor.
 ET.register_namespace('experimental', 'http://sdformat.org/schemas/experimental')
@@ -529,9 +529,10 @@ def prepare(data, output=Path('/tmp/reference-assets'), upstream=Path('/opt/px4/
             f'scenarios/{data.get("name")}.yaml: marker: world {name} has no <include> named reference_marker; '
             'remove `marker` or choose a world that places one'
         )
-    perception = data.get('perception', {})
-    target_id = perception.get('target_id')
-    target_dict = perception.get('dictionary')
+    aruco = aruco_node(data)
+    aruco_params = aruco['parameters'] if aruco is not None else {}
+    target_id = aruco_params.get('target_id')
+    target_dict = aruco_params.get('dictionary')
     if target_id is not None and target_dict is not None:
         for distractor in data.get('distractors', []):
             if distractor.get('id') == target_id and distractor.get('dictionary') == target_dict:

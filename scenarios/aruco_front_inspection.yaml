@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: aruco_front_inspection
 vehicle: x500_front
 world: marker

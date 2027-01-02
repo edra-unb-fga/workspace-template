@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: pad_visit
 vehicle: x500_survey
 arena: hidden_pad
@@ -6,14 +6,14 @@ mission:
   name: visit
   package: pad_flight
 # The platform's marker detector, and a program of our own beside it.
-perception:
-  kind: custom
-  nodes:
-    - package: aruco_perception
-      executable: aruco_node
-      parameters: {dictionary: DICT_4X4_50, target_id: 7, marker_size_m: 0.5}
-    - package: pad_watch
-      executable: front_camera
-target_map: {}
+nodes:
+  - package: aruco_perception
+    executable: aruco_node
+    camera: camera
+    parameters: {dictionary: DICT_4X4_50, target_id: 7, marker_size_m: 0.5}
+  - package: pad_watch
+    executable: front_camera
+target_map:
+  detections: /perception/aruco/optical
 evaluation:
   ground_truth: true

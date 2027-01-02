@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: flight_report
 vehicle: x500
 world: default

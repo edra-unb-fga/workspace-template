@@ -33,10 +33,13 @@ def _sim_scenario(name, camera_resolution=None):
     data = yamlio.load_unique((ROOT / 'scenarios' / f'{name}.yaml').read_text())
     # The sim image has no core mission resources. Supply the resolved fields
     # used by these fixtures without loading the mission or camera packages.
-    data['world_package'] = 'reference_sim'
-    data['vehicle'] = _module('scenario').load_vehicle(data['vehicle'])
+    data['world_package'] = None if data.get('world') == 'default' else 'reference_sim'
+    sc = _module('scenario')
+    data['vehicle'] = sc.load_vehicle(data['vehicle'])
+    data['nodes'] = sc.resolve_nodes(data, data['vehicle']['cameras'], data.get('marker'), None)
+    data.pop('perception', None)
     data['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
-    data['evaluation'] = _module('scenario').resolve_evaluation(data['evaluation'], aruco=True)
+    data['evaluation'] = sc.resolve_evaluation(data['evaluation'], aruco=sc.aruco_node(data) is not None)
     if camera_resolution is not None:
         data.setdefault('graphics', {})['camera_resolution'] = camera_resolution
     return data
@@ -101,23 +104,15 @@ def test_negative_control_rejects_reference_marker_and_target_distractor_collisi
             sim.prepare(bad, tmp_path / variant)
 
     # Absent scenario uses stock marker-free default world with only distractor ID 8.
-    absent = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
-    absent['world_package'] = None
-    absent['vehicle'] = _module('scenario').load_vehicle(absent['vehicle'])
-    absent['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
-    absent['evaluation'] = _module('scenario').resolve_evaluation(absent['evaluation'], aruco=True)
+    absent = _sim_scenario('aruco_absent')
     world = sim.prepare(absent, tmp_path / 'absent_ok')
     included = [item.findtext('name') for item in ET.parse(world).findall('world/include')]
     assert included == ['reference_distractor_0']
     assert 'reference_marker' not in included
 
     # Distractor colliding with perception (dictionary, target_id) must be rejected.
-    colliding = yamlio.load_unique((ROOT / 'scenarios/aruco_absent.yaml').read_text())
-    colliding['world_package'] = None
-    colliding['vehicle'] = absent['vehicle']
-    colliding['rviz_config'] = {'package': 'reference_bringup', 'name': 'mission'}
-    colliding['evaluation'] = _module('scenario').resolve_evaluation(colliding['evaluation'], aruco=True)
-    colliding['distractors'][0]['id'] = colliding['perception']['target_id']
+    colliding = _sim_scenario('aruco_absent')
+    colliding['distractors'][0]['id'] = _module('scenario').aruco_node(colliding)['parameters']['target_id']
     with pytest.raises(ValueError, match='must not match perception target identity'):
         sim.prepare(colliding, tmp_path / 'bad_distractor')
 

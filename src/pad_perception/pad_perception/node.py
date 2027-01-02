@@ -4,6 +4,7 @@ In: camera pictures, their calibration and boxes with a class (vision_msgs/Detec
 picture's stamp). Out: Detection3DArray by the rules in docs/detections.md, on /perception/pads/.
 """
 
+import json
 import math
 import os
 import sys
@@ -34,17 +35,27 @@ REMEMBER_NS = 1_000_000_000  # A pad's last place is tried first for this long.
 QUIET_S = 5.0  # So long without an input and /diagnostics says which one.
 
 
-def load(classes, files, widths, heights):
-    """{class: Drawing} from the four parameter lists."""
-    if not classes or not len(classes) == len(files) == len(widths) == len(heights):
-        raise ValueError('classes, drawings, widths_m and heights_m must be lists of one length, not empty')
+def load(pads):
+    """{class: Drawing} from a JSON string or list of {class, file, size_m} entries."""
+    if isinstance(pads, str):
+        try:
+            pads = json.loads(pads) if pads else []
+        except ValueError as exc:
+            raise ValueError(f'pads: invalid JSON: {exc}') from exc
+    if not isinstance(pads, list) or not pads:
+        raise ValueError('pads must be a non-empty list of {class, file, size_m}')
     drawings = {}
-    for class_id, name, width, height in zip(classes, files, widths, heights, strict=True):
-        size = (float(width), float(height))
-        if not all(0 < side < math.inf for side in size):
-            raise ValueError(f'{class_id}: widths_m and heights_m must be positive numbers of metres')
-        picture = drawing.picture(drawing.find(name), size, drawn.LONG_SIDE_PX / max(size))
-        drawings[class_id] = drawn.prepare(picture, *size)
+    for index, item in enumerate(pads):
+        if not isinstance(item, dict) or set(item) != {'class', 'file', 'size_m'}:
+            raise ValueError(f'pads[{index}]: expected class, file and size_m')
+        class_id, name, size = item['class'], item['file'], item['size_m']
+        if class_id in drawings:
+            raise ValueError(f'pads[{index}].class: duplicate class {class_id!r}')
+        sides = tuple(float(s) for s in size) if isinstance(size, list) and len(size) == 2 else ()
+        if len(sides) != 2 or not all(0 < side < math.inf for side in sides):
+            raise ValueError(f'pads[{index}].size_m: must be [width, height] in metres above 0')
+        picture = drawing.picture(drawing.find(name), sides, drawn.LONG_SIDE_PX / max(sides))
+        drawings[class_id] = drawn.prepare(picture, *sides)
     return drawings
 
 
@@ -74,12 +85,7 @@ class PadNode(DetectorNode):
         super().__init__('pad_observer', '/perception/pads')
 
     def setup(self):
-        self.drawings = load(
-            *(
-                list(fixed(self, name, default))
-                for name, default in (('classes', ['']), ('drawings', ['']), ('widths_m', [0.0]), ('heights_m', [0.0]))
-            )
-        )
+        self.drawings = load(fixed(self, 'pads', ''))
         self.level_frame = fixed(self, 'level_frame', 'map')  # A level frame gives the tilt; '' for none.
         self.pictures = deque(maxlen=30)  # waiting for their boxes
         self.boxes = deque(maxlen=30)  # waiting for their picture

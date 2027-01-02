@@ -447,7 +447,14 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     pos_scenario = {
         'world': 'marker',
         'evaluation': {'ground_truth': True, 'expect_target': True},
-        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'nodes': [
+            {
+                'package': 'aruco_perception',
+                'executable': 'aruco_node',
+                'camera': 'camera',
+                'parameters': {'target_id': 7, 'marker_size_m': 0.5},
+            }
+        ],
         'vehicle': {
             'shape': SHAPE,
             'cameras': {'camera': {'extrinsics': down_extrinsics, 'expected_frame': 'camera_optical_frame'}},
@@ -515,7 +522,14 @@ def test_evaluator_deduplicates_timestamps_and_gates_negative_control(monkeypatc
     neg_scenario = {
         'world': 'default',
         'evaluation': {'ground_truth': True, 'expect_target': False},
-        'perception': {'kind': 'aruco', 'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5},
+        'nodes': [
+            {
+                'package': 'aruco_perception',
+                'executable': 'aruco_node',
+                'camera': 'camera',
+                'parameters': {'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5},
+            }
+        ],
         'distractors': [{'id': 8, 'dictionary': 'DICT_4X4_50'}],
         'vehicle': {
             'shape': SHAPE,
@@ -716,7 +730,14 @@ def test_evaluator_counts_camera_and_empty_observer_messages(monkeypatch, camera
 
     scenario = {
         'evaluation': {'ground_truth': True},
-        'perception': {'kind': 'custom', 'target_id': 7},
+        'nodes': [
+            {
+                'package': 'aruco_perception',
+                'executable': 'aruco_node',
+                'camera': 'camera',
+                'parameters': {'target_id': 7},
+            }
+        ],
         'vehicle': {'shape': SHAPE, 'cameras': {'camera': camera} if camera else {}},
         'spawn_pose_enu': [0, 0, 0],
         'marker': {'offset_enu_m': [0, 0, 0], 'yaw_rad': 0},
@@ -835,7 +856,7 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
 
     app = importlib.import_module(tool)
     scenario = {
-        'perception': {'kind': 'custom'},
+        'nodes': [{'package': 'observers', 'executable': 'watch', 'parameters': {}}],
         'evaluation': {'ground_truth': True},
         'vehicle': {'shape': SHAPE, 'cameras': {}},
         'spawn_pose_enu': [0, 0, 0],
@@ -850,7 +871,9 @@ def test_aruco_tools_require_a_resolved_observer_in_custom_graphs(monkeypatch, t
         app.main()
     app.rclpy.init.assert_not_called()
 
-    scenario['perception']['target_id'] = 7
+    scenario['nodes'].append(
+        {'package': 'aruco_perception', 'executable': 'aruco_node', 'camera': 'camera', 'parameters': {'target_id': 7}}
+    )
     paths.return_value.read_text.return_value = json.dumps(scenario)
     clock = iter([0.0, 1.0, 1.4])
     monkeypatch.setattr(app, 'time', Mock(monotonic=Mock(side_effect=lambda: next(clock, 2.0))))
@@ -900,7 +923,14 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
     scenario = {
         'world': 'yard',
         'evaluation': {'ground_truth': True},
-        'perception': {'kind': 'aruco', 'target_id': 7, 'marker_size_m': 0.5},
+        'nodes': [
+            {
+                'package': 'aruco_perception',
+                'executable': 'aruco_node',
+                'camera': 'camera',
+                'parameters': {'target_id': 7, 'marker_size_m': 0.5},
+            }
+        ],
         'vehicle': {
             'shape': SHAPE,
             'cameras': {
@@ -918,7 +948,7 @@ def test_evaluator_scores_against_the_recorded_marker_position(monkeypatch, mark
     arena = {'name': 'field'}
     if marker == 'arena':
         scenario['arena'] = arena
-        scenario['perception']['dictionary'] = 'DICT_4X4_50'
+        scenario['nodes'][0]['parameters']['dictionary'] = 'DICT_4X4_50'
         place = {'position_enu_m': [0.0, 0.0], 'height_m': 0.001, 'yaw_rad': 0.0}
         place['marker'] = {'id': 7, 'dictionary': 'DICT_4X4_50', 'size_m': 0.5}
         arena = arena | {'objects': [place]}

@@ -69,8 +69,8 @@ The observer's own parameters say what it looks for: `dictionary`, `marker_size_
 `target_id` or a list `target_ids`. All of them have the same size, which means the
 coded square, excluding its white margin. Every marker with a wanted ID gives one detection with
 the class `<dictionary>:<ID>`, also when several have the same ID. The score is always 1: a
-decoded ID is not a guess. In a scenario, `kind: aruco` takes one `target_id`; for several, start
-`aruco_node` as a `kind: custom` node with `target_ids`. That list then counts alone and must
+decoded ID is not a guess. In a scenario, `perception: {kind: aruco}` takes one `target_id`; for several, start
+`aruco_node` under `nodes:` (with `camera: camera` and `target_ids`). That list then counts alone and must
 include `target_id`, which the evaluator looks for; nothing checks this.
 
 Every detector takes the `CameraInfo` with the image's own time. If that one has not arrived yet, it does not

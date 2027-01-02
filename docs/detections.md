@@ -41,7 +41,8 @@ See `tools/demo logs --no-follow core` for each change: image time, number of th
 image, marker in it, error and shift.
 
 ```yaml
-target_map: {}   # or set detections to another detector's Detection3DArray topic
+target_map:
+  detections: /perception/aruco/optical
 detection_errors: {kind: offset, x_m: 0.4, every: 100}
 ```
 
@@ -175,23 +176,21 @@ reports on `/perception/pads/optical` and `body` by the rules above, so the [tar
 takes it as it is.
 
 ```yaml
-perception:
-  kind: custom
-  nodes:
-    - package: pad_perception
-      executable: pad_node
-      parameters:
-        classes: [pad_base, pad_target]
-        drawings: [ref_pad_base.svg, ref_pad_target.svg]
-        widths_m: [1.5, 1.0]
-        heights_m: [1.0, 1.0]
+nodes:
+  - package: pad_perception
+    executable: pad_node
+    camera: camera
+    parameters:
+      pads:
+        - {class: ref_pad_base, file: ref_pad_base.svg, size_m: [1.5, 1.0]}
+        - {class: ref_pad_target, file: ref_pad_target.svg, size_m: [1.0, 1.0]}
 target_map:
   detections: /perception/pads/optical
 ```
 
 | Parameter | Meaning |
 |---|---|
-| `classes`, `drawings`, `widths_m`, `heights_m` | One entry for each pad. The drawings are [files in `scenarios/drawings/`](scenarios.md#pads-with-a-drawing) |
+| `pads` | One `{class, file, size_m}` entry for each pad (`size_m: [width, height]` in metres). The files are in [`scenarios/drawings/`](scenarios.md#pads-with-a-drawing) |
 | `boxes_topic` | Default `/perception/pads/boxes`: `vision_msgs/Detection2DArray` |
 | `level_frame` | Default `map`: a level frame. It gives the tilt of the camera, which makes the place much surer. `''` works without |
 
@@ -214,7 +213,7 @@ the pad is seen well.
 
 | Value | Meaning |
 |---|---|
-| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, `no_time`, or `unknown_class` for a class not in `classes` |
+| `rejected` | `class:why` for each box without a detection: `not_found`, `doubtful`, `no_time`, or `unknown_class` for a class not in `pads` |
 | `tilt_known` | Whether the level frame gave the camera's tilt for this picture |
 | `missing_input` | `pictures` or `boxes`: none for 5 s. `matching_stamps`: both arrive, but no boxes carry a picture's stamp |
 
@@ -248,7 +247,7 @@ tools/demo up drawn_pads_detector   # refuses a missing, damaged or unsuitable m
 ```
 
 A team workspace keeps `models/**/*.onnx` in its `.gitignore`, and names its own model's classes in `pad_node`'s
-`classes`. `tools/demo up` refuses a class there that the model does not have, and `pad_node` reports a box of a
+`pads`. `tools/demo up` refuses a class there that the model does not have, and `pad_node` reports a box of a
 class it does not look for as `unknown_class`. The model must take float32 pictures: export it without `half`.
 
 | Parameter | Meaning |

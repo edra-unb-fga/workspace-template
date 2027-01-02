@@ -159,10 +159,11 @@ def test_a_pad_class_that_no_model_knows_stops_the_start(tmp_path):
         return {'package': 'pad_perception', 'executable': 'box_node', 'parameters': {'model': model} | parameters}
 
     def pad(*classes, **parameters):
+        pads = [{'class': name, 'file': 'ref_pad_base.svg', 'size_m': [1.5, 1.0]} for name in classes]
         return {
             'package': 'pad_perception',
             'executable': 'pad_node',
-            'parameters': {'classes': list(classes)} | parameters,
+            'parameters': {'pads': pads} | parameters,
         }
 
     words = 'pad_node: .*no class pad_base; it has ref_pad_target, ref_pad_base'

@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: aruco_poses
 vehicle: x500_down
 world: marker

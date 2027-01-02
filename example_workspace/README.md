@@ -112,8 +112,8 @@ scenario and mission files need only `down` and `up`. Add `--vehicle <name>` to 
 through `view/team`, which the platform's view shows (`docs/rviz.md` in the platform). To add another:
 
 1. Put its package under `src/`, with `<edra_service>core</edra_service>` in `package.xml`.
-2. List it in the scenario under `perception: {kind: custom, nodes: [...]}`. The short form
-   `kind: aruco` starts only the marker detector, so list that one as well, as `pad_visit.yaml`
+2. List it in the scenario under `nodes: [...]` (with `camera: <name>` if it reads a camera). The short form
+   `perception: {kind: aruco}` starts only the marker detector, so list `aruco_node` under `nodes:` as well, as `pad_visit.yaml`
    does. The programs start with the scenario, and again if they stop.
 3. To let the mission use what it says, write a condition as in
    [conditions.cpp](src/pad_flight/src/conditions.cpp). A condition looks once. To wait for it,
@@ -162,8 +162,8 @@ Then:
 - in `scenarios/pad_visit.yaml`, add under `nodes:`, beside `front_camera`:
 
 ```yaml
-    - package: pad_watch
-      executable: marker_count
+  - package: pad_watch
+    executable: marker_count
 ```
 
 Run `pad_demo check --fix`, which also wraps the line in `setup.py` that became too long. Then

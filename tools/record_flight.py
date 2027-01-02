@@ -15,6 +15,7 @@ from px4_settings import (
     VISION_REQUIRED_ESTIMATOR,
     VISION_REQUIRED_FAILSAFE,
 )
+from scenario import aruco_node
 
 OWN_CASES = ('tour', 'replace', 'takeover', 'killed')  # see flight_trial.py
 
@@ -182,9 +183,12 @@ def main():
             raise SystemExit('Recording a round trip needs an arena')
         data['arena'] = json.loads(Path('/run/reference/evaluation/arena.json').read_text())
         data['feet_m'] = scenario['vehicle']['shape']['feet_m']
-        perception = scenario['perception']
-        if perception['kind'] == 'aruco':
-            data['target_marker'] = {'id': perception['target_id'], 'dictionary': perception['dictionary']}
+        aruco = aruco_node(scenario)
+        if aruco is not None and 'target_ids' not in aruco['parameters']:
+            data['target_marker'] = {
+                'id': aruco['parameters']['target_id'],
+                'dictionary': aruco['parameters']['dictionary'],
+            }
         mission = scenario['mission']
         if mission['package'] == 'reference_missions' and mission['tree'] == 'MultiFlight':
             data['multi_flight'] = {key: mission['parameters'][key] for key in ('takeoff_m', 'waypoint_enu_m')}

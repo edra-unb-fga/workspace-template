@@ -20,6 +20,7 @@ from launch_ros.ros_adapters import get_ros_node
 from rcl_interfaces.srv import GetParameters
 from rclpy.parameter import parameter_value_to_python
 
+from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, DEPTH_IMAGE_TOPIC, DEPTH_INFO_TOPIC
 from launch import LaunchDescription
 from node_tools.qos import FLIGHT
 from node_tools.service import RepeatableRequest
@@ -240,7 +241,6 @@ def _launch_nodes(context):
     )
     critical_nodes = {'flight_node': flight_node, 'mission_runner': mission_runner}
     cameras = vehicle['cameras']
-    perception_nodes = []
     for name, camera in cameras.items():
         critical_nodes[f'{name}_frames'] = Node(
             package='camera_tools',
@@ -251,19 +251,33 @@ def _launch_nodes(context):
                 camera['extrinsics'] | {'optical_frame': camera['expected_frame'], 'use_sim_time': use_sim_time}
             ],
         )
-    # The topics in camera_tools.topics belong to the camera called `camera`, so perception gets its frame.
-    perception_params = {'use_sim_time': use_sim_time}
-    if 'camera' in cameras:
-        perception_params['optical_frame'] = cameras['camera']['expected_frame']
-    for node in scenario['perception'].get('nodes', []):
-        perception_nodes.append(
+    scenario_nodes = []
+    for node in scenario.get('nodes', []):
+        params = {
+            key: json.dumps(value) if isinstance(value, list) and value and isinstance(value[0], dict) else value
+            for key, value in node.get('parameters', {}).items()
+        } | {'use_sim_time': use_sim_time}
+        remappings = []
+        if 'camera' in node:
+            cam_name = node['camera']
+            camera = cameras[cam_name]
+            params['optical_frame'] = camera['expected_frame']
+            if cam_name != 'camera':
+                remappings = [
+                    (CAMERA_IMAGE_TOPIC, camera['image_topic']),
+                    (CAMERA_INFO_TOPIC, camera['info_topic']),
+                    (DEPTH_IMAGE_TOPIC, camera.get('depth_topic', f'/{cam_name}/depth/image_raw')),
+                    (DEPTH_INFO_TOPIC, camera.get('depth_info_topic', f'/{cam_name}/depth/camera_info')),
+                ]
+        scenario_nodes.append(
             Node(
                 package=node['package'],
                 executable=node['executable'],
                 output='screen',
-                parameters=[node.get('parameters', {}) | perception_params],
+                parameters=[params],
                 respawn=True,
                 respawn_delay=2.0,
+                **({'remappings': remappings} if remappings else {}),
             )
         )
     # Not a critical node: without the map the flight goes on, and the mission is told that the map is not usable.
@@ -315,4 +329,4 @@ def _launch_nodes(context):
     )
     read_back = OpaqueFunction(function=_ReadBack(context, vehicle['name'], numbers, [mission_runner]).ask)
     at_once = [node for node in critical_nodes.values() if node is not mission_runner]
-    return handlers + at_once + perception_nodes + map_nodes + [view, read_back]
+    return handlers + at_once + scenario_nodes + map_nodes + [view, read_back]
