@@ -235,6 +235,22 @@ def test_a_tree_reacts_to_a_refusal_and_flies_relative_to_itself(world, program)
 
 
 @pytest.mark.flight
+def test_a_low_drone_climbs_before_it_travels_but_never_from_the_ground(world, program):
+    on_the_ground = go_to(0, 0, 2, more='code="{code}"')
+    running = program(
+        f'<Sequence>{BEGIN}<Takeoff height="1"/>{go_to(0, 0, 0.6)}{go_to(4, 0, 2)}{LAND}'
+        f'<Fallback>{on_the_ground}<ScriptCondition code="code == 103"/></Fallback></Sequence>'  # WRONG_PHASE
+    )
+    start, way = tuple(world.place), []
+    world.on_step = lambda: way.append((world.place[0] - start[0], world.place[2] - start[2]))
+    running.start_mission()
+    running.ends(GoalStatus.STATUS_SUCCEEDED)
+    assert min(up for east, up in way if 0.3 < east < 3) > 1.0
+    assert abs(way[-1][0] - 4) < 0.5
+    assert world.landed and not world.armed
+
+
+@pytest.mark.flight
 def test_a_goal_that_the_tree_gives_up_makes_room_for_the_next(world, program):
     # The time limit cancels the first goal in full flight. The second one is accepted while the drone still brakes.
     running = program(
