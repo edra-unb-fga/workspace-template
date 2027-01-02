@@ -21,6 +21,7 @@ from vision_msgs.msg import Detection3DArray
 from camera_tools.probe import CALIBRATION_READY_TIMEOUT_S, wait_for_topic_publishers
 from camera_tools.topics import CAMERA_IMAGE_TOPIC, CAMERA_INFO_TOPIC, OPTICAL_FRAME
 from node_tools.qos import CAMERA_IMAGE_EVAL_QOS, CAMERA_INFO_QOS, FLIGHT, OBSERVATIONS
+from scenario import aruco_node
 
 DEFAULT_MIN_POSITIONS = 20
 DEFAULT_MAX_POS_P95_M = 0.15
@@ -601,14 +602,16 @@ def main():
     evaluation = data.get('evaluation', {})
     if not evaluation.get('ground_truth'):
         raise SystemExit('scenario must enable evaluation.ground_truth')
-    if 'target_id' not in data.get('perception', {}):
+    aruco = aruco_node(data)
+    if aruco is None:
         raise SystemExit('scenario must select the ArUco observer')
+    aruco_params = aruco['parameters']
     expect_target = evaluation.get('expect_target', True)
     if not isinstance(expect_target, bool):
         raise SystemExit('evaluation.expect_target must be a boolean')
 
-    target_id_int = int(data['perception']['target_id'])
-    target_dict = data['perception'].get('dictionary')
+    target_id_int = int(aruco_params['target_id'])
+    target_dict = aruco_params.get('dictionary')
     target_class = f'{target_dict or DEFAULT_DICTIONARY}:{target_id_int}'
     expected_distractor_ids = sorted(
         {
@@ -619,7 +622,7 @@ def main():
     )
     marker = data.get('marker', {})
     if 'arena' in data:
-        marker, expect_target = arena_target(data['arena'], data['perception']), True
+        marker, expect_target = arena_target(data['arena'], aruco_params), True
     world_marker = None
     world_marker_rotation = None
     marker_size_m = None
@@ -635,9 +638,9 @@ def main():
             }
         world_marker = np.asarray(pose['translation'], dtype=np.float64)
         world_marker_rotation = rotation(pose['rotation_xyzw'])
-        marker_size_m = float(marker.get('size_m', data['perception'].get('marker_size_m', 0.5)))
+        marker_size_m = float(marker.get('size_m', aruco_params.get('marker_size_m', 0.5)))
 
-    camera_cfg = data['vehicle']['cameras'].get('camera', {})
+    camera_cfg = data['vehicle']['cameras'].get(aruco.get('camera', 'camera'), {})
     body_height_m = data['vehicle']['shape']['body_height_m']
     extrinsics = camera_cfg.get('extrinsics')
     camera_offset = np.asarray((extrinsics or {}).get('translation', [0.0] * 3), dtype=np.float64)

@@ -43,6 +43,7 @@ SCENARIO_FIELDS = (
     'spawn_pose_enu',
     'marker',
     'distractors',
+    'nodes',
     'perception',
     'target_map',
     'detection_errors',
@@ -86,7 +87,10 @@ DEFAULT_MARKER_SIZE_M = 0.5
 ARUCO_NODE = ('aruco_perception', 'aruco_node')
 BOX_NODE = ('pad_perception', 'box_node')
 PAD_NODE = ('pad_perception', 'pad_node')
+CAMERA_REQUIRED_NODES = {ARUCO_NODE, BOX_NODE, PAD_NODE}
 PAD_BOXES_TOPIC = '/perception/pads/boxes'
+PAD_OLD_PARAMS = ('classes', 'drawings', 'widths_m', 'heights_m')
+ARUCO_DETECTIONS_TOPIC = '/perception/aruco/optical'
 CRITICAL_NODES = {
     ('px4_flight_adapter', 'flight_node'),
     ('mission_executor', 'mission_runner'),
@@ -208,21 +212,76 @@ def package_resource(resource, label):
     return resource
 
 
-def perception_node(node, path):
+def aruco_node(data):
+    """The ArUco node entry in a resolved scenario's `nodes` list, or None."""
+    return next((node for node in data.get('nodes', ()) if (node['package'], node['executable']) == ARUCO_NODE), None)
+
+
+def _validate_pads(pads, path, root):
+    """Validate pad_node's `pads:` list: one {class, file, size_m} entry per pad."""
+    if not isinstance(pads, list) or not pads:
+        raise ScenarioError(f'{path}: must be a non-empty list of {{class, file, size_m}}')
+    seen = set()
+    normalized = []
+    for index, item in enumerate(pads):
+        item_path = f'{path}[{index}].'
+        same_fields(item, ('class', 'file', 'size_m'), item_path)
+        class_id, name, size = item['class'], item['file'], item['size_m']
+        if not isinstance(class_id, str) or not class_id:
+            raise ScenarioError(f'{item_path}class: must be a non-empty string')
+        if class_id in seen:
+            raise ScenarioError(f'{item_path}class: duplicate class {class_id!r}')
+        seen.add(class_id)
+        if not isinstance(name, str) or not name:
+            raise ScenarioError(f'{item_path}file: must be a drawing file name')
+        if not finite_numbers(size, 2) or min(size) <= 0:
+            raise ScenarioError(f'{item_path}size_m: must be [width, height] in metres')
+        try:
+            drawing.find(name, root)
+        except ValueError as exc:
+            raise ScenarioError(f'{item_path}file: {exc}') from exc
+        normalized.append({'class': class_id, 'file': name, 'size_m': [float(size[0]), float(size[1])]})
+    return normalized
+
+
+def scenario_node(node, path, cameras, root):
     if not isinstance(node, dict):
-        raise ScenarioError('invalid perception node')
-    known_fields(node, ('package', 'executable', 'parameters'), path)
+        raise ScenarioError(f'{path[:-1]}: invalid node')
+    known_fields(node, ('package', 'executable', 'camera', 'name', 'parameters'), path)
     package_name(node.get('package'), f'{path}package')
-    identifier(node.get('executable'), 'perception executable')
-    if (node['package'], node['executable']) in CRITICAL_NODES:
-        raise ScenarioError('perception cannot start a second instance of a critical node')
+    identifier(node.get('executable'), f'{path}executable')
+    pair = (node['package'], node['executable'])
+    if pair in CRITICAL_NODES:
+        raise ScenarioError('nodes cannot start a second instance of a critical node')
+    if 'name' in node:
+        identifier(node['name'], f'{path}name')
+    if 'camera' in node:
+        camera = node['camera']
+        if not isinstance(camera, str) or not camera:
+            raise ScenarioError(f'{path}camera: must be the name of a camera on the vehicle')
+        if not cameras:
+            raise ScenarioError(f'{path}camera: vehicle has no cameras')
+        if camera not in cameras:
+            raise ScenarioError(f'{path}camera: unknown camera {camera!r}; vehicle has {", ".join(cameras)}')
+    elif pair in CAMERA_REQUIRED_NODES:
+        raise ScenarioError(f'{path}camera: {node["executable"]} requires a camera')
     params = node.get('parameters', {})
     if not isinstance(params, dict):
-        raise ScenarioError('perception parameters must be a mapping')
+        raise ScenarioError(f'{path}parameters must be a mapping')
+    params = copy.deepcopy(params)
+    if pair == PAD_NODE:
+        for old_key in PAD_OLD_PARAMS:
+            if old_key in params:
+                raise ScenarioError(f'{path}parameters.{old_key}: use pads: [{{class, file, size_m}}, ...] instead')
+        if 'pads' not in params:
+            raise ScenarioError(f'{path}parameters.pads: missing; list each pad as {{class, file, size_m}}')
+        params['pads'] = _validate_pads(params['pads'], f'{path}parameters.pads', root)
     for key, value in params.items():
-        identifier(key, 'perception parameter')
+        identifier(key, f'{path}parameter')
         if key in ('use_sim_time', 'optical_frame'):
-            raise ScenarioError(f'perception parameter {key} is runtime-owned')
+            raise ScenarioError(f'{path}parameter {key} is runtime-owned')
+        if pair == PAD_NODE and key == 'pads':
+            continue
         values = value if isinstance(value, list) else [value]
         if (
             not values
@@ -231,7 +290,7 @@ def perception_node(node, path):
             or any(type(item) is int and not -(2**63) <= item < 2**63 for item in values)
             or any(isinstance(item, float) and not math.isfinite(item) for item in values)
         ):
-            raise ScenarioError(f'invalid perception parameter {key}')
+            raise ScenarioError(f'invalid node parameter {key}')
     return node | {'parameters': params}
 
 
@@ -252,7 +311,7 @@ def validate_perception_executables(nodes):
             ExecutableInPackage(package=package, executable=executable).perform(context)
         except (PackageNotFoundError, SubstitutionFailure) as exc:
             reason = ' '.join(str(exc).split())
-            raise ScenarioError(f'perception executable unavailable: {package}/{executable}: {reason}') from exc
+            raise ScenarioError(f'node executable unavailable: {package}/{executable}: {reason}') from exc
 
 
 def validate_box_models(nodes):
@@ -270,17 +329,17 @@ def validate_box_models(nodes):
         try:
             model = Model(**{name: parameters[name] for name in ('model', 'provider', 'threads') if name in parameters})
         except ValueError as exc:
-            raise ScenarioError(f'perception box_node: {exc}') from exc
+            raise ScenarioError(f'box_node: {exc}') from exc
         known.setdefault(parameters.get('boxes_topic', PAD_BOXES_TOPIC), {}).update(dict.fromkeys(model.names))
     for node in nodes:
         if (node['package'], node['executable']) != PAD_NODE:
             continue
         parameters = node.get('parameters', {})
         names = known.get(parameters.get('boxes_topic', PAD_BOXES_TOPIC))
-        if names and (unknown := [str(c) for c in parameters.get('classes', []) if c not in names]):
+        pad_classes = [pad['class'] for pad in parameters.get('pads', [])]
+        if names and (unknown := [str(c) for c in pad_classes if c not in names]):
             raise ScenarioError(
-                f'perception pad_node: the model on its boxes topic has no class {", ".join(unknown)}; '
-                f'it has {", ".join(names)}'
+                f'pad_node: the model on its boxes topic has no class {", ".join(unknown)}; it has {", ".join(names)}'
             )
 
 
@@ -417,6 +476,12 @@ def resolve_target_map(data, definition, mission_label):
                 file=sys.stderr,
             )
             return
+        if not isinstance(data['target_map'], dict):
+            raise ScenarioError('target_map: must be a mapping of names to values')
+        if 'detections' not in data['target_map'] and 'detections' not in own:
+            raise ScenarioError(
+                f'target_map.detections: missing; name the Detection3DArray topic, such as {ARUCO_DETECTIONS_TOPIC}'
+            )
         data['target_map'] = settings.complete(own, data['target_map'])  # the scenario wins
     except ValueError as exc:
         raise ScenarioError(str(exc)) from exc
@@ -443,45 +508,141 @@ def aruco_identity(config, marker):
     return params
 
 
-def resolve_perception(config, marker):
-    if not isinstance(config, dict):
-        raise ScenarioError('perception must be a mapping')
-    shorthand = 'kind' not in config
-    if shorthand:
-        known_fields(config, ('kind', 'package', 'executable', 'parameters'), 'perception.')
-        config = {'kind': 'custom', 'nodes': [config]}
-    kind = config['kind']
-    if kind == 'none':
-        known_fields(config, ('kind',), 'perception.')
-        return {'kind': kind, 'nodes': []}
-    if kind == 'custom':
-        known_fields(config, ('kind', 'nodes'), 'perception.')
-        nodes = config.get('nodes')
-        if not isinstance(nodes, list) or not nodes:
-            raise ScenarioError('custom perception requires a non-empty nodes list')
-        nodes = [
-            perception_node(node, 'perception.' if shorthand else f'perception.nodes[{index}].')
-            for index, node in enumerate(nodes)
-        ]
-    elif kind == 'aruco':
-        known_fields(config, ('kind', 'dictionary', 'target_id', 'marker_size_m'), 'perception.')
-        nodes = [
+def _translate_scenario(data, name, label, cameras, mission_definition):
+    """Translate a scenario file once: schema 2 becomes schema 3, mixed files are refused."""
+    if data['schema'] == 3:
+        if 'perception' in data:
+            if 'nodes' in data:
+                raise ScenarioError('cannot use both perception and nodes; list aruco_node under nodes: instead')
+            perc = data['perception']
+            if not isinstance(perc, dict):
+                raise ScenarioError('perception must be a mapping')
+            kind = perc.get('kind')
+            if kind is None and ('package' in perc or 'executable' in perc):
+                raise ScenarioError(
+                    'perception shorthand belongs to scenario schema 2; use top-level nodes: instead '
+                    '(cannot mix schema 2 and schema 3)'
+                )
+            if kind in ('custom', 'none'):
+                raise ScenarioError(
+                    f'perception.kind: {kind} belongs to scenario schema 2; '
+                    'use top-level nodes: instead (cannot mix schema 2 and schema 3)'
+                )
+            if kind != 'aruco':
+                raise ScenarioError(
+                    'perception.kind: only aruco is supported in schema 3; use nodes: for other programs'
+                )
+        return data
+
+    # Schema 2 -> schema 3 translation.
+    if 'nodes' in data:
+        raise ScenarioError('nodes: belongs to scenario schema 3; set schema: 3 (cannot mix schema 2 and schema 3)')
+    if 'perception' in data and isinstance(data['perception'], dict):
+        perc = data['perception']
+        check_nodes = (
+            perc.get('nodes') if isinstance(perc.get('nodes'), list) else ([perc] if 'kind' not in perc else [])
+        )
+        for entry in check_nodes:
+            if isinstance(entry, dict):
+                for field in ('camera', 'name'):
+                    if field in entry:
+                        raise ScenarioError(
+                            f'perception.{field}: belongs to scenario schema 3; set schema: 3 and use top-level nodes: '
+                            '(cannot mix schema 2 and schema 3)'
+                        )
+    print(
+        f'WARNING: {label}: scenario schema 2 is old; set schema: 3, use top-level nodes: '
+        'with camera: and set target_map.detections (docs/scenarios.md)',
+        file=sys.stderr,
+    )
+    data['schema'] = 3
+    if 'perception' in data:
+        perc = data.pop('perception')
+        if not isinstance(perc, dict):
+            raise ScenarioError('perception must be a mapping')
+        shorthand = 'kind' not in perc
+        if shorthand:
+            known_fields(perc, ('kind', 'package', 'executable', 'parameters'), 'perception.')
+            perc = {'kind': 'custom', 'nodes': [perc]}
+        kind = perc['kind']
+        if kind == 'none':
+            known_fields(perc, ('kind',), 'perception.')
+            data['nodes'] = []
+        elif kind == 'aruco':
+            known_fields(perc, ('kind', 'dictionary', 'target_id', 'marker_size_m'), 'perception.')
+            data['perception'] = perc
+        elif kind == 'custom':
+            known_fields(perc, ('kind', 'nodes'), 'perception.')
+            raw_nodes = perc.get('nodes')
+            if not isinstance(raw_nodes, list) or not raw_nodes:
+                raise ScenarioError('custom perception requires a non-empty nodes list')
+            if not cameras:
+                raise ScenarioError('perception requires a camera')
+            translated = []
+            for entry in raw_nodes:
+                if not isinstance(entry, dict):
+                    raise ScenarioError('invalid perception node')
+                item = copy.deepcopy(entry)
+                if 'camera' in cameras:
+                    item['camera'] = 'camera'
+                translated.append(item)
+            data['nodes'] = translated
+        else:
+            raise ScenarioError('unknown perception kind')
+    if (
+        'target_map' in data
+        and isinstance(data['target_map'], dict)
+        and 'detections' not in data['target_map']
+        and 'detections' not in (mission_definition.get('target_map') or {})
+    ):
+        data['target_map'] = data['target_map'] | {'detections': ARUCO_DETECTIONS_TOPIC}
+    return data
+
+
+def resolve_nodes(data, cameras, marker, root):
+    if 'perception' in data:
+        perc = data.pop('perception')
+        known_fields(perc, ('kind', 'dictionary', 'target_id', 'marker_size_m', 'camera'), 'perception.')
+        cam = perc.get('camera', 'camera')
+        if not cameras:
+            raise ScenarioError('perception requires a camera')
+        if not isinstance(cam, str) or cam not in cameras:
+            raise ScenarioError(
+                f'perception: ArUco uses the camera called {cam}, but the vehicle has {", ".join(cameras)}'
+            )
+        raw_nodes = [
             {
                 'package': ARUCO_NODE[0],
                 'executable': ARUCO_NODE[1],
-                'parameters': {key: value for key, value in config.items() if key != 'kind'},
+                'camera': cam,
+                'parameters': {key: value for key, value in perc.items() if key not in ('kind', 'camera')},
             }
         ]
     else:
-        raise ScenarioError('unknown perception kind')
-    identity = {}
+        raw_nodes = data.get('nodes', [])
+        if not isinstance(raw_nodes, list):
+            raise ScenarioError('nodes must be a list')
+    nodes = [scenario_node(node, f'nodes[{index}].', cameras, root) for index, node in enumerate(raw_nodes)]
+    seen_aruco = False
+    box_cameras = {}
     for node in nodes:
-        if (node['package'], node['executable']) == ARUCO_NODE:
-            if identity:
-                raise ScenarioError('perception cannot publish duplicate ArUco observation streams')
+        pair = (node['package'], node['executable'])
+        if pair == ARUCO_NODE:
+            if seen_aruco:
+                raise ScenarioError('nodes cannot publish duplicate ArUco observation streams')
+            seen_aruco = True
             identity = aruco_identity(node['parameters'], marker)
             node['parameters'] = node['parameters'] | identity
-    return {'kind': kind, **identity, 'nodes': nodes}
+        elif pair == BOX_NODE:
+            topic = node['parameters'].get('boxes_topic', PAD_BOXES_TOPIC)
+            box_cameras.setdefault(topic, set()).add(node['camera'])
+    for node in nodes:
+        if (node['package'], node['executable']) == PAD_NODE:
+            topic = node['parameters'].get('boxes_topic', PAD_BOXES_TOPIC)
+            cams = box_cameras.get(topic)
+            if cams and node['camera'] not in cams:
+                raise ScenarioError(f'pad_node and box_node on {topic} must use the same camera')
+    return nodes
 
 
 def resolve_verification(config):
@@ -608,11 +769,11 @@ def load_scenario(name, *, root=None, preflight=False, drone=False, **overrides)
         if preflight:
             validate_flight(chosen, '--vehicle')
     try:
-        resolved = _resolve(name, data, root=root, drone=drone, **overrides)
+        resolved = _resolve(name, data, root=root, label=label, drone=drone, **overrides)
         if preflight:
             validate_flight(resolved['vehicle'], 'vehicle')
-            validate_perception_executables(resolved['perception']['nodes'])
-            validate_box_models(resolved['perception']['nodes'])
+            validate_perception_executables(resolved['nodes'])
+            validate_box_models(resolved['nodes'])
             validate_launch(resolved['launch'])
             validate_mission(resolved['mission'], resolved['vehicle'])
     except ScenarioError as exc:
@@ -1202,10 +1363,11 @@ def resolve_marker(data):
     return marker
 
 
-def check_distractors(data, marker, perception):
+def check_distractors(data, marker, aruco):
     distractors = data.setdefault('distractors', [])
     if not isinstance(distractors, list):
         raise ScenarioError('distractors must be a list')
+    aruco_params = aruco['parameters'] if aruco is not None else {}
     for index, item in enumerate(distractors):
         if not isinstance(item, dict):
             raise ScenarioError('invalid distractor')
@@ -1215,9 +1377,9 @@ def check_distractors(data, marker, perception):
             raise ScenarioError('distractor id is required')
         marker_identity(item, 'id', 'distractor')
         if (
-            'target_id' in perception
-            and item['id'] == perception['target_id']
-            and item['dictionary'] == perception.get('dictionary')
+            'target_id' in aruco_params
+            and item['id'] == aruco_params['target_id']
+            and item['dictionary'] == aruco_params.get('dictionary')
         ):
             raise ScenarioError('distractor must not match perception target identity')
         if item['id'] == marker['id'] and item['dictionary'] == marker['dictionary']:
@@ -1240,6 +1402,7 @@ def _resolve(
     data,
     *,
     root=None,
+    label='',
     drone=False,
     vehicle=None,
     arena=None,
@@ -1253,8 +1416,8 @@ def _resolve(
     rviz=None,
 ):
     if isinstance(data, dict) and schema_is(data, 1):
-        raise ScenarioError('schema 1 is unsupported. Set schema: 2 and move mission values under mission.parameters')
-    if not isinstance(data, dict) or not schema_is(data, 2) or data.get('name') != name:
+        raise ScenarioError('schema 1 is unsupported. Set schema: 3 and move mission values under mission.parameters')
+    if not isinstance(data, dict) or not schema_is(data, 2, 3) or data.get('name') != name:
         raise ScenarioError('unsupported or mismatched scenario schema/name')
     data = copy.deepcopy(data)
     if 'world_package' in data:
@@ -1372,6 +1535,7 @@ def _resolve(
         'parameters': params,
         'packages': definition['packages'],
     }
+    data = _translate_scenario(data, data['name'], label or f'scenarios/{data["name"]}.yaml', cameras, definition)
     resolve_target_map(data, definition, f'{package}/config/{name}.yaml')
     data.setdefault('launch', {'package': 'reference_missions', 'file': 'demo.launch.py'})
     if not isinstance(data['launch'], dict):
@@ -1394,20 +1558,12 @@ def _resolve(
         for field in ('expect_target', 'targets'):
             if field in data['evaluation']:
                 raise ScenarioError(f'evaluation.{field}: comes from the arena; only ground_truth can be set')
-    perception = resolve_perception(data.get('perception', {'kind': 'none'}), marker)
-    if perception['nodes'] and not cameras:
-        raise ScenarioError('perception requires a camera')
-    if 'target_id' in perception and 'camera' not in cameras:
-        raise ScenarioError(
-            f'perception: ArUco uses the camera called camera, but the vehicle has {", ".join(cameras)}'
-        )
-    data['perception'] = perception
+    data['nodes'] = resolve_nodes(data, cameras, marker, root)
+    aruco = aruco_node(data)
     data['verification'] = resolve_verification(data.get('verification', {'expect_flight': True}))
-    data['evaluation'] = resolve_evaluation(
-        data.get('evaluation', {}), 'target_id' in perception and marker is not None
-    )
+    data['evaluation'] = resolve_evaluation(data.get('evaluation', {}), aruco is not None and marker is not None)
     if marker is not None:
-        check_distractors(data, marker, perception)
+        check_distractors(data, marker, aruco)
     cap = max_rtf if max_rtf is not None else data.get('max_rtf', 1.0)
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not 0.25 <= cap <= 5:
         raise ScenarioError('max_rtf must be between 0.25 and 5.0')

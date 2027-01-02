@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: downstream_example
 vehicle: x500_down
 world: marker

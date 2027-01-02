@@ -14,7 +14,8 @@ perception:
   dictionary: DICT_4X4_50
   target_id: 7
   marker_size_m: 0.5
-target_map: {}   # the default numbers
+target_map:
+  detections: /perception/aruco/optical
 ```
 
 ```xml

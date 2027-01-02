@@ -1,0 +1,20 @@
+schema: 2
+name: pad_visit_fisheye
+vehicle: x500_survey_fisheye
+arena: hidden_pad
+mission:
+  name: visit
+  package: pad_flight
+  parameters: {land_height_m: 0.9}
+# The platform's marker detector, and a program of our own beside it.
+perception:
+  kind: custom
+  nodes:
+    - package: aruco_perception
+      executable: aruco_node
+      parameters: {dictionary: DICT_4X4_50, target_id: 7, marker_size_m: 0.5}
+    - package: pad_watch
+      executable: front_camera
+target_map: {}
+evaluation:
+  ground_truth: true

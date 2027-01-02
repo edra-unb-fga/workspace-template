@@ -1,12 +1,14 @@
 # Scenario contract
 
-`scenarios/*.yaml` use schema version `2` and bind a [vehicle](vehicles.md), world,
-launch resource, perception choice and mission configuration. To update a schema 1 scenario, set `schema: 2`
-and move the old `mission` mapping under `mission.parameters`. The default mission is `waypoint`.
+`scenarios/*.yaml` use schema version `3` and bind a [vehicle](vehicles.md), world,
+launch resource, own ROS `nodes:` (or the `perception: {kind: aruco}` short form) and mission configuration.
+Scenario files with `schema: 2` (using `perception: {kind: custom, nodes: [...]}` and omitting
+`target_map.detections`) are still translated at read time with a one-line warning through v0.3.x;
+mixing schema 2 and schema 3 fields in one file is refused. The default mission is `waypoint`.
 The launcher validates the file and
 optional `--vehicle`, `--world`, `--arena`, `--mission` and graphics overrides before starting a simulator.
-Any vehicle fits any scenario, but a scenario with perception needs a vehicle with a camera, and
-ArUco needs one called `camera`.
+Any vehicle fits any scenario: a program without `camera:` runs even on a vehicle with no camera,
+and a program with `camera: <name>` receives that camera's topics and optical frame by ROS remapping.
 
 A mistake stops startup before a running session is touched, with one line that names the
 file and field, for example `scenarios/foo.yaml: marker.size: unknown field`. Every
@@ -143,7 +145,7 @@ objects:
 - **World.** Everything the world file contains stays. A world that brings its own
   `reference_marker` (`marker`, `benchmark_yard`) is refused, because the arena would not list it.
   `aruco` is accepted, and keeps PX4's own marker.
-- **The detector is separate.** `perception` says what to look for and how large it is. It is
+- **The detector is separate.** `nodes:` (or the short form `perception: {kind: aruco, ...}`) says what to look for and how large it is. It is
   not compared with the arena, so a mission can also look for a marker that is not there.
 
 ### Pads with a drawing
@@ -279,12 +281,15 @@ enables observation-driven flight.
   lists the other packages whose trees and nodes the mission uses. The `core` preflight lets the
   mission runner load and check all of them before teardown; see
   [mission composition](mission-framework.md#use-trees-and-nodes-of-other-packages).
-- Declarative perception uses `perception: {kind: custom, nodes: [{package, executable, parameters}, ...]}`
-  (or single-node shorthand `{package, executable, parameters}` omitting `kind`). Each
-  executable is validated via `ExecutableInPackage` before teardown, duplicate critical or
-  ArUco nodes are rejected, and observers launch with independent respawn outside critical
-  `OnProcessExit` shutdown. Legacy `kind: aruco` normalizes to the same `nodes`
-  representation.
+- Declarative programs use top-level `nodes: [{package, executable, camera?, name?, parameters?}, ...]`.
+  Each entry names `camera:` only when it reads a camera (and receives that camera's image,
+  calibration, depth topics and `optical_frame` by ROS remapping; its code stays unchanged).
+  A program without `camera:` also runs on a vehicle with no camera. Each executable is validated
+  via `ExecutableInPackage` before teardown, duplicate critical or ArUco nodes are rejected, and
+  nodes launch with independent respawn outside critical `OnProcessExit` shutdown.
+  `perception: {kind: aruco, ...}` stays as the short form for the marker detector and resolves
+  into the same `nodes` list in `.runtime/scenario.json`. When a scenario has a `target_map:`
+  block, `target_map.detections` must be stated explicitly.
 - `evaluation.targets` lists expected `<include>` target names. When
   `ground_truth: true` and either `expect_target: true` or `targets` is non-empty,
   preflight validates those entries against the world SDF and local model files before

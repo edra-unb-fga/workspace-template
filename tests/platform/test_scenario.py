@@ -38,7 +38,7 @@ def _base_scenario(kind='mono', name=None):
         'mono': ('x500_down', 'mono_cam'),
     }[kind]
     return {
-        'schema': 2,
+        'schema': 3,
         'name': name or default_name,
         'vehicle': vehicle,
         'world': 'marker',
@@ -105,7 +105,7 @@ def test_legacy_scenario_explains_how_to_update(tmp_path):
     data['mission'] = data['mission']['parameters']
     data['world'] = 'edra_marker'
     _write_scenario(tmp_path, data)
-    with pytest.raises(scenario.ScenarioError, match=r'schema 1.*schema: 2.*mission.parameters'):
+    with pytest.raises(scenario.ScenarioError, match=r'schema 1.*schema: 3.*mission.parameters'):
         scenario.load_scenario(data['name'], root=tmp_path)
 
 
@@ -159,7 +159,7 @@ def test_unknown_or_out_of_range_mission_parameters_fail(tmp_path):
     bad_yolo = copy.deepcopy(base)
     bad_yolo['perception'] = {'kind': 'yolo'}
     _write_scenario(tmp_path, bad_yolo)
-    with pytest.raises(ValueError, match='unknown perception kind'):
+    with pytest.raises(ValueError, match='only aruco is supported'):
         scenario.load_scenario(base['name'], root=tmp_path)
 
     unknown = copy.deepcopy(base)
@@ -322,7 +322,7 @@ def test_package_resources_resolve_without_sim_packages(tmp_path):
     assert (data['world_package'], data['world']) == ('training_worlds', 'yard')
     assert data['rviz_config'] == rviz
     assert 'rviz_config' not in data['graphics']
-    assert data['perception'] == {'kind': 'none', 'nodes': []}
+    assert 'perception' not in data and data['nodes'] == []
     for name in scenario.WORLDS:
         stock = scenario.load_scenario(data['name'], world=name, root=tmp_path)
         assert stock['world'] == name
@@ -347,10 +347,11 @@ def test_invalid_package_resources(tmp_path, field, value):
         _variant(tmp_path, **{field: value})
 
 
-def test_custom_perception_normalizes_shorthand_and_multiple_nodes(tmp_path):
+def test_nodes_allow_camera_free_and_per_camera_programs(tmp_path):
     node = {
         'package': 'observers',
         'executable': 'detect',
+        'camera': 'camera',
         'parameters': {
             'enabled': True,
             'count': 2,
@@ -362,20 +363,22 @@ def test_custom_perception_normalizes_shorthand_and_multiple_nodes(tmp_path):
             'classes': ['red', 'blue'],
         },
     }
-    shorthand = _variant(tmp_path, perception=node)
-    assert shorthand['perception'] == {'kind': 'custom', 'nodes': [node]}
     second = {'package': 'observers', 'executable': 'track'}
-    data = _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, second]})
-    assert data['perception']['nodes'] == [node, second | {'parameters': {}}]
-    with pytest.raises(ValueError, match='requires a camera'):
-        _variant(tmp_path, kind='none', perception=node)
+    data = _variant(tmp_path, nodes=[node, second])
+    assert data['nodes'] == [node, second | {'parameters': {}}]
+    assert 'perception' not in data
+    # A program without camera: runs even on a vehicle without any camera.
+    no_cam = _variant(tmp_path, kind='none', nodes=[second])
+    assert no_cam['nodes'] == [second | {'parameters': {}}]
+    with pytest.raises(ValueError, match='vehicle has no cameras'):
+        _variant(tmp_path, kind='none', nodes=[node])
 
 
 def test_perception_preflight_resolves_installed_executables():
     node = {'package': 'camera_tools', 'executable': 'camera_probe', 'parameters': {}}
     scenario.validate_perception_executables([node])
     for invalid in (node | {'package': 'missing_observer'}, node | {'executable': 'missing_node'}):
-        with pytest.raises(ValueError, match='perception executable unavailable'):
+        with pytest.raises(ValueError, match='node executable unavailable'):
             scenario.validate_perception_executables([node, invalid])
 
 
@@ -389,16 +392,22 @@ def test_perception_preflight_resolves_installed_executables():
 )
 def test_perception_cannot_duplicate_critical_nodes(tmp_path, package, executable):
     with pytest.raises(ValueError, match='critical node'):
-        _variant(tmp_path, perception={'package': package, 'executable': executable})
+        _variant(tmp_path, nodes=[{'package': package, 'executable': executable}])
 
 
 def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
-    node = {'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': {'max_age_s': 0.3}}
+    node = {
+        'package': 'aruco_perception',
+        'executable': 'aruco_node',
+        'camera': 'camera',
+        'parameters': {'max_age_s': 0.3},
+    }
     evaluation = {'ground_truth': True}
-    config = {'kind': 'custom', 'nodes': [{'package': 'observers', 'executable': 'detect'}, node]}
-    data = _variant(tmp_path, perception=config, evaluation=evaluation)
-    assert data['perception']['target_id'] == data['marker']['id']
-    assert data['perception']['nodes'][1]['parameters'] == {
+    nodes = [{'package': 'observers', 'executable': 'detect'}, node]
+    data = _variant(tmp_path, nodes=nodes, evaluation=evaluation)
+    aruco = scenario.aruco_node(data)
+    assert aruco is not None and aruco['parameters']['target_id'] == data['marker']['id']
+    assert data['nodes'][1]['parameters'] == {
         'dictionary': 'DICT_4X4_50',
         'target_id': 7,
         'marker_size_m': 0.5,
@@ -406,32 +415,52 @@ def test_custom_aruco_uses_same_evaluation_contract(tmp_path):
     }
     assert data['evaluation']['targets'] == ['reference_marker']
     with pytest.raises(ValueError, match='must include reference_marker'):
-        _variant(tmp_path, perception=config, evaluation=evaluation | {'targets': ['pad']})
+        _variant(tmp_path, nodes=nodes, evaluation=evaluation | {'targets': ['pad']})
     with pytest.raises(ValueError, match='must match marker'):
-        _variant(tmp_path, perception=node | {'parameters': {'target_id': 8}}, evaluation=evaluation)
+        _variant(tmp_path, nodes=[node | {'parameters': {'target_id': 8}}], evaluation=evaluation)
     with pytest.raises(ValueError, match='duplicate ArUco'):
-        _variant(tmp_path, perception={'kind': 'custom', 'nodes': [node, node]})
+        _variant(tmp_path, nodes=[node, node])
 
 
 @pytest.mark.parametrize(
-    'bad',
+    'fields,match',
     [
-        {'kind': 'custom', 'nodes': []},
-        {'kind': 'custom', 'nodes': [{}]},
-        {'kind': 'custom', 'nodes': 'invalid'},
-        {'kind': 'none', 'nodes': [{}]},
-        {'package': '../pkg', 'executable': 'node'},
-        {'package': 'pkg', 'executable': '/bin/node'},
-        {'package': 'pkg', 'executable': 'node', 'parameters': []},
-        {'kind': 'aruco', 'target_id': True},
-        {'kind': 'aruco', 'marker_size_m': False},
-        {'kind': 'aruco', 'target_id': 50},
-        {'kind': 'aruco', 'dictionary': []},
+        ({'nodes': 'invalid'}, 'nodes must be a list'),
+        ({'nodes': [{}]}, 'package'),
+        ({'nodes': [{'package': '../pkg', 'executable': 'node'}]}, 'package'),
+        ({'nodes': [{'package': 'pkg', 'executable': '/bin/node'}]}, 'executable'),
+        ({'nodes': [{'package': 'pkg', 'executable': 'node', 'parameters': []}]}, 'parameters'),
+        ({'nodes': [{'package': 'pkg', 'executable': 'node', 'camera': 'front'}]}, 'unknown camera'),
+        ({'nodes': [{'package': 'aruco_perception', 'executable': 'aruco_node'}]}, 'aruco_node requires a camera'),
+        ({'nodes': [{'package': 'pad_perception', 'executable': 'box_node'}]}, 'box_node requires a camera'),
+        ({'nodes': [{'package': 'pad_perception', 'executable': 'pad_node'}]}, 'pad_node requires a camera'),
+        ({'perception': {'kind': 'aruco', 'target_id': True}}, 'perception'),
+        ({'perception': {'kind': 'aruco', 'marker_size_m': False}}, 'perception'),
+        ({'perception': {'kind': 'aruco', 'target_id': 50}}, 'perception'),
+        ({'perception': {'kind': 'aruco', 'dictionary': []}}, 'perception'),
+        ({'perception': {'kind': 'custom', 'nodes': []}}, 'cannot mix schema 2 and schema 3'),
+        ({'perception': {'kind': 'none'}}, 'cannot mix schema 2 and schema 3'),
+        ({'perception': {'package': 'p', 'executable': 'n'}}, 'cannot mix schema 2 and schema 3'),
+        (
+            {'perception': {'kind': 'aruco'}, 'nodes': [{'package': 'pkg', 'executable': 'node'}]},
+            'cannot use both perception and nodes',
+        ),
+        ({'schema': 2, 'nodes': []}, 'cannot mix schema 2 and schema 3'),
+        (
+            {
+                'schema': 2,
+                'perception': {
+                    'kind': 'custom',
+                    'nodes': [{'package': 'pkg', 'executable': 'node', 'camera': 'camera'}],
+                },
+            },
+            'cannot mix schema 2 and schema 3',
+        ),
     ],
 )
-def test_invalid_perception_configuration(tmp_path, bad):
-    with pytest.raises(ValueError, match='perception'):
-        _variant(tmp_path, perception=bad)
+def test_invalid_perception_and_nodes_configuration(tmp_path, fields, match):
+    with pytest.raises(ValueError, match=match):
+        _variant(tmp_path, **fields)
 
 
 @pytest.mark.parametrize(
@@ -454,8 +483,8 @@ def test_invalid_perception_configuration(tmp_path, bad):
 )
 def test_invalid_perception_parameters(tmp_path, parameters):
     node = {'package': 'observers', 'executable': 'detect', 'parameters': parameters}
-    with pytest.raises(ValueError, match='perception parameter'):
-        _variant(tmp_path, perception=node)
+    with pytest.raises(ValueError, match='parameter'):
+        _variant(tmp_path, nodes=[node])
 
 
 def test_marker_and_observer_defaults_and_negative_control(tmp_path):
@@ -470,11 +499,10 @@ def test_marker_and_observer_defaults_and_negative_control(tmp_path):
         'required': True,
     }
     params = {'dictionary': 'DICT_4X4_50', 'target_id': 7, 'marker_size_m': 0.5}
-    assert data['perception'] == {
-        'kind': 'aruco',
-        **params,
-        'nodes': [{'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': params}],
-    }
+    assert 'perception' not in data
+    assert data['nodes'] == [
+        {'package': 'aruco_perception', 'executable': 'aruco_node', 'camera': 'camera', 'parameters': params}
+    ]
     assert data['evaluation'] == {'ground_truth': True, 'expect_target': True, 'targets': ['reference_marker']}
     negative = _variant(tmp_path, evaluation={'ground_truth': True, 'expect_target': False}, **config)
     assert negative['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
@@ -523,11 +551,10 @@ def test_only_critical_processes_request_shutdown(tmp_path, monkeypatch, kind):
     if kind == 'mono':
         critical.add('camera_frames')
         observers = [
-            {'package': 'observers', 'executable': name, 'parameters': {'threshold': 0.4}}
+            {'package': 'observers', 'executable': name, 'camera': 'camera', 'parameters': {'threshold': 0.4}}
             for name in ('detect', 'track')
         ]
-    config = {'kind': 'custom', 'nodes': observers} if observers else {'kind': 'none'}
-    data = _variant(tmp_path, kind=kind, perception=config)
+    data = _variant(tmp_path, kind=kind, **({'nodes': observers} if observers else {}))
     for camera in data['vehicle']['cameras'].values():
         camera['extrinsics'] = {'translation': [0.0, 0.0, -0.1], 'rotation_xyzw': [0.0, 0.0, 0.0, 1.0]}
     scenario_file = tmp_path / 'scenario.json'
@@ -646,10 +673,8 @@ DISTRACTOR = {'id': 8, 'size_m': 0.3, 'offset_enu_m': [0, 1, 0.001]}
         ({'launch': {'package': 'p', 'file': 'a.launch.py', 'args': 1}}, 'launch.args: unknown field'),
         ({'world': {'package': 'p', 'name': 'n', 'path': 'x'}}, 'world.path: unknown field'),
         ({'rviz_config': {'package': 'p', 'name': 'n', 'path': 'x'}}, 'rviz_config.path: unknown field'),
-        ({'perception': NODE | {'params': {}}}, 'perception.params: unknown field'),
-        ({'perception': {'kind': 'none', 'nodes': []}}, 'perception.nodes: unknown field'),
-        ({'perception': {'kind': 'custom', 'nodes': [NODE], 'x': 1}}, 'perception.x: unknown field'),
-        ({'perception': {'kind': 'custom', 'nodes': [NODE, NODE | {'x': 1}]}}, 'perception.nodes[1].x: unknown field'),
+        ({'nodes': [NODE | {'params': {}}]}, 'nodes[0].params: unknown field'),
+        ({'nodes': [NODE, NODE | {'x': 1}]}, 'nodes[1].x: unknown field'),
         ({'perception': {'kind': 'aruco', 'target': 7}}, 'perception.target: unknown field (did you mean target_id?)'),
         ({'verification': {'expect_flight': True, 'why': 'x'}}, 'verification.why: unknown field'),
         ({'evaluation': {'target': []}}, 'evaluation.target: unknown field (did you mean targets?)'),
@@ -701,7 +726,7 @@ def _run_cli(tmp_path, *args):
         ({'vehicle': 'gz_x500'}, "vehicle: Unknown vehicle 'gz_x500' (did you mean x500?)"),
         ({'launch': {'package': 'missing_pkg', 'file': 'a.launch.py'}}, 'launch.package: package missing_pkg'),
         ({'launch': {'package': 'reference_missions', 'file': 'nope.launch.py'}}, "launch.file: file 'nope.launch.py'"),
-        ({'perception': {'package': 'camera_tools', 'executable': 'nope'}}, 'perception executable unavailable'),
+        ({'nodes': [{'package': 'camera_tools', 'executable': 'nope'}]}, 'node executable unavailable'),
     ],
 )
 def test_command_line_reports_one_line_without_traceback(tmp_path, patch, message):
@@ -866,8 +891,8 @@ def test_default_recovery_timeout_is_checked_like_a_written_one(tmp_path, monkey
     'fields,path',
     [
         ({'mission': {'package': '_foo', 'name': 'waypoint'}}, 'mission.package'),
-        ({'perception': {'package': '_foo', 'executable': 'detect'}}, 'perception.package'),
-        ({'perception': {'kind': 'custom', 'nodes': [NODE | {'package': 'x'}]}}, 'perception.nodes[0].package'),
+        ({'nodes': [NODE | {'package': '_foo'}]}, 'nodes[0].package'),
+        ({'nodes': [NODE | {'package': 'x'}]}, 'nodes[0].package'),
         ({'launch': {'package': '_foo', 'file': 'a.launch.py'}}, 'launch.package'),
         ({'world': {'package': '_foo', 'name': 'yard'}}, 'world.package'),
         ({'rviz_config': {'package': 'caf\u00e9', 'name': 'camera'}}, 'rviz_config.package'),
@@ -1047,7 +1072,7 @@ def test_critical_exit_message_names_restart_command():
 )
 def test_detection_error_plan_must_make_sense(tmp_path, plan, field):
     with pytest.raises(scenario.ScenarioError, match=f'detection_errors[.]{field}'):
-        _variant(tmp_path, target_map={}, detection_errors=plan)
+        _variant(tmp_path, target_map={'detections': '/perception/aruco/optical'}, detection_errors=plan)
 
 
 def test_only_an_explicit_plan_routes_the_map_through_the_simulator_relay(tmp_path, monkeypatch, capsys):
@@ -1109,3 +1134,146 @@ def test_a_drone_gets_its_camera_place_from_the_vehicle_file_and_no_simulator_cl
     data['detection_errors'] = {}
     with pytest.raises(scenario.ScenarioError, match='detection_errors'):
         scenario.on_drone(data)
+
+
+def test_translation_trap_old_scenario_omitted_target_map_detections(tmp_path, capsys):
+    old = _base_scenario(kind='mono') | {'schema': 2, 'perception': {'kind': 'aruco'}, 'target_map': {}}
+    _write_scenario(tmp_path, old)
+    resolved = scenario.load_scenario(old['name'], root=tmp_path)
+    assert resolved['schema'] == 3
+    assert resolved['target_map']['detections'] == '/perception/aruco/optical'
+    assert 'schema 2' in capsys.readouterr().err
+
+    new_missing = _base_scenario(kind='mono') | {'schema': 3, 'perception': {'kind': 'aruco'}, 'target_map': {}}
+    _write_scenario(tmp_path, new_missing)
+    with pytest.raises(scenario.ScenarioError, match=r'target_map\.detections'):
+        scenario.load_scenario(new_missing['name'], root=tmp_path)
+
+
+def test_translation_trap_old_custom_nodes_without_camera_named_camera(tmp_path, monkeypatch, capsys):
+    (tmp_path / 'scenarios').mkdir()
+    (tmp_path / 'vehicles').mkdir()
+    (tmp_path / 'vehicles/front_only.yaml').write_text(
+        yaml.safe_dump(
+            {
+                'schema': 2,
+                'name': 'front_only',
+                'based_on': 'x500',
+                'simulation': {'model': 'x500_mono_cam', 'cameras': {'front': 'camera'}},
+                'cameras': {'front': {}},
+            }
+        )
+    )
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(tmp_path / 'scenarios'))
+    old = _base_scenario(kind='mono') | {
+        'schema': 2,
+        'vehicle': 'front_only',
+        'perception': {'kind': 'custom', 'nodes': [{'package': 'observers', 'executable': 'watch'}]},
+    }
+    _write_scenario(tmp_path / 'scenarios', old)
+    resolved = scenario.load_scenario(old['name'], root=tmp_path / 'scenarios')
+    assert resolved['nodes'] == [{'package': 'observers', 'executable': 'watch', 'parameters': {}}]
+    assert 'camera' not in resolved['nodes'][0]
+    assert 'schema 2' in capsys.readouterr().err
+
+    with_cam = old | {'vehicle': 'x500_down'}
+    _write_scenario(tmp_path / 'scenarios', with_cam)
+    resolved_cam = scenario.load_scenario(with_cam['name'], root=tmp_path / 'scenarios')
+    assert resolved_cam['nodes'][0]['camera'] == 'camera'
+
+
+def test_translation_trap_aruco_identity_preserved_across_old_and_new(tmp_path):
+    old_aruco = _base_scenario(kind='mono') | {'schema': 2, 'perception': {'kind': 'aruco'}}
+    new_aruco = _base_scenario(kind='mono') | {'schema': 3, 'perception': {'kind': 'aruco'}}
+    new_nodes = _base_scenario(kind='mono') | {
+        'schema': 3,
+        'nodes': [{'package': 'aruco_perception', 'executable': 'aruco_node', 'camera': 'camera'}],
+    }
+    for data in (old_aruco, new_aruco, new_nodes):
+        _write_scenario(tmp_path, data)
+        resolved = scenario.load_scenario(data['name'], root=tmp_path)
+        assert 'perception' not in resolved
+        aruco = scenario.aruco_node(resolved)
+        assert aruco is not None and aruco['camera'] == 'camera'
+        assert aruco['parameters']['target_id'] == 7
+        assert aruco['parameters']['dictionary'] == 'DICT_4X4_50'
+
+
+def test_pad_node_uses_one_row_per_pad_and_checks_camera_match(tmp_path, monkeypatch):
+    (tmp_path / 'scenarios').mkdir()
+    (tmp_path / 'vehicles').mkdir()
+    (tmp_path / 'vehicles/two_cams.yaml').write_text(
+        yaml.safe_dump(
+            {
+                'schema': 2,
+                'name': 'two_cams',
+                'based_on': 'x500',
+                'simulation': {'model': 'x500_mono_cam_down', 'cameras': {'camera': 'camera', 'front': 'front'}},
+                'cameras': {'camera': {}, 'front': {}},
+            }
+        )
+    )
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', f'{tmp_path / "scenarios"}:{ROOT / "scenarios"}')
+    good_pads = [
+        {'class': 'ref_pad_base', 'file': 'ref_pad_base.svg', 'size_m': [1.5, 1.0]},
+        {'class': 'ref_pad_target', 'file': 'ref_pad_target.svg', 'size_m': [1.0, 1.0]},
+    ]
+    data = _base_scenario(kind='mono') | {
+        'vehicle': 'two_cams',
+        'nodes': [
+            {
+                'package': 'pad_perception',
+                'executable': 'box_node',
+                'camera': 'camera',
+                'parameters': {'model': '/m.onnx'},
+            },
+            {
+                'package': 'pad_perception',
+                'executable': 'pad_node',
+                'camera': 'camera',
+                'parameters': {'pads': good_pads},
+            },
+        ],
+    }
+    _write_scenario(tmp_path / 'scenarios', data)
+    resolved = scenario.load_scenario(data['name'])
+    assert resolved['nodes'][1]['parameters']['pads'] == good_pads
+
+    # Box and pad nodes sharing a boxes_topic must read the same camera.
+    mismatched = copy.deepcopy(data)
+    mismatched['nodes'][1]['camera'] = 'front'
+    _write_scenario(tmp_path / 'scenarios', mismatched)
+    with pytest.raises(scenario.ScenarioError, match='must use the same camera'):
+        scenario.load_scenario(mismatched['name'])
+
+    # Old four-list form and invalid pads rows are refused.
+    for bad_params, match in (
+        ({'classes': ['a'], 'drawings': ['ref_pad_base.svg'], 'widths_m': [1.5], 'heights_m': [1.0]}, 'use pads:'),
+        ({}, 'parameters.pads: missing'),
+        ({'pads': []}, 'non-empty list'),
+        ({'pads': [good_pads[0], good_pads[0]]}, 'duplicate class'),
+        ({'pads': [{'class': 'a', 'file': 'missing.svg', 'size_m': [1.0, 1.0]}]}, 'missing.svg'),
+        ({'pads': [{'class': 'a', 'file': 'ref_pad_base.svg', 'size_m': [1.0, 0.0]}]}, 'size_m'),
+    ):
+        bad = _base_scenario(kind='mono') | {
+            'nodes': [
+                {'package': 'pad_perception', 'executable': 'pad_node', 'camera': 'camera', 'parameters': bad_params}
+            ]
+        }
+        _write_scenario(tmp_path / 'scenarios', bad)
+        with pytest.raises(scenario.ScenarioError, match=match):
+            scenario.load_scenario(bad['name'])
+
+
+def test_v021_scenario_fixtures_translate_cleanly(monkeypatch, capsys):
+    monkeypatch.setenv(
+        'REFERENCE_SCENARIO_PATH',
+        f'{ROOT / "scenarios"}:{ROOT / "tests/platform/fixtures/v021/scenarios"}',
+    )
+    old = scenario.load_scenario('target_map_old')
+    warnings = [line for line in capsys.readouterr().err.splitlines() if 'WARNING:' in line]
+    assert warnings and any('scenario schema 2' in line for line in warnings)
+    monkeypatch.delenv('REFERENCE_SCENARIO_PATH')
+    new = scenario.load_scenario('target_map')
+    assert capsys.readouterr().err == ''
+    assert (old | {'name': 'target_map'}) == new

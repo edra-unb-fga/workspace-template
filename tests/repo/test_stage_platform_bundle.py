@@ -41,7 +41,7 @@ def _valid_manifest() -> dict:
         'contract': {
             'ros_distro': 'lyrical',
             'python': '3.14',
-            'scenario_schema': [2],
+            'scenario_schema': [2, 3],
         },
         'px4_binary_sha256': 'e' * 64,
         'abi_packages': {

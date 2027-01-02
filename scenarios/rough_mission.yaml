@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: rough_mission
 vehicle: x500_down
 arena: hidden_pad
@@ -10,6 +10,7 @@ perception:
   dictionary: DICT_4X4_50
   target_id: 7
   marker_size_m: 0.5
-target_map: {}
+target_map:
+  detections: /perception/aruco/optical
 evaluation:
   ground_truth: true

@@ -122,7 +122,7 @@ class Demo(Program):
         vehicle = scenarios.load_vehicle('x500') | {'cameras': {'camera': CAMERA}} | vehicle
         if world.quiet_after_start is not None:
             vehicle['flight'] = vehicle['flight'] | {'quiet_after_start_s': world.quiet_after_start}
-        scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'perception': {'kind': 'none'}}))
+        scenario.write_text(json.dumps({'mission': mission, 'vehicle': vehicle, 'nodes': []}))
         real = get_package_share_directory('reference_missions') + '/launch/demo.launch.py'
         launch.write_text(DEMO.format(launch=real, scenario=str(scenario), change=change))
         super().__init__(world, mission, ['ros2', 'launch', str(launch), *arguments])

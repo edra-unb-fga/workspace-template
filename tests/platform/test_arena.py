@@ -93,7 +93,8 @@ def test_external_world(resolve):
 def test_detector_setting_is_independent_of_the_objects(resolve, target_id):
     perception = {'kind': 'aruco', 'target_id': target_id, 'marker_size_m': 0.31}
     data = resolve(perception=perception, evaluation={'ground_truth': True})
-    assert data['perception']['target_id'] == target_id and data['perception']['marker_size_m'] == 0.31
+    aruco = scenario.aruco_node(data)
+    assert aruco['parameters']['target_id'] == target_id and aruco['parameters']['marker_size_m'] == 0.31
     assert data['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
 
 

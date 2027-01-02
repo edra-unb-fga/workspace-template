@@ -14,6 +14,7 @@ from vision_msgs.msg import Detection3DArray
 
 from camera_tools.topics import OPTICAL_FRAME
 from node_tools.qos import OBSERVATIONS
+from scenario import aruco_node
 
 
 def main():
@@ -22,20 +23,24 @@ def main():
     parser.add_argument('--output', default='/artifacts/aruco-observations.json')
     args = parser.parse_args()
     scenario = json.loads(Path('/run/reference/scenario.json').read_text())
-    if 'target_id' not in scenario['perception']:
+    aruco = aruco_node(scenario)
+    if aruco is None:
         raise SystemExit('scenario must select the ArUco observer')
-    perception = scenario['perception']
-    dictionary = perception.get('dictionary', 'DICT_4X4_50')
-    target_class = f'{dictionary}:{perception["target_id"]}'
-    more_ids = [i for item in perception.get('nodes', []) for i in item.get('parameters', {}).get('target_ids', [])]
+    params = aruco['parameters']
+    dictionary = params.get('dictionary', 'DICT_4X4_50')
+    target_class = f'{dictionary}:{params["target_id"]}'
+    more_ids = params.get('target_ids', [])
     wanted = {target_class, *(f'{dictionary}:{marker_id}' for marker_id in more_ids)}
+    expected_optical_frame = (
+        scenario['vehicle']['cameras'].get(aruco.get('camera', 'camera'), {}).get('expected_frame', OPTICAL_FRAME)
+    )
     rclpy.init()
     node = rclpy.create_node('aruco_probe')
     samples = {'optical': deque(maxlen=2000), 'body': deque(maxlen=2000)}
     errors, states, visible_ids = [], set(), set()
 
     def observe(kind, msg):
-        expected = OPTICAL_FRAME if kind == 'optical' else 'base_link'
+        expected = expected_optical_frame if kind == 'optical' else 'base_link'
         if msg.header.frame_id != expected:
             errors.append(f'{kind}: unexpected frame {msg.header.frame_id}')
         for detection in msg.detections:

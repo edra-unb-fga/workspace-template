@@ -1,4 +1,4 @@
-schema: 2
+schema: 3
 name: target_map_errors
 vehicle: x500_down
 arena: three_pads
@@ -11,6 +11,7 @@ perception:
   target_id: 7
   marker_size_m: 0.5
 detection_errors: {kind: offset, x_m: 0.4, every: 100}
-target_map: {}
+target_map:
+  detections: /perception/aruco/optical
 evaluation:
   ground_truth: true

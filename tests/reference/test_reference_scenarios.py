@@ -30,7 +30,7 @@ def _variant(tmp_path, base='x500_down', **fields):
 @pytest.mark.parametrize('name', ['x500', 'x500_front', 'x500_down', 'x500_depth'])
 def test_stock_scenarios(name):
     data = scenario.load_scenario(name)
-    assert data['schema'] == 2
+    assert data['schema'] == 3
     assert data['vehicle']['name'] == name
 
 
@@ -45,7 +45,7 @@ def test_stock_scenarios(name):
 )
 def test_named_mission_scenarios(name, expected_tree):
     data = scenario.load_scenario(name)
-    assert data['schema'] == 2
+    assert data['schema'] == 3
     assert data['mission']['tree'] == expected_tree
     assert scenario.load_scenario('x500_down', mission='route')['mission']['tree'] == 'Route'
 
@@ -72,7 +72,7 @@ def test_the_run_record_has_every_number_of_the_target_map_if_the_scenario_asks_
 
 
 def test_the_target_map_numbers_of_scenario_and_mission_file_are_merged_and_looser_ones_named(capsys):
-    data = {'target_map': {'targets': {'default': {'watch_s': 9.0}}}}
+    data = {'target_map': {'detections': '/perception/aruco/optical', 'targets': {'default': {'watch_s': 9.0}}}}
     scenario.resolve_target_map(data, MISSION_NUMBERS, 'own/config/m.yaml')
     full = data['target_map']['targets']['default']
     assert (full['sideways_m'], full['watch_s']) == (0.3, 9.0)  # the scenario wins
@@ -86,7 +86,11 @@ def test_target_map_numbers_of_a_mission_without_a_map_are_named(capsys):
 
 
 @pytest.mark.parametrize(
-    'data, definition', [({'target_map': {'target': {}}}, {}), ({}, {'target_map': {'target': {}}})]
+    'data, definition',
+    [
+        ({'target_map': {'detections': '/perception/aruco/optical', 'target': {}}}, {}),
+        ({}, {'target_map': {'target': {}}}),
+    ],
 )
 def test_a_misspelled_target_map_block_stops_the_scenario(data, definition):
     with pytest.raises(scenario.ScenarioError, match='did you mean targets'):
@@ -173,8 +177,8 @@ def test_application_launch_propagates_clock_without_gazebo(monkeypatch, overrid
     assert params == dict.fromkeys(['flight_node', 'mission_runner', 'camera_frames', 'aruco_node'], expected)
 
 
-@pytest.mark.parametrize('main', ['camera', 'belly'])
-def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch, main):
+@pytest.mark.parametrize('chosen', ['camera', 'front', None])
+def test_each_node_gets_its_own_camera_frame_and_topic_remaps(monkeypatch, chosen):
     launch_spec = importlib.util.spec_from_file_location(
         'demo_launch', ROOT / 'src/reference_missions/launch/demo.launch.py'
     )
@@ -182,9 +186,25 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
     launch_spec.loader.exec_module(app)
     data = scenario.load_scenario('aruco_inspection')
     data['vehicle']['cameras'] = {
-        name: {'expected_frame': f'{name}_optical_frame', 'extrinsics': {'translation': [x, 0.0, 0.0]}}
-        for name, x in (('a_first', 0.1), (main, 0.2))
+        'camera': {
+            'expected_frame': 'camera_optical_frame',
+            'image_topic': '/camera/image_raw',
+            'info_topic': '/camera/camera_info',
+            'extrinsics': {'translation': [0.1, 0.0, 0.0]},
+        },
+        'front': {
+            'expected_frame': 'front_optical_frame',
+            'image_topic': '/front/image_raw',
+            'info_topic': '/front/camera_info',
+            'depth_topic': '/front/depth/image_raw',
+            'depth_info_topic': '/front/depth/camera_info',
+            'extrinsics': {'translation': [0.2, 0.0, 0.0]},
+        },
     }
+    node_entry = {'package': 'aruco_perception', 'executable': 'aruco_node', 'parameters': {'target_id': 7}}
+    if chosen is not None:
+        node_entry['camera'] = chosen
+    data['nodes'] = [node_entry]
     monkeypatch.setattr(app, 'Path', lambda _: Mock(**{'read_text.return_value': json.dumps(data)}))
     monkeypatch.setattr(app, '_write_executor_params_file', lambda _: '/nowhere')
     monkeypatch.setattr(app, 'Node', Mock(wraps=app.Node))
@@ -199,12 +219,23 @@ def test_every_camera_gets_its_position_and_perception_the_main_one(monkeypatch,
         if call['executable'] == 'camera_frames'
     }
     assert frames == {
-        'a_first_frames': ('a_first_optical_frame', [0.1, 0.0, 0.0]),
-        f'{main}_frames': (f'{main}_optical_frame', [0.2, 0.0, 0.0]),
+        'camera_frames': ('camera_optical_frame', [0.1, 0.0, 0.0]),
+        'front_frames': ('front_optical_frame', [0.2, 0.0, 0.0]),
     }
-    (perception,) = [call['parameters'][0] for call in calls if call['executable'] == 'aruco_node']
-    # Perception listens to the topics of `camera`. Without one it must not get the frame of another camera.
-    assert perception.get('optical_frame') == ('camera_optical_frame' if main == 'camera' else None)
+    (node_call,) = [call for call in calls if call['executable'] == 'aruco_node']
+    params = node_call['parameters'][0]
+    if chosen is None:
+        assert 'optical_frame' not in params and 'remappings' not in node_call
+    elif chosen == 'camera':
+        assert params['optical_frame'] == 'camera_optical_frame' and 'remappings' not in node_call
+    else:
+        assert params['optical_frame'] == 'front_optical_frame'
+        assert node_call['remappings'] == [
+            ('/camera/image_raw', '/front/image_raw'),
+            ('/camera/camera_info', '/front/camera_info'),
+            ('/camera/depth/image_raw', '/front/depth/image_raw'),
+            ('/camera/depth/camera_info', '/front/depth/camera_info'),
+        ]
 
 
 class FakeNode:
@@ -316,28 +347,30 @@ def test_aruco_scenarios_resolve_360p_ground_truth_and_markers(
     name, vehicle, expected_target, expected_distractor_count
 ):
     data = scenario.load_scenario(name, camera_resolution='360p')
-    assert data['schema'] == 2
+    assert data['schema'] == 3
     assert data['vehicle']['name'] == vehicle
     assert data['world'] == 'marker'
     assert list(data['vehicle']['cameras']) == ['camera'] and 'depth_topic' not in data['vehicle']['cameras']['camera']
     assert data['graphics']['camera_resolution'] == '360p'
     assert data['evaluation']['ground_truth'] is True
-    assert data['perception']['kind'] == 'aruco'
-    assert data['perception']['target_id'] == expected_target
+    aruco = scenario.aruco_node(data)
+    assert aruco is not None
+    assert aruco['parameters']['target_id'] == expected_target
     assert data['marker']['id'] == expected_target
     assert len(data['distractors']) == expected_distractor_count
 
 
 def test_aruco_absent_scenario_and_distractor_collision_rejection(tmp_path):
     data = scenario.load_scenario('aruco_absent', camera_resolution='360p')
-    assert data['schema'] == 2
+    assert data['schema'] == 3
     assert data['vehicle']['name'] == 'x500_down'
     assert data['world'] == 'default'
     assert data['world_package'] is None
     assert data['evaluation'] == {'ground_truth': True, 'expect_target': False, 'targets': []}
-    assert data['perception']['kind'] == 'aruco'
-    assert data['perception']['target_id'] == 7
-    assert data['perception']['dictionary'] == 'DICT_4X4_50'
+    aruco = scenario.aruco_node(data)
+    assert aruco is not None
+    assert aruco['parameters']['target_id'] == 7
+    assert aruco['parameters']['dictionary'] == 'DICT_4X4_50'
     assert len(data['distractors']) == 1
     assert data['distractors'][0]['id'] == 8
     assert data['distractors'][0]['dictionary'] == 'DICT_4X4_50'

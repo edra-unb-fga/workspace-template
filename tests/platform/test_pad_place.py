@@ -213,10 +213,17 @@ def boxes(stamp, *items):
 
 
 def test_the_node_pairs_boxes_with_their_picture_and_reports_by_the_rules(drawings, monkeypatch):
+    import json
+
     workspace, pictures, _ = drawings
     monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(workspace))
-    settings = ['classes:=[a, b]', 'drawings:=[skewed.svg, round.svg]', 'widths_m:=[1.5, 1.0]', 'heights_m:=[1.0, 1.0]']
-    rclpy.init(domain_id=183, args=['test', '--ros-args', *(part for value in settings for part in ('-p', value))])
+    pads = json.dumps(
+        [
+            {'class': 'a', 'file': 'skewed.svg', 'size_m': [1.5, 1.0]},
+            {'class': 'b', 'file': 'round.svg', 'size_m': [1.0, 1.0]},
+        ]
+    )
+    rclpy.init(domain_id=183, args=['test', '--ros-args', '-p', f'pads:={json.dumps(pads)}'])
     node = PadNode()
     try:
         rotation, t = pose()
@@ -308,9 +315,16 @@ def test_a_first_guess_exists_however_the_camera_is_rolled(up):
 @pytest.fixture
 def pad_node(drawings, monkeypatch):
     """A node whose pictures are handed on to a list, with a clock that stands where the test puts it."""
+    import json
+
     monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(drawings[0]))
-    settings = ['classes:=[a, b]', 'drawings:=[skewed.svg, round.svg]', 'widths_m:=[1.5, 1.0]', 'heights_m:=[1.0, 1.0]']
-    rclpy.init(domain_id=183, args=['test', '--ros-args', *(part for value in settings for part in ('-p', value))])
+    pads = json.dumps(
+        [
+            {'class': 'a', 'file': 'skewed.svg', 'size_m': [1.5, 1.0]},
+            {'class': 'b', 'file': 'round.svg', 'size_m': [1.0, 1.0]},
+        ]
+    )
+    rclpy.init(domain_id=183, args=['test', '--ros-args', '-p', f'pads:={json.dumps(pads)}'])
     node = PadNode()
     node.clock_s = 100.0
     node.get_clock = Mock(
@@ -494,10 +508,30 @@ def test_diagnostics_say_what_does_not_arrive(pad_node):
     assert said(pictures=0, pairs=6) == 'matching_stamps'
 
 
-def test_the_parameter_lists_must_match():
+def test_pad_list_entries_are_checked(drawings, monkeypatch):
     from pad_perception.node import load
 
-    with pytest.raises(ValueError, match='one length'):
-        load(['a'], ['x.svg', 'y.svg'], [1.0], [1.0])
-    with pytest.raises(ValueError, match='positive'):
-        load(['a'], ['x.svg'], [0.0], [1.0])
+    monkeypatch.setenv('REFERENCE_SCENARIO_PATH', str(drawings[0]))
+    loaded = load(
+        [
+            {'class': 'b', 'file': 'round.svg', 'size_m': [1.0, 1.0]},
+            {'class': 'a', 'file': 'skewed.svg', 'size_m': [1.5, 1.0]},
+        ]
+    )
+    assert (loaded['a'].width, loaded['a'].height) == (1.5, 1.0)
+    assert (loaded['b'].width, loaded['b'].height) == (1.0, 1.0)
+    with pytest.raises(ValueError, match='non-empty list'):
+        load([])
+    with pytest.raises(ValueError, match='invalid JSON'):
+        load('{bad')
+    with pytest.raises(ValueError, match='duplicate class'):
+        load(
+            [
+                {'class': 'a', 'file': 'skewed.svg', 'size_m': [1.5, 1.0]},
+                {'class': 'a', 'file': 'round.svg', 'size_m': [1.0, 1.0]},
+            ]
+        )
+    with pytest.raises(ValueError, match='size_m'):
+        load([{'class': 'a', 'file': 'skewed.svg', 'size_m': [0.0, 1.0]}])
+    with pytest.raises(ValueError, match='expected class, file and size_m'):
+        load([{'class': 'a', 'file': 'skewed.svg'}])
